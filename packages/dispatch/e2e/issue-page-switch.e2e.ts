@@ -4,7 +4,9 @@
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
+import { viewButton } from "./issue-views";
 import { openRail } from "./rail";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser, signIn, withAlice } from "./users";
@@ -44,6 +46,7 @@ async function openSettings(page: Page): Promise<void> {
     await links.getByRole("link", { exact: true, name: "Settings" }).click();
   }
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+  await settingsDrawn(page);
 }
 
 async function openIssue(page: Page, key: string): Promise<void> {
@@ -68,7 +71,7 @@ function marked(page: Page): Promise<boolean> {
 }
 
 async function expectTodaysPage(page: Page): Promise<void> {
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toBeVisible();
+  await expect(viewButton(page, "Spec")).toBeVisible();
   await expect(page.locator("[data-issue-page]")).toHaveCount(0);
 }
 
@@ -80,7 +83,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   const newPage = page.locator("[data-issue-page]");
   await expect(newPageHeading(page)).toHaveText(issue.title);
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
+  await expect(viewButton(page, "Spec")).toHaveCount(0);
   await expect(newPage.getByRole("tab")).toHaveCount(0);
   const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
   const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
@@ -160,11 +163,13 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await openSettings(page);
   const preview = page.getByRole("region", { name: "Preview" });
   const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+  const words = preview.getByText("New issue page", { exact: true });
   await expect(checkbox).not.toBeChecked();
   await expect(preview.getByText(note, { exact: true })).toBeVisible();
   await expect(checkbox).toHaveAccessibleDescription(note);
   if (isPhone) {
-    const label = await preview.locator("label", { has: page.getByRole("checkbox") }).boundingBox();
+    const own = page.getByRole("checkbox", { exact: true, name: "New issue page" });
+    const label = await preview.locator("label", { has: own }).boundingBox();
     expect(label?.height ?? 0).toBeGreaterThanOrEqual(44);
   }
   const main = page.getByRole("main");
@@ -172,7 +177,8 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   expect(await main.innerText()).not.toMatch(/\b(outline|tabs)\b/i);
   expect(outlineChunks).toEqual([]);
 
-  await checkbox.check();
+  await words.click();
+  await expect(checkbox).toBeChecked();
   expect(await storedChoice(page, "alice")).toBe("outline");
   await openIssue(page, issue.key);
   await expectNewPageAlone(page, issue);
@@ -200,12 +206,13 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await signIn(page.context(), "alice");
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
+  await expect(viewButton(page, "Spec")).toHaveCount(0);
 
   await setMarker(page);
   await openSettings(page);
   await expect(checkbox).toBeChecked();
-  await checkbox.uncheck();
+  await words.click();
+  await expect(checkbox).not.toBeChecked();
   expect(await storedChoice(page, "alice")).toBe("tabs");
   await openIssue(page, issue.key);
   await expectTodaysPage(page);
@@ -231,16 +238,18 @@ test("a second tab of the same login follows the setting with no reload @phone",
   await setMarker(second);
 
   await openSettings(page);
-  const checkbox = page
-    .getByRole("region", { name: "Preview" })
-    .getByRole("checkbox", { exact: true, name: "New issue page" });
-  await checkbox.check();
+  const preview = page.getByRole("region", { name: "Preview" });
+  const checkbox = preview.getByRole("checkbox", { exact: true, name: "New issue page" });
+  const words = preview.getByText("New issue page", { exact: true });
+  await words.click();
+  await expect(checkbox).toBeChecked();
   await expect(newPageHeading(second)).toHaveText(issue.title);
-  await expect(second.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
+  await expect(viewButton(second, "Spec")).toHaveCount(0);
   expect(await marked(second)).toBe(true);
   if (isPhone) await assertPageFits(second);
 
-  await checkbox.uncheck();
+  await words.click();
+  await expect(checkbox).not.toBeChecked();
   await expectTodaysPage(second);
   expect(await marked(second)).toBe(true);
   if (isPhone) {
@@ -262,7 +271,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
   if (!isPhone) await page.setViewportSize(desktop);
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(page.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
+  await expect(viewButton(page, "Spec")).toHaveCount(0);
   if (isPhone) await assertPageFits(page);
 
   await withAlice(browser, async (alice) => {
@@ -270,7 +279,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
     if (!isPhone) await alice.setViewportSize(desktop);
     await alice.goto(`/issues/${issue.key}`);
     await expect(newPageHeading(alice)).toHaveText(issue.title);
-    await expect(alice.getByRole("tab", { exact: true, name: "Spec" })).toHaveCount(0);
+    await expect(viewButton(alice, "Spec")).toHaveCount(0);
     if (isPhone) await assertPageFits(alice);
   });
 });

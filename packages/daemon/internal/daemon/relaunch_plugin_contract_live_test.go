@@ -107,7 +107,7 @@ func newContractProofLive(t *testing.T) *contractProofLive {
 	omp := testbin.OMP(t)
 	contract, floor, resumeInCWD := api.DaemonAPIVersion(), api.DaemonAPIFloor(), api.DaemonAPITaskBranchAdoption()
 	if contract-1 < floor {
-		t.Fatalf("D-1 is %d, below the floor %d: a pod that records it gets a floor round, so the older rows would replace their pods", contract-1, floor)
+		t.Fatalf("D-1 is %d, below the floor %d: a pod that records it may no longer run a role under this daemon, so the older rows would prove nothing", contract-1, floor)
 	}
 	if contract-1 < resumeInCWD {
 		t.Fatalf("D-1 is %d, below the task-branch adoption contract %d: the runtime refuses a Resume into a pod on another image that records it (resumeDirectoryUnknown), "+
@@ -725,6 +725,7 @@ func (r *contractProofRow) quietAfterFailure() {
 			return false
 		}
 		req.Header.Set("Authorization", "Bearer "+testOperatorToken)
+		req.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 		response, err := r.api.client.Do(req)
 		if err != nil {
 			return false
@@ -734,7 +735,7 @@ func (r *contractProofRow) quietAfterFailure() {
 		settled := false
 		if response.StatusCode == http.StatusOK && json.NewDecoder(response.Body).Decode(&listed) == nil && len(listed.Claims) == 1 {
 			held := listed.Claims[0]
-			settled = held.Pending == nil && (held.State == string(supervise.StateReady) || held.State == string(supervise.StateIdle))
+			settled = held.Pending == nil && claimHeldIn(held, supervise.StateIdle, nil)
 		}
 		switch {
 		case !settled:
@@ -797,8 +798,7 @@ func (r *contractProofRow) settle(token claim.Token) api.OperatorClaim {
 		var found bool
 		held, found = r.claim(token)
 		switch {
-		case !found || held.Pending != nil ||
-			(held.State != string(supervise.StateReady) && held.State != string(supervise.StateIdle)):
+		case !found || held.Pending != nil || !claimHeldIn(held, supervise.StateIdle, nil):
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()

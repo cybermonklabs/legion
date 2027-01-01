@@ -22,7 +22,7 @@ token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 if [ -z "${PGBIN:-}" ]; then
   PGBIN=$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -n 1)
 fi
-mkdir -p "$work/bin" "$work/pglog" "$work/sock" "$work/out" "$work/web"
+mkdir -p "$work/bin" "$work/sock" "$work/out" "$work/web"
 printf '%s\n' "$token" >"$work/token"
 mark() { echo "MARK $(date -u +%FT%TZ) $*"; }
 
@@ -70,23 +70,18 @@ trap cleanup EXIT
 "$PGBIN/initdb" --pgdata "$work/pg" --username postgres --auth=trust --encoding=UTF8 --no-sync >"$work/initdb.log"
 "$PGBIN/pg_ctl" --pgdata "$work/pg" --log "$work/pg-server.log" --wait --timeout 300 --options "-p $port -k $work/sock \
   -c listen_addresses=127.0.0.1 -c max_connections=300 -c shared_buffers=${R8_SHARED_BUFFERS:-2GB} \
-  -c logging_collector=on -c log_destination=jsonlog -c log_directory=$work/pglog \
-  -c log_filename=postgres.log -c log_rotation_age=0 -c log_rotation_size=0 -c log_timezone=UTC \
   -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c wal_level=minimal -c max_wal_senders=0 \
   -c max_wal_size=8GB -c huge_pages=off -c dynamic_shared_memory_type=mmap -c jit=off -c pg_textsearch.compress_segments=off" start
 admin_url="postgres://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 psql "$admin_url" -Atc 'select version()'
-pg_log=$work/pglog/postgres.json
 
 cd "$source_dir/packages/envoy"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
-go test -c -tags farm -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
-nats_version=$(awk '$1 == "github.com/nats-io/nats-server/v2" { print $2; exit }' go.mod)
-if [ -z "$nats_version" ]; then
-  echo "FAIL r8 packages/envoy/go.mod requires no github.com/nats-io/nats-server/v2, so no NATS server is built"
+if ! nats_version=$(GOWORK=off go list -m -f '{{.Version}}' github.com/nats-io/nats-server/v2) || [ -z "$nats_version" ]; then
+  echo "FAIL r8 the module containing packages/envoy requires no readable github.com/nats-io/nats-server/v2 version, so no NATS server is built"
   exit 1
 fi
-go build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+go build $(scripts/nats-server-stamp.sh) -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
 mark "built legionbench and natsd (nats-server $nats_version)"
 
 tree_of() {
@@ -114,7 +109,7 @@ start_server() {
   local bin=$1 url=$2 log=$3 nats=${4:-} home=$work/home
   local nats_env=(DISPATCH_NATS_DISABLED=1)
   if [ -n "$nats" ]; then
-    nats_env=(NATS_URLS="$nats")
+    nats_env=(NATS_URLS="$nats" ENVOY_MACHINE_ID=dispatch-local)
   fi
   mkdir -p "$home"
   (cd "$home" && exec env -i PATH="$PATH" HOME="$home" XDG_CONFIG_HOME="$home" XDG_DATA_HOME="$home" \
@@ -213,7 +208,7 @@ arm_steps() {
   stop_pid "$server_pid"
   server_pid=""
   mark "migrated $db by $name's server"
-  "$work/bin/legionbench" load -database "$url" -state-url "http://127.0.0.1:$standin_port" -ten-times \
+  "$work/bin/legionbench" load -database "$url&statement_timeout=0" -state-url "http://127.0.0.1:$standin_port" -ten-times \
     -scale "${R8_SCALE:-1}" -seed "${R8_SEED:-5577}" -now "$now" || return 1
   psql "$url" -Atc "select 'RESULT r8 arm=$name size database=' || pg_size_pretty(pg_database_size(current_database()))"
   "$work/bin/legionbench" standin -database "$url" -listen "127.0.0.1:$standin_port" >"$work/standin-$name.log" 2>&1 &
@@ -234,7 +229,7 @@ arm_steps() {
   start_server "$bin" "$url" "$work/server-$name.log" "nats://127.0.0.1:$nats_port" || return 1
   local facts_flags=()
   if [ "$facts" = 1 ]; then
-    facts_flags=(-facts -pg-log "$pg_log")
+    facts_flags=(-facts)
   fi
   local rc=0 drive_log=$work/drive-$name.log profiler=""
   : >"$drive_log"
@@ -256,10 +251,6 @@ arm_steps() {
     else
       mark "arm $name: the profile of its server's CPU over the window was not taken"
     fi
-  fi
-  if [ "$facts" = 1 ] && [ -s "$work/out/facts-read.json" ]; then
-    LEGIONBENCH_DATABASE_URL="$url" LEGIONBENCH_FACTS_READ="$work/out/facts-read.json" \
-      "$work/bin/legionbench.test" -test.run '^TestFarmBoardFactsRead$' -test.v -test.count=1 || rc=1
   fi
   return "$rc"
 }

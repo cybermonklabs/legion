@@ -100,7 +100,7 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 		return identity.Caller{}, err
 	}
 	return identity.Caller{
-		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject,
+		Account: identity.Account{Kind: Kind, Address: claims.Subject}, Subject: claims.Subject, Pod: claims.PodUID,
 		Issuer: claims.Issuer, IssuedAt: claims.IssuedAt, Expiry: claims.Expiry,
 	}, nil
 }
@@ -130,7 +130,8 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // registration its deployment made says that pod uid may use it, and a relaunch is a second pod
 // uid registered for the same name rather than a refusal. An entry that fixes a session answers
 // no Instance and needs no registration, because the name its tokens carry is the
-// configuration's, the same for every pod of the account.
+// configuration's, the same for every pod of the account. So does a job entry that fixes several,
+// of which the request names one.
 //
 // An account entry that names no person names no project either (exchange.CheckGrant), and its
 // token acts as the account itself: ProjectScopeNamed with no project and no person, and the
@@ -174,7 +175,7 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 	if err := listing.namesIssuer(account, issuer, taken); err != nil {
 		return exchange.Claims{}, err
 	}
-	name, err := exchange.ResolveSession(listing.fixed(), session, account)
+	name, err := listing.fixed().Resolve(session, account)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
@@ -214,9 +215,9 @@ func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, se
 // (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
 // another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
 // name and its Envoy principal, and with it the listener's message handover and Dispatch's
-// routing of its replies, which compare that principal; no other principal's name is taken. The
-// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
-// refuses a restricted member's, whose token never acts as its person.
+// routing of its replies, which compare that principal. The claims are marked PersonPod, for
+// which the exchange asks Dispatch the person's member kind. A restricted member's pod never
+// acts as its person.
 //
 // podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
 // take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
@@ -249,6 +250,7 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 	// evidence on its token.
 	if sandbox.Attested(name) {
 		claims.SandboxUID = sandbox.UID
+		claims.PriorRegistrationAnnotation = sandbox.PriorRegistrationAnnotation
 	}
 	return claims, nil
 }
@@ -279,7 +281,7 @@ func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
 // entry fixes, never the one a request names, and a job entry names no Project, so it is never
 // one.
 func isLegionDaemon(entry AccountEntry) bool {
-	project, fixesDaemonSession := strings.CutPrefix(entry.Session, oauthwire.LegionDaemonSessionPrefix)
+	project, fixesDaemonSession := strings.CutPrefix(string(entry.Session), oauthwire.LegionDaemonSessionPrefix)
 	return fixesDaemonSession && entry.Project != "" && project == entry.Project
 }
 
@@ -291,11 +293,11 @@ type podListing struct {
 	readOnly bool
 }
 
-// fixed is the session name the listing fixes: a read entry's always, an account entry's when it
-// fixes one, and empty for an account entry that leaves the name to the request.
-func (l podListing) fixed() string {
+// fixed is the session the listing fixes: a read entry's always, an account entry's when it fixes
+// one, a job entry's one or several, and empty for an entry that leaves the name to the request.
+func (l podListing) fixed() exchange.FixedSessions {
 	if l.readOnly {
-		return l.read.Session
+		return exchange.FixedSessions(l.read.Session)
 	}
 	return l.account.Session
 }

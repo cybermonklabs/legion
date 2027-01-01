@@ -136,7 +136,7 @@ type githubSessionGrant struct {
 
 func githubSessionRelease(ctx context.Context, c *client, signer Signer, name string, locations []string, replaces string) (githubSessionGrant, error) {
 	var grant githubSessionGrant
-	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, replaces)
+	result, _, err := c.createRequest(ctx, signer, []string{name}, githubSessionReason, nil, requestSessionID(), locations, createRequestBody{Replaces: replaces})
 	if err != nil {
 		return grant, fmt.Errorf("request the pilot grant: %w", err)
 	}

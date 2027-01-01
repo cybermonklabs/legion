@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -41,7 +42,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 		{"acme/plain", false, false},
 		{"acme/old", false, true},
 	} {
-		if branch, read := branches.DefaultBranchOf(ctx, client, row.repo, asked); branch != "main" || read != RepositoryReadable {
+		if branch, read := branches.DefaultBranchOf(ctx, client, nil, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
 		if facts := branches.RepositoryFacts(nil, row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed}) {
@@ -53,7 +54,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	}
 
 	failing.Store(true)
-	if _, read := branches.DefaultBranchOf(ctx, client, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
+	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
 	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true}) {
@@ -65,8 +66,60 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := githubapp.RepositoryAnswer{DefaultBranch: "main", FullName: "acme/widgets", Fork: true}
-	if repository, err := client.Repository(ctx, token, "acme", "widgets"); err != nil || repository != want {
-		t.Fatalf("Repository(acme/widgets) = %+v, %v; want %+v", repository, err, want)
+	// A report confirms a launch's repository by this ID, so the read keeps it; an answer without
+	// one reads as ID 0, which the report treats as unknown.
+	for repo, want := range map[string]githubapp.RepositoryAnswer{
+		"widgets": {ID: 7, DefaultBranch: "main", FullName: "acme/widgets", Fork: true},
+		"plain":   {DefaultBranch: "main", FullName: "Acme/Plain"},
+	} {
+		if repository, err := client.Repository(ctx, token, "acme", repo); err != nil || repository != want {
+			t.Fatalf("Repository(acme/%s) = %+v, %v; want %+v", repo, repository, err, want)
+		}
+	}
+}
+
+// With no GitHub reader no read is made, and the answer says so: it is not RepositoryUnseen,
+// which a reader GitHub refused gets. A reader that holds no App key (githubapp.ErrNoAppKey) is no
+// reader either. The process cache keeps that answer for the close-check confirmation
+// (CachedDefaultBranch), as it keeps every other.
+func TestARepositoryReadWithNoReaderIsNoReaderAndNotUnseen(t *testing.T) {
+	t.Parallel()
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/hidden", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `{"message":"Not Found"}`)
+	})
+	client := fake.newTestClient()
+	ctx := t.Context()
+	branches := &Branches{}
+	asked := time.Now()
+
+	if branch, read := branches.DefaultBranchOf(ctx, nil, nil, "acme/widgets", asked); branch != "" || read != RepositoryNoReader {
+		t.Fatalf("DefaultBranchOf with no reader = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
+	}
+	if _, read := branches.CachedDefaultBranch("acme/widgets"); read != RepositoryNoReader {
+		t.Fatalf("the cached answer after a read with no reader = %v, want %v", read, RepositoryNoReader)
+	}
+	var carry BranchCarry
+	if _, read := branches.ReadDefaultBranchOf(ctx, nil, &carry, "acme/plain", asked); read != RepositoryNoReader {
+		t.Fatalf("ReadDefaultBranchOf with no reader = %v, want %v", read, RepositoryNoReader)
+	}
+	keyless, err := githubapp.NewRepositoryReader("", func(context.Context, string, string) (string, int64, time.Time, error) {
+		return "", 0, time.Time{}, githubapp.ErrNoAppKey
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if branch, read := branches.DefaultBranchOf(ctx, keyless, nil, "acme/keyless", asked); branch != "" || read != RepositoryNoReader {
+		t.Fatalf("DefaultBranchOf with a reader that holds no App key = %q, %v; want no branch and %v", branch, read, RepositoryNoReader)
+	}
+	if _, read := branches.CachedDefaultBranch("acme/keyless"); read != RepositoryNoReader {
+		t.Fatalf("the cached answer after a reader with no App key = %v, want %v", read, RepositoryNoReader)
+	}
+	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/hidden", asked); read != RepositoryUnseen {
+		t.Fatalf("DefaultBranchOf of a repository GitHub hides from the reader = %v, want %v", read, RepositoryUnseen)
+	}
+	if got := RepositoryNoReader.String(); got != "no reader" {
+		t.Fatalf("RepositoryNoReader.String() = %q, want %q", got, "no reader")
 	}
 }

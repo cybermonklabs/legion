@@ -30,6 +30,7 @@ import {
   POPUP_SURFACE,
   SCROLL_LIST,
 } from "./list-row";
+import { usePaletteMark } from "./PaletteScope";
 
 export type ComboboxActions = BaseCombobox.Root.Actions;
 
@@ -89,6 +90,7 @@ export function ComboboxInput({ className, onKeyDown, ...props }: ComboboxInputP
   return (
     <BaseCombobox.Input
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${CONTROL_FACE} ${PICKER_FIELD} w-full ${className ?? ""}`}
       onKeyDown={(event) => {
@@ -134,6 +136,7 @@ export function ComboboxTextarea({ ref, className, onKeyDown, ...props }: Combob
       render={
         <textarea
           {...props}
+          {...usePaletteMark()}
           data-design-focus=""
           ref={attach}
           onKeyDown={(event: TextareaKey) => {
@@ -160,9 +163,11 @@ export type ComboboxTriggerProps = Omit<BaseCombobox.Trigger.Props, "className">
   className?: string;
 };
 export function ComboboxTrigger({ className, render, ...props }: ComboboxTriggerProps) {
+  const palette = usePaletteMark();
   return (
     <BaseCombobox.Trigger
       {...props}
+      {...(render ? undefined : palette)}
       data-design-focus=""
       render={render}
       className={render ? className : `${buttonLook("secondary", false)} ${className ?? ""}`}
@@ -194,7 +199,8 @@ export function ComboboxPopup({
   const placement = usePopupLayer(container);
   const { inline, finalFocus } = useContext(ComboboxContext);
   const classes = `${POPUP_SURFACE} ${placement.layer} flex max-h-(--available-height) flex-col ${className ?? ""}`;
-  const surfaceProps = { ...props, ...PANEL_MARKER, onKeyDown, className: classes };
+  const palette = usePaletteMark();
+  const surfaceProps = { ...props, ...PANEL_MARKER, ...palette, onKeyDown, className: classes };
   if (inline) return <div {...surfaceProps} />;
   return (
     <BaseCombobox.Portal container={placement.container}>
@@ -224,7 +230,13 @@ export type ComboboxListProps = Omit<BaseCombobox.List.Props, "className"> & {
   className?: string;
 };
 export function ComboboxList({ className, ...props }: ComboboxListProps) {
-  return <BaseCombobox.List {...props} className={`${SCROLL_LIST} min-w-0 ${className ?? ""}`} />;
+  return (
+    <BaseCombobox.List
+      {...props}
+      {...usePaletteMark()}
+      className={`${SCROLL_LIST} min-w-0 ${className ?? ""}`}
+    />
+  );
 }
 
 export type ComboboxItemProps = Omit<BaseCombobox.Item.Props, "className"> & {
@@ -235,6 +247,7 @@ export function ComboboxItem({ children, className, leading, ...props }: Combobo
   return (
     <BaseCombobox.Item
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer select-none ${className ?? ""}`}
     >
@@ -258,6 +271,7 @@ export function ComboboxEmpty({ className, ...props }: ComboboxEmptyProps) {
   return (
     <BaseCombobox.Empty
       {...props}
+      {...usePaletteMark()}
       className={`px-2 py-1 text-sm text-text-muted ${className ?? ""}`}
     />
   );
@@ -268,7 +282,11 @@ export type ComboboxStatusProps = Omit<BaseCombobox.Status.Props, "className"> &
 };
 export function ComboboxStatus({ className, ...props }: ComboboxStatusProps) {
   return (
-    <BaseCombobox.Status {...props} className={`text-xs text-text-muted ${className ?? ""}`} />
+    <BaseCombobox.Status
+      {...props}
+      {...usePaletteMark()}
+      className={`text-xs text-text-muted ${className ?? ""}`}
+    />
   );
 }
 
@@ -291,6 +309,7 @@ export function ComboboxChip({ className, ...props }: ComboboxChipProps) {
   return (
     <BaseCombobox.Chip
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 text-xs text-text ${className ?? ""}`}
     />
@@ -305,6 +324,7 @@ export function ComboboxChipRemove({ className, ...props }: ComboboxChipRemovePr
   return (
     <BaseCombobox.ChipRemove
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
       className={`${buttonLook("ghost", true)} ${className ?? ""}`}
     />
@@ -315,12 +335,13 @@ export type ComboboxClearProps = Omit<BaseCombobox.Clear.Props, "className" | "c
   className?: string;
   children: string;
 };
-export function ComboboxClear({ className, ...props }: ComboboxClearProps) {
+export function ComboboxClear({ className, tabIndex = 0, ...props }: ComboboxClearProps) {
   return (
     <BaseCombobox.Clear
       {...props}
+      {...usePaletteMark()}
       data-design-focus=""
-      tabIndex={0}
+      tabIndex={tabIndex}
       className={`${buttonLook("ghost", false)} ${className ?? ""}`}
     />
   );

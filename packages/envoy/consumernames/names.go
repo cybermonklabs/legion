@@ -36,27 +36,22 @@ const (
 )
 
 type Config struct {
-	Store                Store
-	Server               Server
-	Prefix               func(logical string) string
-	Fixed                func(logical string) string
-	Metadata             func(logical string) map[string]string
-	Adopt                func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
-	Floor                func(*jetstream.ConsumerInfo) uint64
-	StreamID             func(ctx context.Context) (string, error)
-	RecordFloor          func(ctx context.Context, logical string, floor uint64) (uint64, error)
-	MissingRecord        func(ctx context.Context, logical string) error
-	Owner                string
-	Observe              func(Operation, Outcome)
-	Now                  func() time.Time
-	SettleAge            time.Duration
-	Poll                 time.Duration
-	CreateBound          time.Duration
-	CheckKey             func(logical string) error
-	NativeFirstCreate    bool
-	NativeMissingCurrent bool
-	NoDelete             bool
-	Reserved             func(ctx context.Context, logical string, op Op) error
+	Store       Store
+	Server      Server
+	Prefix      func(logical string) string
+	Fixed       func(logical string) string
+	Metadata    func(logical string) map[string]string
+	Adopt       func(ctx context.Context, logical string, info *jetstream.ConsumerInfo) error
+	Floor       func(*jetstream.ConsumerInfo) uint64
+	StreamID    func(ctx context.Context) (string, error)
+	RecordFloor func(ctx context.Context, logical string, floor uint64, created time.Time) (uint64, error)
+	Owner       string
+	Observe     func(Operation, Outcome)
+	Now         func() time.Time
+	SettleAge   time.Duration
+	Poll        time.Duration
+	CreateBound time.Duration
+	CheckKey    func(logical string) error
 }
 
 type StepError struct {
@@ -81,13 +76,6 @@ func stepError(logical string, operation Operation, physical string, err error) 
 		return err
 	}
 	return &StepError{Logical: logical, Operation: operation, Physical: physical, Err: err}
-}
-
-func (n *Names) reserved(ctx context.Context, sel Selection) error {
-	if n.cfg.Reserved == nil {
-		return nil
-	}
-	return n.cfg.Reserved(ctx, sel.Logical, *sel.Record.Op)
 }
 
 type Names struct {
@@ -170,8 +158,8 @@ func (n *Names) observeErr(op Operation, err error) {
 	}
 }
 
-func (n *Names) Select(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
-	return n.selectRecord(ctx, logical, create, nil, 0, createMissing)
+func (n *Names) Select(ctx context.Context, logical string) (Selection, error) {
+	return n.selectRecord(ctx, logical, nil, nil, 0, markMissing)
 }
 
 func (n *Names) SelectExisting(ctx context.Context, logical string, create CreateFunc) (Selection, error) {
@@ -282,12 +270,6 @@ func (n *Names) read(ctx context.Context, logical string) (Selection, error) {
 	case err == nil:
 		return sel.with(record, revision), nil
 	case errors.Is(err, ErrNoRecord):
-		if n.cfg.MissingRecord != nil {
-			if err := n.cfg.MissingRecord(ctx, logical); err != nil {
-				n.observe(OperationSelect, OutcomeRefused)
-				return sel, err
-			}
-		}
 		return sel, nil
 	default:
 		n.observeErr(OperationSelect, err)
@@ -327,16 +309,12 @@ func (n *Names) safeStart(ctx context.Context, sel Selection) (uint64, error) {
 }
 
 func (n *Names) missingStart(ctx context.Context, sel Selection, first func(context.Context) (Start, error), lower uint64) (Start, error) {
-	if first != nil && (n.cfg.NativeMissingCurrent || lower > 0) {
+	if first != nil && lower > 0 {
 		start, err := first(ctx)
 		switch {
 		case err != nil:
 			return start, err
-		case start.Native != "":
-			if n.cfg.NativeMissingCurrent {
-				return start, nil
-			}
-		case lower > 0:
+		case start.Native == "":
 			return start, nil
 		}
 	}
@@ -345,8 +323,13 @@ func (n *Names) missingStart(ctx context.Context, sel Selection, first func(cont
 }
 
 func (n *Names) Ensure(ctx context.Context, logical string, req CreateRequest) (Selection, bool, error) {
+	var settled *Deletion
 	for conflicts := 0; ; {
 		sel, err := n.selectRecord(ctx, logical, req.Create, req.First, req.Lower, createMissing)
+		if sel.Deleted != nil {
+			settled = sel.Deleted
+		}
+		sel.Deleted = settled
 		if err != nil || sel.Record.Current != "" {
 			return sel, sel.Created, err
 		}
@@ -380,9 +363,6 @@ func (n *Names) startFor(ctx context.Context, sel Selection, req CreateRequest) 
 	if err != nil {
 		return Start{}, err
 	}
-	if n.cfg.NativeFirstCreate && start.Native != "" {
-		return start, nil
-	}
 	if b := sel.State.Boundary; b > 0 {
 		switch {
 		case start.Native == NativeAll:
@@ -402,9 +382,6 @@ func (n *Names) reserve(ctx context.Context, sel Selection, start Start, create 
 		n.observeErr(operation, err)
 		return next, err
 	}
-	if err := n.reserved(ctx, next); err != nil {
-		return next, err
-	}
 	return n.launch(ctx, next, create, operation)
 }
 
@@ -420,9 +397,6 @@ func (n *Names) Replace(ctx context.Context, sel Selection, start uint64, create
 	next, err := n.write(ctx, sel, record)
 	if err != nil {
 		n.observeErr(OperationReplace, err)
-		return next, err
-	}
-	if err := n.reserved(ctx, next); err != nil {
 		return next, err
 	}
 	if start == 0 {
@@ -446,9 +420,6 @@ func (n *Names) launch(ctx context.Context, sel Selection, create CreateFunc, op
 		case errors.Is(err, ErrConsumerLimit):
 			record := sel.Record.clone()
 			switch {
-			case n.cfg.NoDelete:
-				n.observe(operation, OutcomeLimit)
-				return sel, stepError(sel.Logical, operation, op.Candidate, err)
 			case attempt == 0:
 				record = n.settleRetired(ctx, sel.Logical, record, true)
 			case op.Kind == OpReplace && op.Old != "" && !predecessorDeleted:
@@ -522,11 +493,7 @@ func (n *Names) reserveFresh(ctx context.Context, sel Selection, record Record, 
 	retry := *sel.Record.Op
 	retry.Candidate, retry.Native, retry.ReservedAt, retry.Owner, retry.CreateWithin = FreshName(n.cfg.Prefix(sel.Logical)), native, n.cfg.Now(), n.cfg.Owner, n.cfg.CreateBound
 	record.Op = &retry
-	next, err := n.write(ctx, sel, record)
-	if err != nil {
-		return next, err
-	}
-	return next, n.reserved(ctx, next)
+	return n.write(ctx, sel, record)
 }
 
 func (n *Names) abandonCandidate(record Record, op Op) Record {
@@ -630,8 +597,9 @@ type Deletion struct {
 }
 
 // Delete deletes logical's current consumer: it reserves the delete, reads the consumer's floor
-// (from listed when that is the current's info), records it (Config.RecordFloor) and writes the
-// start after it, deletes the consumer, and clears the current. The record and its start stay.
+// (from listed when that is the current's info), records it with the time at which the consumer was
+// created (Config.RecordFloor) and writes the start after it, deletes the consumer, and clears the
+// current. The record and its start stay.
 // A floor that cannot be read stops the call, and is never taken as 0. It answers the floor it
 // recorded, whether the server deleted the current, and the current's info the floor was read
 // from (Deletion). An earlier call's open delete that this call's Step 0 finishes (settleDelete)
@@ -673,15 +641,15 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	}
 	if listed != nil && listed.Name == current {
 		if err := n.Owns(logical, listed); err != nil {
-			return Deletion{}, err
+			return settled, err
 		}
 	} else if _, err := n.info(ctx, logical, current); err != nil && !errors.Is(err, ErrNotFound) {
-		return Deletion{}, err
+		return settled, err
 	}
 	record := sel.Record.clone()
 	record.Op = &Op{Kind: OpDelete, Owner: n.cfg.Owner, Old: current, ReservedAt: n.cfg.Now()}
 	if sel, err = n.write(ctx, sel, record); err != nil {
-		return Deletion{}, err
+		return settled, err
 	}
 	var info *jetstream.ConsumerInfo
 	if listed != nil && listed.Name == current {
@@ -690,18 +658,25 @@ func (n *Names) deleteOnce(ctx context.Context, logical string, listed *jetstrea
 	before := sel.Record.Start
 	var deletion Deletion
 	if sel, deletion.Info, err = n.recordDeleteFloor(ctx, sel, info); err != nil {
-		return Deletion{}, err
+		return settled, err
 	}
 	if sel.Record.Start != before || deletion.Info != nil {
 		deletion.Floor = sel.Record.Start - 1
 	}
 	if deletion.Deleted, err = n.cfg.Server.Delete(ctx, current); err != nil {
-		return deletion, stepError(logical, OperationDelete, current, err)
+		return orSettled(deletion, settled), stepError(logical, OperationDelete, current, err)
 	}
 	if _, err := n.clearDeleted(ctx, sel); err != nil {
-		return deletion, err
+		return orSettled(deletion, settled), err
 	}
-	return deletion, nil
+	return orSettled(deletion, settled), nil
+}
+
+func orSettled(own, settled Deletion) Deletion {
+	if settled.Deleted && !own.Deleted {
+		return settled
+	}
+	return own
 }
 
 func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor uint64, streamID string) error {
@@ -732,10 +707,10 @@ func (n *Names) RecordLastFloor(ctx context.Context, logical, name string, floor
 	}
 }
 
-func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
+func (n *Names) Cleanup(ctx context.Context, logical string) (int, *Deletion, error) {
 	sel, err := n.selectRecord(ctx, logical, nil, nil, 0, skipCurrent)
 	if err != nil || len(sel.Record.Retired) == 0 {
-		return 0, err
+		return 0, sel.Deleted, err
 	}
 	deleted, dropped := 0, false
 	now := n.cfg.Now()
@@ -757,19 +732,19 @@ func (n *Names) Cleanup(ctx context.Context, logical string) (int, error) {
 			record, gone = record.DropRetired(name, true, now)
 		case errors.Is(err, ErrMalformedRecord):
 			n.observe(OperationCleanup, OutcomeRefused)
-			return deleted, err
+			return deleted, sel.Deleted, err
 		case errors.Is(err, ErrNotFound):
 			record, gone = record.dropRetired(name, false, now, n.cfg.SettleAge)
 		}
 		dropped = dropped || gone
 	}
 	if !dropped {
-		return deleted, nil
+		return deleted, sel.Deleted, nil
 	}
 	if _, err := n.write(ctx, sel, record); err != nil && !errors.Is(err, ErrConflict) {
-		return deleted, err
+		return deleted, sel.Deleted, err
 	}
-	return deleted, nil
+	return deleted, sel.Deleted, nil
 }
 
 func sleep(ctx context.Context, d time.Duration) error {

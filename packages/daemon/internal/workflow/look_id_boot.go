@@ -42,34 +42,25 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 		case !check.LookOpen || check.Looks <= 0:
 		case check.CurrentLookID() == "":
 			reissue, why = true, "the look has no look id of its own"
-		case !record.RunsAgain(*issue) || check.Reassesses(*issue):
+		case check.CanRunIn(*issue):
 			if why, err = e.lookTaskRepairReason(ctx, tx, issue, &check); err != nil {
 				return 0, 0, err
 			}
 			reissue = why != ""
 		}
-		if reissue {
-			giveLookID(&check)
-			looks++
-		}
-		if !generation && !reissue {
-			continue
-		}
-		if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
-			return 0, 0, err
-		}
 		if !reissue {
+			if generation {
+				if err := e.store.PutProductionCheck(ctx, tx, check); err != nil {
+					return 0, 0, err
+				}
+			}
 			continue
 		}
-		checks, unread, target, err := e.lookChecks(ctx, tx, *issue, check)
+		looks++
+		start, unread, err := e.reissuedLookStart(ctx, tx, *issue, &check)
 		if err != nil {
 			return 0, 0, err
 		}
-		start, err := e.lookStart(ctx, tx, *issue, check, checks, unread, target)
-		if err != nil {
-			return 0, 0, err
-		}
-		start.LookReissue = true
 		if err := e.enqueue(ctx, tx, issue.Key, start); err != nil {
 			return 0, 0, err
 		}
@@ -77,6 +68,20 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 			"mergeCommit", check.MergeSHA, "look", check.Looks, "role", check.Role, "last", check.Last, "why", why, "unread", unread)
 	}
 	return looks, generations, nil
+}
+
+func (e *Engine) reissuedLookStart(ctx context.Context, tx pgx.Tx, issue record.Issue, check *record.ProductionCheck) (record.SuperviseRequest, string, error) {
+	giveLookID(check)
+	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
+		return record.SuperviseRequest{}, "", err
+	}
+	checks, unread, target, err := e.lookChecks(ctx, tx, issue, *check)
+	if err != nil {
+		return record.SuperviseRequest{}, "", err
+	}
+	start, err := e.lookStart(ctx, tx, issue, *check, checks, unread, target)
+	start.LookReissue = true
+	return start, unread, err
 }
 
 func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (string, error) {
@@ -128,7 +133,10 @@ func (e *Engine) lookTaskRepairReason(ctx context.Context, tx pgx.Tx, issue *rec
 }
 
 func bootGeneration(issue record.Issue, check record.ProductionCheck) uint64 {
-	if record.RunsAgain(issue) && !check.Reassesses(issue) && issue.Generation > 0 {
+	if check.Generation != 0 {
+		return check.Generation
+	}
+	if record.RunsAgain(issue) && issue.Generation > 0 {
 		return issue.Generation - 1
 	}
 	return issue.Generation

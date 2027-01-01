@@ -34,7 +34,10 @@
 // exits 2 naming it.
 import { openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 
-import { connect, StringCodec } from "nats";
+import { connect } from "@nats-io/transport-node";
+
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { dispatchRequestLine } from "./lib/dispatch-request-line";
 
 const [dispatchUrl, natsUrl, listenerUrl] = process.argv.slice(2);
 const agentToken = process.env.DELIVERY_INTENTS_E2E_AGENT_TOKEN ?? "";
@@ -80,6 +83,9 @@ const copyWaitMs = 60_000;
 /** How long the run keeps listening once every copy it expects has arrived: the window a second
  *  copy of the same write would show in. */
 const repeatWaitMs = 4_000;
+/** How long a create waits for the relay before it answers pending. */
+const relayWaitMs = 1_000;
+const accessLineWaitMs = 10_000;
 /** How long the server has to log that it holds a delivery write before its commit. */
 const holdLineWaitMs = 30_000;
 /** How long the run gives the server to report that it no longer publishes the outbox once the
@@ -96,8 +102,6 @@ const stopWaitMs = 60_000;
  *  is that and the margin a loaded machine needs. */
 const requestTimeoutMs = 30_000;
 
-/** The line every served request writes (accesslog.Message), as a reader of the log matches it. */
-const requestLine = 'msg="dispatch: request"';
 /** The one line a server booted with DISPATCH_TEST_DELIVERY_COMMIT=hold writes from inside the
  *  transaction of a write that makes a delivery (cmd/dispatch's deliveryHoldMessage). */
 const holdLine = "test hold: delivery write held before commit";
@@ -160,7 +164,6 @@ function setupFailed(step: string, error: unknown): never {
 // sequence. So the run counts distinct stream messages, not frames; a frame with no sequence
 // counts as a message of its own, so a missing header cannot hide a copy.
 type Frame = { message: string; seq: number; text: string };
-const codec = StringCodec();
 const copies = new Map<string, Frame[]>([
   [sessionA, []],
   [sessionB, []],
@@ -174,19 +177,19 @@ for (const session of [sessionA, sessionB]) {
   void (async () => {
     for await (const message of frames) {
       if (message.headers?.get("Envoy-Probe") === "1") {
-        if (message.reply) message.respond(codec.encode("done"));
+        if (message.reply) message.respond("done");
         continue;
       }
       if (!message.reply) continue;
-      message.respond(codec.encode("received"));
+      message.respond("received");
       const seq = Number.parseInt(message.headers?.get("Envoy-Stream-Seq") ?? "", 10);
       const stream = message.headers?.get("Envoy-Stream-Id") ?? "";
       copies.get(session)?.push({
         message: Number.isNaN(seq) ? `unsequenced-${++unsequenced}` : `${stream}/${seq}`,
         seq: Number.isNaN(seq) ? -1 : seq,
-        text: codec.decode(message.data),
+        text: message.string(),
       });
-      message.respond(codec.encode("done"));
+      message.respond("done");
     }
   })();
 }
@@ -594,6 +597,31 @@ function addRefusingPeer(): string {
   );
 }
 
+function registeredProcesses(): string {
+  return sql(
+    "select coalesce(string_agg(instance::text, ','), '') from server_processes",
+    "list the registered server processes"
+  );
+}
+
+function registeredBeside(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the restarted server is registered"
+    ) === "t"
+  );
+}
+
+function outboxHoldRowBeforeRegistration(known: string): boolean {
+  return (
+    sql(
+      `select exists (select 1 from duty_holds where name = '${publisherHold}') and not exists (select 1 from server_processes where instance::text <> all(string_to_array('${known}', ',')))`,
+      "read whether the outbox's publisher hold stands without the restarted server's registration"
+    ) === "t"
+  );
+}
+
 /** The heartbeat of the server the start-order case refuses: its LiveWindow is three of them
  *  (6 s), and it waits a LiveWindow and a HeartbeatInterval (8 s) after its first refusal,
  *  retrying every heartbeat (cmd/dispatch's startup_preflight). */
@@ -613,11 +641,12 @@ function stampRefusingPeer(peer: string, age: string): void {
  *  one `<name> <open> open, <idle> idle` a pool: a separate pool's connections name themselves by
  *  its application_name (store's openPoolLocked, the relay's `dispatch-relay` among them), and the
  *  shared pool's carry none, so `(no name)` counts the shared pool with any other pool that names
- *  none. The session that reads them is left out. */
+ *  none. The server's identity, which ends each name, is cut off. The session that reads them is
+ *  left out. */
 function poolCounts(): string {
   return sql(
     `select name || ' ' || open || ' open, ' || idle || ' idle' from (` +
-      `select coalesce(nullif(application_name, ''), '(no name)') as name, count(*) as open, ` +
+      `select coalesce(nullif(regexp_replace(application_name, ' ?[0-9a-f-]{36}$', ''), ''), '(no name)') as name, count(*) as open, ` +
       `count(*) filter (where state = 'idle') as idle from pg_stat_activity ` +
       `where datname = current_database() and pid <> pg_backend_pid() group by 1) pools order by name`,
     "read the server's pools"
@@ -654,7 +683,7 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
 
 /** The person's broadcast to both sessions, marked `marker`. */
 function broadcast(marker: string): Promise<unknown> {
-  return asPerson("POST", "/api/v1/broadcasts", {
+  return asPerson("POST", "/api/v2/broadcasts", {
     body: `${marker} - a broadcast to both sessions.`,
     delivery: "aside",
     session_ids: [sessionA, sessionB],
@@ -665,6 +694,19 @@ function broadcast(marker: string): Promise<unknown> {
 function deliveryState(answer: unknown): string {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
   return String(deliveries[0]?.state ?? "(no attempt)");
+}
+
+/** The state of the message's first attempt once the relay has settled it: the one its create
+ *  answered, or, after an answer of pending, the one the message reads. */
+async function settledState(created: unknown): Promise<string> {
+  let state = deliveryState(created);
+  const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
+  const deadline = Date.now() + copyWaitMs;
+  while (state === "pending" && Date.now() < deadline) {
+    await Bun.sleep(200);
+    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+  }
+  return state;
 }
 
 // --- the cases -----------------------------------------------------------------------------------
@@ -695,7 +737,7 @@ for (const session of [sessionA, sessionB]) {
   );
 }
 await claimRole(sessionA).catch((error: unknown) => setupFailed(`the claim of ${role}`, error));
-await asPerson("POST", "/api/v1/projects", { key: "DIN", name: "Delivery intents" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: "DIN", name: "Delivery intents" }).catch(
   (error: unknown) => setupFailed("the project", error)
 );
 const issue = (await asPerson("POST", "/api/v1/issues", {
@@ -720,14 +762,23 @@ if (mode === "timing") {
   const wall = Date.now() - started;
   // The server's own time of each create, from the one line each served request writes after
   // byte `from` of the log.
-  const serverTimes = (from: number): number[] => {
-    const times: number[] = [];
-    for (const line of readFileSync(dispatchLogFile).subarray(from).toString("utf8").split("\n")) {
-      if (!line.includes(requestLine) || !line.includes(`route=${agentMessageRoute}`)) continue;
-      const elapsed = /\belapsed_ms=(\d+)\b/.exec(line);
-      if (elapsed !== null) times.push(Number(elapsed[1]));
+  const serverTimes = async (from: number, count: number): Promise<number[]> => {
+    const deadline = Date.now() + accessLineWaitMs;
+    for (;;) {
+      const times: number[] = [];
+      for (const line of readFileSync(dispatchLogFile)
+        .subarray(from)
+        .toString("utf8")
+        .split("\n")) {
+        const request = dispatchRequestLine(line);
+        const elapsed = wholeNumber(request?.elapsed_ms);
+        if (request?.route === agentMessageRoute && elapsed !== undefined) times.push(elapsed);
+      }
+      if (times.length >= count || Date.now() >= deadline) {
+        return times.sort((left, right) => left - right);
+      }
+      await Bun.sleep(50);
     }
-    return times.sort((left, right) => left - right);
   };
   // The nearest-rank percentile: the smallest time at or above the fraction of the run.
   const percentileOf = (sorted: number[], fraction: number): number => {
@@ -735,7 +786,7 @@ if (mode === "timing") {
     if (at === undefined) throw new Error(`no percentile of ${sorted.length} times`);
     return at;
   };
-  const times = serverTimes(0);
+  const times = await serverTimes(0, timingCreates);
   if (times.length !== timingCreates) {
     setupFailed(
       "the access lines",
@@ -782,7 +833,7 @@ if (mode === "timing") {
     const counts = () =>
       Array.from({ length: size }, (_, index) => countOf(sessionA, burstMarker(index)));
     await settledWithin(() => counts().every((count) => count >= 1), repeatWaitMs);
-    const burstTimes = serverTimes(from);
+    const burstTimes = await serverTimes(from, size);
     console.log(
       `burst: ${size} direct messages at once to ${sessionA}; answers ${[...states].map(([state, count]) => `${state} x${count}`).join(", ")}; the server's own time of each create: p50 ${percentileOf(burstTimes, 0.5)}ms p95 ${percentileOf(burstTimes, 0.95)}ms p99 ${percentileOf(burstTimes, 0.99)}ms (max ${burstTimes[burstTimes.length - 1]}ms)`
     );
@@ -896,15 +947,24 @@ await runCase("mention-role-moved", async () => {
   return copiesDiffer(marker, { [sessionA]: 0, [sessionB]: 1 });
 });
 
-// A direct message to a running session: its create answers the attempt as the relay settled it,
-// which is sent.
+// A direct message to a running session: its attempt is sent, and its create answers so, or answers
+// pending once it has waited for the relay.
 await runCase("message-direct", async () => {
   const marker = markerFor("message-direct");
-  const state = deliveryState(await agentMessage(sessionA, marker));
-  note(`the person sent a message to ${sessionA}; its create answered the attempt ${state}`);
+  const started = performance.now();
+  const created = await agentMessage(sessionA, marker);
+  const waited = Math.round(performance.now() - started);
+  const answered = deliveryState(created);
+  const state = await settledState(created);
+  note(
+    `the person sent a message to ${sessionA}; its create answered the attempt ${answered} after ${waited} ms, and it settled ${state}`
+  );
   await settledCopies(marker, { [sessionA]: 1, [sessionB]: 0 });
   note(countsLine(marker));
-  if (state !== "sent") return `expected the create to answer the attempt sent, read ${state}`;
+  if (answered === "pending" && waited < relayWaitMs) {
+    return `the create answered pending after ${waited} ms, before its wait of ${relayWaitMs} ms for the relay`;
+  }
+  if (state !== "sent") return `expected the attempt to settle sent, read ${state}`;
   return copiesDiffer(marker, { [sessionA]: 1, [sessionB]: 0 });
 });
 
@@ -930,6 +990,7 @@ await runCase("message-direct-during-registration", async () => {
   const logSince = () => readFileSync(dispatchLogFile, "utf8").slice(logStart);
   if (outboxHoldRow()) return `a ${publisherHold} row stood before the server started`;
   const peer = addRefusingPeer();
+  const known = registeredProcesses();
   let earlyRelay = false;
   let earlyHold = false;
   let create: Promise<PromiseSettledResult<unknown>[]>;
@@ -951,13 +1012,12 @@ await runCase("message-direct-during-registration", async () => {
     create = Promise.allSettled([agentMessage(sessionA, marker)]);
     const admittedBy = Date.now() + healthyWaitMs;
     for (;;) {
-      const row = outboxHoldRow();
+      const relayed = countOf(sessionA, pending) !== 0;
+      earlyRelay ||= relayed && !registeredBeside(known);
+      earlyHold ||= outboxHoldRowBeforeRegistration(known);
       const log = logSince();
       const registered = log.indexOf(registeredLine);
-      if (registered === -1) {
-        earlyHold ||= row;
-        earlyRelay ||= countOf(sessionA, pending) !== 0;
-      } else {
+      if (registered !== -1) {
         const held = log.indexOf(outboxHoldLine);
         earlyHold ||= held !== -1 && held < registered;
         break;
@@ -976,9 +1036,11 @@ await runCase("message-direct-during-registration", async () => {
   }
   if (earlyRelay) return "the outbox tried to send before registration";
   if (answer?.status === "rejected") throw answer.reason;
-  const state = deliveryState(answer?.value);
-  note(`the first create queued before registration answered ${state}`);
-  if (state !== "sent") return `expected the queued create to answer sent, read ${state}`;
+  const state = await settledState(answer?.value);
+  note(
+    `the first create queued before registration answered ${deliveryState(answer?.value)}, and its attempt settled ${state}`
+  );
+  if (state !== "sent") return `expected the queued create's attempt to settle sent, read ${state}`;
   const takenBy = Date.now() + publisherHoldWaitMs;
   for (;;) {
     const row = outboxHoldRow();

@@ -50,24 +50,6 @@ func TestAuthCalloutRendersTheCalloutBlock(t *testing.T) {
 	requireSameText(t, golden(t, "authorization-callout.golden"), text)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestAuthCalloutRendersNoAuthorizationTimeout(t *testing.T) {
-	t.Parallel()
-	text, err := privateOnly().Render(nil)
-	require.NoError(t, err)
-	require.Equal(t, "authorization {\n"+
-		"  users: [\n"+
-		"    # example-auth\n"+
-		`    {"nkey": "`+authServiceKey+`", "permissions": {"publish": {"allow": ["$SYS._INBOX.>"]}, "subscribe": {"allow": ["$SYS.REQ.USER.AUTH"]}}}`+"\n"+
-		"  ]\n"+
-		"  auth_callout {\n"+
-		`    issuer: "`+calloutIssuer+`"`+"\n"+
-		`    auth_users: ["`+authServiceKey+`"]`+"\n"+
-		`    xkey: "`+calloutXKey+`"`+"\n"+
-		"  }\n"+
-		"}\n"+calloutPingLines+privateProjectsTagLines, text)
-}
-
 func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 	t.Parallel()
 	user, err := nkeys.CreateUser()

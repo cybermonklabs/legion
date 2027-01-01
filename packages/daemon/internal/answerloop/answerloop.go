@@ -11,6 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/subjectforms"
+
 	"github.com/sjawhar/legion/daemon/internal/answer"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -32,7 +35,8 @@ type Store interface {
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
-	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, from ...store.QuestionState) error
+	NoteForwardRefusal(ctx context.Context, id string) error
+	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 	AnswerSpend(ctx context.Context, project string, at time.Time) (float64, error)
@@ -50,7 +54,7 @@ type Dispatch interface {
 
 type Envoy interface {
 	Send(ctx context.Context, m notify.Message) error
-	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error)
+	Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (notify.Published, error)
 }
 
 type Gate interface {
@@ -434,7 +438,13 @@ func (l *Loop) keepForAsker(ctx context.Context, h intake.Handoff, conv store.Ag
 
 func (l *Loop) conversationFor(ctx context.Context, h intake.Handoff) (store.AgentConversation, bool, error) {
 	var conv store.AgentConversation
-	if token, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
+	if lane, isRole := strings.CutPrefix(h.OriginalTopic, notify.RoleTopicPrefix); isRole {
+		project, token, legacy := subjectforms.CanonicalRole(lane)
+		if !legacy {
+			if named, err := claim.ProjectToken(project); err != nil || named != l.cfg.Project {
+				return store.AgentConversation{}, false, nil
+			}
+		}
 		role, err := l.cfg.Store.RoleConversations(ctx, claim.Token(token))
 		if err != nil {
 			return store.AgentConversation{}, false, err

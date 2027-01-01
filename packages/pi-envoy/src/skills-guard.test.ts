@@ -1,10 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import * as path from "node:path";
-import {
-  dispatchFirstSkillFile,
-  readDispatchFirstContext,
-} from "@legion/envoy-client/dispatch-first";
 import {
   brokenSkillLinks,
   bundledAgents,
@@ -37,14 +33,6 @@ test("every staged file is under Oh My Pi's spill threshold, so a skill:// read 
 // If this test fails because it is brittle, delete it.
 test("every skill's frontmatter name is its directory's name", () => {
   expect(misnamedSkills(staged)).toEqual([]);
-});
-
-// If this test fails because it is brittle, delete it.
-test("the injected dispatch-first skill fits its budget on every host", () => {
-  const file = dispatchFirstSkillFile(staged);
-  const skill = readFileSync(file, "utf8");
-  expect(skill.split("\n").length).toBeLessThan(60);
-  expect(readDispatchFirstContext(file).length).toBeLessThan(6_000);
 });
 
 // If this test fails because it is brittle, delete it.

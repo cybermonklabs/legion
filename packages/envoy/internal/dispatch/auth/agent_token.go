@@ -14,7 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/cipheraddr"
 )
 
 const (
@@ -115,10 +115,10 @@ func ForwardedAddress(r *http.Request) string {
 }
 
 func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string, error) {
-	peer := peerAddress(r)
+	peer := PeerAddress(r)
 	forwarded := r.Header.Values("X-Forwarded-For")
 	if inRanges(peer, configured) {
-		return netaddr.ForwardedClient(forwarded)
+		return cipheraddr.ForwardedClient(forwarded)
 	}
 	if len(forwarded) > 0 {
 		last := forwarded[len(forwarded)-1]
@@ -138,7 +138,8 @@ func WithForwardedAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, forwardedAddressKey{}, address)
 }
 
-func peerAddress(r *http.Request) string {
+// PeerAddress is the address of r's connection, without its port where it has one.
+func PeerAddress(r *http.Request) string {
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
@@ -153,6 +154,6 @@ func inRanges(address string, ranges []netip.Prefix) bool {
 	if err != nil {
 		return false
 	}
-	addr = netaddr.Canonical(addr)
+	addr = cipheraddr.Canonical(addr)
 	return slices.ContainsFunc(ranges, func(prefix netip.Prefix) bool { return prefix.Contains(addr) })
 }

@@ -1,0 +1,14 @@
+# nats-census-client-name-as-user: the census returns the CONNECT name, which the client chose, as the authorized user.
+# package: ./natscensus/
+# must fail: TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -494,7 +494,7 @@
+ 		if account == "" {
+ 			account = globalAccount
+ 		}
+-		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, AuthorizedUser: c.AuthorizedUser, ClientName: c.Name})
++		p.connections = append(p.connections, Connection{Server: server, CID: c.CID, Account: account, AuthorizedUser: c.Name, ClientName: c.Name})
+ 	}
+ 	return p, nil
+ }

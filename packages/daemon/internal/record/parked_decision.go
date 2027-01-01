@@ -17,7 +17,7 @@ type RelayOutcome int
 const (
 	RelayNone RelayOutcome = iota
 	RelayKept
-	RelaySent
+	RelayKeptParked
 	RelayNoPerson
 	RelayNoPersonWaiting
 	RelayNotParked
@@ -46,30 +46,21 @@ func ParkedTree(root Issue) bool { return root.Lingers() && OutOfWorkflow(root.S
 func RelaysAskAnswer(kind string) bool { return kind == AskQuestion }
 
 func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue string, root Issue, nobodyHears bool,
-	decision ParkedDecision, spec Notice, steps []DesignStep) (RelayOutcome, error) {
+	decision ParkedDecision, steps []DesignStep) (RelayOutcome, error) {
 	outcome, err := RelayDecisionOutcome(ctx, tx, store, root, nobodyHears, decision.Actor, steps)
-	if err != nil || (outcome != RelayKept && outcome != RelaySent) {
+	if err != nil || (outcome != RelayKept && outcome != RelayKeptParked) {
 		return outcome, err
 	}
-	waiting := outcome == RelayKept
+	if outcome == RelayKept {
+		if err := store.KeepIssue(ctx, tx, root); err != nil {
+			return RelayNone, err
+		}
+	}
 	decision.Issue = issue
 	if err := store.AddParkedDecision(ctx, tx, decision); err != nil {
 		return RelayNone, err
 	}
-	if waiting {
-		return RelayKept, nil
-	}
-	row, err := NewOutboxRow(issue, ControllerNotice{Kind: ParkedDecisionNotice,
-		Decision: decision.Decision, Root: root.Key, Ref: decision.Ref, Actor: decision.Actor,
-		Version: spec.Version, Reason: spec.Reason, Review: spec.Review, Artifact: spec.Artifact},
-		decision.At)
-	if err != nil {
-		return RelayNone, err
-	}
-	if err := store.Enqueue(ctx, tx, row); err != nil {
-		return RelayNone, err
-	}
-	return RelaySent, nil
+	return outcome, nil
 }
 
 func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issue, nobodyHears bool, actor string,
@@ -95,7 +86,7 @@ func RelayDecisionOutcome(ctx context.Context, tx pgx.Tx, store Store, root Issu
 	if waiting {
 		return RelayKept, nil
 	}
-	return RelaySent, nil
+	return RelayKeptParked, nil
 }
 
 type DecisionMark struct {
@@ -131,9 +122,161 @@ type KeptDecisions struct {
 	KeptApproval
 }
 
+// NamesKept says that the notice is a catch-up that names a person's kept decisions, or the approval kept for a root.
+func (n Notice) NamesKept() bool {
+	return n.CatchUp != nil && n.CatchUp.Kept != nil
+}
+
+// NamesKept says that row names a person's kept decisions, or the approval kept for a root. The row can hold them until
+// it is deleted, and its deletion then writes each of their rows too, by the foreign key of their claim on it.
+func NamesKept(row OutboxRow) bool {
+	if row.Kind != OutboxKindNotice && row.Kind != OutboxKindSupervise {
+		return false
+	}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return true
+	}
+	switch named := payload.(type) {
+	case Notice:
+		return named.NamesKept()
+	case SuperviseRequest:
+		return named.Kept != nil
+	}
+	return false
+}
+
 const KeptToldSource = "kept-told"
 
 const KeptApprovalWithheldSource = "kept-approval-withheld"
+
+// KeptUnreadSource marks a catch-up that nobody read, by the answer to its send or by a stored
+// notice, whichever comes first. What the daemon forgot for it is owed again once: the told mark of
+// its publish forgets none of it any more, and the later end gives none of it back.
+const KeptUnreadSource = "kept-unread"
+
+// KeptForgottenSource marks each decision and approval that the daemon forgot once a catch-up told it.
+// Told alone does not say so: the issue can leave the tree while the catch-up is on its way, and the
+// message of its new tree then tells the decision and forgets it.
+const KeptForgottenSource = "kept-forgotten"
+
+const keptForgottenRecordedSource = "kept-forgotten-recorded"
+
+// MarkKeptTold marks the catch-up under key told by a daemon that records what it forgets for it. One
+// that is told already gets no such mark: a daemon that records nothing can have settled it meanwhile.
+// For the same reason a rollback deletes the marks (20261229143831_kept_forgotten).
+func MarkKeptTold(ctx context.Context, tx pgx.Tx, store Store, key string) error {
+	first, err := store.MarkProcessed(ctx, tx, KeptToldSource, key)
+	if err != nil || !first {
+		return err
+	}
+	_, err = store.MarkProcessed(ctx, tx, keptForgottenRecordedSource, key)
+	return err
+}
+
+func forgottenDecision(key string, mark DecisionMark) string {
+	return fmt.Sprintf("%s %s %s at %s", key, mark.Issue, mark.Ref, mark.At.UTC().Format(time.RFC3339Nano))
+}
+
+func forgottenApproval(key, root string, run uint64, approval KeptApproval) string {
+	return fmt.Sprintf("%s %s approval %s %d/%d run %d of %s", key, root, approval.Step.OrSpec(), approval.Approved, approval.Latest, run, approval.Artifact)
+}
+
+// MarkKeptForgotten records what the daemon forgot for the catch-up of root under key, which was sent in
+// run of its tree. Each record names the whole of what it stands for, and nothing deletes it.
+func MarkKeptForgotten(ctx context.Context, tx pgx.Tx, store Store, root, key string, run uint64, forgotten KeptDecisions) error {
+	for _, mark := range forgotten.Decisions {
+		if _, err := store.MarkProcessed(ctx, tx, KeptForgottenSource, forgottenDecision(key, mark)); err != nil {
+			return err
+		}
+	}
+	if forgotten.Approved == 0 {
+		return nil
+	}
+	_, err := store.MarkProcessed(ctx, tx, KeptForgottenSource, forgottenApproval(key, root, run, forgotten.KeptApproval))
+	return err
+}
+
+// KeptForgotten answers what of the catch-up of issue under key the daemon forgot for it and owes again
+// once nobody read it. Where a daemon that recorded nothing told it (unrecorded), that is all that it told,
+// since a decision told twice is a lesser fault than one lost.
+//
+// The approval is owed again in a later run of the tree too, until an admission decides on it: without a
+// gate of its step the admission leaves it as it was, and what an earlier run owed goes on.
+func KeptForgotten(ctx context.Context, tx pgx.Tx, store Store, issue, key string, catchUp CatchUp) (_ KeptDecisions, unrecorded bool, _ error) {
+	told, err := store.Processed(ctx, tx, KeptToldSource, key)
+	if err != nil || !told {
+		return KeptDecisions{}, false, err
+	}
+	root, err := store.Issue(ctx, tx, issue)
+	if err != nil || root == nil {
+		return KeptDecisions{}, false, err
+	}
+	recorded, err := store.Processed(ctx, tx, keptForgottenRecordedSource, key)
+	if err != nil {
+		return KeptDecisions{}, false, err
+	}
+	named := *catchUp.Kept
+	if !recorded {
+		withheld, err := store.Processed(ctx, tx, KeptApprovalWithheldSource, key)
+		if err != nil {
+			return KeptDecisions{}, false, err
+		}
+		if withheld || catchUp.Generation < root.TreeRun() {
+			named.KeptApproval = KeptApproval{}
+		}
+		return named, true, nil
+	}
+	var forgotten KeptDecisions
+	for _, mark := range named.Decisions {
+		gone, err := store.Processed(ctx, tx, KeptForgottenSource, forgottenDecision(key, mark))
+		if err != nil {
+			return KeptDecisions{}, false, err
+		}
+		if gone {
+			forgotten.Decisions = append(forgotten.Decisions, mark)
+		}
+	}
+	gone, err := store.Processed(ctx, tx, KeptForgottenSource, forgottenApproval(key, issue, catchUp.Generation, named.KeptApproval))
+	if err != nil || !gone {
+		return forgotten, false, err
+	}
+	decided, err := approvalDecidedSince(ctx, tx, store, *root, named.Step.OrSpec(), catchUp.Generation)
+	if err != nil {
+		return KeptDecisions{}, false, err
+	}
+	if !decided {
+		forgotten.KeptApproval = named.KeptApproval
+	}
+	return forgotten, false, nil
+}
+
+const keptApprovalDecidedSource = "kept-approval-decided"
+
+func approvalDecision(root string, step DesignStep, run uint64) string {
+	return fmt.Sprintf("%s %s %d", root, step, run)
+}
+
+// MarkApprovalDecided records that the admission of root to its present run decided on the approval of
+// step: it kept the approval for the new run, or found none to keep.
+func MarkApprovalDecided(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep) error {
+	_, err := store.MarkProcessed(ctx, tx, keptApprovalDecidedSource, approvalDecision(root.Key, step, root.TreeRun()))
+	return err
+}
+
+func approvalDecidedSince(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep, run uint64) (bool, error) {
+	for later := run + 1; later <= root.TreeRun(); later++ {
+		if decided, err := store.Processed(ctx, tx, keptApprovalDecidedSource, approvalDecision(root.Key, step, later)); err != nil || decided {
+			return decided, err
+		}
+	}
+	return false, nil
+}
+
+type Withholding struct {
+	Key      string
+	Withheld bool
+}
 
 func (k KeptDecisions) validate() error {
 	for _, decision := range k.Decisions {
@@ -172,15 +315,6 @@ func SpecDecision(kind NoticeKind) (DecisionKind, bool) {
 	default:
 		return "", false
 	}
-}
-
-var validDecisionKinds = []DecisionKind{
-	DecisionDesignApproved, DecisionDesignChangesRequested, DecisionCarriedGateOpened,
-	DecisionAskAnswered, DecisionAskResolved, DecisionAskReply,
-}
-
-func validDecisionKind(kind DecisionKind) bool {
-	return slices.Contains(validDecisionKinds, kind)
 }
 
 func PersonActor(actor string) bool {

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `envoy-dispatch versions-repack-check` names directories that earlier runs may have left, warns that they can hold document text and asks the operator to inspect them; it deletes nothing at its start.
+  It names every such directory that holds anything, unless a running command holds it locked. Where the server of a named directory may still run, the line says so and gives the reason.
+  It resolves its temporary directory once to an absolute physical path for discovery, creation and cleanup, including symbolic links followed by `..`.
+  If it cannot search the temporary directory, list one of the same user's earlier-run directories, or look under `/tmp` for the socket of such a run, it refuses with the path and error before creating its cluster.
+time: 2026-12-29T06:59:00Z
+custom:
+  Issue: INFRA-7363

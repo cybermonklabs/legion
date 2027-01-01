@@ -11,9 +11,8 @@ import (
 // The per-issue Legion facts (dispatch://INFRA-2915): one issue's work hours shared out by phase,
 // the work time they come out of, its review rounds, where it stands in its tree, how long it
 // held an admission slot, and when it opened, closed and was worked. factsOf is the one
-// computation of them, which ProjectFactsClosed runs for every issue it answers. A later slice
-// (dispatch://INFRA-5577) stores those answers as rows for every reader of these numbers to read,
-// so no reader keeps a rule of its own and no two views of one issue can answer different numbers.
+// computation of them, which ProjectFactsClosed runs for every issue it answers and legionfacts
+// stores as rows.
 //
 // The hours are shared out part by part, each hour counted once (dispatch://INFRA-979). They are
 // the bars' hours (the work time less the queued time). An hour an ask held is waiting on a
@@ -105,8 +104,8 @@ func (c *computation) issueParts(issue *Issue) map[string]time.Duration {
 // (the board's column ids), the work time those hours are shared out of, the review rounds,
 // whether the issue is its tree's root, which tree it is in and how deep in it, how long it held
 // an admission slot, and the first and last moment of its measured work. Beside them are the
-// per-issue parts every Legion measure folds (dispatch://INFRA-2916, R17): the work time with what
-// it took out (workedOf), the issue's part of each bar (barPartsOf), its rework (reworkOf), the
+// issue's parts of the Legion measures (dispatch://INFRA-2916, R17): the work time with what it
+// took out (workedOf), the issue's part of each bar (barPartsOf), its rework (reworkOf), the
 // children metric 4 counts for a root, and the two rules of D3 (slotWaitHours and idleByRole).
 // One issue with Legion phase work, open or closed, has one of these, whatever its hours are.
 type IssueFacts struct {
@@ -197,9 +196,8 @@ func (p *Population) factsIssues(wanted map[string]bool) iter.Seq[*Issue] {
 
 // factsOf is one issue's facts at the population's end, counted as the metrics count them: an
 // open issue's hours run to the population's To. It is the one computation of the per-issue
-// facts, which ProjectFactsClosed runs for every issue factsIssues selects, and whose answers the
-// Legion day builders fold. A part with no hours is left out of PhaseHours, which is `{}` for an
-// issue whose work took no measured time.
+// facts, which ProjectFactsClosed runs for every issue factsIssues selects. A part with no hours is
+// left out of PhaseHours, which is `{}` for an issue whose work took no measured time.
 func (c *computation) factsOf(issue *Issue) IssueFacts {
 	population, key := c.population, issue.Key
 	spent := c.issueParts(issue)
@@ -245,9 +243,8 @@ func (c *computation) factsOf(issue *Issue) IssueFacts {
 
 // IssueFiling is one issue a Legion session of the population's project filed, as the stored
 // filings hold it (dispatch://INFRA-2916, R17): the filing as metric 4 classes it (classify) and
-// the filed issue's tree root as it stands now, which is what the roots and children cuts read a
-// filing by (InCut). A filed issue the project does not hold is the root of a tree of its own
-// here, as metric 4 counts it.
+// the filed issue's tree root as it stands now. A filed issue the project does not hold is the root
+// of a tree of its own here, as metric 4 counts it.
 type IssueFiling struct {
 	FiledIssue
 	Root string

@@ -1,0 +1,27 @@
+package api
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"net/http"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/ask-threads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightPathForAPI,
+		Read:  core.ReadNoHistory,
+		Description: core.ThreadLogText(
+			"List an issue's asks by the last activity in their threads. An ask's thread is the ask, each comment whose ask_id names it, "+
+				"and the answer and the resolution that the ask holds now, each at its own time and by its own actor; one that a later one "+
+				"replaced is no entry. Each item is the ask as GET /api/v2/issues/{key}/asks answers it, and last_activity_at.",
+			"state=all (the default), open, answered or resolved. include=thread adds each ask's thread.",
+			core.IncludedPageLimitText(core.ThreadList, askroutes.AskThreadsV2Query{})),
+		Handler:  (&server{Server: s}).listIssueAskThreadsV2,
+		Resource: "ask-threads", Kind: core.KindLogForAPI, Position: core.ThreadPosition,
+		Query:    askroutes.AskThreadsV2Query{},
+		List:     core.ThreadList,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.AskThreadV2]{}},
+		Refusals: core.ThreadLogRefusals(core.ActingSessionMismatchRefusal),
+	}
+})

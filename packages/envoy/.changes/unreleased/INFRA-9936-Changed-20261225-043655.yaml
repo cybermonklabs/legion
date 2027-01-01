@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The airlock's proxy holds every grant of `LEGION_SLACK_BOT_TOKEN`, by its own name or as a profile
+  of it under any name, to Slack channels, whoever's grant it is: Legion never sends a person a
+  direct message. Slack takes a call's method from an argument as well as from its path, so the
+  proxy carries only a short list of exact calls: a `GET` or a `POST` of `auth.test`,
+  `conversations.history`, `conversations.info`, `conversations.replies`, `files.info` and
+  `users.info` on `slack.com`, each with only the arguments Slack documents for it; `POST
+  /api/chat.postMessage` with no query and a JSON or form body of `channel`, `thread_ts`, `text`,
+  `blocks`, `attachments`, `mrkdwn`, `unfurl_links`, `unfurl_media` and `reply_broadcast`, whose
+  `channel` starts with `C`; and a `GET` on `files.slack.com`. Before such a post goes, it asks
+  Slack's `conversations.info` about the channel with the grant's real token and refuses the post
+  when Slack calls it a direct message or a group direct message, or answers nothing it reads; an
+  answer that named a channel serves ten minutes. Every other call is refused
+  `403 DIRECT_MESSAGE_REFUSED`, without calling Slack. A grant a private project's channel limit
+  holds is asked about too, so a group direct message an owner listed by its `C` id posts nothing,
+  and that limit still applies beside this rule.
+time: 2026-12-25T04:36:55Z
+custom:
+    Issue: INFRA-9936

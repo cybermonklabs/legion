@@ -29,7 +29,7 @@ func TestAnEdgeRelaysReceiptIsStoredForAProjectItServesAlone(t *testing.T) {
 	}
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: edgePublic, Grant: asGrant(edgeGrant)},
-		testnats.GrantedUser{Public: sharedPublic, Grant: asGrant(natsgrant.Listener("shared-receipt"))},
+		testnats.GrantedUser{Public: sharedPublic, Grant: asGrant(natsgrant.Listener("shared-receipt", storeWords))},
 	)
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	owner, err := bus.ConnectOwningStream([]string{server.AdminURL}, bus.WithName("edge-receipt-owner"), bus.WithEnvironment(testnats.SeedOnly("")))

@@ -171,7 +171,7 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		task := checkTaskFor(wakeMerge, "merge-43", last)
 		for _, want := range []string{
 			"A fail starts the next change of this issue, so send it to no controller.",
-			"A defect outside this issue goes as your role prompt says for a defect outside the change.",
+			`For a defect outside this issue, follow "Fix defects here." in "In an issue's pod".`,
 			"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.",
 		} {
 			if !strings.Contains(task, want) {
@@ -180,28 +180,6 @@ func TestTheCheckTaskRoutesADefectAsTheTesterPromptDoes(t *testing.T) {
 		}
 		for _, retired := range []string{"the controller topic your Legion addressing line names",
 			"the controller's role token from your Legion addressing line", "only a defect that needs a decision"} {
-			if strings.Contains(task, retired) {
-				t.Errorf("the check task (last %t) still says %q", last, retired)
-			}
-		}
-	}
-}
-
-func TestTheCheckTaskLimitsTheMissingDeployFailToAProductionOrGraphCheck(t *testing.T) {
-	t.Parallel()
-	for _, last := range []bool{false, true} {
-		task := checkTaskFor(wakeMerge, "merge-43", last)
-		for _, want := range []string{
-			"Record missing deploy evidence as a failed live result only for a production or graph check.",
-			"For any other check, missing deploy evidence is no result: run it at the commit its line names and record what you observed.",
-			"Keep a production or graph check's failed live result for missing deploy evidence, but record no invented behaviour result.",
-		} {
-			if !strings.Contains(task, want) {
-				t.Errorf("the check task (last %t) = %q, want it to say %q", last, task, want)
-			}
-		}
-		for _, retired := range []string{"A failed live result for missing deploy evidence reads not known.",
-			"Keep a failed live result for missing deploy evidence"} {
 			if strings.Contains(task, retired) {
 				t.Errorf("the check task (last %t) still says %q", last, retired)
 			}

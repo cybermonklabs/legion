@@ -18,6 +18,7 @@ import {
   putProjectDefaultAssignee,
   syncArchitectureSource,
 } from "./api";
+import { apiPath, issueKeyOf } from "./api-path";
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
@@ -35,6 +36,9 @@ const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT
 const TIMED_POLL_HEADER = "x-dispatch-e2e-timed-poll";
 
 const TIMED_POLL_COUNT = "dispatchE2eTimedPollIntervals";
+
+const isCountRead = (url: URL): boolean =>
+  url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts";
 
 async function tagTimedPolls(page: Page): Promise<void> {
   await page.addInitScript(
@@ -251,7 +255,9 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await expect(
       turns.getByRole("link", { name: /^CORE-\d+, Triage, Budget reference \d\d$/ })
     ).toHaveCount(50, { timeout: 60_000 });
-    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="○"]')).toHaveCount(50);
+    await expect(turns.locator('a[data-dispatch-ref] svg[data-status-glyph="triage"]')).toHaveCount(
+      50
+    );
     await expect(turns).not.toContainText("Budget reference");
     for (const session of ended) {
       await expect(
@@ -280,7 +286,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     const window = [...traffic.gets];
     await writeFile(testInfo.outputPath("budget-window-gets.txt"), `${window.join("\n")}\n`);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -330,7 +336,7 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS = 70;
+const FIRST_LOAD_GETS = 69;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
@@ -410,7 +416,7 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
       return [...traffic.gets];
     };
     const issueReads = (gets: readonly string[]) =>
-      gets.filter((get) => get.startsWith("/api/v1/issues/"));
+      gets.filter((get) => apiPath(get)?.startsWith("issues/"));
 
     const renaming = await windowOf(async () => {
       await patchIssue(cited.key, { title: `${cited.title} renamed` }, bob);
@@ -423,9 +429,9 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
     // rename that read nothing would make each later comparison pass on nothing.
     expect(issueReads(renaming), "issue reads after a rename").not.toEqual([]);
 
-    for (const { before, glyph, status, words } of [
-      { before: "Triage", glyph: "◐", status: "in_progress", words: "In progress" },
-      { before: "In progress", glyph: "✓", status: "done", words: "Done" },
+    for (const { before, status, words } of [
+      { before: "Triage", status: "in_progress", words: "In progress" },
+      { before: "In progress", status: "done", words: "Done" },
     ] as const) {
       const title = `${cited.title} renamed before ${status}`;
       const owed = await windowOf(async () => {
@@ -439,11 +445,11 @@ async function statusWrites(browser: Browser, testInfo: TestInfo, setOff?: strin
         await expect(reference).toHaveCount(1);
         await expect(reference.locator("svg[data-status-glyph]")).toHaveAttribute(
           "data-status-glyph",
-          glyph
+          status
         );
         if (setOff !== undefined) {
           await page.evaluate((path) => {
-            void fetch(path);
+            void fetch(path).then((answer) => answer.text());
           }, setOff);
         }
       });
@@ -522,7 +528,7 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
       pinned: (url: URL) =>
         url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true",
       projects: (url: URL) => url.pathname === "/api/v1/projects",
-      waitingCount: (url: URL) => url.pathname === "/api/v1/me/asks/waiting-count",
+      waitingCount: isCountRead,
     };
     type Read = keyof typeof reads;
     const sent: Record<Read, number> = { pinned: 0, projects: 0, waitingCount: 0 };
@@ -635,7 +641,11 @@ test("replies: a reply in a thread alice wrote in moves her Inbox count, and one
     const traffic = watchTraffic(page);
     let repliesReads = 0;
     page.on("request", (request) => {
-      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/me/replies") {
+      const { pathname } = new URL(request.url());
+      if (
+        request.method() === "GET" &&
+        (pathname === "/api/v1/me/replies" || pathname === "/api/v2/me/inbox")
+      ) {
         repliesReads += 1;
       }
     });
@@ -685,10 +695,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
@@ -707,7 +714,7 @@ test("assignee write: an assignee moved between two other people sends no read f
     const window = [...traffic.gets];
     const written = new Set([theirs.key, open.key]);
     const untouched = window.filter((get) => {
-      const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+      const key = issueKeyOf(get);
       return key !== undefined && !written.has(decodeURIComponent(key));
     });
     console.log(
@@ -743,10 +750,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
     const traffic = watchTraffic(page);
     let countReads = 0;
     page.on("request", (request) => {
-      if (
-        request.method() === "GET" &&
-        new URL(request.url()).pathname === "/api/v1/me/asks/waiting-count"
-      ) {
+      if (request.method() === "GET" && isCountRead(new URL(request.url()))) {
         countReads += 1;
       }
     });
@@ -765,7 +769,7 @@ test("project default: a project's default moved to this reader reads her Inbox 
       await drainRefreshWindow(page, traffic);
       const window = [...traffic.gets];
       const untouched = window.filter((get) => {
-        const key = /^\/api\/v1\/issues\/([^/?]+)(\/summary)?(\?|$)/.exec(get)?.[1];
+        const key = issueKeyOf(get);
         return key !== undefined && decodeURIComponent(key) !== open.key;
       });
       console.log(

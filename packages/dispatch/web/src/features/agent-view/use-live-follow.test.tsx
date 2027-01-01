@@ -11,6 +11,7 @@ import {
   LIVE_SCROLL_FLOOR,
   type LiveFollowControl,
   restoreKeyboardLiveEnd,
+  ScrollBeforeRows,
   useLiveFollow,
 } from "./use-live-follow";
 
@@ -32,6 +33,8 @@ interface Geometry {
 interface Props {
   contentIds: string[];
   front: boolean;
+  heights: Readonly<Record<string, number>>;
+  historyPages: number;
   initialPlace: LivePlace | null;
   places: (LivePlace | null)[];
   ownSendCount: number;
@@ -176,6 +179,8 @@ function Harness({
   control,
   front,
   geometry,
+  heights,
+  historyPages,
   initialPlace,
   ownSendCount,
   places,
@@ -198,9 +203,10 @@ function Harness({
     },
     [geometry]
   );
-  control.current = useLiveFollow({
+  const follow = useLiveFollow({
     contentIds,
     front,
+    historyPages,
     initialPlace,
     onPlace: useCallback(
       (place: LivePlace | null) => {
@@ -214,15 +220,22 @@ function Harness({
     storedPending,
     viewport,
   });
+  control.current = follow;
   return (
     <div data-testid={VIEWPORT_TESTID} key={viewportKey} ref={attach}>
       {}
       <div>
-        {(renderedIds ?? contentIds).map((id) => (
-          <div data-message-id={id} key={id} />
-        ))}
+        {(renderedIds ?? contentIds).map((id) => {
+          const height = heights[id];
+          return (
+            <div data-message-id={id} key={id}>
+              {height === undefined ? null : <div data-height={height} />}
+            </div>
+          );
+        })}
       </div>
       <div data-floor-spacer="" ref={spacer} />
+      <ScrollBeforeRows pages={historyPages} replays={replayCount} see={follow.seeScroll} />
     </div>
   );
 }
@@ -263,6 +276,8 @@ function startHarness(
   let props: Props = {
     contentIds,
     front: true,
+    heights: {},
+    historyPages: 0,
     initialPlace,
     ownSendCount: 0,
     places,
@@ -293,7 +308,11 @@ function startHarness(
   return {
     atEnd: () => read().atEnd,
     count: () => read().newCount,
-    holdLine: () => read().holdLine(),
+    holdLine: () => {
+      const hold = read().holdLine;
+      if (hold === undefined) throw new Error("the reader is not placed yet");
+      return hold();
+    },
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
@@ -622,6 +641,103 @@ test("a part above the line that changes height, then the part under the line re
     expect(
       formatted.getBoundingClientRect().top - live.viewport().getBoundingClientRect().top
     ).toBe(120);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a held line stays when the rows above it shrink so far that the scroll range ends above the reader", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    expect(live.atEnd()).toBe(false);
+    live.holdLine();
+    live.layout({ grown: { a: -60, b: -60 } });
+    expect(live.position()).toBe(180);
+    live.resize();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "e")).toBe(150);
+    live.scroll();
+    expect(live.position()).toBe(130);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a held line stays when the browser's cut of the scroll range arrives as a scroll event, before any size is reported", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.scroll({ grown: { a: -60, b: -60 } });
+    expect(live.position()).toBe(130);
+    expect(live.atEnd()).toBe(false);
+    live.resize();
+    expect(live.position()).toBe(130);
+    expect(offsetOf(live, "e")).toBe(150);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a held line that the shorter thread cannot show at its place leaves the reader at the live end", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 290 });
+    live.holdLine();
+    live.layout({ grown: { f: -60 } });
+    live.resize();
+    expect(live.position()).toBe(240);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader who scrolls up while a line is held is not taken back to it", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.layout({ scrollTop: 120 });
+    live.resize();
+    expect(live.position()).toBe(120);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a reader whose own wheel is moving the page reaches the live end, though a held line is above it and the thread became shorter", () => {
+  const frames = heldFrames();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    window.dispatchEvent(new Event("wheel"));
+    live.scroll({ grown: { a: -60, b: -60 }, scrollTop: 180 });
+    expect(live.position()).toBe(180);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+    frames.restore();
+  }
+});
+
+test("a reader who moves down to the live end while a line is held stays there", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 250 });
+    live.holdLine();
+    live.scroll({ scrollTop: 300 });
+    expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
   } finally {
     live.stop();
   }
@@ -1260,6 +1376,27 @@ test("a replaced viewport element still answers the reader's scroll", () => {
   }
 });
 
+test("a line held while a rebuild waits for its turns stays in place once they are drawn", async () => {
+  jest.useFakeTimers();
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 120 });
+    live.update({ contentIds: [...SIX, "g"], renderedIds: [...SIX], replayCount: 1 });
+    const release = live.holdLine();
+    expect(offsetOf(live, "c")).toBe(80);
+    live.layout({ grown: { b: 60 } });
+    await live.updateRendered([...SIX, "g"]);
+
+    expect(offsetOf(live, "c")).toBe(80);
+    expect(live.position()).toBe(180);
+    release();
+  } finally {
+    realClock();
+    live.stop();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a rebuild whose turns reach the DOM a commit later still finds the reader's turn gone", async () => {
   jest.useFakeTimers();
@@ -1284,20 +1421,78 @@ test("a rebuild whose turns reach the DOM a commit later still finds the reader'
   }
 });
 
-test("a view that wakes at a stored place reports the reader placed only once the replay has drawn their turn back where they left it", async () => {
+test.each([
+  ["a history page", { historyPages: 1 }],
+  ["a replay", { replayCount: 1 }],
+])(
+  "%s keeps the reader's turn where their last scroll put it, though the browser had not reported that scroll and a row above it changed before the new turns were drawn",
+  async (_, change) => {
+    jest.useFakeTimers();
+    const live = startHarness([...SIX]);
+    const filled = ["a", "b", "x", "y", "c", "d", "e", "f"];
+
+    try {
+      live.scroll({ scrollTop: 100 });
+      live.layout({ scrollTop: 250 });
+      expect(offsetOf(live, "c")).toBe(-50);
+
+      live.update({ contentIds: filled, heights: { b: 24 }, renderedIds: [...SIX], ...change });
+      await live.updateRendered(filled);
+
+      expect(offsetOf(live, "c")).toBe(-50);
+      expect(live.position()).toBe(374);
+    } finally {
+      realClock();
+      live.stop();
+    }
+  }
+);
+
+test.each([
+  ["rows above shrink", { grown: { a: -60, b: -60 } }, 180, ["x", ...SIX]],
+  ["the view grows to the reader's place", { viewportHeight: 350 }, 250, [...SIX, "g"]],
+  ["the view grows past the reader's place", { viewportHeight: 400 }, 200, [...SIX, "g"]],
+])(
+  "a history page or a replay keeps the reader's turn and does not follow the end when %s and so puts a reader who did not scroll at the end",
+  (_cause, geometry, cut, contentIds) => {
+    for (const change of [{ historyPages: 1 }, { replayCount: 1 }]) {
+      const live = startHarness([...SIX]);
+
+      try {
+        live.scroll({ scrollTop: 250 });
+        expect(offsetOf(live, "c")).toBe(-50);
+
+        live.layout(geometry);
+        expect(live.position()).toBe(cut);
+
+        live.update({ contentIds, ...change });
+
+        expect(offsetOf(live, "c")).toBe(-50);
+        expect(live.atEnd()).toBe(false);
+      } finally {
+        live.stop();
+      }
+    }
+  }
+);
+
+test("a view that wakes at a stored place reports the reader placed, and offers a line to hold, only once the replay has drawn their turn back where they left it", async () => {
   jest.useFakeTimers();
   const live = startHarness([], { id: "c", top: -10 });
 
   try {
     expect(live.placed()).toBe(false);
+    expect(live.holdLine).toThrow("not placed yet");
 
     live.update({ contentIds: [...SIX], renderedIds: [], replayCount: 1 });
     expect(live.placed()).toBe(false);
+    expect(live.holdLine).toThrow("not placed yet");
 
     await live.updateRendered([...SIX]);
 
     expect(offsetOf(live, "c")).toBe(-10);
     expect(live.placed()).toBe(true);
+    live.holdLine()();
   } finally {
     realClock();
     live.stop();
@@ -1358,6 +1553,61 @@ test("an answered Dispatch read with neither Send anchor restores the live end",
     expect(live.atEnd()).toBe(false);
     live.update({ storedPending: false });
     expect(live.position()).toBe(300);
+    expect(live.atEnd()).toBe(true);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a line held before the view leaves the front is where the reader left it when the view comes back, though its own turn reflowed above it meanwhile", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    const parts = [400, 40, 400].map((height) => {
+      const part = document.createElement("div");
+      part.setAttribute("data-height", String(height));
+      return part;
+    });
+    const [above, reading] = parts;
+    drawnTurn(live, "c").append(...parts);
+    await settle();
+    live.scroll({ scrollTop: 460 });
+    await settle();
+    const place = () =>
+      (reading?.getBoundingClientRect().top ?? 0) - live.viewport().getBoundingClientRect().top;
+    const before = place();
+
+    const release = live.holdLine();
+    live.update({ front: false });
+    above?.setAttribute("data-height", "520");
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
+    expect(place()).toBe(before);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a line held before the view leaves the front, which the shorter thread can no longer show at its place, brings the reader back to the live end, which they then follow", async () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.scroll({ scrollTop: 240 });
+    await settle();
+    expect(live.atEnd()).toBe(false);
+    const release = live.holdLine();
+    live.update({ front: false });
+    live.layout({ grown: { e: -60, f: -60 } });
+    act(() => live.resize());
+    await settle();
+    live.update({ front: true });
+    await settle();
+    release();
+    await settle();
     expect(live.atEnd()).toBe(true);
   } finally {
     live.stop();

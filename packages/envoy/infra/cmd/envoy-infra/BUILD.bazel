@@ -6,13 +6,16 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/infra/accountgate",
+        "//packages/envoy/infra/barrierread",
         "//packages/envoy/infra/buckets",
-        "//packages/envoy/infra/fanoutcmd",
+        "//packages/envoy/infra/census",
+        "//packages/envoy/infra/internal/kubeclient",
         "//packages/envoy/infra/render",
-        "//packages/envoy/infra/roles",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/infra/waitingmetrics",
     ],
 )
 
@@ -33,8 +36,9 @@ go_test(
     name = "envoy-infra_test",
     size = "small",  # keep
     srcs = [
-        "generation_test.go",
+        "census_test.go",
         "main_test.go",
+        "reads_test.go",
     ],
     data = [
         ":envoy-infra",  # keep
@@ -69,12 +73,21 @@ go_test(
         },
     ])},  # keep
     deps = [
+        "//packages/envoy/infra/accountgate",
+        "//packages/envoy/infra/barrierread",
+        "//packages/envoy/infra/census",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/hubfile",
+        "//packages/envoy/infra/internal/censusfixturetest",
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/rolegeneration",
-        "//packages/envoy/rolegeneration/rolegenerationtest",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/natslevel",
+        "@com_github_stretchr_testify//require",
+        "@io_k8s_client_go//kubernetes",
     ],
 )

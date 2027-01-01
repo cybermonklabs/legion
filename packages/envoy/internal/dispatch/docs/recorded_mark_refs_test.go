@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -19,7 +20,10 @@ func TestRecordedMarkRefsListsOnlyTheDocumentsAnchoredRows(t *testing.T) {
 	documentA := createDocument(t, database, "")
 	documentB := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, documentA, "The quick brown fox")
 	seedServiceText(t, service, documentB, "The quick brown fox")
 
@@ -63,13 +67,14 @@ func TestRecordedMarkRefsSkipsAnAnchorArtifactIDThatDoesNotCast(t *testing.T) {
 	documentA := createDocument(t, database, "")
 	documentB := createDocument(t, database, "")
 	service := New(Deps{Store: database, Events: events.NewBroker(), Settle: time.Hour})
-	testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
+		_ = service.Shutdown(context.Background())
+	})
 	seedServiceText(t, service, documentA, "The quick brown fox")
 
 	askID := insertAnchoredAsk(t, service, documentA, "brown")
-	if _, err := database.Pool.Exec(context.Background(), `update asks set block_artifact_id = $2 where id = $1`, askID, documentB); err != nil {
-		t.Fatalf("name the anchored ask's block document: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set block_artifact_id = $2 where id = $1`, askID, documentB)
 	insertRecordedMarkRow(t, service, `
 		insert into asks (id, issue_key, author, question, anchor, block_artifact_id)
 		values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Ask whose anchor names no document',

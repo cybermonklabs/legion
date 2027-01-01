@@ -1,27 +1,37 @@
 import {
+  type Advised,
   type Artifact,
   type Comment,
+  type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  type Message,
   type MessageDelivery,
   type MessageDeliveryMode,
+  type WithWriteRecipients,
+  writeUnder,
 } from "@legion/contracts";
+import { actorText } from "../actor-text";
+import { textHead } from "../ask-answer";
 import { commandLine, commandName } from "../dispatch-command";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import {
   dispatchChildRef,
   dispatchIssueRef,
   issueTopic,
+  type Owner,
   parseDispatchRef,
 } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
 import { movedApprovalLine, resolveReplyToAsk, setAskFollow } from "./asks";
+import { replyOwnerProblem } from "./check";
 import {
   type CommandContext,
   type DispatchToolResult,
   optionalString,
   optionalStringArray,
+  type ResolvedArtifact,
   stringArg,
 } from "./context";
 import { anchor, readRefOwner, resolveArtifact } from "./document-targets";
@@ -32,12 +42,15 @@ import {
   refuseMissingPost,
   throughPostCorrections,
 } from "./failures";
+import { refuseUnplacedComment } from "./older-server";
 import {
+  commentRefOf,
   itemReplyTo,
   messageArgumentId,
   messageArgumentProblem,
   messageInReplyTo,
   normalizeUUID,
+  type ReplyTarget,
   refOwnerName,
   refuseItemOffRef,
   resolveIdPrefix,
@@ -46,6 +59,7 @@ import {
   commentOwnerResult,
   followsAsk,
   notSubscribed,
+  ownerOfComment,
   resolvedTopic,
   withWriteRecipients,
   writeResultDetails,
@@ -56,11 +70,14 @@ export async function resolveCommentArgument(
   tool: string,
   reference: string,
   client: DispatchClient
-): Promise<{ readonly id: string; readonly document?: Artifact }> {
+): Promise<{
+  readonly id: string;
+  readonly document?: Pick<Artifact, "id" | "project" | "slug">;
+}> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return { id: reference };
   let id = reference;
-  let document: Artifact | undefined;
+  let document: Pick<Artifact, "id" | "project" | "slug"> | undefined;
   if (ref.owner.kind === "issue") {
     const issueKey = ref.owner.issue;
     id = await resolveIdPrefix(tool, "comment", ref.id, refOwnerName(ref), () =>
@@ -279,7 +296,8 @@ export async function followersCommand(context: CommandContext): Promise<Dispatc
         `${key}: ${subscribers.length} subscribers`,
         ...subscribers.map(
           (subscriber) =>
-            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}`
+            `${subscriber.session_id} ${orDash(subscriber.state)} ${orDash(subscriber.title)}` +
+            (subscriber.unsubscribe_requested === true ? " (unsubscribe requested)" : "")
         ),
       ].join("\n"),
       details: { issue: key, subscribers },
@@ -408,18 +426,199 @@ export async function deleteMessageCommand(context: CommandContext): Promise<Dis
 }
 
 export async function commentCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, documentOwner, resolveDocument, writePictures, issue } =
-    context;
-  const artifactReference = optionalString(args, "artifact");
-  const owner = documentOwner();
-  const resolved =
-    owner.kind === "project" || artifactReference === undefined
-      ? owner.kind === "project"
-        ? await resolveDocument(owner, artifactReference)
+  const { args, owner } = context;
+  const replyTo = optionalString(args, "reply_to");
+  const named = owner === null && replyTo !== undefined ? normalizeUUID(replyTo) : undefined;
+  if (named === undefined) {
+    const place = context.documentOwner();
+    const artifact = optionalString(args, "artifact");
+    return ownedComment(
+      context,
+      place,
+      place.kind === "project" || artifact !== undefined
+        ? await context.resolveDocument(place, artifact)
         : undefined
-      : await resolveDocument(owner, artifactReference);
+    );
+  }
+  const parent = await replyParent(context, named);
+  return parent.kind === "owned"
+    ? ownedComment(context, parent.owner, parent.document)
+    : directReplyCommand(context, named, parent.attempt);
+}
+
+function sameButForLineEnds(stored: string, sent: string): boolean {
+  const lines = (text: string): string => text.replace(/\r\n?/g, "\n");
+  return lines(stored) === lines(sent);
+}
+
+type ReplyParent =
+  | { readonly kind: "owned"; readonly owner: Owner; readonly document?: ResolvedArtifact }
+  | { readonly kind: "direct"; readonly attempt: number };
+
+function newestAttemptThatReached(
+  deliveries: Comment["deliveries"],
+  session: string | undefined
+): number {
+  const reached = (deliveries ?? []).filter((delivery) => delivery.session_id != null);
+  const own = reached.filter((delivery) => delivery.session_id === session);
+  const answerable = own.length > 0 ? own : reached;
+  return Math.max(1, ...answerable.map((delivery) => delivery.attempt));
+}
+
+async function replyParent(context: CommandContext, id: string): Promise<ReplyParent> {
+  const { client, hostSession } = context;
+  let parent: Comment;
+  try {
+    parent = (await client.getComment(id, {}, undefined, hostSession || undefined)).comment;
+  } catch (error) {
+    if (
+      (dispatchAnswered(error, 403) && error.code === "THREAD_FORBIDDEN") ||
+      (dispatchAnswered(error, 400) && error.code === "SESSION_REQUIRED")
+    ) {
+      return { kind: "direct", attempt: 1 };
+    }
+    throw refuseMissingPost(error, { kind: "comment", id });
+  }
+  const holder = await ownerOfComment(client, parent);
+  switch (holder.kind) {
+    case "issue":
+      return { kind: "owned", owner: holder };
+    case "document": {
+      const owner: Owner = { kind: "project", project: holder.artifact.project };
+      return { kind: "owned", owner, document: { owner, artifact: holder.artifact } };
+    }
+    case "direct":
+      return { kind: "direct", attempt: newestAttemptThatReached(parent.deliveries, hostSession) };
+  }
+}
+
+const ANSWERS_FOR_ITS_SESSION =
+  "dispatch comment --reply-to answers a direct post only for the session it was sent to";
+
+async function directReplyCommand(
+  context: CommandContext,
+  id: string,
+  attempt: number
+): Promise<DispatchToolResult> {
+  const { args, client, actor, input, postWithPictures, hostSession } = context;
+  if (!hostSession) {
+    throw new Error(`${ANSWERS_FOR_ITS_SESSION}, and this call names no session`);
+  }
+  if ((optionalStringArray(args, "mentions") ?? []).length > 0) {
+    throw new ToolInputError(input.tool, [
+      `comment ${id} is a direct post, whose answer reaches its own conversation alone, so mentions would be dropped: answer it without them, and reach another party with a comment on an issue`,
+    ]);
+  }
+  const body = await postWithPictures(stringArg(args, "body"), `agent/${hostSession}`, (upload) =>
+    client.agentArtifact(hostSession, upload)
+  );
+  const reply = await client
+    .directReply(id, { body, attempt, actor }, { followUp: true })
+    .catch((error: unknown) => {
+      throw dispatchAnswered(error, 403) && error.code === "REPLY_FORBIDDEN"
+        ? refusalWithCode(
+            error,
+            `${ANSWERS_FOR_ITS_SESSION}, and this call runs as session ${hostSession}`
+          )
+        : error;
+    });
+  if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
+    return withWriteRecipients(
+      {
+        text:
+          `Dispatch already has this exact text in the conversation (comment ${reply.id}); ` +
+          "nothing new was posted. Send different text if you have more to say.",
+        details: { comment: reply.id, reply_to: id, posted: false, duplicate: true },
+      },
+      reply
+    );
+  }
+  if (!sameButForLineEnds(reply.body, body)) {
+    return withWriteRecipients(
+      {
+        text:
+          `Comment ${id} was already answered by comment ${reply.id}; Dispatch kept that answer ` +
+          "and posted nothing. Wait for their next post rather than answering this one again.",
+        details: { comment: reply.id, reply_to: id, posted: false },
+      },
+      reply
+    );
+  }
+  const first = reply.reply_to ?? id;
+  const readBack = `${commandLine("dispatch_read", { comment: first })} reads the conversation back.`;
+  const follows = reply.answers == null || reply.answers === id ? undefined : reply.answers;
+  return withWriteRecipients(
+    {
+      text:
+        follows === undefined
+          ? `Replied to comment ${id} with comment ${reply.id}. ${readBack}`
+          : `Replied to comment ${id} with comment ${reply.id}, a follow-up threaded under your ` +
+            `reply ${follows}. ${readBack}`,
+      details: {
+        comment: reply.id,
+        reply_to: id,
+        posted: true,
+        ...(follows === undefined ? {} : { follows }),
+      },
+    },
+    reply
+  );
+}
+
+async function refuseReplyOffOwner(
+  { args, client, input }: CommandContext,
+  owner: Owner,
+  resolved: ResolvedArtifact | undefined
+): Promise<void> {
+  const document = commentRefOf(optionalString(args, "reply_to") ?? "")?.artifact;
+  const sameDocument =
+    owner.kind !== "project" ||
+    document === undefined ||
+    document === optionalString(args, "artifact") ||
+    (await resolveArtifact(client, owner, document, { canonical: true })).artifact.id ===
+      resolved?.artifact.id;
+  const problem = replyOwnerProblem(input.args, owner, sameDocument);
+  if (problem !== undefined) throw new ToolInputError(input.tool, [problem]);
+}
+
+async function replyToComment(
+  { args, client, input }: CommandContext,
+  issue: () => string,
+  resolved: ResolvedArtifact | undefined
+): Promise<ReplyTarget | undefined> {
+  const target = itemReplyTo(args, "reply_to");
+  if (target === undefined) return undefined;
+  const { id } = target;
+  const [name, list] =
+    resolved?.owner.kind === "project"
+      ? [resolvedTopic(resolved).label, () => client.getArtifactComments(resolved.artifact.id)]
+      : [issue(), () => client.getComments(issue())];
+  const whole = await resolveIdPrefix(input.tool, "comment", id, name, list, {
+    refusal: (matched) =>
+      matched.length === 0
+        ? `reply_to ${id} names no comment on ${name}. The start of an id is looked up there alone: name the comment's own issue or document, or give its whole id.`
+        : `reply_to ${id} names ${matched.length} comments on ${name}: ${matched.map(commentChoice).join(", ")}. Write more of the id.`,
+  });
+  return { ...target, id: whole };
+}
+
+function commentChoice({ id, author, body, deleted_at: deletedAt }: Comment): string {
+  return `${id} (${actorText(author)}: ${deletedAt == null ? textHead(body) : "deleted"})`;
+}
+
+async function ownedComment(
+  context: CommandContext,
+  owner: Owner,
+  resolved: ResolvedArtifact | undefined
+): Promise<DispatchToolResult> {
+  const { args, client, actor, input, writePictures } = context;
+  const issue = (): string => {
+    if (owner.kind !== "issue") throw new Error("issue is required");
+    return owner.issue;
+  };
   const anchored = resolved ? anchor(resolved.artifact, args) : undefined;
-  const replyTo = itemReplyTo(args, "reply_to");
+  await refuseReplyOffOwner(context, owner, resolved);
+  const replyTo = await replyToComment(context, issue, resolved);
   const replyToAskTarget = itemReplyTo(args, "reply_to_ask");
   const replyToAsk =
     replyToAskTarget === undefined
@@ -428,7 +627,10 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   const replyToBlock = replyTo?.block ?? replyToAskTarget?.block;
   const requestedTurn = optionalString(args, "turn") as CreateCommentInput["turn"];
   const mentions = optionalStringArray(args, "mentions");
-  const body = await writePictures(resolved, stringArg(args, "body"));
+  const under = optionalString(args, "under");
+  const after = optionalString(args, "after");
+  const respondsTo = optionalString(args, "responds_to");
+  const body = await writePictures(owner, stringArg(args, "body"));
   const commentInput: CreateCommentInput = {
     body,
     ...(anchored === undefined ? {} : { anchor: anchored }),
@@ -437,23 +639,44 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
     ...(replyToAsk === undefined ? {} : { ask_id: replyToAsk }),
     ...(requestedTurn === undefined ? {} : { turn: requestedTurn }),
     ...(mentions === undefined ? {} : { mentions: mentions.map((target) => ({ target })) }),
+    ...(after === undefined ? {} : { after }),
+    ...(respondsTo === undefined ? {} : { responds_to: respondsTo }),
     actor,
   };
-  const comment =
-    resolved?.owner.kind === "project"
-      ? await client.artifactComment(resolved.artifact.id, commentInput)
-      : await client.comment(issue(), commentInput);
+  let comment: Advised<CommentWriteResponse>;
+  if (under !== undefined) {
+    const written = await writeUnder(
+      {
+        comment: (key, placed) => client.comment(key, { ...commentInput, ...placed }),
+        message: (key, reply) => client.message(key, { ...reply, actor }),
+      },
+      issue(),
+      under,
+      body
+    );
+    if (written.kind === "message") {
+      return issueMessageResult(context, issue(), written.message, written.inReplyTo);
+    }
+    comment = written.comment;
+  } else {
+    comment =
+      resolved?.owner.kind === "project"
+        ? await client.artifactComment(resolved.artifact.id, commentInput)
+        : await client.comment(issue(), commentInput);
+  }
+  refuseUnplacedComment(comment, under, respondsTo);
   const commentOwner = resolved === undefined ? issueTopic(issue()) : resolvedTopic(resolved);
   const commentDetails =
     resolved === undefined
       ? { issue: comment.issue_key, comment: comment.id }
       : writeResultDetails(resolved, { comment: comment.id });
-  const isAskReply = replyToAsk !== undefined;
+  const askReplied = replyToAsk ?? comment.ask_id ?? undefined;
+  const isAskReply = askReplied !== undefined;
   const adviceLines = renderAdvice(input.tool, commentOwner.label, comment.advice, {
     isAskReply,
     replyToOwnAsk:
-      replyToAsk !== undefined &&
-      (comment.advice?.your_open_asks?.some((ask) => ask.id === replyToAsk) ?? false),
+      askReplied !== undefined &&
+      (comment.advice?.your_open_asks?.some((ask) => ask.id === askReplied) ?? false),
     legionRunsIssue: await legionRunsPostedIssue(
       client,
       input.tool,
@@ -462,24 +685,24 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
       isAskReply
     ),
   });
-  if (replyToAsk !== undefined) {
+  if (askReplied !== undefined) {
     const askState =
       comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
     const moved =
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
-        ? await movedApprovalLine(client, replyToAsk)
+        ? await movedApprovalLine(client, askReplied)
         : undefined;
     return withWriteRecipients(
       {
         text: [
-          `Replied on ask ${replyToAsk} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
+          `Replied on ask ${askReplied} (comment ${comment.id}${askState}). ${await followsAsk(commentOwner, input.subscriptions)}`,
           ...(moved === undefined ? [] : [moved]),
           ...adviceLines,
         ].join("\n"),
         details: {
           ...commentDetails,
-          ask: replyToAsk,
-          follows: { ask: replyToAsk },
+          ask: askReplied,
+          follows: { ask: askReplied },
           ...(comment.ask_waiting_on === undefined
             ? {}
             : { ask_waiting_on: comment.ask_waiting_on }),
@@ -492,16 +715,27 @@ export async function commentCommand(context: CommandContext): Promise<DispatchT
   return withWriteRecipients(
     {
       text: [
-        `Posted comment ${comment.id}${await notSubscribed(commentOwner, input.subscriptions)}`,
+        `Posted comment ${comment.id}${comment.under === undefined ? "" : ` under ${comment.under}`}${await notSubscribed(commentOwner, input.subscriptions)}`,
+        ...joinedThreadLines(comment),
         ...adviceLines,
       ].join("\n"),
       details: {
         ...commentDetails,
+        ...(comment.under === undefined ? {} : { under: comment.under }),
         ...(comment.advice === undefined ? {} : { advice: comment.advice }),
       },
     },
     comment
   );
+}
+
+function joinedThreadLines({
+  joined_thread: thread,
+}: Pick<CommentWriteResponse, "joined_thread">): string[] {
+  if (thread === undefined) return [];
+  return [
+    `You now follow this thread: a person's replies in it reach you directly; ${commandLine("dispatch_unfollow", { comment: thread })} leaves it.`,
+  ];
 }
 
 export async function suggestCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -522,7 +756,10 @@ export async function suggestCommand(context: CommandContext): Promise<DispatchT
       : await client.suggest(issue(), suggestionInput);
   return withWriteRecipients(
     {
-      text: `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+      text: [
+        `Posted suggestion ${comment.id}${await notSubscribed(resolvedTopic(resolved), input.subscriptions)}`,
+        ...joinedThreadLines(comment),
+      ].join("\n"),
       details: writeResultDetails(resolved, { comment: comment.id }),
     },
     comment
@@ -534,8 +771,7 @@ function conversationReadBack(messageId: string): string {
 }
 
 export async function messageCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor, input, owner, pictures, postWithPictures, issue, hostSession } =
-    context;
+  const { args, client, actor, owner, pictures, postWithPictures, issue, hostSession } = context;
   const target = messageInReplyTo(args);
   const inReplyTo = target?.id;
   const written = stringArg(args, "body");
@@ -554,7 +790,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
       { body, attempt: 1, actor },
       { followUp: true }
     );
-    if (reply.duplicate === true && reply.body === body) {
+    if (reply.duplicate === true && sameButForLineEnds(reply.body, body)) {
       return withWriteRecipients(
         {
           text:
@@ -565,7 +801,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         reply
       );
     }
-    if (reply.body !== body) {
+    if (!sameButForLineEnds(reply.body, body)) {
       return withWriteRecipients(
         {
           text:
@@ -607,19 +843,34 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
     ...(target?.block === undefined ? {} : { in_reply_to_block: target.block }),
     actor,
   });
+  return issueMessageResult(context, issueKey, message);
+}
+
+async function issueMessageResult(
+  context: CommandContext,
+  issueKey: string,
+  message: WithWriteRecipients<Advised<Message>>,
+  repliedTo?: string
+): Promise<DispatchToolResult> {
+  const { client, input } = context;
   const messageRef = dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id);
   const adviceLines = renderAdvice(input.tool, issueKey, message.advice, {
     legionRunsIssue: await legionRunsPostedIssue(client, input.tool, issueKey, message.advice),
   });
+  const head =
+    repliedTo === undefined
+      ? `Posted message ${message.id} (${messageRef})`
+      : `Replied to message ${repliedTo} with message ${message.id} (${messageRef})`;
   return withWriteRecipients(
     {
       text: [
-        `Posted message ${message.id} (${messageRef})${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
+        `${head}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
         ...adviceLines,
       ].join("\n"),
       details: {
         issue: issueKey,
         message: message.id,
+        ...(repliedTo === undefined ? {} : { in_reply_to: repliedTo }),
         ...(message.advice === undefined ? {} : { advice: message.advice }),
       },
     },

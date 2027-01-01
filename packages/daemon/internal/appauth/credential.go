@@ -19,6 +19,69 @@ import (
 
 var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App is installed on")
 
+type RepositoryLeaseRole struct {
+	App     AppRole `json:"app"`
+	Profile string  `json:"profile"`
+}
+
+type OutsideTaskLease struct {
+	Repository ghrepo.Repository
+	Role       claim.Role
+	Planned    Planned
+	BindingID  string
+}
+
+type OutsideTaskLeaseReader func(context.Context, runtime.Locator) (*OutsideTaskLease, error)
+
+func (s OutsideTaskLease) RepositoryRole() (RepositoryLeaseRole, error) {
+	return repositoryRole(s.Role, s.Planned)
+}
+
+func (a RoleApps) RepositoryRole(ctx context.Context, issue string, role claim.Role) (RepositoryLeaseRole, error) {
+	planned, err := a.planned(ctx, issue, role)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	return repositoryRole(role, planned)
+}
+
+func repositoryRole(role claim.Role, planned Planned) (RepositoryLeaseRole, error) {
+	app, err := AppRoleFor(role, planned)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	profile, err := LeaseRoleFor(role, planned)
+	if err != nil {
+		return RepositoryLeaseRole{}, err
+	}
+	return RepositoryLeaseRole{App: app, Profile: profile}, nil
+}
+
+type RepositoryCredential func(context.Context, RepositoryLeaseRole, ghrepo.Repository) (ghconfig.Bundle, error)
+
+func GitHubRepositoryCredential(source Source, serving func(ghrepo.Repository) ghrepo.Repository) RepositoryCredential {
+	return func(ctx context.Context, role RepositoryLeaseRole, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+		tokens, ok := source.(interface {
+			RepositoryToken(context.Context, RepositoryLeaseRole, ghrepo.Repository) (Lease, error)
+		})
+		if !ok {
+			return ghconfig.Bundle{}, fmt.Errorf("%w: the configured GitHub Apps cannot mint repository-only tokens", ErrNarrowingRefused)
+		}
+		canonical := serving(repo)
+		lease, err := tokens.RepositoryToken(ctx, role, canonical)
+		if err != nil {
+			return ghconfig.Bundle{}, err
+		}
+		owner := strings.ToLower(canonical.Owner())
+		rendered := ghconfig.RenderInstallation(lease.Token, string(role.App), lease.ExpiresAt, lease.Installation)
+		bundle := ghconfig.Bundle{Default: owner, Dirs: map[string]ghconfig.Rendered{owner: rendered}}
+		if !strings.EqualFold(repo.String(), canonical.String()) {
+			bundle.Pairs = []ghrepo.Rename{{From: repo, To: canonical}}
+		}
+		return bundle, nil
+	}
+}
+
 type RoleCredential func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
 
 func GitHubCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
@@ -43,7 +106,7 @@ func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.R
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mintBundle(ctx, source, app, role, false, layout.dflt, layout, left, log)
+		return mintBundle(ctx, source, app, role, role == claim.RoleRetro, layout.dflt, layout, left, log)
 	}
 }
 
@@ -104,6 +167,36 @@ type bundleKey struct {
 	app       AppRole
 	leaseRole string
 	repo      string
+	readOnly  bool
+}
+
+func (b *Bundles) ReadOutsideTask(ctx context.Context, loc runtime.Locator) (*OutsideTaskLease, error) {
+	if b.apps.OutsideTask == nil {
+		if loc.OutsideTask {
+			return nil, errors.New("the outside task has no credential authority reader")
+		}
+		return nil, nil
+	}
+	return b.apps.OutsideTask(ctx, loc)
+}
+
+func (b *Bundles) OutsideTaskBundle(ctx context.Context, scope OutsideTaskLease) (ghconfig.Bundle, error) {
+	app, profile, err := leaseForRole(scope.Role, scope.Planned, b.names)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	return b.bundle(ctx, "", scope.Role, scope.Repository, app, profile)
+}
+
+func (b *Bundles) CheckOutsideTask(ctx context.Context, loc runtime.Locator, scope OutsideTaskLease) error {
+	current, err := b.ReadOutsideTask(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if current == nil || *current != scope {
+		return errors.New("the original task changed while renewing its credential")
+	}
+	return nil
 }
 
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
@@ -111,7 +204,11 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
-	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String())}
+	return b.bundle(ctx, issue, role, repo, app, leaseRole)
+}
+
+func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, app AppRole, leaseRole string) (ghconfig.Bundle, error) {
+	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), readOnly: role == claim.RoleRetro}
 	if built, held := b.built[key]; held {
 		return built, nil
 	}
@@ -130,7 +227,11 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owners, err := source.InstalledOwners(ctx, appRole)
+		owner := strings.ToLower(defaultOwner)
+		owners, err := installedOwnersHolding(ctx, source, appRole, func(owners []string) bool {
+			layout, _ := bundleDirs(owners, served, renames, ghrepo.Repository{})
+			return owner == "" || layout.owners[owner]
+		})
 		if err != nil {
 			return ghconfig.Bundle{}, fmt.Errorf("read the owners the %s App is installed on for %s: %w", appRole, claim.RoleController, err)
 		}
@@ -141,7 +242,6 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		owner := strings.ToLower(defaultOwner)
 		if owner != "" && !ghconfig.IsOwner(owner) {
 			return ghconfig.Bundle{}, noDirectoryName(owner)
 		}
@@ -154,6 +254,15 @@ func ControllerCredential(source Source, served func(ghrepo.Repository) bool, re
 		}
 		return bundle, err
 	}
+}
+
+func installedOwnersHolding(ctx context.Context, source OwnerInstallations, role AppRole, holds func([]string) bool) ([]string, error) {
+	if holding, ok := source.(interface {
+		installedOwnersHolding(context.Context, AppRole, func([]string) bool) ([]string, error)
+	}); ok {
+		return holding.installedOwnersHolding(ctx, role, holds)
+	}
+	return source.InstalledOwners(ctx, role)
 }
 
 func installedLayout(ctx context.Context, installations OwnerInstallations, appRole AppRole, role claim.Role,

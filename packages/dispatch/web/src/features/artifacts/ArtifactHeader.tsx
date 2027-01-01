@@ -1,9 +1,10 @@
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { heldPress, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { MultiSelect } from "../../components/MultiSelect";
 import { useAddressNavigate } from "../../lib/page-address";
@@ -14,9 +15,7 @@ import {
   inputClasses,
   linkHoverText,
   linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
+  pressClearance,
   textPrimaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -29,6 +28,7 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import {
   CLOSED_ISSUE_DELETE_REFUSAL,
+  CLOSED_ISSUE_NAME_VERSION_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
   correctionIsOffered,
@@ -109,14 +109,14 @@ export function ArtifactHeader({
 
   const nameVersion =
     toolbar === undefined ? null : (
-      <button
-        className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        disabled={isClosed}
-        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
-        type="button"
+      <Button
+        onClick={heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion).onClick}
+        pending={toolbar.isNamingVersion}
+        {...refusedFor(isClosed ? CLOSED_ISSUE_NAME_VERSION_REFUSAL : undefined)}
+        variant="secondary-compact"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name version"}
-      </button>
+      </Button>
     );
 
   return (
@@ -157,12 +157,21 @@ export function ArtifactHeader({
             >
               {artifact.name}
             </h2>
-            <CopyRefButton className="-my-2 md:-my-0.5" route={documentRoute(artifact, version)} />
+            <CopyRefButton
+              // biome-ignore lint/plugin/literal-style: header without a reviewed design keeps its spacing (INFRA-8370 R3)
+              className="-my-2 md:-my-0.5"
+              route={documentRoute(artifact, version)}
+            />
           </div>
           {artifact.approval === undefined ? null : (
             <div className="mt-1">
               {}
-              <ApprovalChip artifact={artifact} key={artifact.id} variant="header" />
+              <ApprovalChip
+                artifact={artifact}
+                key={artifact.id}
+                pageVersion={version}
+                variant="header"
+              />
             </div>
           )}
         </div>
@@ -214,13 +223,13 @@ export function ArtifactHeader({
                   }
                   options={["", ...versions.map((item) => String(item.number))]}
                   searchLabel="Search versions"
-                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
                   value={shown}
                 />
               </div>
             ) : null}
             {toolbar === undefined ? null : (
-              <div className="flex flex-wrap items-center gap-3">
+              <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {!correctionIsOffered(artifact) ? null : (
                   <CorrectTitle
                     artifact={artifact}
@@ -245,13 +254,12 @@ export function ArtifactHeader({
                   {version === undefined ? (
                     nameVersion
                   ) : (
-                    <button
-                      className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
+                    <Button
                       onClick={() => onShowDiffChange?.(!showDiff)}
-                      type="button"
+                      variant="secondary-compact"
                     >
                       {showDiff ? "Show version" : "Diff vs current"}
-                    </button>
+                    </Button>
                   )}
                   <ConnectionDot
                     artifactId={artifact.id}

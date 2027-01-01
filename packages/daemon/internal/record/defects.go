@@ -26,7 +26,10 @@ const (
 
 const RequesterPerson claim.Role = "person"
 
-const DefectClosedByPerson = "closed_by_person"
+const (
+	DefectClosedByPerson      = "closed_by_person"
+	DefectClosedOutOfWorkflow = "closed_out_of_workflow"
+)
 
 type Defect struct {
 	ID             int64
@@ -153,23 +156,6 @@ func (s *Postgres) ProveCarriedUnmergedHeads(ctx context.Context, tx pgx.Tx, iss
 	return nil
 }
 
-func (s *Postgres) OpenPersonRequests(ctx context.Context, tx pgx.Tx, keys []string) (map[string]bool, error) {
-	rows, err := tx.Query(ctx, `select distinct issue from defects where issue = any($1) and kind = $2 and role = $3 and `+openDefect,
-		keys, string(DefectKindRequest), string(RequesterPerson))
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d issues hold an open request of a person: %w", len(keys), err)
-	}
-	open := make(map[string]bool, len(issues))
-	for _, issue := range issues {
-		open[issue] = true
-	}
-	return open, nil
-}
-
 func (s *Postgres) Defects(ctx context.Context, tx pgx.Tx, issue string) ([]Defect, error) {
 	return queryDefects(ctx, tx, fmt.Sprintf("read the defects of %s", issue),
 		"select "+defectColumns+" from defects where issue = $1 order by id", issue)
@@ -221,11 +207,9 @@ func (s *Postgres) ClearWaitShown(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	tag, err := tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue, cleared)
-	if err != nil {
+	if _, err := changeIssue(ctx, tx, issue, "close_wait = $2", "true", cleared); err != nil {
 		return fmt.Errorf("write the stored wait of %s: %w", issue, err)
 	}
-	noteRowsWritten(ctx, tag)
 	return nil
 }
 
@@ -240,6 +224,22 @@ func (s *Postgres) WithdrawDefect(ctx context.Context, tx pgx.Tx, issue string, 
 		return false, fmt.Errorf("withdraw defect %d of %s: %w", id, issue, err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// RetractCheckResultDefect withdraws the check defect with the same result identity. An empty head withdraws it at any commit: Dispatch
+// gives the withdrawal without its commit to a reader who may not see the issue that recorded the result.
+func (s *Postgres) RetractCheckResultDefect(ctx context.Context, tx pgx.Tx, issue, check, result, head string, at time.Time) error {
+	if issue == "" || check == "" || result == "" || at.IsZero() {
+		return fmt.Errorf("the check result retraction requires its issue, check, receipt and time")
+	}
+	tag, err := tx.Exec(ctx, `update defects set withdrawn_at = $5, withdraw_reason = 'Dispatch retracted result ' || $3
+		where issue = $1 and check_block = $2 and result_id = $3 and $4 in ('', head) and kind = 'check' and `+openDefect,
+		issue, check, result, head, at)
+	if err != nil {
+		return fmt.Errorf("withdraw check %s result %s of %s: %w", check, result, issue, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
 }
 
 func (s *Postgres) CarryDefects(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, ids []int64) error {
@@ -278,18 +278,18 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 	return nil
 }
 
-func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
+func (s *Postgres) CloseDefectsAtClose(ctx context.Context, tx pgx.Tx, issue, person, reason string, at time.Time) ([]int64, []Defect, error) {
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
 		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
 		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
 		returning id`,
-		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
+		issue, person, at, reason, string(DefectKindRequest), string(RequesterPerson))
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	ended, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
+		return nil, nil, fmt.Errorf("mark the open defects of %s closed %s: %w", issue, reason, err)
 	}
 	slices.Sort(ended)
 	left, err := s.OpenDefects(ctx, tx, issue)

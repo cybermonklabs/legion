@@ -21,13 +21,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/repocache"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -83,9 +84,9 @@ var runtimeOwned = func() map[string]bool {
 		"XDG_CONFIG_HOME": true, "XDG_CACHE_HOME": true, "XDG_DATA_HOME": true, "XDG_STATE_HOME": true,
 		"TMPDIR": true, "GOCACHE": true, "GOMODCACHE": true, "BUN_INSTALL_CACHE_DIR": true,
 		"POD_UID": true, bootTokenKey + "_FILE": true, dispatchTokenKey + "_FILE": true,
-		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true, slackChannelsVariable: true,
+		"AGENT_SECRETS_URL": true, "AGENT_SECRETS_KEY_DIR": true,
 		"UV_PYTHON_INSTALL_DIR": true, "UV_CACHE_DIR": true, "UV_LINK_MODE": true,
-		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true,
+		"CLAUDE_CONFIG_DIR": true, "CLAUDE_CODE_DISABLE_CRON": true, claudeRuntimeVariable: true,
 		claudelaunch.SessionVariable: true, ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 		launcher.TestPGVariable:          true,
 		runtime.SessionExclusiveVariable: true,
@@ -103,13 +104,18 @@ var runtimeOwned = func() map[string]bool {
 	}
 	owned[workspace.ReviewHeadEnv] = true
 	owned[workspace.ReviewBaseEnv] = true
+	owned[workspace.ReviewBaseRefEnv] = true
+	owned[workspace.ReviewComparisonEnv] = true
+	owned[workspace.ReviewCheckoutOnlyEnv] = true
 	owned[workspace.ReviewGitExecEnv] = true
+	owned[workspace.TaskRepositoryVariable] = true
+	owned[workspace.TaskDefaultBranchVariable] = true
 	return owned
 }()
 
 var composed = map[string]string{
 	settingsOverlays:                "the runtime composes in every pod from the operator's own overlays and the role's own (role_config_files)",
-	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue and role",
+	runtime.SpendAttributesVariable: "the runtime composes in every pod from the operator's own attributes and the launch's issue, role, repository and experiment arms",
 }
 
 var runtimeOwnedOrComposed = func() map[string]bool {
@@ -148,8 +154,6 @@ func (r *Runtime) specOwned() map[string]bool {
 	return runtimeOwnedOrComposed
 }
 
-const slackChannelsVariable = "LEGION_SLACK_CHANNELS"
-
 const (
 	machineIdentityVariable  = "AGENT_SECRETS_MACHINE_IDENTITY"
 	machineTokenFileVariable = "AGENT_SECRETS_MACHINE_TOKEN_FILE"
@@ -168,7 +172,7 @@ const sessionProxyAccountFlag = "--session-impersonate-service-account"
 
 const sessionWriterAudienceFlag = "--session-writer-audience"
 
-func legionVolumeNames(roles []claim.Role, exchange bool) []string {
+func legionVolumeNames(roles []claim.Role, exchange, blockWork bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
 		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, vwsGitCacheVolume,
@@ -177,6 +181,9 @@ func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
+	}
+	if blockWork {
+		names = append(names, workDiskMountVolume, workDiskStateVolume)
 	}
 	for _, role := range roles {
 		for _, prefix := range claim.SlotVolumePrefixes {
@@ -200,7 +207,7 @@ func agentSlotVolumeForm(name string, roles []claim.Role) (string, claim.Agent) 
 	return "", ""
 }
 
-func legionMountPaths(exchange bool) []string {
+func legionMountPaths(exchange, blockWork bool) []string {
 	paths := []string{
 		TreeRoot, LauncherDir, LauncherPrivateDir, StateDir, xdgConfigHome, ProvidersDir,
 		AgentSecretsKeyDir, AgentSecretsTokenDir, GHConfigDir, RolesDir, HomeMountsDir, RoleProbeDir,
@@ -208,6 +215,9 @@ func legionMountPaths(exchange bool) []string {
 	}
 	if exchange {
 		paths = append(paths, AgentSecretsExchangeDir)
+	}
+	if blockWork {
+		paths = append(paths, workDiskPath)
 	}
 	slices.Sort(paths)
 	return paths
@@ -238,19 +248,19 @@ type launch struct {
 	gitHubCredential *shimwire.LauncherGitHubCredential
 	gh               string
 	claude           claudeInputs
+	codex            codexInputs
+	codexArms        codexArmExposure
 	omp              ompInputs
+	ompRules         bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
+	workDiskNonce    string
 }
 
 type gatewayMark struct {
 	high bool
 	seq  int64
-}
-
-func (l launch) reviewRole() bool {
-	return l.spec.PhaseCommits.Known && plan.ReviewWorker(l.spec.Role, l.spec.PhaseCommits.Commits)
 }
 
 func (l launch) workingDir() string {
@@ -260,15 +270,25 @@ func (l launch) workingDir() string {
 	return l.workspace
 }
 
-func (l *launch) keepWorkspace() error {
-	if _, issue := l.kind.(issuePod); !issue || l.kept.virtual == (l.virtual != nil) {
+func (l *launch) keepWorkspace(repo ghrepo.Repository) error {
+	if _, issue := l.kind.(issuePod); !issue || l.spec.TaskPodUID != "" && l.spec.TaskRepositoryCredential != nil {
 		return nil
 	}
-	dir, err := issueWorkspaceDir(l.spec.Repository, l.spec.Issue, l.kept.virtual)
+	if l.kept.virtual == (l.virtual != nil) && repo == l.spec.Repository {
+		return nil
+	}
+	root := TreeRoot
+	if l.kept.virtual {
+		root = VWSRoot
+	}
+	located, err := workspace.Location(root, repo, l.spec.Issue)
 	if err != nil {
 		return err
 	}
-	l.workspace = dir
+	l.workspace = located.Dir
+	if l.runsCodex() && !l.kept.virtual {
+		l.codex.writableRoots = codexCheckoutRoots(located, l.codex.work)
+	}
 	return nil
 }
 
@@ -392,6 +412,33 @@ func (l launch) overlays(r *Runtime) (files []string, carried []runtime.Variant)
 	return withVariantOverlays(l.spec.OwnConfigFiles(r.roleConfigFiles), runtime.VariantOverlays(l.spec.Variants)), l.spec.Variants
 }
 
+type codexArmExposure struct {
+	carried    []runtime.Variant
+	leftOut    []string
+	notCarried []string
+}
+
+func codexExperimentArms(variants []runtime.Variant) codexArmExposure {
+	var exposure codexArmExposure
+	var excludedFiles []string
+	for _, arm := range variants {
+		if len(arm.ConfigFiles) == 0 {
+			exposure.carried = append(exposure.carried, arm)
+			continue
+		}
+		exposure.notCarried = append(exposure.notCarried, arm.Experiment+"/"+arm.Name)
+		field := armOverlaysField(arm)
+		for _, file := range arm.ConfigFiles {
+			if slices.Contains(excludedFiles, file) {
+				continue
+			}
+			excludedFiles = append(excludedFiles, file)
+			exposure.leftOut = append(exposure.leftOut, field+" "+file+": Codex does not read "+settingsOverlays)
+		}
+	}
+	return exposure
+}
+
 func withVariantOverlays(own, variants []string) []string {
 	if len(variants) == 0 {
 		return own
@@ -404,6 +451,7 @@ type claudeInputs struct {
 	session string
 	resume  bool
 	mcp     string
+	servers map[string]claudelaunch.Server
 }
 
 type ompInputs struct {
@@ -466,8 +514,10 @@ func sessionIDFault(id string) string {
 
 func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime.BackendClaude }
 
+func (l launch) runsOMP() bool { return runtime.Of(l.spec.Backend) == runtime.BackendOmp }
+
 func (l launch) resumesOMP() bool {
-	return !l.runsClaude() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
+	return l.runsOMP() && (l.spec.ResumeSessionFile != "" || l.spec.ResumeSession != "")
 }
 
 func (l launch) slot() claim.Agent {
@@ -488,44 +538,72 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 	if !spec.PhaseCommits.Known {
 		return launch{}, refuse("the spec does not say whether %s commits in its phase (PhaseCommits), so the runtime cannot tell whether it is a review role", spec.Role)
 	}
+	if spec.AgentProgram != "" && spec.Role != claim.RoleImplementer {
+		return launch{}, refuse("the %s reads no task of its own from Dispatch, and only the %s runs its program through the launcher: order the %s without an agent program",
+			spec.Role, claim.RoleImplementer, spec.Role)
+	}
 	slot, _ := spec.Claim.Slot()
 	l := launch{spec: spec, name: r.sandboxOf(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	where := r.sandboxConfig.Controller()
 	if _, issue := l.kind.(issuePod); issue {
 		where = r.sandboxConfig.Of(spec.Issue)
-		if r.sandboxConfig.VirtualWorkspace(spec.Issue, spec.Repository.String()) {
+		virtualRepository := spec.Repository.String()
+		if spec.KeepIssueVolume {
+			virtualRepository = ""
+		}
+		if r.sandboxConfig.VirtualWorkspace(spec.Issue, virtualRepository) {
 			l.virtual = r.sandboxConfig.Virtual
 		}
 	}
 	r.workspaceCache(&l)
 	if where == SandboxMicroVM {
 		l.microVM = r.sandboxConfig.MicroVM
+		if l.virtual != nil && l.microVM != nil && l.microVM.BlockWork.selectsIssue(spec.Issue) {
+			return launch{}, refuse("runtime.kubernetes.sandbox.microvm.block_work selects this issue, which already uses a virtual workspace")
+		}
+	}
+	if spec.KeepIssueVolume {
+		if l.microVM == nil {
+			return launch{}, refuse("a kept issue volume requires a non-virtual microVM")
+		}
+		l.microVM = l.microVM.retainingVolume()
+	}
+	if l.runsCodex() {
+		codex, err := r.codexInputs(l)
+		if err != nil {
+			return launch{}, refuse("%v", err)
+		}
+		l.codex = codex
+		l.codexArms = codexExperimentArms(spec.Variants)
 	}
 	if l.runsClaude() {
-		if spec.ResumeSession != "" {
+		if spec.ResumeSession != "" && spec.AgentProgram == "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
 		}
-		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp)}
+		l.claude = claudeInputs{legion: r.tools.Legion, session: claudelaunch.NewSessionID(), mcp: string(mcp),
+			servers: claudelaunch.MCPServers(claudeBun, claudePluginDir, claudeConfigDir(slot))}
 		if spec.ResumeSessionFile != "" {
 			session, err := claudelaunch.ResumeSession(claudeConfigDir(slot), spec.ResumeSessionFile)
 			if err != nil {
 				return launch{}, refuse("%v", err)
 			}
 			l.claude.session, l.claude.resume = session, true
+		} else if spec.ResumeSession != "" {
+			l.claude.session, l.claude.resume = spec.ResumeSession, true
 		}
 	}
-	if !l.runsClaude() && l.trades(r) {
+	if l.runsOMP() && l.trades(r) {
 		omp, err := ompSessionOf(spec)
 		if err != nil {
 			return launch{}, refuse("%v", err)
 		}
 		l.omp = omp
 	}
-	if r.captureSessionEvidence && !l.runsClaude() && l.omp.session == "" {
+	if r.captureSessionEvidence && l.runsOMP() && l.omp.session == "" {
 		return launch{}, refuse("session evidence requires a named Oh My Pi session")
 	}
 	if err := l.kind.prepare(&l); err != nil {
@@ -591,12 +669,19 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
 	}
+	if l.runsCodex() {
+		return codexInstall.Argv(l.codex.legion, l.codex.base, l.codex.model, systemPromptPath(l.spec.Generation), runtime.CodexPodTokenFile, l.codex.writableRoots...)
+	}
 	envoy, legion := envoyPlugin, legionPlugin
 	if l.spec.Plugins != nil {
 		slot := l.slot()
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(slot), l.spec.Generation))
 	}
-	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion)
+	if l.ompRules {
+		argv = append(argv, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
+	}
+	argv = append(argv, "--model", l.spec.OhMyPiModel())
 	resumed := true
 	switch {
 	case l.spec.ResumeSession != "":
@@ -699,6 +784,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	if l.virtual != nil {
 		spec.SecurityContext.SeccompProfile = &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	}
+	if work := l.blockWork(); work != nil {
+		r.withIssueBlockWork(l, work, &spec)
+	}
 	for i := range spec.InitContainers {
 		kubeletLiteral(&spec.InitContainers[i])
 	}
@@ -710,6 +798,9 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 		podShapeAnnotation:        r.podShapes[l.shapeKey()],
 		contractAnnotation:        strconv.Itoa(r.contracts.Daemon),
 		gatewayClassSeqAnnotation: strconv.FormatInt(l.gatewayMark.seq, 10),
+	}
+	if l.blockWork() != nil && l.workDiskNonce != "" {
+		annotations[workDiskFormat] = l.workDiskNonce
 	}
 	if l.kind.asksExtendedRunTime(r) {
 		annotations[safeToEvictAnnotation] = "false"
@@ -724,7 +815,7 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	}
 	if l.virtual != nil {
 		labels[labelWorkspace] = workspaceVirtual
-		labels["theorem.dev/metadata"] = "denied"
+		labels[l.virtual.MetadataDenialLabel] = metadataDenied
 	}
 	if r.leakCheck.Configured() {
 		annotations[leakCheckerAnnotation] = r.leakCheck.ManifestSHA256
@@ -1059,20 +1150,26 @@ func (r *Runtime) operatorOverlays() []string {
 const settingsOverlays = "PI_CONFIG_FILES"
 
 func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
-	overlays, carried := l.overlays(r)
-	told := strings.Join(overlays, ":")
-	env := composeEntry(r.operatorEnv(), settingsOverlays, func(operator string) string {
-		switch {
-		case l.kept != nil, operator == "":
-			return told
-		case told == "":
-			return operator
-		default:
-			return operator + ":" + told
-		}
-	})
+	env := r.operatorEnv()
 	spec := l.spec
-	spec.Variants = carried
+	if l.runsCodex() {
+		env = slices.DeleteFunc(env, func(entry corev1.EnvVar) bool { return entry.Name == settingsOverlays })
+		spec.Variants = l.codexArms.carried
+	} else {
+		overlays, carried := l.overlays(r)
+		told := strings.Join(overlays, ":")
+		env = composeEntry(env, settingsOverlays, func(operator string) string {
+			switch {
+			case l.kept != nil, operator == "":
+				return told
+			case told == "":
+				return operator
+			default:
+				return operator + ":" + told
+			}
+		})
+		spec.Variants = carried
+	}
 	return composeEntry(env, runtime.SpendAttributesVariable, func(operator string) string {
 		return runtime.SpendResourceAttributes(operator, spec)
 	})
@@ -1125,12 +1222,16 @@ func roleEnvironment(slot claim.Agent) []corev1.EnvVar {
 }
 
 func roleStateHome(slot claim.Agent) string {
-	return scratchRoot + "/state/" + string(slot)
+	return launcher.RoleStateHome(string(slot))
 }
 
 func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"
 }
+
+const claudeRuntimeDir = StateDir + "/claude-run"
+
+const claudeRuntimeVariable = "XDG_RUNTIME_DIR"
 
 const (
 	uvPythonRoot = TreeRoot + "/uv/python"
@@ -1223,15 +1324,13 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 	if _, issue := l.kind.(issuePod); issue && r.testPostgres {
 		add(launcher.TestPGVariable, testPGStartDSN)
 	}
-	if spec.Role == claim.RoleController {
-		add(slackChannelsVariable, r.slackChannelsValue())
-	}
 	if l.runsClaude() {
 		for _, pair := range claudelaunch.Environment(claudeConfigDir(slot)) {
 			name, value, _ := strings.Cut(pair, "=")
 			add(name, value)
 		}
 		add(claudelaunch.SessionVariable, l.claude.session)
+		add(claudeRuntimeVariable, claudeRuntimeDir)
 	}
 	env = append(env, roleEnvironment(slot)...)
 	env = append(env, corev1.EnvVar{Name: "POD_UID", ValueFrom: &corev1.EnvVarSource{
@@ -1245,11 +1344,19 @@ func (r *Runtime) mainEnvironment(l launch) []corev1.EnvVar {
 		add(name+"_FILE", generationDir(l.spec.Generation)+"/"+name)
 	}
 	env = append(env, r.providersPointers()...)
-	if r.sessionStore.Kind.InDatabase() {
+	if r.sessionStore.Kind.InDatabase() && !l.runsCodex() {
 		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
 		add(ompsessions.DSNFileVariable, r.sessionDSNFile(l))
 	}
-	if l.resumesOMP() {
+	if l.runsCodex() {
+		env = slices.DeleteFunc(env, func(v corev1.EnvVar) bool { return runtime.ReplacedByCodex(v.Name) })
+		for _, pair := range codexInstall.Environment(l.codex.home, systemPromptPath(spec.Generation), spec) {
+			name, value, _ := strings.Cut(pair, "=")
+			add(name, value)
+		}
+		add(runtime.CodexWorkDirectoryVariable, l.codex.work)
+	}
+	if l.resumesOMP() || (l.runsOMP() && l.omp.session != "") {
 		add(runtime.SessionExclusiveVariable, runtime.SessionExclusiveValue)
 	}
 	return env

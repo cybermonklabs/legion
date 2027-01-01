@@ -1,0 +1,13 @@
+# nats-barrier-deny-dropped-natsgrant: the protected families lose the notification stream's barrier, so Dispatch's grant leaves Envoy with no deny of it.
+# package: ./natsgrant/
+# must fail: TestEveryOtherGrantIsDeniedTheBarriers
+--- a/packages/envoy/natsgrant/families.go
++++ b/packages/envoy/natsgrant/families.go
+@@ -79,7 +79,6 @@
+ 		family(native.RoleDeadLetterPrefix + "*.*"),
+ 		family(native.CatchupVisibilitySubject, writerCatchupStore),
+ 		family(envoyLane+"catchup.witness", writerCatchupStore),
+-		family(bus.NotificationsHoldBarrier, writerHeldOperator, writerStoreOperator),
+ 		family(envoyLane+"brokerwake.>", writerBrokerWake),
+ 		family(envoyLane + "mark.owner.>"),
+ 		family(envoyLane + "mark.*.*"),

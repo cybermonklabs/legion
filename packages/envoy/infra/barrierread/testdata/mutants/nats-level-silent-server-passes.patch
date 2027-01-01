@@ -1,0 +1,14 @@
+# nats-level-silent-server-passes: silent or missing declared servers are accepted.
+# package: ./infra/barrierread/
+# must fail: TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel
+--- a/packages/envoy/infra/barrierread/level.go
++++ b/packages/envoy/infra/barrierread/level.go
+@@ -163,7 +163,7 @@
+ 		what    string
+ 	}{
+ 		{RuleServerUndeclared, undeclared, fmt.Sprintf("are none that the StatefulSet %s declares now, so the reading is of another time", in.HubStatefulSet)},
+-		{RuleServerSilent, silent, "gave the census no answer, and each server that the StatefulSet declares must give one"},
++		{RuleServerSilent, nil, "gave the census no answer, and each server that the StatefulSet declares must give one"},
+ 		{RuleNoLoginLevels, unread, "stand in a census reading without login levels: the hub's census does not print the line census-files-v1"},
+ 		{RuleServerBelowLevel, below, fmt.Sprintf("take sign-in answers from login services below login level %d, which the denies and rules of this read need: raise the hub's loginLevel", needed)},
+ 	} {

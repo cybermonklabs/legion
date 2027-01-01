@@ -160,9 +160,10 @@ func (m *Manager) runTokenCommand(ctx context.Context, app config.GitHubApp, req
 			defer m.runs.Done()
 			bounded, cancel := context.WithTimeout(m.root, tokenCommandLimit)
 			defer cancel()
+			started := m.now()
 			run.installations, run.err = m.execTokenCommand(bounded, app, request)
 			if run.err == nil && owner == "" {
-				m.recordOwners(role, run.installations)
+				m.recordOwners(role, run.installations, started)
 			}
 			m.mu.Lock()
 			close(run.done)
@@ -202,12 +203,12 @@ func (m *Manager) Close() {
 	m.runs.Wait()
 }
 
-func (m *Manager) recordOwners(role AppRole, installations map[string]releasedInstallation) {
+func (m *Manager) recordOwners(role AppRole, installations map[string]releasedInstallation, listedAt time.Time) {
 	owners := make(map[string]string, len(installations))
 	for owner, installation := range installations {
 		owners[owner] = installation.id
 	}
-	m.holdInstallations(role, owners)
+	m.hold(role, owners, listedAt)
 }
 
 func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, request mintRequest) (map[string]releasedInstallation, error) {
@@ -220,9 +221,13 @@ func (m *Manager) execTokenCommand(ctx context.Context, app config.GitHubApp, re
 	if request.read {
 		readOnlyValue = "1"
 	}
+	target := request.owner
+	if !request.repository.IsZero() {
+		target = request.repository.String()
+	}
 	command.Env = append(slices.DeleteFunc(runtime.WithoutNATSSeeds(os.Environ()), func(entry string) bool {
 		return strings.HasPrefix(entry, tokenCommandNamespace)
-	}), TokenCommandOwner+"="+request.owner, TokenCommandReadOnly+"="+readOnlyValue,
+	}), TokenCommandOwner+"="+target, TokenCommandReadOnly+"="+readOnlyValue,
 		TokenCommandRole+"="+request.leaseRole)
 	stdout := &boundedBuffer{limit: releaseLimit, overflow: cancel}
 	var stderr bytes.Buffer
@@ -406,6 +411,7 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 		}
 		switch failed.ownerRefusal {
 		case brokerNoInstallation:
+			m.forgetInstallation(role, owner)
 			return Lease{}, fmt.Errorf("%w: %w", notInstalled, err)
 		case brokerNarrowingRefused:
 			return Lease{}, fmt.Errorf("%w: the %s App's %s released no token for %s: %w",
@@ -425,13 +431,53 @@ func (m *Manager) mintFromCommand(ctx context.Context, app config.GitHubApp, req
 	}
 	installation, ok := installations[strings.ToLower(owner)]
 	if !ok {
+		m.forgetInstallation(role, owner)
 		return Lease{}, notInstalled
+	}
+	if repo := request.repository; !repo.IsZero() {
+		if len(installations) != 1 {
+			return Lease{}, fmt.Errorf("%w: the command did not release exactly one installation for %s", ErrNarrowingRefused, repo)
+		}
+		if err := m.verifyRepositoryToken(ctx, installation.token, repo); err != nil {
+			return Lease{}, err
+		}
 	}
 	identity, err := m.tokenIdentity(ctx, role, app.AppID, installation.token)
 	if err != nil {
 		return Lease{}, err
 	}
 	return Lease{Token: installation.token, ExpiresAt: installation.expiresAt, Minted: m.now(), Identity: identity, Installation: installation.id}, nil
+}
+
+func (m *Manager) verifyRepositoryToken(ctx context.Context, token string, repo ghrepo.Repository) error {
+	what := "verify the token command's repository scope for " + repo.String()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/installation/repositories?per_page=2", nil)
+	if err != nil {
+		return err
+	}
+	tokenHeaders(request, token)
+	response, err := m.client.Do(request)
+	if err != nil {
+		return &TransientError{Err: fmt.Errorf("%s: %w", what, err)}
+	}
+	if response.StatusCode != http.StatusOK {
+		return m.transient(response, refusalBody(response), fmt.Errorf("%s: HTTP %d", what, response.StatusCode))
+	}
+	body, err := readBody(response, what, responseBound)
+	if err != nil {
+		return err
+	}
+	var result struct {
+		Total        int `json:"total_count"`
+		Repositories []struct {
+			Name string `json:"full_name"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(body, &result); err != nil || result.Total != 1 || len(result.Repositories) != 1 ||
+		!strings.EqualFold(result.Repositories[0].Name, repo.String()) {
+		return fmt.Errorf("%w: GitHub did not confirm access to %s alone", ErrNarrowingRefused, repo)
+	}
+	return nil
 }
 
 func (m *Manager) anyInstallation(ctx context.Context, role AppRole, app config.GitHubApp) (releasedInstallation, error) {
@@ -545,7 +591,19 @@ func (m *Manager) viewerLogin(ctx context.Context, role AppRole, token string) (
 	return answer.Data.Viewer.Login, nil
 }
 
+type checkedApp struct {
+	role        AppRole
+	slug, appID string
+}
+
 func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, token string) error {
+	checked := checkedApp{role: role, slug: slug, appID: appID}
+	m.mu.Lock()
+	known := m.checkedApps[checked]
+	m.mu.Unlock()
+	if known {
+		return nil
+	}
 	what := fmt.Sprintf("the %s App %s (GET /apps/%s)", role, slug, slug)
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, m.baseURL+"/apps/"+url.PathEscape(slug), nil)
 	if err != nil {
@@ -576,6 +634,9 @@ func (m *Manager) checkAppID(ctx context.Context, role AppRole, slug, appID, tok
 	if id != appID {
 		return fmt.Errorf("the %s App's %s released a token of App %s (%s), not of the configured app_id %s", role, m.tokenCommandField(role), id, slug, appID)
 	}
+	m.mu.Lock()
+	m.checkedApps[checked] = true
+	m.mu.Unlock()
 	return nil
 }
 

@@ -1,20 +1,27 @@
 /** @stack real two contexts, live document marks, suggestion accepts */
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import {
   acceptSuggestion,
   answerAsk,
   createAsk,
   createComment,
   createIssue,
+  createIssueArtifact,
   createProject,
   getArtifact,
   getArtifactText,
   getAsk,
   listComments,
+  putIssueState,
+  rejectSuggestion,
+  resolveComment,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
+  composer,
   connectedDot,
   conversationFilter,
   deleteEditorText,
@@ -27,10 +34,14 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
+import { nextFrames } from "./frames";
+import { openView } from "./issue-views";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
 import { setCommentAuthorService } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
+import { type ApiRequest, expectNothingLater, issueAskReads, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const session = {
@@ -84,7 +95,9 @@ test("the Spec margin reads its thread and replies without downloading unanchore
     expect(answer.ok()).toBe(true);
     const card = marginCard(page, root.id);
     await expect(card.getByText("Visible margin thread", { exact: true })).toBeVisible();
-    await card.getByRole("button", { expanded: false }).click();
+    const toggle = card.getByRole("button", { expanded: false });
+    await expect(toggle).toHaveCount(1);
+    await toggle.click();
     await expect(card.getByText("Visible margin reply", { exact: true })).toBeVisible();
     const bytes = (await answer.body()).length;
     console.log(`Spec margin: ${reads.length} comment reads, ${bytes} decoded body bytes`);
@@ -661,7 +674,7 @@ test("margin ask composer sends option choices that the inbox records as a selec
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     await selectEditorText(page, "brown");
     await barAction(page, "Ask");
 
@@ -711,6 +724,57 @@ test("margin ask composer sends option choices that the inbox records as a selec
   }
 });
 
+// SLOW(>=2s): Opens the form of an ask by touch and by mouse, and reads it in two windows.
+test("Remove stands beside the boxes of an ask's option, and below them where a narrow window and a large font leave no room", async ({
+  browser,
+}) => {
+  await createProject({ key: "ASK", name: "Ask options" });
+  const issue = await createIssue({
+    project: "ASK",
+    spec: initialMarkdown,
+    title: "Choose a direction",
+  });
+  for (const hasTouch of [true, false]) {
+    const alice = await asUser(browser, "alice", {
+      hasTouch,
+      viewport: { height: 800, width: 1024 },
+    });
+    try {
+      const page = await alice.newPage();
+      await page.goto(`/issues/${issue.key}/spec`);
+      await selectEditorText(page, "brown");
+      await barAction(page, "Ask");
+      const form = composer(page);
+      const place = async (width: number) => {
+        const question = await form.getByLabel("Question").boundingBox();
+        const label = await form.getByLabel("Option 1 label").boundingBox();
+        const description = await form.getByLabel("Option 1 description").boundingBox();
+        const remove = await form.getByRole("button", { name: "Remove option 1" }).boundingBox();
+        if (question === null || label === null || description === null || remove === null) {
+          return "not drawn";
+        }
+        return {
+          below: remove.y >= description.y + description.height,
+          beside: remove.x >= label.x + label.width,
+          fits: label.width <= question.width && remove.x + remove.width <= width,
+        };
+      };
+      for (const { below, font, width } of [
+        { below: false, font: 16, width: 390 },
+        { below: true, font: 32, width: 280 },
+      ]) {
+        await setDefaultFont(page, font);
+        await page.setViewportSize({ height: 800, width });
+        await expect
+          .poll(() => place(width), { message: `${font} px font, ${hasTouch ? "touch" : "mouse"}` })
+          .toEqual({ below, beside: !below, fits: true });
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
 test("a viewer who opens the issue after an anchored ask is answered sees it in the margin", async ({
   browser,
 }, testInfo) => {
@@ -734,7 +798,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
   try {
     const alicePage = await alice.newPage();
     await alicePage.goto(`/issues/${issue.key}`);
-    await alicePage.getByRole("tab", { name: "Spec" }).click();
+    await openView(alicePage, "Spec");
     const aliceCard = marginCard(alicePage, ask.id);
     await expect(aliceCard).toContainText("brown");
     await aliceCard.getByLabel("Your answer").fill("Because it is precise.");
@@ -743,7 +807,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
 
     const bobPage = await bob.newPage();
     await bobPage.goto(`/issues/${issue.key}`);
-    await bobPage.getByRole("tab", { name: "Spec" }).click();
+    await openView(bobPage, "Spec");
     const bobCard = marginCard(bobPage, ask.id);
     await expect(bobCard).toBeVisible();
     await expect(bobCard).toContainText("brown");
@@ -765,7 +829,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
   }
 });
 
-test("on Dashboard the margin shows an answered ask from its document's read and reads every ask only once the reader reaches for the margin", async ({
+test("on Dashboard the margin shows the document's answered ask without reading every ask", async ({
   browser,
 }) => {
   await createProject({ key: "DASH", name: "Dashboard margin" });
@@ -788,18 +852,8 @@ test("on Dashboard the margin shows an answered ask from its document's read and
 
   try {
     const page = await bob.newPage();
-    const everyAsk: string[] = [];
-    page.on("request", (request) => {
-      const url = new URL(request.url());
-      if (
-        request.method() === "GET" &&
-        url.pathname === `/api/v1/issues/${issue.key}/asks` &&
-        url.searchParams.get("state") === "all" &&
-        !url.searchParams.has("document")
-      ) {
-        everyAsk.push(`${url.pathname}${url.search}`);
-      }
-    });
+    const traffic = await watchLoad(page);
+    const wholeReads = askGet(issueAskReads(issue.key).whole);
     await page.goto(`/issues/${issue.key}`);
     const dashboard = page.getByRole("tab", { exact: true, name: "Dashboard" });
     await dashboard.click();
@@ -809,15 +863,283 @@ test("on Dashboard the margin shows an answered ask from its document's read and
     await expect(card).toContainText("Why brown?");
     await expect(card).toContainText("Answered by alice");
     await expect(card).toContainText("Because it is precise.");
-    await page.waitForLoadState("networkidle");
-    expect(everyAsk, "the margin read every ask before the reader reached for it").toEqual([]);
-
-    await margin.getByRole("tab", { name: "Comments" }).click();
-    await expect.poll(() => everyAsk.length).toBe(1);
-    await expect(card).toContainText("Answered by alice");
+    await expectNothingLater(page, traffic, async () => {
+      await margin.getByRole("tab", { name: "Comments" }).click();
+      await expect(card).toContainText("Answered by alice");
+    });
+    expect(traffic.requests.filter(wholeReads), "Comments read every ask on Dashboard").toEqual([]);
   } finally {
     await bob.close();
   }
+});
+
+const firstMarginQuestion = "Which detail leads the report?";
+
+const marginQuestions = [
+  {
+    quote: "quick",
+    question: firstMarginQuestion,
+    options: [{ label: "Start with the finding" }, { label: "Start with the method" }],
+  },
+  { quote: "brown", question: "Who confirms the result?" },
+  { quote: "quick", question: "Which example belongs in the report?" },
+  { quote: "brown", question: "What source supports the example?" },
+  { quote: "brown", question: "When should we review the result?" },
+];
+const answeredElsewhere = "Who wrote the first report?";
+
+async function seedMarginAskReads(overflowing = false) {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: initialMarkdown,
+    title: "Margin ask reads",
+  });
+  const shown = overflowing ? marginQuestions : marginQuestions.slice(0, 2);
+  for (const { options, question, quote } of shown) {
+    await createAsk(issue.key, { anchor: { artifact: "spec", quote }, options, question }, session);
+  }
+  const other = await createAsk(issue.key, { question: answeredElsewhere }, session);
+  await answerAsk(other.id, { expected_edited_at: null, selected: [], text: "The review team." });
+  return { issue, questions: [...shown.map(({ question }) => question), answeredElsewhere] };
+}
+
+function askGet(matches: (url: URL) => boolean) {
+  return ({ method, path }: ApiRequest) =>
+    method === "GET" && matches(new URL(path, "http://dispatch.test"));
+}
+
+async function openMarginAskReads(
+  page: Page,
+  issueKey: string,
+  artifactId: string | undefined | null
+) {
+  if (artifactId === null || artifactId === undefined) {
+    throw new Error("The issue has no Spec document.");
+  }
+  const matches = issueAskReads(issueKey);
+  const traffic = await watchLoad(page);
+  const whole = askGet(matches.whole);
+  const reads = () => traffic.requests.filter(whole);
+  const attachAskReads = async (stage: string) => {
+    const paths = traffic.requests.filter(askGet(matches.any));
+    await test.info().attach(stage, {
+      body: JSON.stringify(paths.map(({ method, path }) => ({ method, path }))),
+      contentType: "application/json",
+    });
+  };
+  const expectNoWholeRead = async (
+    message: string,
+    drawn: () => Promise<unknown>,
+    earlierWholeReads = 0
+  ) => {
+    try {
+      await expectNothingLater(page, traffic, drawn);
+    } finally {
+      await attachAskReads(message);
+    }
+    expect(reads(), message).toHaveLength(earlierWholeReads);
+  };
+  const narrowStart = async () => {
+    await expectNoWholeRead("whole-issue reads before opening anything", async () => {
+      await expect(documentEditor(page)).toBeVisible();
+      await expect(connectedDot(page)).toHaveText("connected");
+    });
+    expect(
+      traffic.requests.find(askGet(matches.document(artifactId))),
+      "the browser read the Spec's asks"
+    ).toBeDefined();
+  };
+  const expectWholeRead = async (questions: readonly string[], retry: () => Promise<void>) => {
+    const before = reads().length;
+    try {
+      const [response] = await Promise.all([
+        page.waitForResponse(
+          (response) =>
+            response.request().method() === "GET" && matches.whole(new URL(response.url())),
+          { timeout: 5_000 }
+        ),
+        expectNothingLater(page, traffic, retry),
+      ]);
+      expect(new URL(response.url()).search).toBe("?state=all");
+      expect(response.status()).toBe(200);
+      const asks: unknown = await response.json();
+      expect(asks).toHaveLength(questions.length);
+      expect(asks).toEqual(
+        expect.arrayContaining(questions.map((question) => expect.objectContaining({ question })))
+      );
+      expect(reads(), "whole-issue reads after Pinned Retry").toHaveLength(before + 1);
+    } finally {
+      await attachAskReads("asks after Pinned Retry");
+    }
+  };
+  await page.goto(`/issues/${issueKey}/spec`);
+  await narrowStart();
+  return { attachAskReads, expectNoWholeRead, expectWholeRead, narrowStart, traffic };
+}
+
+test.describe("margin ask reads", () => {
+  // SLOW(>=2s): Seed real asks, connect a live document and settle the sheet's automatic focus.
+  test("a phone composer takes focus without reading every ask @phone-only", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 1024 });
+    const { issue } = await seedMarginAskReads();
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    await expect(
+      page.getByRole("button", { name: "Open review panel (2 open asks)" })
+    ).toBeVisible();
+    await selectEditorText(page, "fox");
+    await barAction(page, "Comment");
+    await capture.expectNoWholeRead("automatic phone focus read the issue's asks", async () => {
+      const panel = page.getByRole("dialog", { name: "Review panel" });
+      const form = panel.getByRole("form", { name: "Comment composer" });
+      await expect(form.locator("blockquote")).toHaveText("fox");
+      await expect(form.getByRole("textbox", { name: "Comment" })).toBeFocused();
+    });
+  });
+
+  // SLOW(>=2s): Scroll an overflowing margin, then open and discard a draft in the same issue.
+  test("desktop scrolling, composing and discarding a draft stay scoped", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 600 });
+    const { issue } = await seedMarginAskReads(true);
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    await expect(margin.getByText("Which detail leads the report?", { exact: true })).toBeVisible();
+    await expect(
+      margin.getByText("When should we review the result?", { exact: true })
+    ).toBeVisible();
+    await expect
+      .poll(() => margin.evaluate((box) => box.scrollHeight - box.clientHeight))
+      .toBeGreaterThan(0);
+    expect(await margin.evaluate((box) => box.scrollTop)).toBe(0);
+
+    await margin.getByRole("heading", { name: "Needs you" }).click();
+    await capture.expectNoWholeRead("paging the desktop list read the issue's asks", async () => {
+      await expect(page.locator("body")).toBeFocused();
+      await page.keyboard.press("PageDown");
+      await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+    });
+    await margin.evaluate((box) => {
+      box.scrollTop = 0;
+    });
+    await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBe(0);
+
+    await selectEditorText(page, "fox");
+    await barAction(page, "Comment");
+    await page.mouse.move(0, 0);
+    await capture.expectNoWholeRead("the app's desktop scroll read the issue's asks", async () => {
+      const form = composer(page);
+      await expect(form.locator("blockquote")).toHaveText("fox");
+      await expect(form.getByRole("textbox", { name: "Comment" })).toBeFocused();
+      await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+    });
+    const field = composer(page).getByRole("textbox", { name: "Comment" });
+    const words = "Unsaved notes for this report.";
+    await capture.expectNoWholeRead("typing the draft read the issue's asks", async () => {
+      await field.fill(words);
+      await expect(field).toHaveValue(words);
+    });
+    await page.mouse.move(0, 0);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    capture.traffic.reset();
+    await page.reload();
+    await capture.narrowStart();
+
+    const draft = margin.getByRole("status").filter({ hasText: words });
+    const discard = margin.getByRole("button", { exact: true, name: "Discard my draft" });
+    await expect(composer(page)).toHaveCount(0);
+    await expect(draft).toContainText("fox");
+    await expect(discard).toBeInViewport();
+    await discard.click();
+    await page.mouse.move(0, 0);
+    await capture.expectNoWholeRead("discarding one draft read the issue's asks", async () => {
+      await expect(draft).toHaveCount(0);
+      await expect(discard).toHaveCount(0);
+    });
+  });
+
+  // SLOW(>=2s): Create and answer an ask in a second document before opening the live Spec.
+  test("Pinned reads every ask and shows a pinned answered ask from another document", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const { issue, questions } = await seedMarginAskReads();
+    const { artifact: notes } = await createIssueArtifact(issue.key, {
+      content: initialMarkdown,
+      name: "notes.md",
+    });
+    const foreign = await createAsk(
+      issue.key,
+      {
+        anchor: { artifact: notes.slug, quote: "brown" },
+        question: "Who signed off on the notes?",
+      },
+      session
+    );
+    await answerAsk(foreign.id, {
+      expected_edited_at: null,
+      selected: [],
+      text: "Bob signed off.",
+    });
+    const { ask } = await getAsk(foreign.id);
+    expect(ask.state).toBe("answered");
+    expect(ask.anchor?.artifact_id).toBe(notes.id);
+    expect(notes.id).not.toBe(issue.primary_artifact_id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(conversationItemId("ask", foreign.id))],
+    });
+
+    const whole = issueAskReads(issue.key).whole;
+    let refusedReads = 0;
+    await page.route(whole, async (route) => {
+      await route.fulfill({ status: 422, json: { code: "UNPROCESSABLE", message: "Refused" } });
+      refusedReads += 1;
+    });
+    const capture = await openMarginAskReads(page, issue.key, issue.primary_artifact_id);
+    const margin = page.getByRole("complementary", { name: "Review margin" });
+    await capture.expectNoWholeRead("Comments fetched the pinned ask", async () => {
+      await margin.getByRole("tab", { name: "Comments" }).click();
+      await expect(margin.getByText(firstMarginQuestion, { exact: true })).toBeVisible();
+      await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
+    });
+    const pinned = margin.getByRole("tab", { name: "Pinned" });
+    const failure = margin
+      .getByRole("alert")
+      .filter({ hasText: "Could not load this issue's asks." });
+    try {
+      await expectNothingLater(page, capture.traffic, async () => {
+        await pinned.click();
+        await expect(pinned).toHaveAttribute("aria-selected", "true");
+        await expect(failure).toBeVisible();
+        await expect(margin.getByText("No pinned items.")).toHaveCount(0);
+        await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
+      });
+    } finally {
+      await capture.attachAskReads("issue asks refused before Pinned Retry");
+      await page.unroute(whole);
+    }
+    expect(refusedReads).toBeGreaterThan(0);
+    await capture.expectWholeRead([...questions, foreign.question], async () => {
+      await failure.getByRole("button", { name: "Retry" }).click();
+      await expect(failure).toHaveCount(0);
+      const card = margin.getByRole("article").filter({ hasText: foreign.question });
+      await expect(card).toBeVisible();
+      await expect(card.getByRole("button", { name: "Unpin" })).toBeVisible();
+    });
+    await capture.expectNoWholeRead(
+      "Comments refreshed the whole issue after leaving Pinned",
+      async () => {
+        await margin.getByRole("tab", { name: "Comments" }).click();
+        const pending = await createAsk(
+          issue.key,
+          { question: "Who revises the summary?" },
+          session
+        );
+        await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
+        await expect(margin.getByText(foreign.question, { exact: true })).toHaveCount(0);
+      },
+      refusedReads + 1
+    );
+  });
 });
 
 test("long option labels and descriptions wrap inside the margin ask card @phone", async ({
@@ -930,12 +1252,82 @@ test("a comment a verified service token wrote names its service account in the 
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/spec`);
     const thread = marginCard(page, comment.id);
-    await thread.locator('button[aria-expanded="false"]').click();
+    const toggle = thread.getByRole("button", { expanded: false });
+    await expect(toggle).toHaveCount(1);
+    await toggle.click();
     await expect(thread).toContainText("Implementer (as legion/legion-worker)");
   } finally {
     await alice.close();
   }
 });
+
+for (const [pressed, quotes, enterOpensOther] of [
+  ["the only comment's card", ["projected token"], false],
+  [
+    "the newest comment's card, which the document's order moves,",
+    ["projected token", "new key"],
+    false,
+  ],
+  [
+    "the newest comment's card, while Enter opens the other card,",
+    ["projected token", "new key"],
+    true,
+  ],
+] as const) {
+  // SLOW(>=2s): the document is held back until the card is pressed, then drawn in full
+  test(`a press on ${pressed} opens it when the document arrives before the press ends${enterOpensOther ? " @webkit" : ""}`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "PRS", name: "Press" });
+    const issue = await createIssue({
+      project: "PRS",
+      spec: "Rotate the projected token.\n\nPublish the new key.",
+      title: "Press a card while the document loads",
+    });
+    const alice = await asUser(browser, "alice");
+
+    try {
+      const page = await alice.newPage();
+      const cards: Locator[] = [];
+      for (const quote of quotes) {
+        const comment = await createComment(issue.key, {
+          anchor: { artifact: "spec", quote },
+          body: `About the ${quote}.`,
+        });
+        cards.push(marginCard(page, comment.id));
+      }
+      const card = cards.at(-1);
+      if (card === undefined) throw new Error("no comment was made");
+      const transport = await documentTransport(page, { holding: true });
+      await page.goto(`/issues/${issue.key}/spec`);
+      for (const each of cards) await expect(each).toBeVisible();
+      const topOf = async (each: Locator) => (await each.boundingBox())?.y ?? Number.NaN;
+      const before = await card.boundingBox();
+      if (before === null) throw new Error("the card has no layout box");
+      for (const each of cards) expect(await topOf(each)).toBeGreaterThanOrEqual(before.y);
+      await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+      await page.mouse.down();
+      const other = cards[0];
+      if (enterOpensOther && other !== undefined) {
+        await other.getByRole("button", { expanded: false }).focus();
+        await page.keyboard.press("Enter");
+        await expect(other, "Enter opened the other card").toHaveAttribute("aria-expanded", "true");
+      }
+      await transport.release();
+      await expect(page.locator(".ProseMirror")).toContainText("Publish the new key.");
+      await expect(connectedDot(page)).toHaveText("connected");
+      await nextFrames(page);
+      await page.mouse.up();
+      await expect(card).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(() => topOf(card), { message: "the card has left the place where it was pressed" })
+        .toBeGreaterThan(before.y + before.height);
+      for (const each of cards) expect(await topOf(each)).toBeLessThanOrEqual(await topOf(card));
+    } finally {
+      await alice.close();
+    }
+  });
+}
 
 test("a browser reconnecting after an accept keeps the accepted text", async ({ browser }) => {
   await createProject({ key: "RCN", name: "Reconnect" });
@@ -974,3 +1366,142 @@ test("a browser reconnecting after an accept keeps the accepted text", async ({ 
     await bob.close();
   }
 });
+
+for (const { name, press } of [
+  { name: "the mouse", press: (accept: Locator) => accept.click() },
+  { name: "Enter", press: (accept: Locator) => accept.press("Enter") },
+]) {
+  // SLOW(>=2s): a spec with a suggestion seeded, its document opened, and another reader's rejection
+  // written through the API before the press.
+  test(`an Accept pressed with ${name} and refused in the margin is said on its card while Resolved is folded`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "SUGG", name: "Suggestion cards" });
+    const issue = await createIssue({
+      project: "SUGG",
+      spec: initialMarkdown,
+      title: "Decided by someone else",
+    });
+    const suggestion = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: "brown" },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: "red" },
+    });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.routeWebSocket(isLiveSocketUrl, (route) =>
+        route.close({ code: 1011, reason: "this row reads no live event" })
+      );
+      await page.goto(`/issues/${issue.key}/spec`);
+      const card = marginCard(page, suggestion.id);
+      const accept = card.getByRole("button", { name: "Accept suggestion" });
+      await expect(accept).toBeVisible();
+      await rejectSuggestion(suggestion.id, { login: "bob" });
+
+      await press(accept);
+      await expect(
+        page.getByTestId("margin-sheet").getByRole("button", { name: "Resolved (1)" })
+      ).toHaveAttribute("aria-expanded", "false");
+      await expect(
+        card.getByRole("alert"),
+        "the refusal is in sight with Resolved folded"
+      ).toBeVisible();
+      await expect(card).toContainText("This suggestion was already decided.");
+      await expect(accept).toHaveCount(0);
+      await expect(card, "the focus follows the card under Resolved").toBeFocused();
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+for (const { decided, name, place } of [
+  { decided: true, name: "someone else decided goes under Resolved", place: "Part E" },
+  { decided: false, name: "the server refuses comes back to its text", place: "Part B" },
+]) {
+  // SLOW(>=2s): eleven threads seeded one after another, so that the margin is longer than the window.
+  test(`in a long margin with Resolved open, a suggestion that ${name} and stands in view with the focus`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "SUGG", name: "Suggestion cards" });
+    const refusal = Promise.withResolvers<void>();
+    const parts = [..."ABCDEFGHIJ"].map((letter) => `Part ${letter}`);
+    const issue = await createIssue({
+      project: "SUGG",
+      spec: parts.map((part) => `${part} of the plan.`).join("\n\n"),
+      title: "A long margin",
+    });
+    const done = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: "Part A" },
+      body: "Settled long ago.",
+    });
+    await resolveComment(done.id);
+    const others = new Map<string, string>();
+    for (const part of parts) {
+      if (part === place) continue;
+      const { id } = await createComment(issue.key, {
+        anchor: { artifact: "spec", quote: part },
+        body: `About ${part}.`,
+      });
+      others.set(part, id);
+    }
+    const cardAt = (page: Page, part: string) => marginCard(page, others.get(part) ?? part);
+    const suggestion = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: place },
+      body: "Suggested replacement.",
+      suggestion: { replace_with: place.replace("Part", "Step") },
+    });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 720, width: 1440 });
+      await page.routeWebSocket(isLiveSocketUrl, (route) =>
+        route.close({ code: 1011, reason: "this row reads no live event" })
+      );
+      if (!decided) {
+        await page.route(`**/api/v*/comments/${suggestion.id}/accept`, async (route) => {
+          await refusal.promise;
+          await route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 });
+        });
+      }
+      await page.goto(`/issues/${issue.key}/spec`);
+      const card = marginCard(page, suggestion.id);
+      const accept = card.getByRole("button", { name: "Accept suggestion" });
+      await expect(accept).toBeVisible();
+      await expect(
+        page
+          .getByRole("region", { name: "Anchored comments" })
+          .locator("[data-margin-item]")
+          .first()
+          .and(cardAt(page, "Part A")),
+        "the cards stand in the order of the text"
+      ).toBeVisible();
+      await page
+        .getByTestId("margin-sheet")
+        .getByRole("button", { name: "Resolved (1)" })
+        .press("Enter");
+      const resolved = page.getByRole("region", { name: "Resolved" });
+      await expect(marginCard(page, done.id)).toBeVisible();
+      if (decided) await rejectSuggestion(suggestion.id, { login: "bob" });
+
+      await accept.focus();
+      await page.keyboard.press("Enter");
+      if (!decided) {
+        await expect(resolved.locator(card)).toBeFocused();
+        await expect(
+          cardAt(page, "Part C"),
+          "the list has scrolled down past the card's place at its text"
+        ).not.toBeInViewport();
+        refusal.resolve();
+      }
+      await expect(card.getByRole("alert")).toBeVisible();
+      await expect(resolved.locator(card)).toHaveCount(decided ? 1 : 0);
+      await expect(card).toBeFocused();
+      await expect(card, "the whole card is in the window").toBeInViewport({ ratio: 1 });
+    } finally {
+      refusal.resolve();
+      await alice.close();
+    }
+  });
+}

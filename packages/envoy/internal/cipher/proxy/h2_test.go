@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -256,16 +257,10 @@ func grpcThrough(t *testing.T, r *rig) (*grpcStand, grpc_health_v1.HealthClient)
 	if err != nil {
 		t.Fatalf("the gRPC stand-in's certificate: %v", err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind the gRPC stand-in: %v", err)
-	}
 	server := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(certificate)))
 	stand := &grpcStand{ended: make(chan error, 1)}
 	grpc_health_v1.RegisterHealthServer(server, stand)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	r.dialTo[net.JoinHostPort(boundHost, "443")] = listener.Addr().String()
+	r.dialTo[net.JoinHostPort(boundHost, "443")] = testgrpc.Serve(t, server)
 
 	client, err := grpc.NewClient("passthrough:///"+net.JoinHostPort(boundHost, "443"),
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: r.trust})),
@@ -725,6 +720,63 @@ func TestACarriedCallEndsWhenTheBrokerNoLongerReleasesItsSlot(t *testing.T) {
 	refused, body := r.get(r.client(workerPlaceholder), "https://"+boundHost+"/v1/stream", "Authorization", "Bearer "+workerPlaceholder)
 	if refused.StatusCode != http.StatusForbidden || !strings.Contains(body, noAcmeValue) {
 		t.Fatalf("a new call for acme's slot was answered %d %q, want 403 naming %q", refused.StatusCode, body, noAcmeValue)
+	}
+}
+
+// TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn: a call that streams reads
+// no request again, so its watcher holds it to its grant, and a stored value the call carries is
+// held to the same ten minutes a new call's is: once the release checks refuse the grant, the
+// watcher's first read ten minutes after the read that took the value reads the grant again and
+// ends the call at both ends, in the words a new call of the grant is refused with. The row moves
+// the clock by a literal ten minutes. The named revert: proxy-stored-value-held-past-ten-minutes,
+// which leaves the call streaming with the value until the row's wait gives up.
+func TestACarriedCallOfAStoredValueEndsOnceItsGrantIsRefusedTenMinutesOn(t *testing.T) {
+	// Put the first watch exactly at the refresh boundary so it cannot run before the clock
+	// reaches ten minutes. The shared-watch test separately checks the production interval.
+	const tenMinutes = 10 * time.Minute
+	fake := fakeClock()
+	r := newRig(t, Options{Clock: fake, Watch: tenMinutes})
+	read := fake.Now()
+	ended := streamStandIn(r)
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+boundHost+"/v1/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	answer, err := r.client(workerPlaceholder).Do(request)
+	if err != nil {
+		t.Fatalf("the streamed call through the proxy: %v", err)
+	}
+	defer answer.Body.Close()
+	reader := bufio.NewReader(answer.Body)
+	if line, err := reader.ReadString('\n'); err != nil || line != "a line of the stream\n" {
+		t.Fatalf("the stream's first line is %q (%v), want the service's", line, err)
+	}
+
+	r.grants.refuseValues(requests.ErrGrantNotLive)
+	fake.AwaitArmedAt(t, "the watch of the carried call", read.Add(tenMinutes))
+	fake.Set(read.Add(tenMinutes))
+	testwait.Until(t, "the boundary read to refresh values or the watch to finish its check", func() (int, bool) {
+		reads := r.grants.valueReads(testGrantID)
+		return reads, reads >= 2 || armedAt(fake, read.Add(2*tenMinutes)) > 0
+	})
+	if reads := r.grants.valueReads(testGrantID); reads != 2 {
+		t.Fatalf("AirlockValues ran %d times at ten minutes; want the initial read and one refresh", reads)
+	}
+	if err := streamEnd(t, "the stream to end once the watcher read its grant ten minutes after the read", reader); err == nil {
+		t.Fatalf("the stream ended with %v; want it cut by the proxy once the release checks refused its grant", err)
+	}
+	if err := testwait.Receive(t, "the service's answer to end once the proxy cut the command's side", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the service's answer ended with %v, want it cancelled", err)
+	}
+	cuts := r.logs.cuts()
+	if len(cuts) != 1 {
+		t.Fatalf("the proxy logged %d lines for the cut, want 1", len(cuts))
+	}
+	if got := cuts[0].fields["status"]; got != int64(http.StatusProxyAuthRequired) {
+		t.Errorf("the cut logged the status %v, want 407, the status a new call of the grant is refused with", got)
 	}
 }
 

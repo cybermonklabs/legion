@@ -16,21 +16,18 @@ type Modes map[string]string
 
 // ParseModes reads the modes' setting, raw: comma-separated `owner/name=<mode>` entries, each
 // owner/name trimmed and lowercased as repos, the window's repository list, names it, one of repos
-// and named once, and each mode off, print, stage, drain or land. A blank raw names no mode. Any
-// other entry is refused, naming it.
+// and named once, and each mode off, print, stage, land or drain:<id>, a drain with its own drain
+// id. A blank raw names no mode. Any other entry is refused, naming it.
 func ParseModes(raw string, repos []string) (Modes, error) {
 	return parseModes(raw, repos, true)
 }
 
-// CheckModes checks entry syntax, modes, GitHub owner/name shapes and duplicate names without
-// requiring a valid repository list. It withholds only ParseModes' repository-membership check.
-func CheckModes(raw string) error {
-	_, err := parseModes(raw, nil, false)
-	return err
+// CheckModes reads normalized modes as ParseModes does, checking syntax, modes, GitHub
+// owner/name shapes and duplicate names while withholding only repository membership.
+func CheckModes(raw string) (Modes, error) {
+	return parseModes(raw, nil, false)
 }
 
-// parseModes holds names to the configured list only when listed; otherwise it checks that
-// each name could belong to a valid list, as mergewindow.CheckQueueCaps does.
 func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -43,9 +40,12 @@ func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 			return nil, fmt.Errorf("entry %q: want owner/name=<mode>", entry)
 		}
 		repo, mode := strings.ToLower(strings.TrimSpace(name)), strings.TrimSpace(value)
+		_, drain := drainID(mode)
 		switch {
-		case mode != ModeOff && mode != ModePrint && mode != ModeStage && mode != ModeDrain && mode != ModeLand:
-			return nil, fmt.Errorf("entry %q: the mode must be off, print, stage, drain or land", entry)
+		case mode == ModeDrain || strings.HasPrefix(mode, ModeDrain+":") && !drain:
+			return nil, fmt.Errorf("entry %q: a drain names its own drain id, drain:<id>, of 1 to %d letters, digits, '.', '_' or '-'", entry, maxDrainID)
+		case mode != ModeOff && mode != ModePrint && mode != ModeStage && mode != ModeLand && !drain:
+			return nil, fmt.Errorf("entry %q: the mode must be off, print, stage, land or drain:<id>", entry)
 		case !listed && conflicts.CheckRepo(repo) != nil:
 			return nil, fmt.Errorf("entry %q: %s is not a GitHub owner/name", entry, repo)
 		case listed && !slices.Contains(repos, repo):
@@ -59,13 +59,39 @@ func parseModes(raw string, repos []string, listed bool) (Modes, error) {
 	return modes, nil
 }
 
-// Of is repo's configured mode, or ModeOff for a missing or unrecognized mode.
+// Of is repo's configured mode, or ModeOff for a missing or unrecognized mode. A drain with its id
+// is ModeDrain.
 func (m Modes) Of(repo string) string {
 	switch mode := m[repo]; mode {
 	case ModePrint, ModeStage, ModeDrain, ModeLand:
 		return mode
 	}
+	if _, drain := drainID(m[repo]); drain {
+		return ModeDrain
+	}
 	return ModeOff
+}
+
+// DrainID is the id of repo's drain, or "" where repo is not in drain mode or its drain names no
+// id. The journal's drained row carries it, so a rollback reads the row of its own drain alone.
+func (m Modes) DrainID(repo string) string {
+	id, _ := drainID(m[repo])
+	return id
+}
+
+const maxDrainID = 64
+
+func drainID(mode string) (string, bool) {
+	id, drain := strings.CutPrefix(mode, ModeDrain+":")
+	if !drain || id == "" || len(id) > maxDrainID {
+		return "", false
+	}
+	for _, c := range id {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return "", false
+		}
+	}
+	return id, true
 }
 
 // HeadChecksEnabled applies the shared window policy only while staging, landing or draining: a

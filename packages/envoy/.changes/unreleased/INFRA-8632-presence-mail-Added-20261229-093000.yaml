@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A presence in `listenerwire/native` can hold what a session's host has of its mail:
+  `Presence.Mail`, a `PresenceMail` with the identity of the mailboxes and, for each of at most 64
+  mailboxes, the highest copy that the host has. A presence without it keeps the bytes it had.
+  `DecodePresence` leaves out the whole of a mail that breaks a rule and still reads the rest of the
+  presence, `EncodePresence` refuses such a mail, and `FitPresence` drops it. `PresenceMaxBytes`
+  grows from 22,725 to 36,939, and `PresenceBucketBytes` with it.
+time: 2026-12-29T09:30:00Z
+custom:
+  Issue: INFRA-8632

@@ -55,6 +55,8 @@ func (h *fakeHub) Cluster(context.Context) (routes.Cluster, error) {
 	return routes.Cluster{Context: name, Server: server}, nil
 }
 
+func (h *fakeHub) Volumes(context.Context) ([]string, error) { return []string{"config"}, nil }
+
 func (h *fakeHub) Pods(context.Context) ([]routes.Pod, error) {
 	if h.podsErr != nil {
 		return nil, h.podsErr
@@ -338,6 +340,9 @@ func TestCheckJudgesEachRouteAndLog(t *testing.T) {
 			h.logs["envoy-nats-2"] += logLine("INF", "10.9.9.4:6222 - rid:9 - Route connection created (10.9.9.4:6222)") + "\n" +
 				closedAs("10.9.9.4:6222", "9", "Client Closed - Remote: rogue, Host: 10.9.9.4:6222") + "\n"
 		}, routes.PasswordRead, "envoy-nats-2", `1 route connection(s) with "10.9.9.4" since it loaded authorization, and`},
+		{"a route with another address since authorization, now closed, whose peer named itself as a hub server", func(h *fakeHub) {
+			h.logs["envoy-nats-1"] += created("10.9.9.5:6222") + "\n" + closedAs("10.9.9.5:6222", "9", "Client Closed - Remote: envoy-nats-2, Host: 10.9.9.5:6222") + "\n"
+		}, routes.PasswordRead, "envoy-nats-1", `1 route connection(s) with "10.9.9.5" since it loaded authorization, and`},
 		{"a route connection whose address is no host and port", func(h *fakeHub) {
 			h.logs["envoy-nats-0"] += createdAs("10.9.9.9", "31") + "\n"
 		}, routes.Unknown, "envoy-nats-0", `its log names a route connection with "10.9.9.9", which is no host and port`},

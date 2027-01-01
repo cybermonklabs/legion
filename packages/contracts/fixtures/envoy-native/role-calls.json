@@ -1,0 +1,2194 @@
+{
+  "description": "The calls of a role holder (src/envoy-native-role-calls.ts and native's role_calls.go): the request of claim, catchup, receipt, refuse and release, the answer of each (receipt, refuse and release share one), and the read of the holders that the service serves, with the side and the number of each group's record. Each table holds bodies that both codecs read, with what they hold, and bodies that both refuse; a refusal's reason ends each decoder's error, where the two languages say the same. page_fits says whether a stored copy fits alone into a page of max_payload bytes, whatever its sequence and first time.",
+  "claim_requests": [
+    {
+      "name": "a soft claim",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+        "mode": "soft"
+      }
+    },
+    {
+      "name": "a hard claim with the epoch that the caller saw",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\",\"if_epoch\":1798387200123456}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+        "mode": "hard",
+        "if_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "a hard claim with no epoch",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+        "mode": "hard"
+      }
+    },
+    {
+      "name": "a claim that replaces a session",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\",\"previous_session_id\":\"01a2a809-d81c-7211-8069-402fa9b3996a\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+        "mode": "soft",
+        "previous_session_id": "01a2a809-d81c-7211-8069-402fa9b3996a"
+      }
+    },
+    {
+      "name": "a claim with every field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\",\"previous_session_id\":\"01a2a809-d81c-7211-8069-402fa9b3996a\",\"if_epoch\":9007199254740991}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+        "mode": "hard",
+        "previous_session_id": "01a2a809-d81c-7211-8069-402fa9b3996a",
+        "if_epoch": 9007199254740991
+      }
+    },
+    {
+      "name": "a claim of a process that states no id",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"\",\"mode\":\"soft\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "client_instance_id": "",
+        "mode": "soft"
+      }
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\",\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "body": "{\"protocol\":1,\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "role as a number",
+      "body": "{\"protocol\":1,\"role\":1,\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "project as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":1,\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "no client_instance_id",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "missing field client_instance_id"
+    },
+    {
+      "name": "client_instance_id as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":1,\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "no mode",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\"}",
+      "refused": true,
+      "reason": "missing field mode"
+    },
+    {
+      "name": "mode as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":1}",
+      "refused": true
+    },
+    {
+      "name": "a role of two subject tokens",
+      "body": "{\"protocol\":1,\"role\":\"a.b\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"acme\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true
+    },
+    {
+      "name": "a role that is not UTF-8",
+      "body": "{\"protocol\":1,\"role\":\"@@\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "not UTF-8",
+      "splice": {
+        "at": "@@",
+        "bytes": [255]
+      }
+    },
+    {
+      "name": "an unknown mode",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"firm\"}",
+      "refused": true
+    },
+    {
+      "name": "if_epoch on a soft claim",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\",\"if_epoch\":1798387200123456}",
+      "refused": true,
+      "reason": "a soft claim carries if_epoch"
+    },
+    {
+      "name": "if_epoch 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\",\"if_epoch\":0}",
+      "refused": true,
+      "reason": "if_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "if_epoch above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\",\"if_epoch\":9007199254740992}",
+      "refused": true,
+      "reason": "if_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "if_epoch null",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"hard\",\"if_epoch\":null}",
+      "refused": true,
+      "reason": "if_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a previous session that is no session id",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"mode\":\"soft\",\"previous_session_id\":\"a.b\"}",
+      "refused": true,
+      "reason": "previous_session_id is not a session id of the native path"
+    },
+    {
+      "name": "a process id of 65 bytes",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"client_instance_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mode\":\"soft\"}",
+      "refused": true,
+      "reason": "client_instance_id is longer than 64 bytes"
+    }
+  ],
+  "claim_answers": [
+    {
+      "name": "held",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":1798387200123456}",
+      "decoded": {
+        "result": "held",
+        "holder_epoch": 1798387200123456
+      }
+    },
+    {
+      "name": "refused with the holder",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"held_by_other\",\"holder\":{\"session\":\"01a2a809-d81c-7211-8069-402fa9b3996a\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "decoded": {
+        "result": "refused",
+        "reason": "held_by_other",
+        "holder": {
+          "session": "01a2a809-d81c-7211-8069-402fa9b3996a",
+          "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+          "holder_state": "live",
+          "last_seen": 1798387260000,
+          "handed_back": false
+        }
+      }
+    },
+    {
+      "name": "refused with a holder that has no presence and gave the role back",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"held_by_other\",\"holder\":{\"session\":\"01a2a809-d81c-7211-8069-402fa9b3996a\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_state\":\"live\",\"last_seen\":null,\"handed_back\":true}}",
+      "decoded": {
+        "result": "refused",
+        "reason": "held_by_other",
+        "holder": {
+          "session": "01a2a809-d81c-7211-8069-402fa9b3996a",
+          "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+          "holder_state": "live",
+          "last_seen": null,
+          "handed_back": true
+        }
+      }
+    },
+    {
+      "name": "refused with a holder that the caller may not see",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"held_by_other\"}",
+      "decoded": {
+        "result": "refused",
+        "reason": "held_by_other"
+      }
+    },
+    {
+      "name": "not allowed",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"not_allowed\"}",
+      "decoded": {
+        "result": "refused",
+        "reason": "not_allowed"
+      }
+    },
+    {
+      "name": "unavailable",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1500
+      }
+    },
+    {
+      "name": "unavailable with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "unavailable with a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}{}",
+      "refused": true
+    },
+    {
+      "name": "unavailable with no retry_after_ms",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\"}",
+      "refused": true,
+      "reason": "missing field retry_after_ms"
+    },
+    {
+      "name": "unavailable with retry_after_ms as a string",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":\"1500\"}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":0}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":1798387200123456,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"result\":\"held\",\"holder_epoch\":1798387200123456}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":1798387200123456}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"result\":\"held\",\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "no result",
+      "body": "{\"protocol\":1,\"holder_epoch\":1798387200123456}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "body": "{\"protocol\":1,\"result\":\"held\"}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "holder_epoch as a string",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":\"1798387200123456\"}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":9007199254740992}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch 0",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":0}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an unknown result",
+      "body": "{\"protocol\":1,\"result\":\"lost\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal with no reason",
+      "body": "{\"protocol\":1,\"result\":\"refused\"}",
+      "refused": true,
+      "reason": "missing field reason"
+    },
+    {
+      "name": "an unknown reason",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"late\"}",
+      "refused": true
+    },
+    {
+      "name": "not allowed with a holder",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"not_allowed\",\"holder\":{\"session\":\"01a2a809-d81c-7211-8069-402fa9b3996a\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true,
+      "reason": "unknown field holder"
+    },
+    {
+      "name": "a holder of null",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"held_by_other\",\"holder\":null}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no session",
+      "body": "{\"protocol\":1,\"result\":\"refused\",\"reason\":\"held_by_other\",\"holder\":{\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_state\":\"live\",\"last_seen\":1798387260000,\"handed_back\":false}}",
+      "refused": true,
+      "reason": "missing field session"
+    },
+    {
+      "name": "held with a reason",
+      "body": "{\"protocol\":1,\"result\":\"held\",\"holder_epoch\":1798387200123456,\"reason\":\"not_allowed\"}",
+      "refused": true,
+      "reason": "unknown field reason"
+    }
+  ],
+  "catchup_requests": [
+    {
+      "name": "a read from the start",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":0}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "after": 0
+      }
+    },
+    {
+      "name": "a read after a page",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "after": 48210
+      }
+    },
+    {
+      "name": "a read after the largest sequence",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":9007199254740991,\"after\":9007199254740991}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 9007199254740991,
+        "after": 9007199254740991
+      }
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "body": "{\"protocol\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "role as a number",
+      "body": "{\"protocol\":1,\"role\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "project as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":1,\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"after\":48210}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "holder_epoch as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":\"1798387200123456\",\"after\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":9007199254740992,\"after\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":0,\"after\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no after",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456}",
+      "refused": true,
+      "reason": "missing field after"
+    },
+    {
+      "name": "after as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":\"48210\"}",
+      "refused": true,
+      "reason": "after is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "after above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":9007199254740992}",
+      "refused": true,
+      "reason": "after is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a role of two subject tokens",
+      "body": "{\"protocol\":1,\"role\":\"a.b\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"acme\",\"holder_epoch\":1798387200123456,\"after\":48210}",
+      "refused": true
+    }
+  ],
+  "catchup_answers": [
+    {
+      "name": "a page of one copy",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": false,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a page of two copies with more to come",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48212,\"more\":true,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"},{\"copy\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"seq\":48212,\"first_at\":1798387190000,\"repeat\":true,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 48212,
+        "more": true,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+          },
+          {
+            "copy": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "seq": 48212,
+            "first_at": 1798387190000,
+            "repeat": true,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "",
+            "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty page of a role that has no mail",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":0,\"more\":false,\"gap_at\":null,\"copies\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": 0,
+        "more": false,
+        "gap_at": null,
+        "copies": []
+      }
+    },
+    {
+      "name": "an empty page with a gap",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":1798300800000,\"copies\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": false,
+        "gap_at": 1798300800000,
+        "copies": []
+      }
+    },
+    {
+      "name": "an empty page with more to come, since the caller may not see what was passed over",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":true,\"gap_at\":null,\"copies\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": true,
+        "gap_at": null,
+        "copies": []
+      }
+    },
+    {
+      "name": "a page whose next is the largest sequence",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":9007199254740991,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 9007199254740991,
+        "more": false,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a body with long numbers, a field twice and other white space, which stays as it is",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"b\\\":1.50, \\\"a\\\":12345678901234567890123, \\\"a\\\":2,\\n\\\"t\\\":\\\"\\\\u00e9 \\\\ud83d\\\\ude00 é \\\\u2028\\\"}\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": false,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": "{\"b\":1.50, \"a\":12345678901234567890123, \"a\":2,\n\"t\":\"\\u00e9 \\ud83d\\ude00 é \\u2028\"}"
+          }
+        ]
+      }
+    },
+    {
+      "name": "a body that is no JSON",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"not { json\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": false,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": "not { json"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an empty body",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"\"}]}",
+      "decoded": {
+        "result": "page",
+        "next": 48213,
+        "more": false,
+        "gap_at": null,
+        "copies": [
+          {
+            "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+            "seq": 48210,
+            "first_at": 1798387190000,
+            "repeat": false,
+            "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+            "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "origin_project": "ACME",
+            "body": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "claim again",
+      "body": "{\"protocol\":1,\"result\":\"claim_again\"}",
+      "decoded": {
+        "result": "claim_again"
+      }
+    },
+    {
+      "name": "superseded",
+      "body": "{\"protocol\":1,\"result\":\"superseded\"}",
+      "decoded": {
+        "result": "superseded"
+      }
+    },
+    {
+      "name": "not allowed",
+      "body": "{\"protocol\":1,\"result\":\"not_allowed\"}",
+      "decoded": {
+        "result": "not_allowed"
+      }
+    },
+    {
+      "name": "unavailable",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1500
+      }
+    },
+    {
+      "name": "unavailable with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "unavailable with a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}{}",
+      "refused": true
+    },
+    {
+      "name": "unavailable with no retry_after_ms",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\"}",
+      "refused": true,
+      "reason": "missing field retry_after_ms"
+    },
+    {
+      "name": "unavailable with retry_after_ms as a string",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":\"1500\"}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":0}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}],\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "no result",
+      "body": "{\"protocol\":1,\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "no next",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field next"
+    },
+    {
+      "name": "next as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":\"48213\",\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "next is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "next above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":9007199254740992,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "next is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "no more",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field more"
+    },
+    {
+      "name": "more as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":\"true\",\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "more is not true or false"
+    },
+    {
+      "name": "no gap_at",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field gap_at"
+    },
+    {
+      "name": "no copies",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null}",
+      "refused": true,
+      "reason": "missing field copies"
+    },
+    {
+      "name": "a copy with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\",\"extra\":1}]}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "a copy with no copy",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field copy"
+    },
+    {
+      "name": "a copy with copy as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":1,\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "a copy with no seq",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field seq"
+    },
+    {
+      "name": "a copy with seq as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":\"48210\",\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with seq above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":9007199254740992,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with seq 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":0,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with no first_at",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field first_at"
+    },
+    {
+      "name": "a copy with first_at as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":\"1798387190000\",\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "first_at is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with first_at above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":9007199254740992,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "first_at is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with first_at 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":0,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "first_at is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a copy with no repeat",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field repeat"
+    },
+    {
+      "name": "a copy with repeat as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":\"true\",\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "repeat is not true or false"
+    },
+    {
+      "name": "a copy with no publication_digest",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field publication_digest"
+    },
+    {
+      "name": "a copy with publication_digest as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":1,\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "a copy with no origin_subject",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field origin_subject"
+    },
+    {
+      "name": "a copy with origin_subject as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":1,\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "a copy with no origin_project",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "missing field origin_project"
+    },
+    {
+      "name": "a copy with origin_project as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":1,\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true
+    },
+    {
+      "name": "a copy with no body",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\"}]}",
+      "refused": true,
+      "reason": "missing field body"
+    },
+    {
+      "name": "a copy with body as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":1}]}",
+      "refused": true
+    },
+    {
+      "name": "a body that is not UTF-8",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"@@\"}]}",
+      "refused": true,
+      "reason": "not UTF-8",
+      "splice": {
+        "at": "@@",
+        "bytes": [195, 40]
+      }
+    },
+    {
+      "name": "gap_at 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":0,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "gap_at is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "copies out of order",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"seq\":48212,\"first_at\":1798387190000,\"repeat\":true,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"},{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "copy 1 is not above the copy before it"
+    },
+    {
+      "name": "a sequence twice",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"},{\"copy\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":true,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "copy 1 is not above the copy before it"
+    },
+    {
+      "name": "a next below the last copy",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48209,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "next 48209 is below the last copy 48210"
+    },
+    {
+      "name": "more beside a next of 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":0,\"more\":true,\"gap_at\":null,\"copies\":[]}",
+      "refused": true,
+      "reason": "more beside a next of 0"
+    },
+    {
+      "name": "a copy name that is no digest",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "copy is not 64 lowercase hexadecimal characters"
+    },
+    {
+      "name": "a publication digest in capitals",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "publication_digest is not 64 lowercase hexadecimal characters"
+    },
+    {
+      "name": "an origin subject with an empty token",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"a..b\",\"origin_project\":\"ACME\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "origin_subject is not a subject"
+    },
+    {
+      "name": "an origin project that is no project key",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":48213,\"more\":false,\"gap_at\":null,\"copies\":[{\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"first_at\":1798387190000,\"repeat\":false,\"publication_digest\":\"4ab1000000000000000000000000000000000000000000000000000000000000\",\"origin_subject\":\"envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"origin_project\":\"acme\",\"body\":\"{\\\"event_id\\\":\\\"e-1\\\",\\\"payload\\\":\\\"a message\\\"}\"}]}",
+      "refused": true,
+      "reason": "origin_project is not a project key or empty"
+    },
+    {
+      "name": "superseded with a page's next",
+      "body": "{\"protocol\":1,\"result\":\"superseded\",\"next\":1}",
+      "refused": true,
+      "reason": "unknown field next"
+    },
+    {
+      "name": "an unknown result",
+      "body": "{\"protocol\":1,\"result\":\"done\"}",
+      "refused": true
+    }
+  ],
+  "receipt_requests": [
+    {
+      "name": "a receipt",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210
+      }
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "body": "{\"protocol\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "role as a number",
+      "body": "{\"protocol\":1,\"role\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "project as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":1,\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "holder_epoch as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":\"1798387200123456\",\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":9007199254740992,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":0,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no copy",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"seq\":48210}",
+      "refused": true,
+      "reason": "missing field copy"
+    },
+    {
+      "name": "copy as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":1,\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "no seq",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\"}",
+      "refused": true,
+      "reason": "missing field seq"
+    },
+    {
+      "name": "seq as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":\"48210\"}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "seq above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":9007199254740992}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "seq 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":0}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a role of two subject tokens",
+      "body": "{\"protocol\":1,\"role\":\"a.b\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"acme\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true
+    },
+    {
+      "name": "a copy name that is no digest",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c\",\"seq\":48210}",
+      "refused": true,
+      "reason": "copy is not 64 lowercase hexadecimal characters"
+    }
+  ],
+  "refuse_requests": [
+    {
+      "name": "a refusal",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "reason": {
+          "kind": "unreadable"
+        }
+      }
+    },
+    {
+      "name": "a refused agent input",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"agent_input_refused\",\"case\":\"role_mailbox\"}}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "reason": {
+          "kind": "agent_input_refused",
+          "case": "role_mailbox"
+        }
+      }
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"},\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "body": "{\"protocol\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "role as a number",
+      "body": "{\"protocol\":1,\"role\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "project as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":1,\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "holder_epoch as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":\"1798387200123456\",\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":9007199254740992,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":0,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no copy",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "missing field copy"
+    },
+    {
+      "name": "copy as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":1,\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "no seq",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "missing field seq"
+    },
+    {
+      "name": "seq as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":\"48210\",\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "seq above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":9007199254740992,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "seq 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":0,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true,
+      "reason": "seq is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no reason",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210}",
+      "refused": true,
+      "reason": "missing field reason"
+    },
+    {
+      "name": "a role of two subject tokens",
+      "body": "{\"protocol\":1,\"role\":\"a.b\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"acme\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":\"unreadable\"}",
+      "refused": true
+    },
+    {
+      "name": "an empty kind",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"\"}}",
+      "refused": true,
+      "reason": "kind is not a refusal reason"
+    },
+    {
+      "name": "a refused agent input with no case",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"agent_input_refused\"}}",
+      "refused": true,
+      "reason": "agent_input_refused requires its case, and other reasons carry none"
+    },
+    {
+      "name": "another reason with a case",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"copy\":\"9f2c000000000000000000000000000000000000000000000000000000000000\",\"seq\":48210,\"reason\":{\"kind\":\"unreadable\",\"case\":\"malformed\"}}",
+      "refused": true,
+      "reason": "agent_input_refused requires its case, and other reasons carry none"
+    }
+  ],
+  "release_requests": [
+    {
+      "name": "a release",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "mode": "release"
+      }
+    },
+    {
+      "name": "a hand-back",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"hand_back\"}",
+      "decoded": {
+        "role": "legion-acme-acme-12-architect",
+        "project": "ACME",
+        "holder_epoch": 1798387200123456,
+        "mode": "hand_back"
+      }
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\",\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "body": "{\"protocol\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "role as a number",
+      "body": "{\"protocol\":1,\"role\":1,\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "project as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":1,\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "holder_epoch as a string",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":\"1798387200123456\",\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":9007199254740992,\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "holder_epoch 0",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":0,\"mode\":\"release\"}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "no mode",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456}",
+      "refused": true,
+      "reason": "missing field mode"
+    },
+    {
+      "name": "mode as a number",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":1}",
+      "refused": true
+    },
+    {
+      "name": "a role of two subject tokens",
+      "body": "{\"protocol\":1,\"role\":\"a.b\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"acme\",\"holder_epoch\":1798387200123456,\"mode\":\"release\"}",
+      "refused": true
+    },
+    {
+      "name": "an unknown mode",
+      "body": "{\"protocol\":1,\"role\":\"legion-acme-acme-12-architect\",\"project\":\"ACME\",\"holder_epoch\":1798387200123456,\"mode\":\"drop\"}",
+      "refused": true
+    }
+  ],
+  "end_answers": [
+    {
+      "name": "done",
+      "body": "{\"protocol\":1,\"result\":\"done\"}",
+      "decoded": {
+        "result": "done"
+      }
+    },
+    {
+      "name": "claim again",
+      "body": "{\"protocol\":1,\"result\":\"claim_again\"}",
+      "decoded": {
+        "result": "claim_again"
+      }
+    },
+    {
+      "name": "superseded",
+      "body": "{\"protocol\":1,\"result\":\"superseded\"}",
+      "decoded": {
+        "result": "superseded"
+      }
+    },
+    {
+      "name": "unavailable",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1500
+      }
+    },
+    {
+      "name": "unavailable with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "unavailable with a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}{}",
+      "refused": true
+    },
+    {
+      "name": "unavailable with no retry_after_ms",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\"}",
+      "refused": true,
+      "reason": "missing field retry_after_ms"
+    },
+    {
+      "name": "unavailable with retry_after_ms as a string",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":\"1500\"}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":0}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"done\",\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"result\":\"done\"}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"done\"}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"result\":\"done\"}",
+      "refused": true
+    },
+    {
+      "name": "no result",
+      "body": "{\"protocol\":1}",
+      "refused": true
+    },
+    {
+      "name": "an unknown result",
+      "body": "{\"protocol\":1,\"result\":\"page\"}",
+      "refused": true
+    },
+    {
+      "name": "done with a wait",
+      "body": "{\"protocol\":1,\"result\":\"done\",\"retry_after_ms\":5}",
+      "refused": true,
+      "reason": "unknown field retry_after_ms"
+    }
+  ],
+  "holders_requests": [
+    {
+      "name": "the first page",
+      "body": "{\"protocol\":1,\"after\":null}",
+      "decoded": {
+        "after": null
+      }
+    },
+    {
+      "name": "the next page",
+      "body": "{\"protocol\":1,\"after\":\"ACME.legion-acme-acme-12-architect\"}",
+      "decoded": {
+        "after": "ACME.legion-acme-acme-12-architect"
+      }
+    },
+    {
+      "name": "no after",
+      "body": "{\"protocol\":1}",
+      "refused": true,
+      "reason": "missing field after"
+    },
+    {
+      "name": "after as a number",
+      "body": "{\"protocol\":1,\"after\":1}",
+      "refused": true
+    },
+    {
+      "name": "an empty after",
+      "body": "{\"protocol\":1,\"after\":\"\"}",
+      "refused": true,
+      "reason": "after is empty"
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"after\":null,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "an after of 4,033 bytes",
+      "body": "{\"protocol\":1,\"after\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}",
+      "refused": true
+    }
+  ],
+  "holders_answers": [
+    {
+      "name": "the last page",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "legion-acme-acme-12-architect",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ]
+      }
+    },
+    {
+      "name": "a page while a group leaves the service",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"moving\",\"number\":8},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "moving",
+            "number": 8
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "legion-acme-acme-12-architect",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ]
+      }
+    },
+    {
+      "name": "holders in the order of their projects' and roles' bytes",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"reviewer\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"𐀀\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"BETA\",\"role\":\"reviewer\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "reviewer",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          },
+          {
+            "project": "ACME",
+            "role": "",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          },
+          {
+            "project": "ACME",
+            "role": "𐀀",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          },
+          {
+            "project": "BETA",
+            "role": "reviewer",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ]
+      }
+    },
+    {
+      "name": "a page with another after it",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":\"ACME.legion-acme-acme-12-architect\",\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "decoded": {
+        "result": "page",
+        "next": "ACME.legion-acme-acme-12-architect",
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": [
+          {
+            "project": "ACME",
+            "role": "legion-acme-acme-12-architect",
+            "session": "01a2a80a-e8ad-7241-9081-1218b905fdac",
+            "client_instance_id": "b6f0c2d4-90ab-4cde-8f01-23456789abcd",
+            "holder_epoch": 1798387200123456
+          }
+        ]
+      }
+    },
+    {
+      "name": "no holder at all",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": false,
+        "groups": {
+          "small": {
+            "side": "service",
+            "number": 9
+          },
+          "rest": {
+            "side": "listener",
+            "number": 7
+          }
+        },
+        "holders": []
+      }
+    },
+    {
+      "name": "no holder at all, and the listener serves both groups",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":true,\"groups\":{\"small\":{\"side\":\"listener\",\"number\":0},\"rest\":{\"side\":\"listener\",\"number\":9007199254740991}},\"holders\":[]}",
+      "decoded": {
+        "result": "page",
+        "next": null,
+        "listener_serves_all": true,
+        "groups": {
+          "small": {
+            "side": "listener",
+            "number": 0
+          },
+          "rest": {
+            "side": "listener",
+            "number": 9007199254740991
+          }
+        },
+        "holders": []
+      }
+    },
+    {
+      "name": "unavailable",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}",
+      "decoded": {
+        "result": "unavailable",
+        "retry_after_ms": 1500
+      }
+    },
+    {
+      "name": "unavailable with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500,\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "unavailable with a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":1500}{}",
+      "refused": true
+    },
+    {
+      "name": "unavailable with no retry_after_ms",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\"}",
+      "refused": true,
+      "reason": "missing field retry_after_ms"
+    },
+    {
+      "name": "unavailable with retry_after_ms as a string",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":\"1500\"}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":9007199254740992}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "unavailable with retry_after_ms 0",
+      "body": "{\"protocol\":1,\"result\":\"unavailable\",\"retry_after_ms\":0}",
+      "refused": true,
+      "reason": "retry_after_ms is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}],\"extra\":1}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "another protocol",
+      "body": "{\"protocol\":2,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "unknown protocol version 2"
+    },
+    {
+      "name": "no object",
+      "body": "[]",
+      "refused": true
+    },
+    {
+      "name": "a second value after the object",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}{}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "body": "{\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "no result",
+      "body": "{\"protocol\":1,\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "no next",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field next"
+    },
+    {
+      "name": "no listener_serves_all",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field listener_serves_all"
+    },
+    {
+      "name": "listener_serves_all as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":0,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "listener_serves_all null",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":null,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "no holders",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}}}",
+      "refused": true,
+      "reason": "missing field holders"
+    },
+    {
+      "name": "a next beside no holder",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":\"a\",\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[]}",
+      "refused": true,
+      "reason": "a next beside no holder"
+    },
+    {
+      "name": "a holder with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456,\"extra\":1}]}",
+      "refused": true,
+      "reason": "unknown field extra"
+    },
+    {
+      "name": "a holder with no project",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field project"
+    },
+    {
+      "name": "a holder with project as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":1,\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no role",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field role"
+    },
+    {
+      "name": "a holder with role as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":1,\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a holder whose session is no session id",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"ses d\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no session",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field session"
+    },
+    {
+      "name": "a holder with session as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":1,\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no client_instance_id",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field client_instance_id"
+    },
+    {
+      "name": "a holder with client_instance_id as a number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":1,\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a holder with no holder_epoch",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\"}]}",
+      "refused": true,
+      "reason": "missing field holder_epoch"
+    },
+    {
+      "name": "a holder with holder_epoch as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":\"1798387200123456\"}]}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a holder with holder_epoch above the largest number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":9007199254740992}]}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a holder with holder_epoch 0",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":0}]}",
+      "refused": true,
+      "reason": "holder_epoch is not a whole number from 1 to 9007199254740991"
+    },
+    {
+      "name": "a holder of a role with no mailbox",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"a.b\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a next of 4,033 bytes",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a project before the one before it",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"BETA\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"b\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "holder 1 is not after the holder before it"
+    },
+    {
+      "name": "a role before the one before it",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"b\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "holder 1 is not after the holder before it"
+    },
+    {
+      "name": "a role twice",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456},{\"project\":\"ACME\",\"role\":\"a\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "holder 1 is not after the holder before it"
+    },
+    {
+      "name": "no groups",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field groups"
+    },
+    {
+      "name": "groups null",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":null,\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "not a JSON object"
+    },
+    {
+      "name": "groups without the small one",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field small"
+    },
+    {
+      "name": "groups without the rest",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field rest"
+    },
+    {
+      "name": "a third group",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7},\"large\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "unknown field large"
+    },
+    {
+      "name": "a group with no side",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field side"
+    },
+    {
+      "name": "a group with no number",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\"},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "missing field number"
+    },
+    {
+      "name": "a group on an unknown side",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"both\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true
+    },
+    {
+      "name": "a group with an unknown field",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9,\"revision\":4},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "unknown field revision"
+    },
+    {
+      "name": "a group with its number as a string",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":\"9\"},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "number is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "a group with a number above the largest one",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9007199254740992},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "number is not a whole number from 0 to 9007199254740991"
+    },
+    {
+      "name": "listener_serves_all beside a group that the service serves",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":true,\"groups\":{\"small\":{\"side\":\"service\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "listener_serves_all is not what the groups say"
+    },
+    {
+      "name": "listener_serves_all beside a group that moves",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":true,\"groups\":{\"small\":{\"side\":\"moving\",\"number\":8},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "listener_serves_all is not what the groups say"
+    },
+    {
+      "name": "listener_serves_all false beside two groups of the listener",
+      "body": "{\"protocol\":1,\"result\":\"page\",\"next\":null,\"listener_serves_all\":false,\"groups\":{\"small\":{\"side\":\"listener\",\"number\":9},\"rest\":{\"side\":\"listener\",\"number\":7}},\"holders\":[{\"project\":\"ACME\",\"role\":\"legion-acme-acme-12-architect\",\"session\":\"01a2a80a-e8ad-7241-9081-1218b905fdac\",\"client_instance_id\":\"b6f0c2d4-90ab-4cde-8f01-23456789abcd\",\"holder_epoch\":1798387200123456}]}",
+      "refused": true,
+      "reason": "listener_serves_all is not what the groups say"
+    }
+  ],
+  "page_fits": [
+    {
+      "name": "a copy that fills the page",
+      "copy": {
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "first_at": 1798387190000,
+        "repeat": false,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+      },
+      "max_payload": 565,
+      "fits": true
+    },
+    {
+      "name": "a copy of one byte too many",
+      "copy": {
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "first_at": 1798387190000,
+        "repeat": false,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "ACME",
+        "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+      },
+      "max_payload": 564,
+      "fits": false
+    },
+    {
+      "name": "a repeat, which counts as the longer false",
+      "copy": {
+        "copy": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "seq": 48212,
+        "first_at": 1798387190000,
+        "repeat": true,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "",
+        "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+      },
+      "max_payload": 561,
+      "fits": true
+    },
+    {
+      "name": "the same copy with one byte too many",
+      "copy": {
+        "copy": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "seq": 48212,
+        "first_at": 1798387190000,
+        "repeat": true,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "",
+        "body": "{\"event_id\":\"e-1\",\"payload\":\"a message\"}"
+      },
+      "max_payload": 560,
+      "fits": false
+    },
+    {
+      "name": "a body with escapes and characters of several bytes",
+      "copy": {
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "first_at": 1798387190000,
+        "repeat": false,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "ACME",
+        "body": "\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀"
+      },
+      "max_payload": 917,
+      "fits": true
+    },
+    {
+      "name": "the same body with one byte too many",
+      "copy": {
+        "copy": "9f2c000000000000000000000000000000000000000000000000000000000000",
+        "seq": 48210,
+        "first_at": 1798387190000,
+        "repeat": false,
+        "publication_digest": "4ab1000000000000000000000000000000000000000000000000000000000000",
+        "origin_subject": "envoy.roles.v1.send.session.01a2a80a-e8ad-7241-9081-1218b905fdac.cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "origin_project": "ACME",
+        "body": "\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀\"\\é😀"
+      },
+      "max_payload": 916,
+      "fits": false
+    }
+  ]
+}

@@ -40,12 +40,12 @@ const ROOT_SELECTOR = /^:root(?:,:host)?$/;
 function visitRootColorTokens(
   css: string,
   scheme: "light" | "dark",
-  visit: (scheme: "light" | "dark", property: string, value: string) => void
+  visit: (scheme: "light" | "dark", property: string) => void
 ): void {
   for (const rule of topLevelBlocks(css)) {
     if (!ROOT_SELECTOR.test(rule.prelude.replace(/\s+/g, ""))) continue;
-    for (const { property, value } of ruleDeclarations(rule.body)) {
-      if (property.startsWith("--color-")) visit(scheme, property, value);
+    for (const { property } of ruleDeclarations(rule.body)) {
+      if (property.startsWith("--color-")) visit(scheme, property);
     }
   }
 }
@@ -57,7 +57,7 @@ export interface SchemeTokenNames {
 
 function visitBuiltColorTokens(
   css: string,
-  visit: (scheme: "light" | "dark", property: string, value: string) => void
+  visit: (scheme: "light" | "dark", property: string) => void
 ): void {
   for (const block of topLevelBlocks(withoutComments(css))) {
     const prelude = block.prelude.replace(/\s+/g, " ");
@@ -70,17 +70,6 @@ export function rootTokenNames(css: string): SchemeTokenNames {
   const names = { dark: new Set<string>(), light: new Set<string>() };
   visitBuiltColorTokens(css, (scheme, property) => names[scheme].add(property));
   return names;
-}
-
-export interface BuiltColorValues {
-  readonly light: ReadonlyMap<string, string>;
-  readonly dark: ReadonlyMap<string, string>;
-}
-
-export function builtColorValues(css: string): BuiltColorValues {
-  const values = { dark: new Map<string, string>(), light: new Map<string, string>() };
-  visitBuiltColorTokens(css, (scheme, property, value) => values[scheme].set(property, value));
-  return values;
 }
 
 export interface ThemeTokenDeclaration {

@@ -98,8 +98,15 @@ var preparedPlans atomic.Int64
 
 func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
 	t.Helper()
-	if _, err := tx.Exec(ctx, "set local plan_cache_mode = "+mode); err != nil {
-		t.Fatalf("set plan_cache_mode = %s: %v", mode, err)
+	for _, setting := range []string{"set local statement_timeout = 0", "set local plan_cache_mode = " + mode} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	if len(args) > 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
+			args = args[1:]
+		}
 	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
@@ -169,6 +176,22 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 		}
 	}
 	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
+}
+
+func ExplainEach(t testing.TB, ctx context.Context, db Beginner, statements []Statement, mode string) []json.RawMessage {
+	t.Helper()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction the plans are read in: %v", err)
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	plans := make([]json.RawMessage, len(statements))
+	for index, statement := range statements {
+		if plans[index], err = explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", "json"); err != nil {
+			t.Fatalf("%v\n%s", err, statement.SQL)
+		}
+	}
+	return plans
 }
 
 func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {

@@ -33,7 +33,7 @@ func reviewHashFixture(t *testing.T) (*store.Store, model.Artifact) {
 	if _, err := database.Pool.Exec(ctx, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, $2, '[]')`, id, changedUTF8); err != nil {
 		t.Fatal(err)
 	}
-	artifact, _, err := reviewedArtifact(ctx, database.Pool, id)
+	artifact, err := reviewedArtifact(ctx, database.Pool, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +51,7 @@ func writeHashReview(t *testing.T, database *store.Store, artifact model.Artifac
 	var review model.ArtifactReview
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		return QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
+		return new(Ledger).QueueReview(b, events.NewBroker(), artifact, version, "approved", ReviewKindPerson,
 			model.Actor{Kind: "user", ID: "alice"}, nil, nil, func(written model.ArtifactReview, appended model.Event) {
 				review, event = written, appended
 			})
@@ -88,7 +88,7 @@ func TestTheReviewHashIsTheVersionsUTF8Bytes(t *testing.T) {
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload.ContentSHA256 == nil || *payload.ContentSHA256 != reviewTextHash(approvedUTF8) || payload.ContentSHA256Source == nil || *payload.ContentSHA256Source != "insert" {
+	if hash, source := payload.ContentSHA256.Value, payload.ContentSHA256Source.Value; hash == nil || *hash != reviewTextHash(approvedUTF8) || source == nil || *source != "insert" {
 		t.Fatalf("event pin = %#v", payload)
 	}
 }

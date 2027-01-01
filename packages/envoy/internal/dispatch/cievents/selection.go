@@ -10,13 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Reader reads Dispatch's CI record of one head (Read): the one read of CI evidence the results
-// routes, the check states settler and the merge bot gate make.
+// Reader reads Dispatch's CI record of one head (Read).
 type Reader interface {
 	Read(ctx context.Context, repo, sha string) (Head, error)
 }
 
-// StoreReader is the Reader of the record in a database.
+// HeadsReader also reads the record of many heads in one pass (ReadHeads), as an issue's results do.
+type HeadsReader interface {
+	Reader
+	ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error)
+}
+
+// StoreReader is the HeadsReader of the record in a database.
 type StoreReader struct {
 	Queryer store.Queryer
 }
@@ -26,8 +31,13 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check
-// (INFRA-7179 spec v28), so the view holds no commit status, no gap a commit status alone holds
+// ReadHeads is the record of each of refs in r's database (ReadHeads).
+func (r StoreReader) ReadHeads(ctx context.Context, refs []HeadRef) ([]Head, error) {
+	return ReadHeads(ctx, r.Queryer, refs)
+}
+
+// Checks is h as the check selection reads it (SelectionInput): a commit status proves no check,
+// so the view holds no commit status, no gap a commit status alone holds
 // (Gap.FromStatus) and, where the record holds only statuses of the head (StatusOnly), no row of it.
 // It is the one view of the record the results routes, the merge gate's choice of a check's CI and
 // the check states settler read; the merge window and the backfill read h whole, statuses and their
@@ -55,9 +65,9 @@ func (h Head) statusContexts() map[string]bool {
 	return contexts
 }
 
-// SelectionInput is what the selection (cichecks.Select) reads of h, built here for every caller of
-// the selection (the results routes and the check states settler, and the merge bot gate through
-// the results read), so nothing builds a second input. It reads h's check-only view (Head.Checks):
+// SelectionInput is what the selection (cichecks.Select) reads of h in the event mode, built here
+// for each event-mode caller of the selection (the results routes and the check states settler, and
+// the merge bot gate through the results read). It reads h's check-only view (Head.Checks):
 // each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
 // run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
 // suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
@@ -73,7 +83,7 @@ func (h Head) statusContexts() map[string]bool {
 // its answer says a run Dispatch writes proves no check. The caller sets the CI checks map, whether
 // the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
-	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites)), RunsWhole: true}
 	written, kept := map[string]bool{}, map[string]bool{}
 	read := h.Checks()
 	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))

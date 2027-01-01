@@ -7,6 +7,7 @@ import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
 import { placeInView } from "../doc/readers-place";
 import { takesText } from "../shell/keymap";
 import { focusOnDocument } from "../shell/roving";
+import { holdThroughOwnBack } from "../shell/typing-hold";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
@@ -22,7 +23,7 @@ type AddressReading = "answered" | "listed" | "unlisted";
 
 const EMPTY_SELECTOR = `[${EMPTY_ATTRIBUTE}]`;
 
-const READING_VIEW_SELECTOR = "[data-inbox-reading-row]";
+const READING_VIEW_SELECTOR = '[data-testid="inbox-reading-view"][data-inbox-reading-row]';
 
 type HandOffTarget = string | null;
 
@@ -84,6 +85,7 @@ export interface PaneSelectionOptions {
   rowsReady: boolean;
   snoozeRefused: (id: string) => boolean;
   snoozing: ReadonlySet<string>;
+  viewer: string | undefined;
 }
 
 export interface PaneSelection {
@@ -131,6 +133,7 @@ export function usePaneSelection({
   rowsReady,
   snoozeRefused,
   snoozing,
+  viewer,
 }: PaneSelectionOptions): PaneSelection {
   const go = useAddressNavigate();
   const historyEntry = useHistoryEntry();
@@ -181,14 +184,21 @@ export function usePaneSelection({
           ? {}
           : inboxEntryState({
               inboxDefaultPick: mode === "column-default",
+              inboxDefaultPickFor: viewer,
               inboxOverList: entry.inboxOverList,
             });
     if (
       id === filter.item &&
       written.inboxDefaultPick === entry.inboxDefaultPick &&
+      written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
       written.inboxOverList === entry.inboxOverList
     ) {
       return;
+    }
+    if (entry.inboxRememberedFor !== undefined)
+      written.inboxRememberedFor = entry.inboxRememberedFor;
+    if (entry.inboxRememberedFields !== undefined) {
+      written.inboxRememberedFields = entry.inboxRememberedFields;
     }
     go(buildInboxPath({ ...filter, item: id }), {
       replace: mode !== "push",
@@ -196,13 +206,14 @@ export function usePaneSelection({
     });
   };
 
-  const leaveView = (): void => {
+  const leaveView = (by: "page" | "reader" = "reader"): void => {
     if (entry.inboxOverList !== true) {
       select(undefined);
       return;
     }
     if (leaving.current !== historyEntry.key) {
       leaving.current = historyEntry.key;
+      if (by === "page") holdThroughOwnBack();
       historyEntry.back();
     }
   };
@@ -507,9 +518,11 @@ export function usePaneSelection({
     }
     if (paneSubject.current?.kept === true) return;
     const pressed = handedTo();
-    const next = pressed ?? movedSelected() ?? neighbourOfSelected();
+    const carried = pressed ?? movedSelected();
+    const next = carried ?? neighbourOfSelected();
     if (shown(visible, next)) {
-      select(next, entry.inboxDefaultPick === true ? "column-default" : "replace");
+      const automatic = carried === undefined || entry.inboxDefaultPick === true;
+      select(next, automatic ? "column-default" : "replace");
       revealNext.current = false;
       if (pressed !== undefined && next === pressed) selectedByHandOff.current = pressed;
       return;
@@ -525,7 +538,7 @@ export function usePaneSelection({
       return;
     }
     if (entry.inboxDefaultPick === true) {
-      leaveView();
+      leaveView("page");
       return;
     }
     if (listedRows.current.length === 0) {
@@ -534,7 +547,7 @@ export function usePaneSelection({
           dropStrandedCaret();
           onOpenRowLeft(selectedId);
         }
-        leaveView();
+        leaveView("page");
       }
       return;
     }
@@ -561,7 +574,7 @@ export function usePaneSelection({
     if (selectedId !== undefined && !leftByReader(selectedId) && !readerTook(selectedId)) {
       dropStrandedCaret();
       onOpenRowLeft(selectedId);
-      leaveView();
+      leaveView("page");
       return;
     }
     const next = handedTo() ?? nextAfterSelected();
@@ -569,7 +582,7 @@ export function usePaneSelection({
       select(next);
       return;
     }
-    leaveView();
+    leaveView("page");
   };
 
   useLayoutEffect(() => {
@@ -633,7 +646,7 @@ export function usePaneSelection({
   useEffect(() => () => landedWatch.current?.abort(), []);
 
   return {
-    close: leaveView,
+    close: () => leaveView(),
     dismissFromBar,
     id: openId,
     paneId,

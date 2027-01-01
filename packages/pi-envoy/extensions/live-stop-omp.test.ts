@@ -7,19 +7,15 @@ import {
   AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_PROTOCOL,
 } from "@legion/contracts";
-import {
-  call,
-  newestMessage,
-  ownMessages,
-  transcriptRecordsIn,
-} from "@legion/pi-shared/test/omp-harness";
-import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
+import { HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { call, newestMessage, ownMessages } from "@legion/pi-shared/test/omp-harness";
 import {
   AssistantEntry,
   createLiveStopFixture,
   stopped,
   UserEntry,
 } from "../test/live-stop-omp-fixture";
+import { storedEntries, withdrawnIn } from "../test/stored-records";
 
 const { cleanup, extensionDirectory, skip, startSession } = createLiveStopFixture();
 
@@ -43,10 +39,8 @@ test.skipIf(skip)(
     await session.observe("bash to start sleeping", async () => await Bun.file(started).exists());
     expect(await session.interrupt(turnId)).toEqual(stopped);
     const before = await session.waitForIdle();
-    const last = (await readFile(before.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => AssistantEntry.safeParse(JSON.parse(line)))
+    const last = (await storedEntries(before.sessionFile))
+      .map((entry) => AssistantEntry.safeParse(entry))
       .findLast((entry) => entry.success);
     expect(last?.data?.message.stopReason).toBe("aborted");
 
@@ -155,12 +149,9 @@ test.skipIf(skip)(
       (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
     );
     const before = await session.state();
-    let beforeEntries: unknown[] = [];
+    let beforeEntries: readonly unknown[] = [];
     try {
-      beforeEntries = (await readFile(before.sessionFile, "utf8"))
-        .trimEnd()
-        .split("\n")
-        .map((line) => JSON.parse(line));
+      beforeEntries = await storedEntries(before.sessionFile);
     } catch (error) {
       if (
         typeof error !== "object" ||
@@ -184,17 +175,8 @@ test.skipIf(skip)(
     });
     const stoppedState = await session.waitForIdle();
     expect(stoppedState.queuedMessages.steering).toEqual([]);
-    const afterStop: unknown[] = (await readFile(stoppedState.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const withdrawals = transcriptRecordsIn(afterStop, STOP_WITHDRAWN_ENTRY);
-    expect(withdrawals).toHaveLength(1);
-    expect(withdrawals[0]?.data).toEqual({
-      turnId,
-      messageIds: [withdrawnID],
-      at: expect.any(Number),
-    });
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
     const stoppedUsers = afterStop.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -214,10 +196,7 @@ test.skipIf(skip)(
     const after = await session.waitForIdle();
     expect(after.sessionId).toBe(session.sid);
     expect(after.sessionFile).toBe(before.sessionFile);
-    const finalEntries: unknown[] = (await readFile(after.sessionFile, "utf8"))
-      .trimEnd()
-      .split("\n")
-      .map((line) => JSON.parse(line));
+    const finalEntries = await storedEntries(after.sessionFile);
     const users = finalEntries.flatMap((entry) => {
       const user = UserEntry.safeParse(entry);
       return user.success ? [user.data.message] : [];
@@ -228,7 +207,7 @@ test.skipIf(skip)(
     expect(
       users.filter((message) => JSON.stringify(message.content).includes(resend))
     ).toHaveLength(1);
-    expect(transcriptRecordsIn(finalEntries, STOP_WITHDRAWN_ENTRY)).toEqual(withdrawals);
+    expect(withdrawnIn(finalEntries)).toEqual([withdrawnID]);
     const modelRequests = session.requests.filter(
       (request) => request.path === "/anthropic/v1/messages"
     );
@@ -236,11 +215,90 @@ test.skipIf(skip)(
     for (const request of modelRequests) {
       const serialized = JSON.stringify(request.body);
       expect(serialized).not.toContain(queued);
-      expect(serialized).not.toContain(STOP_WITHDRAWN_ENTRY);
+      expect(serialized).not.toContain(HOST_RECORD_ENTRY);
       expect(serialized).not.toContain(withdrawnID);
     }
     expect(
       session.requests.filter((request) => request.path === `/api/v1/messages/${withdrawnID}/reply`)
     ).toEqual([]);
+  }
+);
+
+test.skipIf(skip).each([
+  { sent: "a Send", line: (file: string) => `Withdraw this Send once it is accepted: ${file}` },
+  { sent: "a shell command", line: (file: string) => `!touch '${file}'` },
+])(
+  "a Stop while Dispatch has not answered the accept of $sent ends the turn at once, withdraws it once it is accepted, and it never runs",
+  async ({ line }) => {
+    const session = await startSession();
+    await session.send("Hold this turn until stopped.");
+    await session.nextModel("the request the stop will abort");
+    const turnId = await session.runningAfter(1);
+    const accept = session.holdNextAccept();
+    const ran = join(session.root, `ran-${randomUUID()}`);
+    const late = line(ran);
+    const lateID = await session.send(late);
+    expect(await accept.asked).toBe(lateID);
+
+    const answer = session.interrupt(turnId);
+    await session.waitForIdle();
+    accept.release();
+    expect(await answer).toEqual({ ...stopped, withdrawn: [lateID] });
+
+    const next = `The next Send after the Stop: ${randomUUID()}`;
+    await session.send(next);
+    const turn = await session.nextModel("the next Send, not the withdrawn one, to start a turn");
+    expect(newestMessage(turn.request.body)).toContain(next);
+    expect(JSON.stringify(ownMessages(turn.request.body))).not.toContain(late);
+    turn.reply([{ type: "text", text: "Read the next Send." }]);
+    const entries: unknown[] = (await readFile((await session.waitForIdle()).sessionFile, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(withdrawnIn(entries)).toEqual([lateID]);
+    expect(
+      entries.some((entry) => {
+        const user = UserEntry.safeParse(entry);
+        return user.success && user.data.message.tag === lateID;
+      })
+    ).toBe(false);
+    expect(await Bun.file(ran).exists()).toBe(false);
+  }
+);
+
+// If this test fails because it is brittle, delete it.
+test.skipIf(skip)(
+  "a person's direct post is taken as the turn, and a real host Stop withdraws a second queued post",
+  async () => {
+    const session = await startSession();
+    const first = `Hold this turn until stopped: ${randomUUID()}`;
+    await session.post(first);
+    const held = await session.nextModel("the request the post started");
+    expect(newestMessage(held.request.body)).toContain(first);
+    const turnId = await session.runningAfter(1);
+    const queued = `Withdraw this queued direct post: ${randomUUID()}`;
+    const withdrawnID = await session.post(queued);
+    await session.observe("the second post in the host's steering queue", async () =>
+      (await session.state()).queuedMessages.steering.some((message) => message.includes(queued))
+    );
+
+    expect(await session.interrupt(turnId)).toEqual({ ...stopped, withdrawn: [withdrawnID] });
+    const stoppedState = await session.waitForIdle();
+    expect(stoppedState.queuedMessages.steering).toEqual([]);
+    const afterStop = await storedEntries(stoppedState.sessionFile);
+    expect(withdrawnIn(afterStop)).toEqual([withdrawnID]);
+    const users = afterStop.flatMap((entry) => {
+      const user = UserEntry.safeParse(entry);
+      return user.success ? [user.data.message] : [];
+    });
+    expect(users.filter((message) => message.tag === withdrawnID)).toEqual([]);
+    expect(users.some((message) => JSON.stringify(message.content).includes(queued))).toBe(false);
+    expect(
+      session.requests.filter((request) => request.path.endsWith("/state")).map(({ path }) => path)
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^\/api\/v2\/comments\/[^/]+\/deliveries\/1\/state$/),
+      ])
+    );
   }
 );

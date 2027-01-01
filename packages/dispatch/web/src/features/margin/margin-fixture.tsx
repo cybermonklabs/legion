@@ -21,7 +21,16 @@ export const specArtifact: Artifact = {
   ref_key: "CORE-1/spec",
   session_id: null,
   slug: "spec",
-  versions: [],
+  versions: [
+    {
+      authors: [],
+      created_at: "2026-09-09T00:00:00Z",
+      named: false,
+      number: 1,
+      size: 40,
+      summary: null,
+    },
+  ],
 };
 
 export const issue: IssueDetails = {
@@ -53,7 +62,7 @@ export const issue: IssueDetails = {
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   primary_artifact_id: "artifact-1",
   project: "CORE",
-  referenced_by_count: 0,
+  referenced_by_count: null,
   plan_artifact_id: "",
   decisions_artifact_id: "",
   verification_artifact_id: "",

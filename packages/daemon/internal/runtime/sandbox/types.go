@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -50,7 +51,18 @@ type MicroVM struct {
 	RuntimeClass               string
 	DefaultMemory              int
 	KeepVolume                 bool
+	BlockWork                  *BlockWork
 	Metadata                   *MetadataEndpoint
+}
+
+func (m MicroVM) retainingVolume() *MicroVM {
+	m.KeepVolume = true
+	return &m
+}
+
+type BlockWork struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataEndpoint struct {
@@ -63,7 +75,12 @@ type Virtual struct {
 	LazyListing          bool
 	GitCache             string
 	WarmPool             map[string]int
+	MetadataDenialLabel  string
 }
+
+const MetadataDenialLabelVariable = "LEGION_VIRTUAL_METADATA_DENIAL_LABEL"
+
+const metadataDenied = "denied"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
@@ -144,7 +161,6 @@ type Options struct {
 	NATSURLs                                 []string
 	Tools                                    Tools
 	AgentSecrets                             *AgentSecrets
-	ControllerSlackChannels                  []string
 	Pod                                      Pod
 	RoleApps                                 appauth.RoleApps
 	RoleConfigFiles                          map[claim.Role][]string
@@ -174,10 +190,12 @@ type Options struct {
 	Tokens                                   ProvisionTokens
 	GitHubRefreshInterval                    time.Duration
 	GitHubBundles                            func() *appauth.Bundles
+	GitHubRepositoryCredential               appauth.RepositoryCredential
 	ControllerCredential                     runtime.ControllerCredential
 	GitHubDirs                               func(repo ghrepo.Repository, roles []appauth.AppRole) []string
 	PrepushRepositories                      []string
 	Conns                                    runtime.Conns
+	AgentRuns                                launcherconn.AgentRuns
 	RepositoryCache                          RepositoryCache
 	CacheRepositories                        func() []ghrepo.Repository
 	RepositoryRenames                        ghrepo.Renames

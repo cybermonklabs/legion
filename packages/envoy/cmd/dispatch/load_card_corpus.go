@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -34,7 +35,8 @@ writes, holds one JSON object a line, in the order they are written:
   {"version": {"artifact_id": ..., "number": ..., "markdown": ..., "created_at": ...}}
                            a document version, written through the version accessor's writer
                            with that number and time and the schema version its text needs;
-                           the plan's statements write no version and no form row themselves
+                           the plan's statements write no version and no form row, themselves or
+                           through a trigger
 
 It migrates the database first and installs the store's block schema, as the server does at boot.
 
@@ -132,7 +134,8 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 
 func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
-	added := make(map[string]int)
+	var inserts dispatchversions.TransactionInserts
+	added := make(map[string]struct{})
 	for index, step := range steps {
 		if step.SQL != nil {
 			if err := runLoadStatement(ctx, tx, *step.SQL); err != nil {
@@ -152,19 +155,24 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 		if err != nil {
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
 		}
-		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		if err := inserts.Exec(ctx, tx, statement, args...); err != nil {
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, stepFailed(err))
 		}
 		versions++
-		if earliest, ok := added[version.ArtifactID]; !ok || version.Number < earliest {
-			added[version.ArtifactID] = version.Number
-		}
+		added[version.ArtifactID] = struct{}{}
 	}
-	if err := dispatchversions.CheckTransactionInserts(ctx, tx, versions); err != nil {
+	if err := inserts.Check(ctx, tx); err != nil {
 		return 0, 0, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(added)) {
-		if err := fillLoadedTaskRunStarts(ctx, tx, id, added[id]); err != nil {
+		if _, err := tx.Exec(ctx, `
+			update public.artifact_version_forms f set task_run_starts = null
+			from artifact_versions v
+			where v.artifact_id = $1 and f.version_id = v.id and f.task_run_starts is not null`,
+			id); err != nil {
+			return 0, 0, fmt.Errorf("clear the task run starts of loaded document %s: %w", id, err)
+		}
+		if err := store.FillTaskRunStartsOfDocument(ctx, tx, id); err != nil {
 			return 0, 0, fmt.Errorf("record task run starts of loaded document %s: %w", id, err)
 		}
 	}
@@ -172,43 +180,6 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 		return 0, 0, fmt.Errorf("commit the load: %w: %w", err, errLoadMayBeWritten)
 	}
 	return statements, versions, nil
-}
-
-func fillLoadedTaskRunStarts(ctx context.Context, tx pgx.Tx, artifactID string, first int) error {
-	plans, err := dispatchversions.FindTaskRunPlanHistories(ctx, tx, artifactID, true)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		update public.artifact_version_forms f set task_run_starts = null
-		from artifact_versions v
-		where v.artifact_id = $1 and v.number >= $2 and f.version_id = v.id and f.task_run_starts is not null`,
-		artifactID, first); err != nil {
-		return err
-	}
-	var after dispatchversions.TaskRunStartsCursor
-	for {
-		var unreadablePrefix []int
-		deferUnreadable := func(version dispatchversions.TaskRunStartsCursor, _ error) {
-			if version.Number < first {
-				unreadablePrefix = append(unreadablePrefix, version.Number)
-			}
-		}
-		next, _, err := dispatchversions.FillTaskRunStartsBatch(ctx, tx, after, artifactID, plans, deferUnreadable)
-		if err != nil || next.ArtifactID == "" {
-			return err
-		}
-		if len(unreadablePrefix) != 0 {
-			if _, err := tx.Exec(ctx, `
-				update public.artifact_version_forms f set task_run_starts = null
-				from artifact_versions v
-				where v.artifact_id = $1 and v.number = any($2::integer[]) and f.version_id = v.id and f.task_run_starts is not null`,
-				artifactID, unreadablePrefix); err != nil {
-				return err
-			}
-		}
-		after = next
-	}
 }
 
 func stepFailed(err error) error {

@@ -14,6 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	stateBucket      = "envoy_state_table"
+	stateKey         = "key"
+	stateValue       = "the stored value"
+	stateSubject     = "$JS.API.DIRECT.GET.KV_" + stateBucket + ".$KV." + stateBucket + "." + stateKey
+	roomStateSubject = RoomSubjectPrefix + "state-table.query"
+)
+
 type stateRig struct {
 	client *Client
 	hold   *testnats.ReplyHold
@@ -140,6 +148,15 @@ func (c *stateCell) waitingForItsReply(t *testing.T, ctx context.Context) <-chan
 	return answers
 }
 
+func (c *stateCell) waitingForItsFlush(t *testing.T, ctx context.Context) <-chan stateAnswer {
+	t.Helper()
+	c.rig.hold.Hold(c.subject())
+	flush := c.rig.hold.HoldFlush(c.subject())
+	answers := c.ask(ctx, c.rig.at)
+	awaitBefore(t, answers, flush.Withheld(), "the hold to withhold the PONG of the request's flush")
+	return answers
+}
+
 func awaitBefore(t *testing.T, answers <-chan stateAnswer, event <-chan struct{}, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (string, bool) {
@@ -210,4 +227,78 @@ func (c *stateCell) heldAttempts(t *testing.T) {
 	t.Helper()
 	testnats.OwnConnectTimeout(t, c.rig.at.conn)
 	c.rig.proxy.Freeze()
+}
+
+type requestForm struct {
+	name     string
+	flush    flushes
+	onHandle bool
+	unowned  bool
+	rooms    bool
+	ask      func(ctx context.Context, client *Client, on stateHandle) ([]byte, error)
+	call     func(ctx context.Context, client *Client, subject string) (*nats.Msg, error)
+}
+
+func stateForms() []requestForm {
+	return []requestForm{
+		{name: "requestConfirmed", flush: withFlush, ask: func(ctx context.Context, client *Client, _ stateHandle) ([]byte, error) {
+			reply, err := client.requestConfirmed(ctx, stateSubject, nil)
+			if err != nil {
+				return nil, err
+			}
+			return reply.Data, nil
+		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
+			return client.requestConfirmed(ctx, subject, []byte("{}"))
+		}},
+		{name: "RequestConfirmedOnConn", flush: withFlush, onHandle: true, unowned: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
+			reply, err := RequestConfirmedOnConn(ctx, on.conn, stateSubject, nil)
+			if err != nil {
+				return nil, err
+			}
+			return reply.Data, nil
+		}},
+		{name: "RequestCore", flush: withFlush, ask: func(ctx context.Context, client *Client, _ stateHandle) ([]byte, error) {
+			reply, err := client.RequestCore(ctx, stateSubject, nats.NewInbox(), nil)
+			if err != nil {
+				return nil, err
+			}
+			return reply.Data, nil
+		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
+			return client.RequestCore(ctx, subject, client.Connection().NewInbox(), probeHeader)
+		}},
+		{name: "BoundedOn", flush: noFlush, onHandle: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
+			entry, _, err := BoundedOn(ctx, on.kv, func() (nats.KeyValueEntry, error) { return on.kv.Get(stateKey) })
+			if err != nil {
+				return nil, err
+			}
+			return entry.Value(), nil
+		}},
+		{name: "BoundedOnConnection", flush: noFlush, onHandle: true, ask: func(ctx context.Context, client *Client, on stateHandle) ([]byte, error) {
+			entry, _, err := BoundedOnConnection(ctx, client, func() (nats.KeyValueEntry, error) { return on.kv.Get(stateKey) })
+			if err != nil {
+				return nil, err
+			}
+			return entry.Value(), nil
+		}},
+		{name: "RequestOnConnection", flush: noFlush, onHandle: true, ask: func(ctx context.Context, client *Client, on stateHandle) ([]byte, error) {
+			message, err := RequestOnConnection(ctx, client, func(ctx context.Context) (*nats.RawStreamMsg, error) {
+				return on.js.GetLastMsg("KV_"+stateBucket, "$KV."+stateBucket+"."+stateKey, nats.DirectGet(), nats.Context(ctx))
+			})
+			if err != nil {
+				return nil, err
+			}
+			return message.Data, nil
+		}},
+		{name: "Rooms.Request", flush: withFlush, rooms: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
+			var value []byte
+			_, err := on.rooms.Request(ctx, roomStateSubject, []byte("query"), RoomQueueBound{Messages: 8, Bytes: 1 << 20}, func(reply RoomMessage) bool {
+				value = reply.Data
+				return true
+			})
+			if err != nil {
+				return nil, err
+			}
+			return value, nil
+		}},
+	}
 }

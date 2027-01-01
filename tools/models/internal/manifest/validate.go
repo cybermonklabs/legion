@@ -299,6 +299,11 @@ func quintDefinitions(source []byte, module string) map[string]string {
 	return defs
 }
 
+// HasQuintModule reports whether the source declares the named top-level module.
+func HasQuintModule(source []byte, module string) bool {
+	return quintDefinitions(source, module) != nil
+}
+
 func (v validator) model(ctx context.Context, m object) error {
 	if _, err := v.fields(m, "", "id kind protocol owner dir code properties faults depths inputs", "quint lean go_tests"); err != nil {
 		return err
@@ -471,10 +476,8 @@ func (v validator) goTests(ctx context.Context, m object, kind string) (set, int
 		if err != nil {
 			return nil, 0, err
 		}
-		modFile := filepath.Join(module, "go.mod")
-		v.recordPath(modFile)
-		if !fileKind(modFile, "file") {
-			return nil, 0, v.error(field+".module", "directory has no go.mod")
+		if _, err := moduleDirectory(v.root, test.text("module"), v.recordPath); err != nil {
+			return nil, 0, v.error(field+".module", err.Error())
 		}
 		uses := v.workUses
 		if uses == nil {

@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,13 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
-	registrationKeySession = "ses_registration_key"
+	registrationKeySession = "019a0000-1234-7000-8000-000000000001"
 	registrationKeyTopic   = "notifications.team.registration-key"
 )
 
@@ -128,26 +130,16 @@ func TestBrokerRegistrationReplacesKeyOnTakeover(t *testing.T) {
 	}
 }
 
-func TestBrokerHeartbeatKeepsItsProofWithoutKnownSessionWrites(t *testing.T) {
-	c := newQuietCauseCase(t, causeRigConfig{})
-	s := newCauseSession(t, "stable_proof", "notifications.team.stable-proof")
-	s.caller = &ciphertoken.Caller{
-		Session: s.id, Person: "ada@example.com", ProjectScope: ciphertoken.ProjectScopePerson,
-		KeyThumbprint: "stable-heartbeat-key",
-	}
-	first := c.register(t, s, "first registration", wantFullPath)
-	var proof string
-	if err := json.Unmarshal(registrationKeyFields(t, []byte(first.raw))["registration_proof"], &proof); err != nil || proof == "" {
-		t.Fatalf("first registration did not issue a proof: %v", err)
-	}
-	awaitPulled(t, c.a.consumers, []string{s.id})
-	s.body = s.body.with("registration_proof", proof)
-	for range 3 {
-		answer, _ := requireHeartbeatRequests(t, c, s, "unchanged heartbeat with its current proof", unchangedHeartbeatRequests(s.id, nil, nil))
-		fields := registrationKeyFields(t, []byte(answer.raw))
-		if fields["registration_proof"] != nil || fields["registration_proof_revision"] != nil || fields["registration_proof_bucket"] != nil {
-			t.Error("the unchanged heartbeat returned proof fields")
-		}
+func TestBrokerRegistrationAsksAgainForTheLeaderOfTheRecordStream(t *testing.T) {
+	t.Parallel()
+	member := testnats.StartLeaderlessMember(t, testnats.URL(t), "KV_"+bus.KnownSessionBucket)
+	member.Answers(testnats.AnswersNever, testnats.AnswersNever)
+	rig := newBrokerRig(t)
+	rig.deps.known = openKnownSessionsOn(t, setupPublishTestClientOn(t, member.URL()).Conn, time.Now)
+	rig.deps.consumers.beforeAnswer = func() { member.Answers(testnats.AnswersFirst, testnats.AnswersNever) }
+	answer := registerWithKey(t, rig, rig.caller, "leaderless-record-stream-token")
+	if fields := registrationKeyFields(t, answer.Body.Bytes()); fields["registration_proof"] == nil {
+		t.Fatal("the registration's answer holds no proof where a server that knows no leader of the record's stream answers before the leader")
 	}
 }
 
@@ -162,9 +154,6 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 			if !changeKey {
 				startListenerDelivery(t, rig.deps)
 			}
-			const origin = "https://dispatch.example"
-			const path = "/api/v2/session-moves"
-			const sandbox = "019a0000-1234-7000-8000-000000000003"
 			first, next := rig.caller, rig.caller
 			if changeKey {
 				next = ciphertokentest.NewCaller(t)
@@ -220,25 +209,22 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 				rig.broker.Says(reservingToken, person)
 				proof = readProof(register(next, reservingToken, machineProof))
 			}
-			handler, account := dispatchsListener(t, rig.deps, rig.routes)
-			listener := httptest.NewServer(handler)
-			t.Cleanup(listener.Close)
-			verifier := listenerBrokerTokensOver(t, rig.broker.Server.URL, &spentProofsInMemory{}, func(o *ciphertoken.Options) {
-				o.Origins = []string{origin}
-			}).verifier.Load()
-			dispatch := roleRouteDispatchMux(t, migratedDispatchDatabase(t), listener.URL, rig.deps.client, func(in *dispatchapi.DepsInput) {
-				presentAccountToken(in, account)
-				in.BrokerTokens = verifier
-				in.SessionMoveConsumers = []dispatchapi.ServiceSubject{{Subject: "system:serviceaccount:agent-sessions:watch"}}
-			})
-			body := mustJSON(t, map[string]string{"sandbox_uid": sandbox, "registration_proof": proof})
-			signed := next.Signed(t, http.MethodPost, origin+path, reservingToken)
-			req := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(string(body)))
-			req.Header = signed.Header.Clone()
-			req.Header.Set("Content-Type", "application/json")
+			handler, token := listenerForDispatch(t, rig.deps, rig.routes)
+			req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view="+listenerwire.LiveMoveRegistrationView, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
 			answer := httptest.NewRecorder()
-			dispatch.ServeHTTP(answer, req)
-			requireStatus(t, answer, http.StatusCreated, "the source's proof reserves its move")
+			handler.ServeHTTP(answer, req)
+			requireStatus(t, answer, http.StatusOK, "Dispatch reads the live move registration")
+			var registration listenerwire.LiveMoveRegistration
+			if err := json.Unmarshal(answer.Body.Bytes(), &registration); err != nil {
+				t.Fatalf("decode the live move registration: %v", err)
+			}
+			hash := sha256.Sum256([]byte(proof))
+			if registration.SessionID != registrationKeySession || registration.KeyThumbprint != next.JKT() ||
+				registration.ProofHash != hex.EncodeToString(hash[:]) || registration.RegistrationPrincipal != "person:ada@example.com" {
+				t.Fatalf("the live move registration = %+v, want the reserving key %q, the proof's hash and person:ada@example.com, the evidence Dispatch's reservation requires",
+					registration, next.JKT())
+			}
 			if !changeKey {
 				following := register(next, nextToken, proof)
 				if heartbeat["registration_proof"] != nil || following["registration_proof"] != nil {
@@ -246,49 +232,6 @@ func TestARegistrationProofReservesAMoveAcrossHeartbeatsAndKeyChange(t *testing.
 				}
 			}
 		})
-	}
-}
-
-func TestOrdinaryDispatchRegistryLookupReadsNoMoveEvidence(t *testing.T) {
-	rig := newRegistrationKeyRig(t)
-	registerWithKey(t, rig, rig.caller, "registry-read-count-token")
-	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
-	token, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := rig.deps.client.Connection()
-	wire := watchCauseWire(t, conn.ConnectedUrl(), "$JS.API.STREAM.MSG.GET.>")
-	wire.follows = []causeWireConn{{"listener registry connection", conn.PublishMsg}}
-	read := func(query string) map[string]int {
-		t.Helper()
-		from := wire.sync(t)
-		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+query, nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-		answer := httptest.NewRecorder()
-		dispatch.ServeHTTP(answer, req)
-		wire.sync(t)
-		requireStatus(t, answer, http.StatusOK, query)
-		if strings.HasPrefix(query, "?include=") {
-			fields := registrationKeyFields(t, answer.Body.Bytes())
-			for _, field := range []string{"key_thumbprint", "proof_hash", "registration_principal"} {
-				if _, present := fields[field]; present {
-					t.Errorf("an ordinary registry lookup returned %s", field)
-				}
-			}
-		}
-		requests, _ := heartbeatRequests(t, wire, from, "")
-		return requests
-	}
-	entryRead := "leader read " + testnats.KVSubject(bus.SessionBucket, registrationKeySession)
-	evidenceRead := "leader read " + testnats.KVSubject(bus.KnownSessionBucket, registrationKeySession)
-	for _, query := range []string{"?include=unresponsive", "?include=unresponsive,stopped"} {
-		if got := read(query); got[entryRead] != 0 || got[evidenceRead] != 0 {
-			t.Fatalf("ordinary Dispatch registry lookup %s made %d session and %d known-session leader reads; want neither", query, got[entryRead], got[evidenceRead])
-		}
-	}
-	if got := read("?view=live-move-registration"); got[entryRead] != 1 || got[evidenceRead] != 1 {
-		t.Fatalf("move lookup made %d session and %d known-session leader reads; want one each", got[entryRead], got[evidenceRead])
 	}
 }
 
@@ -311,15 +254,11 @@ func TestDispatchRegistryReadsReplacementRegistrationKeyFromLeader(t *testing.T)
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	requireRegistryKey := func(want string) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+registrationKeySession+"?view=live-move-registration", nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		req.Header.Set("Authorization", "Bearer "+accountToken)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		requireStatus(t, answer, http.StatusOK, "Dispatch reads the live registry")
@@ -360,11 +299,7 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registry-session-token"
 	registerWithKey(t, rig, rig.caller, token)
-	dispatch, tokenFile := dispatchsListener(t, rig.deps, rig.routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatalf("read Dispatch's account token: %v", err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, rig.deps, rig.routes)
 	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	for _, row := range []struct {
 		name    string
@@ -378,7 +313,7 @@ func TestLiveRegistryKeyIsVisibleOnlyToDispatch(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.want != "" {
-				row.request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+				row.request.Header.Set("Authorization", "Bearer "+accountToken)
 			}
 			answer := httptest.NewRecorder()
 			row.handler.ServeHTTP(answer, row.request)
@@ -412,14 +347,10 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	read := func(path string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+		req.Header.Set("Authorization", "Bearer "+accountToken)
 		answer := httptest.NewRecorder()
 		dispatch.ServeHTTP(answer, req)
 		return answer
@@ -503,6 +434,232 @@ func TestStoppedMoveOwnerIsVisibleOnlyToDispatch(t *testing.T) {
 	}
 }
 
+func TestStoppedMoveRegistrationReadsLeaderOnlyForDispatch(t *testing.T) {
+	t.Parallel()
+	rig := newRegistrationKeyRig(t)
+	reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+	reader.StopWatch()
+	deps := *rig.deps
+	deps.known = reader
+	routes := http.NewServeMux()
+	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
+	read := func(id string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/v1/registry/"+id+"?view=stopped-move-registration", nil)
+		req.Header.Set("Authorization", "Bearer "+accountToken)
+		answer := httptest.NewRecorder()
+		dispatch.ServeHTTP(answer, req)
+		return answer
+	}
+	checkStopped := func(id, principal, key string) {
+		t.Helper()
+		answer := read(id)
+		requireStatus(t, answer, http.StatusOK, "Dispatch reads the stopped registration")
+		fields := registrationKeyFields(t, answer.Body.Bytes())
+		if len(fields) != 3 || string(fields["session_id"]) != `"`+id+`"` ||
+			string(fields["principal"]) != `"`+principal+`"` || string(fields["key_thumbprint"]) != `"`+key+`"` {
+			t.Errorf("stopped registration = %s, want exactly session, principal and thumbprint", answer.Body)
+		}
+	}
+	const legacy = "system:serviceaccount:example-legacy:runner"
+	const legacyToken = "stopped-keyed-service"
+	rig.broker.Says(legacyToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
+	submitKeyRegistration(t, rig, rig.caller, legacyToken)
+	requireStatus(t, read(registrationKeySession), http.StatusNotFound, "live registration is not stopped")
+	stop := httptest.NewRecorder()
+	rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
+		"/v1/sessions/"+registrationKeySession, legacyToken, ""))
+	requireStatus(t, stop, http.StatusOK, "stop the legacy session")
+	if _, found := reader.Get(registrationKeySession); found {
+		t.Fatal("the reader cache must not have received the registration")
+	}
+	checkStopped(registrationKeySession, "service:"+legacy, rig.caller.JKT())
+	other := httptest.NewRecorder()
+	rig.handler.ServeHTTP(other, brokerTokenRequest(t, rig.caller, http.MethodGet,
+		"/v1/registry/"+registrationKeySession+"?view=stopped-move-registration", legacyToken, ""))
+	requireStatus(t, other, http.StatusForbidden, "the source cannot read the Dispatch-only view")
+
+	const keyless = "019a0000-1234-7000-8000-000000000002"
+	const registration = `{"session_id":"` + keyless + `","capabilities":["steer"],"topics":["` + registrationKeyTopic + `"],"delivery":{"consumer":true,"epoch":"legacy"}}`
+	shared := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, listenerBrokerOrigin+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		req.Header.Set("Content-Type", "application/json")
+		answer := httptest.NewRecorder()
+		rig.daemon.ServeHTTP(answer, req)
+		return answer
+	}
+	requireStatus(t, shared(http.MethodPost, "/v1/interests/subscribe", registration), http.StatusOK, "start the shared-token session")
+	requireStatus(t, shared(http.MethodDelete, "/v1/sessions/"+keyless, ""), http.StatusOK, "stop the shared-token session")
+	wait := testwait.Context(t)
+	if !rig.deps.consumers.deletes.wait(wait) {
+		t.Fatal("the source consumer did not finish stopping")
+	}
+	checkStopped(keyless, "", "")
+	queued := readSendAnswer(t, shared(http.MethodPost, "/v1/messages/send",
+		`{"target_session":"`+keyless+`","source_session":"sender","message":"queued before move"}`))
+	if queued.status != http.StatusOK || queued.State != sessionStateStopped || queued.EventID == "" {
+		t.Fatalf("message did not queue for the exact stopped session: %+v", queued)
+	}
+	const destinationToken = "keyless-move-destination"
+	target := sessionAnswer(keyless, "ada@example.com", rig.caller.JKT())
+	target.PersonPod, target.SandboxUID = true, "019a0000-1234-7000-8000-000000000003"
+	rig.broker.Says(destinationToken, target)
+	resumed := httptest.NewRecorder()
+	rig.handler.ServeHTTP(resumed, brokerTokenRequest(t, rig.caller, http.MethodPost, "/v1/interests/subscribe", destinationToken,
+		`{"session_id":"`+keyless+`","delivery":{"consumer":true,"epoch":"destination"}}`))
+	requireStatus(t, resumed, http.StatusOK, "the keyless source resumes without prior-key evidence")
+	held, found, err := reader.Read(t.Context(), keyless)
+	if err != nil || !found || held.Principal != "person:ada@example.com" || held.KeyThumbprint != rig.caller.JKT() ||
+		!slices.Contains(held.Topics, registrationKeyTopic) {
+		t.Fatalf("the moved session did not register under the new credential and keep its topic: found %t, err %v", found, err)
+	}
+	pull, err := rig.deps.consumers.consumers.Pull(wait, keyless, fixedConsumerName(t, keyless))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pull.Stop()
+	message, err := pull.Next(wait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope contracts.Envelope
+	if err := json.Unmarshal(message.Data, &envelope); err != nil || envelope.EventID != queued.EventID ||
+		message.Subject != contracts.LegacyAgentSubject(keyless) {
+		t.Fatalf("the new session consumer did not receive the original message on its own subject (decode error: %v)", err)
+	}
+	if err := message.Ack(); err != nil {
+		t.Fatal(err)
+	}
+	requireStatus(t, read("ses_no_registration"), http.StatusNotFound, "missing record is not keyless")
+	deps.known = nil
+	requireStatus(t, read(keyless), http.StatusServiceUnavailable, "unavailable leader is not keyless")
+}
+
+func TestLegacyMoveRegistrationReplacesOnlyExactStoppedKey(t *testing.T) {
+	t.Parallel()
+	const legacy = "system:serviceaccount:example-legacy:runner"
+	const sourceToken = "legacy-source"
+	const targetToken = "engineering-target"
+	const sandbox = "019a0000-1234-7000-8000-000000000003"
+	for _, tc := range []struct {
+		name, sandbox, priorPrincipal string
+		keyMatches                    bool
+		status                        int
+	}{
+		{"wrong prior key", sandbox, "service:" + legacy, false, http.StatusForbidden},
+		{"wrong prior principal", sandbox, "service:system:serviceaccount:example-legacy:other-runner", true, http.StatusForbidden},
+		{"unattested Sandbox", "", "service:" + legacy, true, http.StatusForbidden},
+		{"exact keyed move", sandbox, "service:" + legacy, true, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			rig.broker.Says(sourceToken, serviceAnswer(registrationKeySession, legacy, rig.caller.JKT()))
+			submitKeyRegistration(t, rig, rig.caller, sourceToken)
+			stop := httptest.NewRecorder()
+			rig.handler.ServeHTTP(stop, brokerTokenRequest(t, rig.caller, http.MethodDelete,
+				"/v1/sessions/"+registrationKeySession, sourceToken, ""))
+			requireStatus(t, stop, http.StatusOK, "stop the keyed source")
+			reader := openKnownSessionsOn(t, rig.deps.client.Conn, time.Now)
+			reader.StopWatch()
+			if cached, found := reader.Get(registrationKeySession); !found || cached.Principal != "service:"+legacy {
+				t.Fatal("the listener cache must start with the old registration")
+			}
+			targetDeps := *rig.deps
+			targetDeps.known = reader
+			targetDeps.consumers = setupSessionConsumers(t, rig.deps.client)
+			logger, logs := listenerRigLog(t, "destination")
+			targetRoutes := http.NewServeMux()
+			registerV1Routes(targetRoutes, &targetDeps, "destination-machine", logger)
+			targetHandler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, rig.broker), logger: logger}, targetRoutes)
+			replacement := ciphertokentest.NewCaller(t)
+			claims := sessionAnswer(registrationKeySession, "ada@example.com", replacement.JKT())
+			claims.PersonPod, claims.SandboxUID = true, tc.sandbox
+			priorKey := "unrelated-prior-thumbprint"
+			if tc.keyMatches {
+				priorKey = rig.caller.JKT()
+			}
+			prior, err := json.Marshal(map[string]any{"prior_registration": map[string]string{
+				"principal": tc.priorPrincipal, "key_thumbprint": priorKey,
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(prior, &claims); err != nil {
+				t.Fatal(err)
+			}
+			rig.broker.Says(targetToken, claims)
+			register := func(caller *ciphertokentest.Caller, token string) *httptest.ResponseRecorder {
+				t.Helper()
+				answer := httptest.NewRecorder()
+				handler := targetHandler
+				if token == sourceToken {
+					handler = rig.handler
+				}
+				handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token,
+					`{"session_id":"`+registrationKeySession+`","delivery":{"consumer":true,"epoch":"moved"}}`))
+				return answer
+			}
+			requireHeld := func(principal, key string) {
+				t.Helper()
+				got, found, err := reader.Read(t.Context(), registrationKeySession)
+				if err != nil || !found || !got.PrincipalRecorded || got.Principal != principal || got.KeyThumbprint != key ||
+					!slices.Contains(got.Topics, registrationKeyTopic) {
+					t.Fatalf("leader after registration: principal %q, key matches=%t, topics %v, found=%t, error %v; want %q with its exact key and original topic",
+						got.Principal, got.KeyThumbprint == key, got.Topics, found, err, principal)
+				}
+			}
+			if tc.status == http.StatusOK {
+				targetDeps.afterRegistrationUnlock = func(id string) {
+					if err := reader.RecordWithin(t.Context(), session.KnownSession{
+						SessionID: id, Title: "intervening write", Topics: []string{registrationKeyTopic},
+					}, nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				requireStatus(t, register(replacement, targetToken), http.StatusServiceUnavailable, "the interrupted move must retry its write")
+				targetDeps.afterRegistrationUnlock = nil
+				claims.SandboxUID = "019a0000-1234-7000-8000-000000000004"
+				rig.broker.Says("other-sandbox", claims)
+				requireStatus(t, register(rig.caller, sourceToken), http.StatusForbidden, "the old key cannot retake a pending move")
+				requireStatus(t, register(replacement, "other-sandbox"), http.StatusForbidden, "another Sandbox cannot complete a pending move")
+			}
+			answer := register(replacement, targetToken)
+			requireStatus(t, answer, tc.status, tc.name)
+			if tc.status != http.StatusOK {
+				requireHeld("service:"+legacy, rig.caller.JKT())
+				return
+			}
+			if registrationKeyFields(t, answer.Body.Bytes())["registration_proof"] == nil {
+				t.Fatal("the moved session did not receive a new proof")
+			}
+			requireHeld("person:ada@example.com", replacement.JKT())
+			requireStatus(t, register(replacement, targetToken), http.StatusOK, "retry on the new principal")
+			requireStatus(t, register(rig.caller, sourceToken), http.StatusForbidden, "old account cannot take the session back")
+			sharedRequest := httptest.NewRequest(http.MethodPost, listenerBrokerOrigin+"/v1/interests/subscribe",
+				strings.NewReader(`{"session_id":"`+registrationKeySession+`","delivery":{"consumer":true,"epoch":"unbound"}}`))
+			sharedRequest.Header.Set("Authorization", "Bearer "+listenerTestToken)
+			sharedRequest.Header.Set("Content-Type", "application/json")
+			shared := httptest.NewRecorder()
+			rig.daemon.ServeHTTP(shared, sharedRequest)
+			requireStatus(t, shared, http.StatusForbidden, "shared access cannot take the keyed session")
+			requireHeld("person:ada@example.com", replacement.JKT())
+			var audits []map[string]any
+			for _, line := range logtest.JSONLines(t, logs.String()) {
+				if line["msg"] == "listener re-keyed a session's registration" {
+					audits = append(audits, line)
+				}
+			}
+			if len(audits) != 1 || audits[0]["basis"] != session.RekeyByMove || audits[0]["held_principal"] != "service:"+legacy ||
+				audits[0]["principal"] != "person:ada@example.com" || audits[0]["held_key_thumbprint"] != rig.caller.JKT() || audits[0]["key_thumbprint"] != replacement.JKT() {
+				t.Fatalf("the move wrote audit lines %v; want one with basis %q naming both principals and both keys", audits, session.RekeyByMove)
+			}
+		})
+	}
+}
+
 func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	rig := newRegistrationKeyRig(t)
 	const token = "registration-proof-token"
@@ -556,69 +713,366 @@ func TestBrokerRegistrationRotatesProofAndStoresOnlyItsHash(t *testing.T) {
 	checkStored(second, secondHash)
 }
 
-func TestRegistrationProofRequiresKeyContinuity(t *testing.T) {
-	rig := newRegistrationKeyRig(t)
-	other := ciphertokentest.NewCaller(t)
-	register := func(caller *ciphertokentest.Caller, token, proof string) string {
-		t.Helper()
-		claims := sessionAnswer(registrationKeySession, "ada@example.com", caller.JKT())
-		if token == "unattested-person-pod" {
-			claims.PersonPod = true
-		} else {
-			claims.Machine = token + "@project.iam.gserviceaccount.com"
-		}
-		rig.broker.Says(token, claims)
-		data, err := json.Marshal(map[string]any{
-			"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
-			"title":              token,
-			"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
-			"registration_proof": proof,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		answer := httptest.NewRecorder()
-		rig.handler.ServeHTTP(answer, brokerTokenRequest(t, caller, http.MethodPost, "/v1/interests/subscribe", token, string(data)))
-		requireStatus(t, answer, http.StatusOK, "register with a replacement key")
-		if proof != "" && (strings.Contains(answer.Body.String(), proof) || strings.Contains(rig.logs.String(), proof)) {
-			t.Fatal("listener answered or logged the submitted proof")
-		}
-		var returned string
-		if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
-			if err := json.Unmarshal(raw, &returned); err != nil {
-				t.Fatal("could not read the registration proof")
-			}
-		}
-		return returned
+type continuityRegistration struct {
+	handler http.Handler
+	caller  *ciphertokentest.Caller
+	token   string
+	claims  ciphertoken.Introspection
+	proof   string
+}
+
+func registerForContinuity(t *testing.T, rig *brokerRig, reg continuityRegistration, status int) string {
+	t.Helper()
+	if reg.token != "" {
+		rig.broker.Says(reg.token, reg.claims)
 	}
-	first := register(rig.caller, "first-box", "")
-	fresh := register(rig.caller, "first-box-updated", "")
-	if first == "" || fresh == "" || first == fresh {
+	data, err := json.Marshal(map[string]any{
+		"session_id": registrationKeySession, "topics": []string{registrationKeyTopic},
+		"title":              reg.token,
+		"delivery":           map[string]any{"consumer": true, "epoch": "continuity"},
+		"registration_proof": reg.proof,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/interests/subscribe", strings.NewReader(string(data)))
+	request.Header.Set("Content-Type", "application/json")
+	if reg.token != "" {
+		request = brokerTokenRequest(t, reg.caller, http.MethodPost, "/v1/interests/subscribe", reg.token, string(data))
+	}
+	reg.handler.ServeHTTP(answer, request)
+	requireStatus(t, answer, status, "register "+reg.token)
+	if status == http.StatusForbidden && !strings.Contains(answer.Body.String(), "changing the registration principal requires") {
+		t.Fatalf("register %s: refused for another reason: %s", reg.token, strings.TrimSpace(answer.Body.String()))
+	}
+	if reg.proof != "" && (strings.Contains(answer.Body.String(), reg.proof) || strings.Contains(rig.logs.String(), reg.proof)) {
+		t.Fatal("listener answered or logged the submitted proof")
+	}
+	var returned string
+	if raw := registrationKeyFields(t, answer.Body.Bytes())["registration_proof"]; raw != nil {
+		if err := json.Unmarshal(raw, &returned); err != nil {
+			t.Fatal("could not read the registration proof")
+		}
+	}
+	return returned
+}
+
+func boxClaims(person, token string, caller *ciphertokentest.Caller) ciphertoken.Introspection {
+	claims := sessionAnswer(registrationKeySession, person, caller.JKT())
+	claims.Machine = token + "@project.iam.gserviceaccount.com"
+	return claims
+}
+
+func requireLeaderKey(t *testing.T, rig *brokerRig, key, proof, why string) {
+	t.Helper()
+	hash := sha256.Sum256([]byte(proof))
+	record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
+	if err != nil || !found || record.KeyThumbprint != key || record.ProofHash != hex.EncodeToString(hash[:]) {
+		t.Fatal(why)
+	}
+}
+
+func TestRegistrationProofRequiresKeyContinuityAcrossPersons(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	other, eve, adaElsewhere := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
+	box := func(caller *ciphertokentest.Caller, person, token, proof string) continuityRegistration {
+		return continuityRegistration{rig.handler, caller, token, boxClaims(person, token, caller), proof}
+	}
+	type refusal struct {
+		name string
+		reg  continuityRegistration
+	}
+	refuse := func(rows []refusal, key, proof string) {
+		t.Helper()
+		for _, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				if got := registerForContinuity(t, rig, row.reg, http.StatusForbidden); got != "" {
+					t.Error("a refused registration received a registration proof")
+				}
+				requireLeaderKey(t, rig, key, proof, "a refused registration changed the leader's key or proof hash")
+			})
+		}
+	}
+	stale := registerForContinuity(t, rig, box(rig.caller, "ada@example.com", "first-box", ""), http.StatusOK)
+	fresh := registerForContinuity(t, rig, box(rig.caller, "ada@example.com", "first-box-updated", ""), http.StatusOK)
+	if stale == "" || fresh == "" || stale == fresh {
 		t.Fatal("same key did not rotate its proof")
 	}
-	moved := register(other, "second-box", fresh)
+	unattested := box(eve, "eve@example.com", "unattested-person-pod", "")
+	unattested.claims.Machine, unattested.claims.PersonPod = "", true
+	consented := box(eve, "eve@example.com", "eve-sign-in", "")
+	consented.claims.Machine = ""
+	consented.claims.ProjectScope, consented.claims.Scope, consented.claims.SignIn = ciphertoken.ProjectScopeConsented, "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d13"
+	service := continuityRegistration{rig.handler, eve, "eve-machine-login", sessionAnswer(registrationKeySession, "", eve.JKT()), ""}
+	service.claims.Service = "ada@example.com"
+	adaProject := continuityRegistration{rig.handler, adaElsewhere, "ada-project-entry", sessionAnswer(registrationKeySession, "ada@example.com", adaElsewhere.JKT()), ""}
+	adaProject.claims.ProjectScope, adaProject.claims.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
+	adaSignIn := continuityRegistration{rig.handler, adaElsewhere, "ada-sign-in", sessionAnswer(registrationKeySession, "ada@example.com", adaElsewhere.JKT()), ""}
+	adaSignIn.claims.ProjectScope, adaSignIn.claims.Scope, adaSignIn.claims.SignIn = ciphertoken.ProjectScopeConsented, "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d15"
+	refuse([]refusal{
+		{"another person without proof", box(eve, "eve@example.com", "eve-box", "")},
+		{"another person replaying the replaced proof", box(eve, "eve@example.com", "eve-box", stale)},
+		{"another person with an unrecognized proof canary", box(eve, "eve@example.com", "eve-box", "Z_registration_proof_request_canary_123456")},
+		{"another person's sign-in", consented},
+		{"another person's unattested pod", unattested},
+		{"a machine login named for the person", service},
+		{"a registration with no broker token", continuityRegistration{handler: rig.open}},
+		{"the person's project entry's token", adaProject},
+		{"the person's Dispatch sign-in", adaSignIn},
+	}, rig.caller.JKT(), fresh)
+	machine := continuityRegistration{rig.handler, other, "machine-login", sessionAnswer(registrationKeySession, "", other.JKT()), fresh}
+	machine.claims.Service = "test-box-fleet"
+	moved := registerForContinuity(t, rig, machine, http.StatusOK)
 	if moved == "" || moved == fresh {
-		t.Fatal("a different box with the current proof did not get a fresh proof")
+		t.Fatal("a machine login with the current proof did not get a fresh proof")
 	}
+	refuse([]refusal{
+		{"the person replaying the proof the machine login replaced", box(rig.caller, "ada@example.com", "first-box", fresh)},
+		{"the person without proof", box(rig.caller, "ada@example.com", "first-box", "")},
+		{"another machine login without proof", service},
+	}, other.JKT(), moved)
+}
+
+func TestASessionOfTheSamePersonTakesANewKeyWithoutProof(t *testing.T) {
+	const person, boxSignIn = "person:ada@example.com", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12"
 	for _, row := range []struct {
-		name, token, proof string
+		name string
+		lost func(ciphertoken.Introspection) ciphertoken.Introspection
+		held string
 	}{
-		{"second box without proof", "first-box", ""},
-		{"second box with old proof", "first-box", fresh},
-		{"unrecognized proof canary", "first-box", "Z_registration_proof_request_canary_123456"},
-		{"unattested person pod without proof", "unattested-person-pod", ""},
+		{"the same principal on another machine", func(claims ciphertoken.Introspection) ciphertoken.Introspection {
+			return claims
+		}, person},
+		{"a box that registered under a Dispatch sign-in", func(claims ciphertoken.Introspection) ciphertoken.Introspection {
+			claims.Machine = ""
+			claims.ProjectScope, claims.Scope, claims.SignIn = ciphertoken.ProjectScopeConsented, "person", boxSignIn
+			return claims
+		}, "consented:ada@example.com:" + boxSignIn},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := register(rig.caller, row.token, row.proof); got != "" {
-				t.Error("a different key without the current proof received a registration proof")
+			rig := newRegistrationKeyRig(t)
+			lost := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "lost-box",
+				row.lost(boxClaims("ada@example.com", "lost-box", rig.caller)), ""}, http.StatusOK)
+			restored := ciphertokentest.NewCaller(t)
+			proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, restored, "restored-host",
+				boxClaims("ada@example.com", "restored-host", restored), ""}, http.StatusOK)
+			if proof == "" || proof == lost {
+				t.Fatal("a registration of the session's own person with a new key and no proof got no fresh registration proof")
 			}
-			hash := sha256.Sum256([]byte(moved))
-			record, found, err := rig.deps.known.Read(context.Background(), registrationKeySession)
-			if err != nil || !found || record.ProofHash != hex.EncodeToString(hash[:]) || record.KeyThumbprint != other.JKT() {
-				t.Fatal("an unproven registration changed the leader's key or proof hash")
+			requireLeaderKey(t, rig, restored.JKT(), proof, "the leader's record does not hold the new key and the hash of the new proof")
+			requireRekeyAudit(t, rig, row.held, person, rig.caller.JKT(), restored.JKT())
+			if strings.Contains(rig.logs.String(), proof) || strings.Contains(rig.logs.String(), lost) {
+				t.Error("the listener logged a registration proof")
 			}
 		})
 	}
+}
+
+func TestAKeyAMachinesEntryRecordedIsKeptFromThePersonItNames(t *testing.T) {
+	machineEntry := func(rig *brokerRig, caller *ciphertokentest.Caller, person string) continuityRegistration {
+		claims := sessionAnswer(registrationKeySession, person, caller.JKT())
+		claims.Machine = "holder-box@example-project.iam.gserviceaccount.com"
+		if person != "" {
+			claims.ProjectScope, claims.Projects = ciphertoken.ProjectScopeNamed, []string{"INFRA"}
+		} else {
+			claims.Service = "test-box-fleet"
+		}
+		return continuityRegistration{rig.handler, caller, "holder-box", claims, ""}
+	}
+	for _, row := range []struct {
+		name     string
+		holder   string
+		held     string
+		claimant string
+	}{
+		{"a project entry of the claimant's own person", "ada@example.com", "named:INFRA:ada@example.com", "ada@example.com"},
+		{"a project entry of another person", "ada@example.com", "named:INFRA:ada@example.com", "eve@example.com"},
+		{"a machine login naming no person", "", "service:test-box-fleet", "ada@example.com"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			held := registerForContinuity(t, rig, machineEntry(rig, rig.caller, row.holder), http.StatusOK)
+			record, found, err := rig.deps.known.Read(t.Context(), registrationKeySession)
+			if err != nil || !found || record.Principal != row.held || record.KeyThumbprint != rig.caller.JKT() {
+				t.Fatalf("the holder's registration recorded principal %q and key %q; want %q holding %q", record.Principal, record.KeyThumbprint, row.held, rig.caller.JKT())
+			}
+			person := ciphertokentest.NewCaller(t)
+			claiming := continuityRegistration{rig.handler, person, "acting-person",
+				boxClaims(row.claimant, "holder-box", person), ""}
+			refusal := httptest.NewRecorder()
+			rig.broker.Says(claiming.token, claiming.claims)
+			body := `{"session_id":"` + registrationKeySession + `","topics":["` + registrationKeyTopic + `"],"delivery":{"consumer":true,"epoch":"continuity"}}`
+			rig.handler.ServeHTTP(refusal, brokerTokenRequest(t, person, http.MethodPost, "/v1/interests/subscribe", claiming.token, body))
+			requireStatus(t, refusal, http.StatusForbidden, "the person's token over a machine's key")
+			if !strings.Contains(refusal.Body.String(), "nats kv del envoy_known_sessions") {
+				t.Errorf("the refusal does not name the operator's recovery command: %s", strings.TrimSpace(refusal.Body.String()))
+			}
+			requireLeaderKey(t, rig, rig.caller.JKT(), held, "the person's token replaced a key a machine's entry recorded")
+			if audits := rekeyAudits(t, rig); len(audits) != 0 {
+				t.Errorf("the refused registration wrote %d re-key audit lines: %v", len(audits), audits)
+			}
+			withProof := claiming
+			withProof.proof = held
+			fresh := registerForContinuity(t, rig, withProof, http.StatusOK)
+			if fresh == "" || fresh == held {
+				t.Fatal("the same token presenting the holder's current proof got no fresh registration proof")
+			}
+			requireLeaderKey(t, rig, person.JKT(), fresh, "the proof did not move the key")
+			kv, err := rig.deps.client.JS().KeyValue(bus.KnownSessionBucket)
+			if err != nil {
+				t.Fatalf("open the known-session bucket: %v", err)
+			}
+			if err := kv.Delete(registrationKeySession); err != nil {
+				t.Fatalf("the operator's recovery command could not clear the record: %v", err)
+			}
+			before := len(rekeyAudits(t, rig))
+			recovered := ciphertokentest.NewCaller(t)
+			restored := continuityRegistration{rig.handler, recovered, "restored-host",
+				boxClaims(row.claimant, "restored-host", recovered), ""}
+			proof := registerForContinuity(t, rig, restored, http.StatusOK)
+			if proof == "" {
+				t.Fatal("after the operator cleared the record the restored registration got no proof")
+			}
+			requireLeaderKey(t, rig, recovered.JKT(), proof, "the recovered registration did not record its own key")
+			if audits := rekeyAudits(t, rig); len(audits) != before {
+				t.Errorf("the recovery wrote %d re-key audit lines beyond the %d already there; it replaces no key, so it writes none and no runbook may ask an operator to look for one", len(audits)-before, before)
+			}
+			landed, found, err := rig.deps.known.Read(t.Context(), registrationKeySession)
+			if err != nil || !found || landed.Principal != "person:"+row.claimant || landed.KeyThumbprint != recovered.JKT() {
+				t.Fatalf("after the recovery the record holds principal %q and key %q; want %q holding %q, which is what the runbook tells the operator to check", landed.Principal, landed.KeyThumbprint, "person:"+row.claimant, recovered.JKT())
+			}
+		})
+	}
+}
+
+func rekeyAudits(t *testing.T, rig *brokerRig) []map[string]any {
+	t.Helper()
+	var audits []map[string]any
+	for _, line := range logtest.JSONLines(t, rig.logs.String()) {
+		if line["msg"] == "listener re-keyed a session's registration" {
+			audits = append(audits, line)
+		}
+	}
+	return audits
+}
+
+func requireRekeyAudit(t *testing.T, rig *brokerRig, held, principal, heldKey, key string) {
+	t.Helper()
+	audits := rekeyAudits(t, rig)
+	switch {
+	case len(audits) != 1:
+		t.Fatalf("the re-key wrote %d audit lines; want one", len(audits))
+	case audits[0]["session_id"] != registrationKeySession || audits[0]["basis"] != session.RekeyBySamePerson ||
+		audits[0]["held_key_thumbprint"] != heldKey || audits[0]["key_thumbprint"] != key ||
+		audits[0]["held_principal"] != held || audits[0]["principal"] != principal:
+		t.Errorf("audit line %v does not name the session, basis, both keys and both principals", audits[0])
+	}
+}
+
+func editKnownRecord(t *testing.T, rig *brokerRig, edit func(record map[string]json.RawMessage)) {
+	t.Helper()
+	js, err := rig.deps.client.Conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := js.KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry, err := kv.Get(registrationKeySession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &record); err != nil {
+		t.Fatalf("the record is not stored whole: %v", err)
+	}
+	edit(record)
+	value, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Update(registrationKeySession, value, entry.Revision()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAKeyHolderAnEarlierBuildLeftBehindNamesNoHolderOfANewKey(t *testing.T) {
+	rig := newRegistrationKeyRig(t)
+	eve, adaHost := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
+	adaProof := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "ada-box",
+		boxClaims("ada@example.com", "ada-box", rig.caller), ""}, http.StatusOK)
+	var kept map[string]json.RawMessage
+	editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
+		kept = map[string]json.RawMessage{"key_principal": record["key_principal"], "key_principal_thumbprint": record["key_principal_thumbprint"]}
+	})
+	eveProof := registerForContinuity(t, rig, continuityRegistration{rig.handler, eve, "eve-box",
+		boxClaims("eve@example.com", "eve-box", eve), adaProof}, http.StatusOK)
+	if adaProof == "" || eveProof == "" {
+		t.Fatal("fixture: the proof did not move the session to eve")
+	}
+	editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
+		for field, value := range kept {
+			if value == nil {
+				delete(record, field)
+			} else {
+				record[field] = value
+			}
+		}
+	})
+	registerForContinuity(t, rig, continuityRegistration{rig.handler, adaHost, "ada-host",
+		boxClaims("ada@example.com", "ada-host", adaHost), ""}, http.StatusForbidden)
+	requireLeaderKey(t, rig, eve.JKT(), eveProof, "the former key holder's person took the key an earlier build moved to eve")
+}
+
+func TestARecordedPrincipalThatDoesNotHoldTheKeyNeedsTheKeyHoldersPerson(t *testing.T) {
+	eveRecorded := func(t *testing.T, rig *brokerRig) string {
+		t.Helper()
+		adaProof := registerForContinuity(t, rig, continuityRegistration{rig.handler, rig.caller, "ada-box",
+			boxClaims("ada@example.com", "ada-box", rig.caller), ""}, http.StatusOK)
+		editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
+			record["principal"], record["principal_recorded"] = json.RawMessage(`"person:eve@example.com"`), json.RawMessage(`true`)
+		})
+		return adaProof
+	}
+	attestedPod := func(person string, pod *ciphertokentest.Caller) ciphertoken.Introspection {
+		claims := sessionAnswer(registrationKeySession, person, pod.JKT())
+		claims.PersonPod, claims.SandboxUID = true, "019a0000-1234-7000-8000-000000000004"
+		return claims
+	}
+	for _, row := range []struct {
+		name   string
+		person string
+		pod    bool
+	}{
+		{"an attested pod of the recorded principal", "eve@example.com", true},
+		{"a box of the recorded principal", "eve@example.com", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRegistrationKeyRig(t)
+			adaProof := eveRecorded(t, rig)
+			caller := ciphertokentest.NewCaller(t)
+			claims := boxClaims(row.person, "eve-machine", caller)
+			if row.pod {
+				claims = attestedPod(row.person, caller)
+			}
+			if proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, caller, "eve-machine", claims, ""}, http.StatusForbidden); proof != "" {
+				t.Error("the recorded principal got a proof for a key another person holds")
+			}
+			requireLeaderKey(t, rig, rig.caller.JKT(), adaProof, "the recorded principal took a key another person holds")
+		})
+	}
+	t.Run("control: an attested pod of the key holder's person", func(t *testing.T) {
+		rig := newRegistrationKeyRig(t)
+		eveRecorded(t, rig)
+		pod := ciphertokentest.NewCaller(t)
+		proof := registerForContinuity(t, rig, continuityRegistration{rig.handler, pod, "ada-attested-pod", attestedPod("ada@example.com", pod), ""}, http.StatusOK)
+		if proof == "" {
+			t.Fatal("an attested pod of the key holder's person got no proof")
+		}
+		requireLeaderKey(t, rig, pod.JKT(), proof, "an attested pod of the key holder's person did not take the key")
+	})
 }
 
 func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
@@ -650,14 +1104,10 @@ func TestRegistryProofHashUsesLeaderAndIsVisibleOnlyToDispatch(t *testing.T) {
 	deps.known = reader
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", listenerRigLogger(t, "registry"))
-	dispatch, tokenFile := dispatchsListener(t, &deps, routes)
-	accountToken, err := os.ReadFile(tokenFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dispatch, accountToken := listenerForDispatch(t, &deps, routes)
 	path := "/v1/registry/" + registrationKeySession + "?view=live-move-registration"
 	request := httptest.NewRequest(http.MethodGet, path, nil)
-	request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(accountToken)))
+	request.Header.Set("Authorization", "Bearer "+accountToken)
 	for _, row := range []struct {
 		name    string
 		handler http.Handler

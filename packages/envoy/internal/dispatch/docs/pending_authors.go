@@ -9,7 +9,6 @@ import (
 	"math"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
@@ -162,7 +161,12 @@ func (s *Service) readCreditBound(ctx context.Context, room string, through uint
 		return bound
 	}
 	after := ledgerFrom(ctx).flushOf(room, point.cursor).storedThrough(point.seq, bound.add)
-	_, classes, stored := s.measureUnstored(room, point.cursor, after, point.seq, s.beforeCaptureMeasure)
+	_, window, classes := s.unstoredClasses(room, point.cursor, after, point.seq)
+	if len(classes) == 0 {
+		return bound
+	}
+	s.serviceSeams.runBeforeCaptureMeasure(room)
+	stored := storedClasses(room, window, classes)
 	for index, class := range classes {
 		bound.add(class, stored[index].credit)
 	}
@@ -505,27 +509,6 @@ func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.
 	return readLastPerson(ctx, tx, room)
 }
 
-func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed bool, lastActor *model.Actor, err error) {
-	var encoded []byte
-	err = q.QueryRow(ctx, `
-		select last_actor from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&encoded)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil, nil
-	}
-	if err != nil {
-		return false, nil, fmt.Errorf("read the document's pending settlement: %w", err)
-	}
-	if encoded == nil {
-		return true, nil, nil
-	}
-	var actor model.Actor
-	if err := json.Unmarshal(encoded, &actor); err != nil {
-		return false, nil, fmt.Errorf("decode the document's latest edit source: %w", err)
-	}
-	return true, &actor, nil
-}
-
 func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {
 	queued := queuedOwedRowOf(ctx, tx, room)
 	source, err := encodeActor(queued.source)
@@ -556,72 +539,3 @@ const settlementEditSourceQuery = `
 			when p.artifact_id is not null then p.last_actor
 			else kept.last_actor
 		end as last_actor) source`
-
-type settlementRowFacts struct {
-	present   bool
-	markedAt  time.Time
-	lastActor string
-}
-
-func (facts settlementRowFacts) unchangedSince(snapshot settlementRowFacts) bool {
-	return facts.present == snapshot.present && facts.markedAt.Equal(snapshot.markedAt) &&
-		facts.lastActor == snapshot.lastActor
-}
-
-func readSettlementRowFacts(ctx context.Context, q store.Queryer, room string) (settlementRowFacts, error) {
-	var (
-		markedAt  time.Time
-		lastActor []byte
-	)
-	err := q.QueryRow(ctx, `
-		select marked_at, last_actor from doc_settlements_pending where artifact_id = $1
-	`, room).Scan(&markedAt, &lastActor)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return settlementRowFacts{}, nil
-	}
-	if err != nil {
-		return settlementRowFacts{}, fmt.Errorf("read the document's pending settlement: %w", err)
-	}
-	return settlementRowFacts{present: true, markedAt: markedAt, lastActor: string(lastActor)}, nil
-}
-
-func (s *Service) persistLastActor(ctx context.Context, room string, snapshot closeSnapshot) (bool, error) {
-	if !snapshot.row.present {
-		return false, nil
-	}
-	tx, err := s.store.Pool.Begin(ctx)
-	if err != nil {
-		return false, fmt.Errorf("begin the latest-edit-source transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := lockDocumentRoom(ctx, tx, room); err != nil {
-		return false, err
-	}
-	if !s.recordClosedAt(room, snapshot.creditSeq) {
-		return false, nil
-	}
-	row, err := readSettlementRowFacts(ctx, tx, room)
-	if err != nil {
-		return false, err
-	}
-	if !row.unchangedSince(snapshot.row) {
-		return false, nil
-	}
-	if err := markSettlementPending(ctx, tx, []string{room}, snapshot.lastActor, true, false, nil, false); err != nil {
-		return false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("commit the document's latest edit source: %w", err)
-	}
-	return true, nil
-}
-
-func (s *Service) recordClosedAt(room string, creditSeq uint64) bool {
-	state := s.lockExistingState(room)
-	if state == nil {
-		return false
-	}
-	closedAt := state.closed && state.creditSeq.Load() == creditSeq
-	s.unlockState(room, state)
-	return closedAt
-}

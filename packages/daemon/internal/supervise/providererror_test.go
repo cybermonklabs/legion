@@ -84,6 +84,62 @@ func TestAProviderErrorTurnKeepsItsTaskAndSendsItAgainOnAGrowingLadder(t *testin
 	}
 }
 
+func TestATaskThatNamesItsLaunchWaitsAfterAProviderErrorInEitherOrder(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	for _, resultFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateReady)
+			h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+			h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+			for attempt, wait := range []time.Duration{promptRetryFirst, 2 * promptRetryFirst} {
+				ends := []Event{
+					StreamTurnEnd{Claim: testToken},
+					StreamPromptResult{Claim: testToken, DeliveryID: delivery, AgentInvoked: true, Error: "overloaded_error", HTTPStatus: 529},
+				}
+				if resultFirst {
+					slices.Reverse(ends)
+				}
+				for _, end := range ends {
+					h.mustQuiet(end)
+				}
+				h.must(ProjectReleaseCleared{Claim: testToken})
+				if message := h.climbs(attempt+1, wait); !strings.HasSuffix(message, providerErrorTaskText) {
+					t.Fatalf("attempt %d sent %q, want the task again", attempt+1, message)
+				}
+			}
+		})
+	}
+}
+
+// TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError: a turn on a task that names its launch ended
+// in a provider's error, and no shim is connected that the daemon could send the task to. An agent that
+// asks for the task gets nothing during the wait after the error, and the task once it is over.
+func TestATaskIsHandedOutOnlyAfterTheWaitForItsProviderError(t *testing.T) {
+	t.Parallel()
+	const delivery = "binding-1"
+	launch := claim.TaskLaunch{Issue: "LEGION-1", Task: "build", Attempt: "attempt-1", Launch: 1}
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: testToken, ID: delivery, Task: providerErrorTaskText, TaskLaunch: &launch})
+	h.must(StreamTurnStart{Claim: testToken, DeliveryID: delivery})
+	h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+	h.conns.Remove(testToken)
+	ask := func() AskedTask {
+		return h.m.AskExactTask(h.claim(), delivery, launch, func() bool { return false })
+	}
+	if asked := ask(); asked != (AskedTask{}) {
+		t.Fatalf("an agent that asks during the wait got %+v, want nothing", asked)
+	}
+	h.advance(promptRetryFirst)
+	if asked := ask(); asked != (AskedTask{Task: providerErrorTaskText, DeliveryID: delivery}) {
+		t.Fatalf("an agent that asks after the wait got %+v, want the task %s", asked, delivery)
+	}
+}
+
 func TestAPromptResultIsOrderedByItsTurnReport(t *testing.T) {
 	t.Parallel()
 	const completed = shimwire.PromptStatusCompleted
@@ -191,6 +247,43 @@ func TestAnErrorResultBeforeACleanReportKeepsItsTasksOwnEffect(t *testing.T) {
 			t.Fatalf("the claim's failure is %q, want it to name HTTP 400", failure)
 		}
 	})
+}
+
+func TestANumberedPromptResultKeepsItsPlaceBeforeItsHTTPReport(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		refused    bool
+		status     string
+		httpStatus int
+		wantRun    int
+	}{
+		{"a late queued failure after a prompted success", false, shimwire.PromptStatusCompleted, 0, 0},
+		{"a late queued success before a prompted failure", true, "error", 429, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := workingClaim(t)
+			result := StreamPromptResult{Claim: h.token, DeliveryID: h.pending().ID, AgentInvoked: true,
+				Status: tc.status, HTTPStatus: tc.httpStatus, TurnSequence: 2, Generation: h.generation()}
+			if tc.refused {
+				result.Error = "provider error (HTTP 429)"
+			}
+			h.mustQuiet(StreamTurnEnd{Claim: h.token})
+			h.must(result)
+
+			status := 0
+			if !tc.refused {
+				status = 429
+			}
+			h.pluginTurn(1, !tc.refused, status)
+			if count := h.claim().ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("provider run after older queued report but before prompt's HTTP report = %d, want %d", count, tc.wantRun)
+			}
+			h.report(2, tc.refused, result.Error)
+			if count := h.store.load(h.token).ProviderErrorRun; count != tc.wantRun {
+				t.Fatalf("persisted provider run after prompted HTTP report = %d, want %d", count, tc.wantRun)
+			}
+		})
+	}
 }
 
 func TestThePromptRetryLadderStopsGrowingAtTenMinutes(t *testing.T) {

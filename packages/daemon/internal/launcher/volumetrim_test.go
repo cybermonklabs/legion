@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,8 +87,9 @@ type trimFixture struct {
 	entries    []*fixtureEntry
 	namedAfter int
 
-	clock *fakeClock
-	ticks *fakeTicks
+	clock     *fakeClock
+	ticks     *fakeTicks
+	walkTicks *fakeTicks
 
 	mu      sync.Mutex
 	set     *shimwire.LauncherVolumeTrim
@@ -114,6 +116,7 @@ func newTrimFixture(t *testing.T, perRoot int) *trimFixture {
 		cover:     coverUnder(t, cover),
 		clock:     newFakeClock(),
 		ticks:     &fakeTicks{},
+		walkTicks: &fakeTicks{},
 		reading: func(int) volumeUsage {
 			return volumeUsage{UsedBytes: percentBytes(50), AvailableBytes: fixtureVolumeBytes - percentBytes(50)}
 		},
@@ -133,6 +136,9 @@ func coverUnder(t *testing.T, root string) RoleCover {
 			continue
 		}
 		dir := filepath.Join(root, named.flag)
+		if named.at(&cover) == &cover.HomeLayers {
+			dir = filepath.Join(dir, "pod")
+		}
 		*named.at(&cover) = dir
 		mkdirFixture(t, dir)
 	}
@@ -144,6 +150,15 @@ func coverUnder(t *testing.T, root string) RoleCover {
 
 func rebase(root, path string) string {
 	return filepath.Join(root, strings.TrimPrefix(path, VolumeRoot+"/"))
+}
+
+func (f *trimFixture) endWalk(ctx context.Context) measured {
+	f.t.Helper()
+	if at, live := f.walkTicks.live(volumeWalkBudget); !live || !f.walkTicks.offer(f.t, at, waitBound(f.t)) {
+		f.t.Error("the walk is not waiting on its budget: nothing took the tick")
+	}
+	<-ctx.Done()
+	return measured{cut: true}
 }
 
 func rebasedRoots(root string) []ReclaimableRoot {
@@ -505,7 +520,7 @@ func (f *trimFixture) trimmer() *trimmer {
 
 func (f *trimFixture) aim(tr *trimmer) {
 	tr.volumeRoot, tr.procRoot, tr.self, tr.readUsage = f.root, f.proc, f.self, f.readUsage
-	tr.now, tr.ticks = f.clock.now, f.ticks.make
+	tr.now, tr.ticks, tr.walkTicks = f.clock.now, f.ticks.make, f.walkTicks.make
 	tr.removals = inProcessRemovals
 }
 
@@ -2289,8 +2304,6 @@ func TestTheTrimmerCarriesTwentyFiveRefusedReadsAndCountsTheTwentySixth(t *testi
 	}
 }
 
-const trimHandleHold = 2 * time.Minute
-
 func startHandleHelper(t *testing.T, path string) int {
 	t.Helper()
 	self, err := os.Executable()
@@ -2301,12 +2314,17 @@ func startHandleHelper(t *testing.T, path string) int {
 	child := exec.Command(self, reentry(t, "TestVolumeTrimHandleHelper")...)
 	child.Env = append(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	stdin, err := child.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
 		_ = child.Process.Kill()
 		_, _ = child.Process.Wait()
+		_ = stdin.Close()
 	})
 	testwait.WithinPolling(t, waitBound(t), testwait.Poll, "the helper to hold "+path+" open", func() bool {
 		_, err := os.Lstat(marker)
@@ -2351,7 +2369,7 @@ func TestVolumeTrimHandleHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "volume-trim handle:", err)
 		os.Exit(2)
 	}
-	time.Sleep(trimHandleHold)
+	_, _ = io.Copy(io.Discard, os.Stdin)
 	runtime.KeepAlive(handle)
 	exitHelper(t)
 }
@@ -3158,14 +3176,14 @@ func TestTheSwitchedOffReportTriggersNoSizeWalk(t *testing.T) {
 	tr := f.trimmer()
 	var measuredTargets atomic.Int32
 	measure := tr.measure
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		measuredTargets.Add(1)
 		return measure(ctx, dir, name, at)
 	}
 	walks := func() int {
 		count := 0
-		for at := range f.ticks.count() {
-			if f.ticks.periodOf(at) == volumeWalkBudget {
+		for at := range f.walkTicks.count() {
+			if f.walkTicks.periodOf(at) == volumeWalkBudget {
 				count++
 			}
 		}
@@ -5254,7 +5272,7 @@ func TestASweepWhoseWalkPanicsLeavesItsRefusedReadsForTheNextReport(t *testing.T
 	measure := tr.measure
 	var walking atomic.Bool
 	walking.Store(true)
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		if walking.Load() {
 			panic("the walk fell over measuring a target")
 		}
@@ -5432,7 +5450,7 @@ func TestAPanicInTheListingOrAWalkMeasurementLeavesNoHandleOpen(t *testing.T) {
 		root := realRoot(t, f)
 		scratch := filepath.Join(root, "scratch")
 		var atPanic []string
-		tr.measure = func(context.Context, *dirHandle, string, time.Time) measured {
+		tr.measure = func(walkTurn, *dirHandle, string, time.Time) measured {
 			atPanic = descriptorsUnder(t, root)
 			panic("the walk fell over measuring a target")
 		}
@@ -5557,10 +5575,10 @@ func TestAReportOfAVolumeHoldingThousandsOfDirectoriesIsOneTheConnectionTakes(t 
 	tr := f.trimmer()
 	const walkedTargets = planted / 2
 	walked := 0
-	tr.measure = func(ctx context.Context, dir *dirHandle, name string, at time.Time) measured {
+	tr.measure = func(ctx walkTurn, dir *dirHandle, name string, at time.Time) measured {
 		walked++
 		if walked > walkedTargets {
-			return measured{cut: true}
+			return f.endWalk(ctx)
 		}
 		return measureTree(ctx, dir, name, at)
 	}
@@ -5590,14 +5608,14 @@ func TestAReportOfAVolumeHoldingThousandsOfDirectoriesIsOneTheConnectionTakes(t 
 	switch {
 	case len(report.Sizes) != shimwire.VolumeReportSizes:
 		t.Errorf("the report carries %d sizes, want the %d this launcher bounds it to", len(report.Sizes), shimwire.VolumeReportSizes)
-	case len(report.Sizes)+report.SizesOmitted != walkedTargets:
-		t.Errorf("the report carries %d sizes and says %d were left out, want the %d the walk measured",
+	case len(report.Sizes)+report.SizesOmitted != walkedTargets+1:
+		t.Errorf("the report carries %d sizes and says %d were left out, want the %d the walk measured and the one it was cut in",
 			len(report.Sizes), report.SizesOmitted, walkedTargets)
 	case len(report.SizesMissing) != shimwire.VolumeReportSizesMissing:
 		t.Errorf("the report names %d unmeasured directories, want the %d this launcher bounds it to", len(report.SizesMissing), shimwire.VolumeReportSizesMissing)
-	case len(report.SizesMissing)+report.SizesMissingOmitted < planted-walkedTargets:
+	case len(report.SizesMissing)+report.SizesMissingOmitted < planted-walkedTargets-1:
 		t.Errorf("the report names %d unmeasured directories and says %d were left out, want at least the %d the walk never reached",
-			len(report.SizesMissing), report.SizesMissingOmitted, planted-walkedTargets)
+			len(report.SizesMissing), report.SizesMissingOmitted, planted-walkedTargets-1)
 	case len(report.Faults) != shimwire.VolumeReportFaults:
 		t.Errorf("the report carries %d faults, want the newest %d", len(report.Faults), shimwire.VolumeReportFaults)
 	case len(report.Faults)+report.FaultsOmitted != faults:

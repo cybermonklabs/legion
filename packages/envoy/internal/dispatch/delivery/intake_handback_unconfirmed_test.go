@@ -13,11 +13,13 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func lossWatchers(durable *heldDurable) int {
@@ -44,7 +46,7 @@ func TestTakingTheDurableAgainUnderOneHoldLeavesNoLossWatcherPerAttempt(t *testi
 			tuning.createDurable = func(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 				creates.Add(1)
 				if tc.refuse {
-					return nil, fmt.Errorf("the test's grant refuses the create: %w", bus.ErrPublishDenied)
+					return nil, fmt.Errorf("the test's grant refuses the create: %w", envoybustest.ErrPublishDenied)
 				}
 				return create(js, config, opts...)
 			}
@@ -97,13 +99,13 @@ type unconfirmedHandBack struct {
 	relay     *testnats.StallRelay
 	recorded  *durableEvents
 	from      int
-	publisher *bus.Client
+	publisher *envoybustest.Client
 	sequences []uint64
 	stopped   <-chan struct{}
 	logs      func() []map[string]any
 }
 
-func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) unconfirmedHandBack {
+func stopWithAnUnconfirmedHandBack(t *testing.T, options ...envoybustest.ConnectOption) unconfirmedHandBack {
 	t.Helper()
 	var row unconfirmedHandBack
 	row.logs = captureIntakeLogs(t)
@@ -147,7 +149,7 @@ func stopWithAnUnconfirmedHandBack(t *testing.T, options ...bus.ConnectOption) u
 		})
 	}
 	delivery := subscribedDelivery(holder.intake)
-	delivery.beforeHandBackPublish.Store(&hook)
+	setBeforeHandBackPublish(t, delivery, &hook)
 	row.from = row.recorded.count()
 	stopped := make(chan struct{})
 	row.stopped = stopped
@@ -192,12 +194,12 @@ func closedChannel(ch <-chan struct{}) bool {
 
 func holdReleased(t *testing.T, pool *store.Pool) bool {
 	t.Helper()
-	var gone bool
-	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1)",
-		intakeHoldName(bus.DispatchDeliveryDurable)).Scan(&gone); err != nil {
+	var free bool
+	if err := pool.QueryRow(t.Context(), "select not exists (select 1 from duty_holds where name = $1 and expires_at > now())",
+		intakeHoldName(consumernames.DispatchDeliveryDurable)).Scan(&free); err != nil {
 		t.Fatalf("read the delivery durable's hold: %v", err)
 	}
-	return gone
+	return free
 }
 
 func writeFiller(conn *natsgo.Conn) error {
@@ -268,7 +270,7 @@ func TestAHandBackUnconfirmedInTheSocketAtShutdownNeverReachesTheStandbysDurable
 
 func TestAHandBackOnAConnectionGivenUpAsStaleNeverReachesTheStandbysDurable(t *testing.T) {
 	t.Parallel()
-	row := stopWithAnUnconfirmedHandBack(t, bus.WithSilentCutDetection())
+	row := stopWithAnUnconfirmedHandBack(t, envoybustest.WithSilentCutDetection())
 	row.passStop(t)
 	requireHandBackStillOnTheHolder(t, row.relay)
 	row.finalize(t, func() bool { return row.relay.Accepted() >= 2 && holdReleased(t, row.pool) }, func() string {
@@ -287,7 +289,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
 	recorded := watchDurableEvents(t, natsURL)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
@@ -309,7 +311,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -420,7 +422,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := client.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -457,7 +459,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 
 	stopping, endStop := context.WithCancel(context.Background())
 	defer endStop()
@@ -517,7 +519,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	natsURL := testnats.URL(t)
 	relay := testnats.StartStallRelay(t, natsURL)
 	publisher := intakeTestClient(t)
-	client, err := bus.Connect([]string{relay.URL()}, bus.WithName(intakeConnectionName))
+	client, err := envoybustest.Connect([]string{relay.URL()}, envoybustest.WithName(intakeConnectionName))
 	if err != nil {
 		t.Fatalf("connect the holder through the relay: %v", err)
 	}
@@ -538,7 +540,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 	if _, err := durable.subscribe(first.DeliverSubject); err != nil {
 		t.Fatalf("subscribe the holder's first delivery at %s: %v", first.DeliverSubject, err)
 	}
-	if _, err := publisher.JS().AddConsumer(bus.Stream, &first); err != nil {
+	if _, err := publisher.JS().AddConsumer(testnatsstream.NotificationsStream, &first); err != nil {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
@@ -564,7 +566,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		reached.Do(func() { close(admitted) })
 		<-letPublishGo
 	}
-	earlier.afterHandBackAdmitted.Store(&hook)
+	setAfterHandBackAdmitted(t, earlier, &hook)
 	go earlier.handBackOwn(msg, time.Hour)
 	testwait.Receive(t, "the first delivery's hand-back to be admitted (control)", admitted)
 	durable.StopDelivering(cancelled())
@@ -607,7 +609,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 
 	answered := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(answered) })
-	durable.tuning.beforeRelease.Store(&answer)
+	setBeforeRelease(t, durable.tuning, &answer)
 	relay.Move()
 	testwait.Receive(t, "a flush of the stop's finalizer to answer once the link moves", answered)
 	waitFor(t, func() bool { return !holdLive(t, pool, durable.holder) }, func() string {

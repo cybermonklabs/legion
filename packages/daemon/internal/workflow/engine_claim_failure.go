@@ -37,14 +37,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		if err != nil {
 			return intake.Result{}, err
 		}
-		restarted := rootRestartSentence(*issue, restart)
-		died.Reason += restarted
-		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
-			return intake.Result{}, err
-		}
-		failure := noticeFailure(fact)
-		died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
-		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
+		died.Reason += rootRestartSentence(*issue, restart)
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
@@ -67,7 +61,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	running := record.RunsAgain(*issue)
 	named := fact.PendingLook != nil && fact.PendingLook.Look > 0
-	if !running || record.OnNextChange(*issue) {
+	if !running || named || !fact.OpenedAt.IsZero() {
 		check, err := e.chargedCheck(ctx, tx, *issue, fact, running, named)
 		if err != nil {
 			return intake.Result{}, err
@@ -88,42 +82,37 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			})
 		}
 	}
+	if ended, err := e.endRetroOfFailedClaim(ctx, tx, *issue, fact); err != nil || ended {
+		return intake.Result{}, err
+	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	if named && record.OnNextChange(*issue) {
+	if named {
 		look := fact.PendingLook
-		reason := fmt.Sprintf("the %s's claim failed while it held look %d of the production check opened at %s, which is not a current look this claim works on %s; the failure ends no look and holds no phase",
-			fact.Role, look.Look, look.OpenedAt.UTC().Format(time.RFC3339Nano), issue.Key)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase,
-			Failure: noticeFailure(fact), Reason: reason})
+		e.logOnCommit(ctx, "workflow: a claim failed with a production check look that is not a current look it works on; the failure ends no look and holds no phase",
+			append(failedClaimFields(*issue, fact), "look", look.Look, "look_opened", look.OpenedAt.UTC().Format(time.RFC3339Nano))...)
+		return intake.Result{}, nil
 	}
 	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	working := s.standsAt()
-	failure := noticeFailure(fact)
 	works, err := e.worksAt(ctx, tx, s, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if !works {
-		reason := fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
-			Reason: reason})
+		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
+		return intake.Result{}, nil
 	}
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
 			return intake.Result{}, err
 		}
-		failed, err := claimOf(*issue, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		reason := fmt.Sprintf("%s, a claim of the %s, does not work %s's phase %s, and nothing is held", failed, fact.Role, issue.Key, working)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(), Failure: failure,
-			Reason: reason})
+		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
+		return intake.Result{}, nil
 	}
 	if s.at() == phase.Held {
 		return intake.Result{}, nil
@@ -137,8 +126,16 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err != nil || lost.Duplicate {
 		return intake.Result{}, err
 	}
+	failure := noticeFailure(fact)
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: s.at(),
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+const failedClaimHeldNothing = "workflow: a claim that does not work the issue's phase failed; nothing is held"
+
+func failedClaimFields(issue record.Issue, fact intake.ClaimFailed) []any {
+	return []any{"issue", issue.Key, "tree", issue.Tree, "role", fact.Role, "claim", fact.Claim, "cause", fact.Cause, "reason", fact.Reason,
+		"pod_end", fact.PodEnd, "death", fact.Death}
 }
 
 func workerLostKey(issue string, worker claim.Token, startRow int64) string {
@@ -157,7 +154,7 @@ func (e *Engine) launchFailureLimit() int {
 
 func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed, running, named bool) (*record.ProductionCheck, error) {
 	check, err := e.checkNamedOrNewest(ctx, tx, issue.Key, fact.OpenedAt)
-	if err != nil || check == nil || !check.Open() || fact.Role != check.Role {
+	if err != nil || check == nil || !check.Open() || !check.CanRunIn(issue) || fact.Role != check.Role {
 		return nil, err
 	}
 	charged := true
@@ -165,8 +162,8 @@ func (e *Engine) chargedCheck(ctx context.Context, tx pgx.Tx, issue record.Issue
 		pending := fact.PendingLook
 		switch {
 		case named:
-			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt) && (!running || check.Reassesses(issue))
-		case pending != nil || fact.OpenedAt.IsZero() || !check.Reassesses(issue):
+			charged = pending.Look == check.Looks && check.NamedBy(pending.OpenedAt)
+		case pending != nil || fact.OpenedAt.IsZero():
 			charged = false
 		default:
 			s, err := e.scopeOfRole(ctx, tx, issue, fact.Role, fact.Claim)

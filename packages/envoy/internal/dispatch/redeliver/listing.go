@@ -1,10 +1,12 @@
 package redeliver
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"time"
 
@@ -49,35 +51,63 @@ const appBudgetReserve = 5
 type deliveryCandidate struct {
 	attempt githubapp.Delivery
 	first   time.Time
-	order   candidateOrder
+	asked   bool
+	due     bool
 }
 
-type candidateOrder uint8
+func ciResult(event string) bool {
+	return event == "check_run" || event == "check_suite" || event == "workflow_job"
+}
+
+func unprocessable(attempt githubapp.Delivery) bool {
+	return groupOf(attempt.Event, attempt.StatusCode) == unprocessableGroup
+}
+
+type deliveryGroup int
 
 const (
-	fromHead candidateOrder = iota
-	fromRetry
-	fromBacklog
+	eventGroup deliveryGroup = iota
+	ciResultGroup
+	unprocessableGroup
 )
 
-func (d deliveryCandidate) priority() bool {
-	return d.attempt.Event == "pull_request" || d.attempt.Event == "workflow_run"
+func groupOf(event string, status int) deliveryGroup {
+	switch {
+	case status == http.StatusUnprocessableEntity:
+		return unprocessableGroup
+	case ciResult(event):
+		return ciResultGroup
+	}
+	return eventGroup
 }
 
-func compareCandidates(a, b deliveryCandidate) int {
-	if a.priority() {
-		if !b.priority() {
-			return -1
-		}
-		return a.first.Compare(b.first)
+const lastChance = 24 * time.Hour
+
+func compareCandidates(a, b deliveryCandidate, now time.Time) int {
+	group := func(d deliveryCandidate) deliveryGroup { return groupOf(d.attempt.Event, d.attempt.StatusCode) }
+	newestFirst := func(d deliveryCandidate) bool {
+		return group(d) == ciResultGroup && !d.asked && now.Before(d.first.Add(retention-lastChance))
 	}
-	if b.priority() {
+	age := a.first.Compare(b.first)
+	if newestFirst(a) && newestFirst(b) {
+		age = -age
+	}
+	return cmp.Or(
+		cmp.Compare(group(a), group(b)),
+		falseFirst(a.asked, b.asked),
+		falseFirst(newestFirst(a), newestFirst(b)),
+		age,
+	)
+}
+
+func falseFirst(a, b bool) int {
+	switch {
+	case a == b:
+		return 0
+	case a:
 		return 1
 	}
-	if a.order != b.order {
-		return int(a.order) - int(b.order)
-	}
-	return b.attempt.DeliveredAt.Compare(a.attempt.DeliveredAt)
+	return -1
 }
 
 type sweepRun struct {
@@ -154,7 +184,7 @@ func (r *sweepRun) maxDecisions() int {
 	return defaultDecisions
 }
 
-func (r *sweepRun) budgetHalted() bool {
+func (r *sweepRun) stopAtBudgetFloor() bool {
 	rate := r.report.AppRate
 	if !rate.HasRemaining || rate.Remaining >= rate.Limit/appBudgetReserve {
 		return false
@@ -193,7 +223,7 @@ func (s *Sweeper) holdForBudget(ctx context.Context, until time.Time) {
 }
 
 func (r *sweepRun) discoveryCapped() bool {
-	if r.budgetHalted() {
+	if r.stopAtBudgetFloor() {
 		return true
 	}
 	rate := r.report.AppRate
@@ -265,7 +295,7 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.report.Complete = false
 			return false, nil
 		}
-		if err := r.s.limitHeld(r.ctx); err != nil {
+		if err := r.s.mayAsk(r.ctx); err != nil {
 			if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 				return true, nil
 			}
@@ -276,11 +306,11 @@ func (r *sweepRun) read(seg segment) (limited bool, err error) {
 			r.takeTurn = false
 		}
 		r.report.ListingRequests++
-		page, err := r.s.GitHub.DeliveryPage(r.ctx, link)
+		page, err := r.s.GitHub.DeliveryPage(r.s.whileLeased(r.ctx), link)
 		if r.s.stoppedAtLimit(r.ctx, &r.report, err, r.dryRun) {
 			return true, nil
 		}
-		if err != nil && resuming && r.ctx.Err() == nil {
+		if err != nil && resuming && r.ctx.Err() == nil && !errors.Is(err, errLeaseLost) {
 			r.s.Logger.Warn("webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead",
 				append(r.s.hookAttrs(), "bound", seg.bound.Format(time.RFC3339), "error", err)...)
 			resuming = false
@@ -321,10 +351,6 @@ func (r *sweepRun) discoverPage(attempts []githubapp.Delivery, seg segment) (rea
 	var failures []deliveryCandidate
 	okHere := map[string]bool{}
 	var redelivered []string
-	order := fromBacklog
-	if seg.owed == nil {
-		order = fromHead
-	}
 	for _, attempt := range attempts {
 		if attempt.DeliveredAt.Before(seg.bound) {
 			reached = true
@@ -345,7 +371,7 @@ func (r *sweepRun) discoverPage(attempts []githubapp.Delivery, seg segment) (rea
 			failures[i].first = attempt.DeliveredAt
 		} else {
 			failed[guid] = len(failures)
-			failures = append(failures, deliveryCandidate{attempt: attempt, first: attempt.DeliveredAt, order: order})
+			failures = append(failures, deliveryCandidate{attempt: attempt, first: attempt.DeliveredAt})
 		}
 	}
 	finished = true
@@ -403,13 +429,20 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 	}
 	first := firstDeliveredAt(current, time.Time{})
 	delivery.first = firstDeliveredAt(current, delivery.first)
+	delivery.asked = current.asked()
 	live := current.InFlight && r.s.now().Before(current.claimEndsAt())
-	if !r.dryRun && !current.closed() && (!current.open() || delivery.first.Before(first)) {
+	rescheduled := current.open() && delivery.attempt.DeliveredAt.After(current.Delivery.DeliveredAt) &&
+		unprocessable(delivery.attempt) != unprocessable(current.Delivery)
+	if !r.dryRun && !current.closed() && (!current.open() || delivery.first.Before(first) || rescheduled) {
 		if live {
 			left = true
 		} else {
-			if !current.open() {
+			current.InFlight, current.ClaimedAt = false, time.Time{}
+			if !current.open() || rescheduled {
 				current.Delivery = delivery.attempt
+			}
+			if requests := current.Attempts + current.Refusals; rescheduled && requests > 0 {
+				current.NextAttemptAt = delivery.nextAttemptAt(current.LastAttemptAt, requests, r.now)
 			}
 			current.FirstDeliveredAt = delivery.first
 			_, written, _ := r.s.writeRecord(guid, &current, revision, r.s.now())
@@ -423,28 +456,25 @@ func (r *sweepRun) discover(delivery deliveryCandidate, delivered bool) (left bo
 			r.report.Complete = false
 		}
 	}
-	r.enqueue(delivery, !current.closed() && !live && !r.now.Before(current.NextAttemptAt) && r.now.Before(delivery.first.Add(retention)))
+	delivery.due = !current.closed() && !live && !r.now.Before(current.NextAttemptAt) && r.now.Before(delivery.first.Add(retention))
+	r.enqueue(delivery)
 	return left, nil
 }
 
-func (r *sweepRun) enqueue(delivery deliveryCandidate, ready bool) {
+func (r *sweepRun) enqueue(delivery deliveryCandidate) {
 	guid := delivery.attempt.GUID
 	if i, ok := r.queued[guid]; ok {
 		queued := &r.queue[i]
 		if delivery.first.Before(queued.first) {
 			queued.first = delivery.first
 		}
-		promoteToHead := delivery.order == fromHead && queued.order != fromHead
-		if delivery.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) ||
-			(promoteToHead && delivery.attempt.DeliveredAt.Equal(queued.attempt.DeliveredAt)) {
+		if delivery.attempt.DeliveredAt.After(queued.attempt.DeliveredAt) {
 			queued.attempt = delivery.attempt
 		}
-		if promoteToHead {
-			queued.order = fromHead
-		}
+		queued.asked = queued.asked || delivery.asked
 		return
 	}
-	if ready && !r.due[guid] {
+	if delivery.due && !r.due[guid] {
 		r.ready++
 	}
 	r.queued[guid] = len(r.queue)
@@ -459,42 +489,40 @@ func (r *sweepRun) requestDue(unlisted []openRecord) (limited bool, err error) {
 		if _, listed := r.queued[open.guid]; !listed && !r.canKey(open.guid) {
 			continue
 		}
-		order := fromBacklog
-		if open.record.Attempts+open.record.Refusals > 0 || open.record.InFlight {
-			order = fromRetry
-		}
 		r.enqueue(deliveryCandidate{
 			attempt: open.record.Delivery,
 			first:   firstDeliveredAt(open.record, time.Time{}),
-			order:   order,
-		}, false)
+			asked:   open.record.asked(),
+			due:     !r.now.Before(attention(open.record)),
+		})
 	}
 	now := r.s.now()
 	expired := func(d deliveryCandidate) bool { return !now.Before(d.first.Add(retention)) }
-	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
-		if ea, eb := expired(a), expired(b); ea != eb {
-			if ea {
-				return 1
-			}
-			return -1
+	r.report.Due = &KindCounts{}
+	for _, delivery := range r.queue {
+		if delivery.due && !expired(delivery) && !r.decided[delivery.attempt.GUID] {
+			r.report.Due.add(delivery.attempt.Event, delivery.attempt.StatusCode)
 		}
-		return compareCandidates(a, b)
+	}
+	slices.SortStableFunc(r.queue, func(a, b deliveryCandidate) int {
+		return cmp.Or(falseFirst(expired(a), expired(b)), compareCandidates(a, b, now))
 	})
 	for _, delivery := range r.queue {
 		guid := delivery.attempt.GUID
 		if r.decided[guid] {
 			continue
 		}
-		if (r.requests >= r.maxRequests() || r.budgetHalted()) && !expired(delivery) {
+		if (r.requests >= r.maxRequests() || r.stopAtBudgetFloor()) && !expired(delivery) {
 			r.report.Complete = false
+			r.report.Capped = r.report.Capped || delivery.due
 			continue
 		}
 		if _, limited, err := r.act(delivery, r.delivered[guid]); limited || err != nil {
 			return limited, err
 		}
 	}
-	if !r.report.Complete {
-		r.budgetHalted()
+	if !r.report.Complete && r.stopAtBudgetFloor() {
+		r.report.Capped = false
 	}
 	return false, nil
 }
@@ -615,15 +643,16 @@ func (r *sweepRun) saveProgress() {
 	}
 
 	key := r.s.key(r.progressKey)
-	var err error
-	if p.held() {
-		var value []byte
-		if value, err = json.Marshal(p); err == nil {
-			_, err = r.s.state.Put(key, value)
+	_, err := overReconnects(r.s.state, neverSent, func() (uint64, error) {
+		if !p.held() {
+			return 0, r.s.state.KeyValue.Delete(key)
 		}
-	} else {
-		err = r.s.state.Delete(key)
-	}
+		value, err := json.Marshal(p)
+		if err != nil {
+			return 0, err
+		}
+		return r.s.state.KeyValue.Put(key, value)
+	})
 	if err != nil {
 		r.s.Logger.Warn("webhook redelivery listing progress not written; the next sweep reads again what this one read", "error", bucketErr(err))
 		return

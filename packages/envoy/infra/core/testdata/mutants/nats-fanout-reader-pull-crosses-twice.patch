@@ -1,0 +1,14 @@
+# nats-fanout-reader-pull-crosses-twice: FANOUT imports each reader's pull by a wildcard too, so one pull reaches the consumer twice.
+# package: ./infra/core/
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-presence-0
+# must fail: TestFanoutsReaderResetsCrossIntoFanoutAlone/fanout-presence-1
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -372,6 +372,7 @@
+ 
+ 	for _, stream := range fanoutReaderStreams() {
+ 		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
++		b.service(holder(stream), FanoutAccount, jsAPI+"CONSUMER.MSG.NEXT."+stream+".*", streamedResponse)
+ 	}
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable

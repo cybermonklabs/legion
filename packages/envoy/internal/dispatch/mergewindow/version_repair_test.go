@@ -103,22 +103,24 @@ func TestAnAnswerOfAnotherMethodPostsNoSuccess(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	x := newPair(t)
+	x.h.Evaluator.FactWait = -1
 	h, w := x.h, x.w
 	h.Approve(2, x.q)
 	h.Evaluator.Worker = cleanWorker(t, conflicts.MethodVersion+1)
 	h.Pass()
-	w.require(t, "answers of another method", create(x.p, "failure", "Not judged: the conflict of #1 with #2"), create(x.q, "success", freeTitle(2)))
+	w.require(t, "answers of another method", create(x.p, "action_required", "Not judged: #1 waits for its conflict with #2"), create(x.q, "success", freeTitle(2)))
 
 	h.Evaluator.Worker, _ = countingWorker(t, h)
 	h.Clock.Advance(time.Minute)
 	h.Pass()
-	w.require(t, "answers of this method", retitle(x.p, "Held by #2"))
+	w.require(t, "answers of this method", create(x.p, "failure", "Held by #2"))
 }
 
 func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
 	worker, requests := countingWorker(t, h)
 	h.Evaluator.Worker = worker
@@ -129,7 +131,7 @@ func TestAnUnreadBaseAsksTheWorkerNothing(t *testing.T) {
 		return s, nil
 	}
 	h.Pass()
-	w.require(t, "before the first read", create(p, "failure", "Not judged: GitHub not read yet"), create(q, "failure", "Not judged: GitHub not read yet"))
+	w.require(t, "before the first read", create(p, "action_required", "Not judged: #1 waits for a complete read of GitHub"), create(q, "action_required", "Not judged: #2 waits for a complete read of GitHub"))
 	if n := requests.Load(); n != 0 {
 		t.Fatalf("a pass with no base sent the worker %d requests, want none", n)
 	}

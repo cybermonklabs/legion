@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,11 +14,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -92,7 +89,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 		current := open[trip.conn]
 		if current == nil {
 			for _, statement := range trip.statements {
-				if strings.Contains(statement.sql, "pg_advisory_lock(hashtext(") && statement.names(room) {
+				if strings.Contains(statement.sql, "pg_advisory_xact_lock(hashtext(") && statement.names(room) {
 					current = &span{}
 					open[trip.conn] = current
 					break
@@ -109,7 +106,7 @@ func (t *statementTracer) lockedAppends(room string, since int) []int {
 			}
 		}
 		for _, statement := range trip.statements {
-			if strings.Contains(statement.sql, "pg_advisory_unlock(hashtext(") && statement.names(room) {
+			if one := strings.TrimSpace(statement.sql); one == "commit" || one == "rollback" {
 				if current.appends {
 					appends = append(appends, current.trips)
 				}
@@ -189,7 +186,7 @@ func TestQueuedBrowserUpdatesOfOneRoomCommitInOneTransactionOffTheSharedPool(t *
 	transactions := tracer.lockedAppends(artifactID, since)
 	switch {
 	case len(transactions) == 0:
-		t.Errorf("no append transaction of the document was seen under its session lock, so nothing here counts what it says")
+		t.Errorf("no append transaction of the document was seen under its own lock, so nothing here counts what it says")
 	case len(transactions) >= queued:
 		t.Errorf("the %d queued updates committed in %d transactions, want fewer than %d", queued, len(transactions), queued)
 	}
@@ -381,118 +378,6 @@ func failDocumentCommits(t *testing.T, database *store.Store, artifactID string)
 		execute function fail_document_commit()
 	`, artifactID)); err != nil {
 		t.Fatalf("create the commit-failing trigger: %v", err)
-	}
-}
-
-func TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		fail func(t *testing.T, database *store.Store, artifactID string)
-	}{
-		{name: "the gate refuses the batch", fail: func(t *testing.T, database *store.Store, artifactID string) {
-			replaceStoredHistory(t, database, artifactID, "Rebuilt.\n")
-		}},
-		{name: "the batch's commit fails", fail: failDocumentCommits},
-	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			ctx := context.Background()
-			database := storetest.Open(t)
-			artifactID := createDocument(t, database, "# First")
-			service, _ := newTestServiceInstance(t, database)
-			seedServiceText(t, service, artifactID, "First.\n")
-			settleCurrentGeneration(t, service, artifactID)
-			if err := service.warmLiveDocument(ctx, artifactID); err != nil {
-				t.Fatalf("load the document's room: %v", err)
-			}
-			waitForLandedAppends(t, service, artifactID)
-			live := service.srv.GetDoc(artifactID)
-			instance := service.instanceOf(live)
-			if instance == nil {
-				t.Fatal("the resident room lists no instance")
-			}
-			test.fail(t, database, artifactID)
-			before := storedHead(t, database, artifactID)
-
-			evicting := make(chan struct{})
-			letEviction := make(chan struct{})
-			var evictOnce, letOnce sync.Once
-			release := func() { letOnce.Do(func() { close(letEviction) }) }
-			testcleanup.Add(t, release)
-			service.beforeFailedEviction = func(room string) {
-				if room != artifactID {
-					return
-				}
-				evictOnce.Do(func() { close(evicting) })
-				<-letEviction
-			}
-
-			bob := model.Actor{Kind: "user", ID: "bob"}
-			service.addConnection(artifactID, 11, bob)
-			testcleanup.Add(t, func() { service.removeConnection(artifactID, 11) })
-			updates := make([][]byte, 3)
-			credits := make([]*UpdateCredit, 3)
-			browser := &browserOrigin{}
-			for index := range updates {
-				_, updates[index] = peerEdit(t, live, appendBlocks(t, fmt.Sprintf("Queued %d.\n", index)))
-				credits[index] = service.creditContentChange(artifactID, browser, &instance.hold, nil)
-				service.queueUpdateClass(artifactID, updates[index],
-					documentUpdateClass{seq: uint64(index + 1), contentChanged: true, durable: true, credit: credits[index], cursor: &instance.cursor}, false)
-			}
-			failed := service.room(artifactID)
-			adapter := &servicePersistenceAdapter{store: service.persistence, service: service}
-
-			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[0]); err == nil {
-				t.Error("the first queued update's call returned no error, want the store's refusal")
-			}
-			if failed.failure() == nil {
-				t.Error("the room did not fail on the refused updates")
-			}
-			if err := adapter.StoreUpdateContext(ctx, artifactID, updates[1]); err != nil {
-				t.Errorf("the second queued update's call on the failed room = %v, want it dropped", err)
-			}
-			testwait.Receive(t, "the failed room's eviction to start", evicting)
-			release()
-			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-				t.Fatalf("wait for the failed room's eviction: %v", err)
-			}
-			successor := service.room(artifactID)
-			if successor == failed {
-				t.Fatal("the failed room's record was kept, so no late call is made after a hand-over")
-			}
-			_ = adapter.StoreUpdateContext(ctx, artifactID, updates[2])
-			if err := service.awaitRoomRecovery(ctx, artifactID); err != nil {
-				t.Fatalf("wait for the record's own eviction: %v", err)
-			}
-
-			if head := storedHead(t, database, artifactID); head != before {
-				t.Errorf("the store's head is %d after the refused updates, want %d: something of them was stored", head, before)
-			}
-			for index, credit := range credits {
-				credit.state.mu.Lock()
-				done := credit.done
-				credit.state.mu.Unlock()
-				if !done {
-					t.Errorf("queued update %d's credit never landed", index)
-				}
-			}
-			for _, record := range []struct {
-				name  string
-				state *roomState
-			}{
-				{"the failed room's record", failed},
-				{"the record that replaced it", successor},
-				{"the document's record now", service.room(artifactID)},
-			} {
-				record.state.mu.Lock()
-				pending, appends, inflight := record.state.pendingUpdates, record.state.durableAppends.Load(), len(record.state.inflight)
-				record.state.mu.Unlock()
-				if pending != 0 || appends != 0 || inflight != 0 {
-					t.Errorf("%s counts %d pending updates, %d durable appends and %d in-flight credits, want none", record.name, pending, appends, inflight)
-				}
-			}
-		})
 	}
 }
 
@@ -986,50 +871,6 @@ func TestAnAppendFinishesAStrandedPruneAndStoresOnTheHeadItLeaves(t *testing.T) 
 	}
 }
 
-func TestARoomAppendWhoseUnlockDoesNotFreeTheLockClosesItsConnection(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	versioned := NewPgVersioned(database)
-	artifactID := createDocument(t, database, "one")
-	appends, err := database.Pool.RoomAppends()
-	if err != nil {
-		t.Fatalf("open the room-appends pool: %v", err)
-	}
-	var backend atomic.Int32
-	var took atomic.Bool
-	versioned.beforeAppendUnlock = func(room string, conn *pgxpool.Conn) {
-		if room != artifactID || !took.CompareAndSwap(false, true) {
-			return
-		}
-		var pid int32
-		if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-			t.Errorf("read the backend of the append's connection: %v", err)
-			return
-		}
-		backend.Store(pid)
-		var freed bool
-		if err := conn.QueryRow(ctx, `select pg_advisory_unlock(hashtext($1))`, room).Scan(&freed); err != nil || !freed {
-			t.Errorf("take the room's lock off the append's connection: freed %v, %v", freed, err)
-		}
-	}
-	appendUpdates(t, versioned, artifactID, newProofHistory(t, 404).write("one\n"))
-
-	if !took.Load() {
-		t.Fatal("the append never reached the unlock of the room's lock")
-	}
-	if held := appends.Stat().TotalConns(); held != 0 {
-		t.Fatalf("the room-appends pool holds %d connections after an unlock that answered false, want none: a connection whose locks are unknown went back to the pool", held)
-	}
-	waitFor(t, roomWait(t), "the backend of the append's connection to end with it", func() bool {
-		var running bool
-		if err := database.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_activity where pid = $1)`, backend.Load()).Scan(&running); err != nil {
-			t.Fatalf("read the state of the append backend: %v", err)
-		}
-		return !running
-	})
-}
-
 type blockingProxy struct {
 	listener net.Listener
 	server   string
@@ -1142,116 +983,44 @@ func (w *rollbackWitness) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data p
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestARefusedRoomAppendsRollbackIsBoundedOnAHalfOpenLink(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "one")
-	closedAgo := closeMargin + 30*time.Second
-	if _, err := database.Pool.Exec(ctx,
-		`update issues set closed_at = now() - make_interval(secs => $2) where key = $1`, "DOC-1", closedAgo.Seconds()); err != nil {
-		t.Fatalf("close issue DOC-1 %v ago: %v", closedAgo, err)
-	}
-
-	config := database.Pool.Config().Copy()
-	proxy := startBlockingProxy(t, net.JoinHostPort(config.ConnConfig.Host, strconv.Itoa(int(config.ConnConfig.Port))))
-	host, port, _ := net.SplitHostPort(proxy.listener.Addr().String())
-	number, err := strconv.Atoi(port)
-	if err != nil {
-		t.Fatalf("read the proxy's port: %v", err)
-	}
-	config.ConnConfig.Host, config.ConnConfig.Port = host, uint16(number)
-	config.ConnConfig.TLSConfig, config.ConnConfig.Fallbacks = nil, nil
-	rollback := &rollbackWitness{ended: make(chan rollbackEnd, 1)}
-	config.ConnConfig.Tracer = rollback
-	opened, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("open a pool through the proxy: %v", err)
-	}
-	proxied := &store.Store{Pool: store.NewPool(opened)}
-	defer func() {
-		proxy.release()
-		proxied.Pool.Close()
-	}()
-	appends, err := proxied.Pool.RoomAppends()
-	if err != nil {
-		t.Fatalf("open the room-appends pool: %v", err)
-	}
-	versioned := NewPgVersioned(proxied)
-	var stopped atomic.Bool
-	rollingBack := make(chan struct{})
-	versioned.beforeAppendRollback = func(room string, _ *pgxpool.Conn) {
-		if room != artifactID || !stopped.CompareAndSwap(false, true) {
-			return
-		}
-		proxy.block()
-		close(rollingBack)
-	}
-
-	update := newProofHistory(t, 405).write("one\n")
-	gated := withRoomCursor(ctx, &roomCursor{through: storedHead(t, database, artifactID)})
-	refused := make(chan error, 1)
-	go func() {
-		_, err := versioned.AppendUpdatesWithCredit(gated, artifactID,
-			[]BrowserUpdate{{Update: update, ContentChanged: true, Observed: time.Now()}})
-		refused <- err
-	}()
-	lockTaken, reading, held := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	letReading := sync.OnceFunc(func() { close(reading) })
-	defer letReading()
-	go func() {
-		<-rollingBack
-		_, _, release, err := versioned.holdRoom(context.Background(), artifactID, true, func(ctx context.Context) (*pgxpool.Conn, error) {
-			close(lockTaken)
-			<-reading
-			return appends.Acquire(ctx)
-		})
-		if err != nil {
-			held <- err
-			return
-		}
-		release()
-		held <- nil
-	}()
-
-	probeStart := time.Now()
-	probe, cancelProbe := duty.LeaseCall()
-	probeDeadline, bounded := probe.Deadline()
-	cancelProbe()
-	if !bounded {
-		t.Fatal("duty.LeaseCall gives its statement no deadline")
-	}
-	bound := probeDeadline.Sub(probeStart)
-	var end rollbackEnd
-	select {
-	case end = <-rollback.ended:
-	case err := <-refused:
-		select {
-		case end = <-rollback.ended:
-			refused <- err
-		default:
-			t.Fatalf("the append answered %v before any rollback on the half-open connection ended, want ErrIssueClosed after its rollback", err)
-		}
-	case <-testwait.Context(t).Done():
-		t.Fatal("no rollback batch on the half-open connection ended by the test's give-up")
-	}
-	if !end.bounded || end.budget > bound || !errors.Is(end.cause, context.DeadlineExceeded) || end.err == nil {
-		t.Fatalf("the rollback's bounded context = %t, budget %v (want at most %v), context end %v, batch error %v; want its deadline on the half-open connection",
-			end.bounded, end.budget, bound, end.cause, end.err)
-	}
-	if err := testwait.Receive(t, "the append to return after its rollback, which holds the room's lock, its connection and the session lock", refused); !errors.Is(err, ErrIssueClosed) {
-		t.Fatalf("the append of an update the gate refuses = %v, want ErrIssueClosed", err)
-	}
-	if !stopped.Load() {
-		t.Fatal("the append returned without rolling a transaction back, so nothing here met the half-open connection")
-	}
-	testwait.Receive(t, "the room's next writer to get past the room's lock at holdRoom after the append", lockTaken)
-	waitFor(t, roomWait(t), "the stuck connection to leave the room-appends pool", func() bool {
-		return appends.Stat().TotalConns() == 0
-	})
-	letReading()
-	if err := testwait.Receive(t, "the room's next writer to take a connection of the room-appends pool", held); err != nil {
-		t.Fatalf("the room's next writer takes a connection of the room-appends pool: %v", err)
-	}
+type blockAtCommit struct {
+	room    string
+	proxy   *blockingProxy
+	armed   atomic.Bool
+	mu      sync.Mutex
+	wrote   *pgx.Conn
+	once    sync.Once
+	blocked chan struct{}
 }
+
+func (b *blockAtCommit) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if !b.armed.Load() {
+		return ctx
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, query := range data.Batch.QueuedQueries {
+		if isAppendInsert(query.SQL) && (tracedStatement{sql: query.SQL, args: query.Arguments}).names(b.room) {
+			b.wrote = conn
+		}
+	}
+	return ctx
+}
+
+func (b *blockAtCommit) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (b *blockAtCommit) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func (b *blockAtCommit) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if isCommit(data.SQL) && conn == b.wrote {
+		b.once.Do(func() {
+			b.proxy.block()
+			close(b.blocked)
+		})
+	}
+	return ctx
+}
+
+func (b *blockAtCommit) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -6,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -22,151 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type writtenState struct {
-	revision uint64
-	state    State
-}
-
-type writeKV struct {
-	natsgo.KeyValue
-	delay time.Duration
-
-	inFlight sync.WaitGroup
-
-	mu      sync.Mutex
-	act     func(call int) error
-	calls   int
-	getErr  error
-	getHold func()
-	written map[string][]writtenState
-
-	queueChanged chan struct{}
-}
-
-func (k *writeKV) failNextGet(err error) {
-	k.mu.Lock()
-	k.getErr = err
-	k.mu.Unlock()
-}
-
-func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
-	reached := make(chan struct{})
-	gate := make(chan struct{})
-	k.mu.Lock()
-	k.getHold = func() {
-		close(reached)
-		<-gate
-	}
-	k.mu.Unlock()
-	return reached, func() { close(gate) }
-}
-
-func (k *writeKV) Get(key string) (natsgo.KeyValueEntry, error) {
-	k.inFlight.Add(1)
-	defer k.inFlight.Done()
-	k.mu.Lock()
-	err, hold := k.getErr, k.getHold
-	k.getErr, k.getHold = nil, nil
-	k.mu.Unlock()
-	if hold != nil {
-		hold()
-	}
-	if err != nil {
-		return nil, err
-	}
-	return k.KeyValue.Get(key)
-}
-
-func (k *writeKV) Create(key string, value []byte) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Create(key, value) })
-}
-
-func (k *writeKV) Update(key string, value []byte, last uint64) (uint64, error) {
-	return k.write(key, value, func() (uint64, error) { return k.KeyValue.Update(key, value, last) })
-}
-
-func (k *writeKV) write(key string, value []byte, do func() (uint64, error)) (uint64, error) {
-	k.inFlight.Add(1)
-	defer k.inFlight.Done()
-	time.Sleep(k.delay)
-	k.mu.Lock()
-	act := k.act
-	k.calls++
-	call := k.calls
-	k.mu.Unlock()
-	if act != nil {
-		if err := act(call); err != nil {
-			return 0, err
-		}
-	}
-	revision, err := do()
-	if err == nil {
-		var state State
-		if json.Unmarshal(value, &state) == nil {
-			k.mu.Lock()
-			k.written[key] = append(k.written[key], writtenState{revision, state})
-			k.mu.Unlock()
-		}
-	}
-	return revision, err
-}
-
-func (k *writeKV) onWrite(act func(call int) error) {
-	k.mu.Lock()
-	k.act = act
-	k.calls = 0
-	k.mu.Unlock()
-}
-
-func (k *writeKV) writeCalls() int {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.calls
-}
-
-func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
-	reached := make(chan struct{})
-	gate := make(chan struct{})
-	k.onWrite(func(call int) error {
-		if call == 1 {
-			close(reached)
-			<-gate
-		}
-		return nil
-	})
-	return reached, func() { close(gate) }
-}
-
-type storedRecord struct {
-	state    State
-	revision uint64
-}
-
-func getRecord(t *testing.T, s *Store, key string) storedRecord {
-	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), key)
-	if err != nil {
-		t.Fatalf("kv get: %v", err)
-	}
-	var st State
-	if err := json.Unmarshal(entry.Value(), &st); err != nil {
-		t.Fatalf("decode state: %v", err)
-	}
-	return storedRecord{st, entry.Revision()}
-}
-
-func (k *writeKV) states(key string) []State {
-	k.mu.Lock()
-	written := append([]writtenState(nil), k.written[key]...)
-	k.mu.Unlock()
-	sort.Slice(written, func(i, j int) bool { return written[i].revision < written[j].revision })
-	states := make([]State, len(written))
-	for i, w := range written {
-		states[i] = w.state
-	}
-	return states
-}
-
 func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *writeKV) {
 	t.Helper()
 	s := openStore(t, conn)
@@ -181,46 +37,6 @@ func wrapStore(t testing.TB, conn *natsgo.Conn, delay time.Duration) (*Store, *w
 	return s, kv
 }
 
-func record(s *Store, observation contracts.CIObservation) error {
-	key := Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
-	if observation.CheckName == "" {
-		return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", observation.SuiteID, observation.Status, key), func() error {
-			return s.RecordSuite(context.Background(), observation)
-		})
-	}
-	return recordFor(fmt.Sprintf("Record of check %s (run %d, %s) on %s to return", observation.CheckName, observation.CheckRunID, observation.Status, key), func() error {
-		return s.Record(context.Background(), observation)
-	})
-}
-
-type head struct{ owner, repo, number, sha string }
-
-func (h head) key() string { return Key(h.owner, h.repo, h.number, h.sha) }
-
-func (h head) check(name string, runID uint64, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		CheckName: name, CheckRunID: runID, URL: fmt.Sprintf("https://example-host/runs/%d", runID),
-		Status: status, Conclusion: conclusion, ObservedAt: observedAt,
-	}
-}
-
-func (h head) suite(id, status, conclusion, observedAt string) contracts.CIObservation {
-	return contracts.CIObservation{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
-		SuiteID: id, AppID: "15368", Status: status, Conclusion: conclusion, ObservedAt: observedAt,
-	}
-}
-
-func queued(s *Store, key string) int {
-	s.combineMu.Lock()
-	defer s.combineMu.Unlock()
-	if c := s.combiners[key]; c != nil {
-		return len(c.queue)
-	}
-	return 0
-}
-
 func waitQueued(t *testing.T, s *Store, kv *writeKV, key string, n int) {
 	t.Helper()
 	for {
@@ -229,64 +45,6 @@ func waitQueued(t *testing.T, s *Store, kv *writeKV, key string, n int) {
 			return
 		}
 		testwait.Receive(t, fmt.Sprintf("the callers queued for %s to number %d (%d at the last read)", key, n, got), kv.queueChanged)
-	}
-}
-
-func waitAll(t testing.TB, wg *sync.WaitGroup, what string) {
-	t.Helper()
-	testwait.Returns(t, what+": every caller to return", wg.Wait)
-}
-
-type backoffClock struct {
-	*clocktest.Fake
-	steps chan<- writeStep
-}
-
-type writeStep struct {
-	backoff  time.Time
-	returned bool
-}
-
-func (c backoffClock) Sleep(ctx context.Context, d time.Duration) error {
-	timer := c.Fake.NewTimer(d)
-	defer timer.Stop()
-	if d > 0 {
-		c.steps <- writeStep{backoff: c.Fake.Now().Add(d)}
-	}
-	select {
-	case <-timer.C():
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-var writeStart = time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC)
-
-func onBackoffFake(s *Store) (*clocktest.Fake, chan writeStep, time.Time) {
-	fake := clocktest.New(writeStart)
-	steps := make(chan writeStep, 1)
-	s.clock = backoffClock{Fake: fake, steps: steps}
-	return fake, steps, writeStart
-}
-
-func onStandingFake(s *Store) {
-	s.clock = standingFake()
-}
-
-func driveBackoffs(t *testing.T, fake *clocktest.Fake, steps <-chan writeStep, start time.Time) {
-	t.Helper()
-	limit := start.Add(recordBudget + recordBackoffCap)
-	for {
-		step := testwait.Receive(t, "the write to arm its next backoff, or its callers to return", steps)
-		if step.returned {
-			return
-		}
-		if step.backoff.After(limit) {
-			t.Fatalf("the write armed a backoff due %v after it began, past its %v budget and one %v backoff: it retried past its budget",
-				step.backoff.Sub(start), recordBudget, recordBackoffCap)
-		}
-		fake.Set(step.backoff)
 	}
 }
 
@@ -362,7 +120,7 @@ func (c *calls) unbacked(steps chan writeStep, start time.Time, what string) []e
 
 func checkCall(s *Store, h head, base uint64) func(i int) error {
 	return func(i int) error {
-		return s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z"))
+		return errorOf(s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z")))
 	}
 }
 
@@ -380,22 +138,6 @@ func recordAsOneBatch(t *testing.T, s *Store, kv *writeKV, observations []contra
 	errs := batch.wait("recordAsOneBatch")
 	kv.onWrite(nil)
 	return errs
-}
-
-func requireNoErrors(t *testing.T, what string, errs []error) {
-	t.Helper()
-	failed, first := 0, -1
-	for i, err := range errs {
-		if err != nil {
-			failed++
-			if first < 0 {
-				first = i
-			}
-		}
-	}
-	if failed > 0 {
-		t.Fatalf("%s: %d of %d calls failed (first, call %d: %v)", what, failed, len(errs), first, errs[first])
-	}
 }
 
 func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
@@ -421,23 +163,8 @@ func requireGenerationFencesSnapshots(t *testing.T, kv *writeKV, key string) {
 	}
 }
 
-func settle(t *testing.T, s *Store, h head, pub *recPub) []Summary {
-	t.Helper()
-	before := pub.count()
-	setLastEventAt(t, s, h.owner, h.repo, h.number, h.sha, 0)
-	runSummaryTick(s, pub, time.Second, logging.New("test"))
-	var published []Summary
-	for _, envelope := range pub.all()[before:] {
-		var summary Summary
-		if err := json.Unmarshal([]byte(envelope.Payload), &summary); err != nil {
-			t.Fatalf("decode settlement: %v", err)
-		}
-		published = append(published, summary)
-	}
-	return published
-}
-
 func TestBatchedObservationsSettleAsSerialWritesInArrivalOrder(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -556,7 +283,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = s.Record(context.Background(), burstCheck(h, i))
+			errs[i] = errorOf(s.Record(context.Background(), burstCheck(h, i)))
 		}()
 	}
 	close(start)
@@ -565,6 +292,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 }
 
 func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -578,7 +306,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 		if i > 0 {
 			<-released
 		}
-		return s.Record(context.Background(), burstCheck(h, i))
+		return errorOf(s.Record(context.Background(), burstCheck(h, i)))
 	})
 	burst.start(0)
 	testwait.Receive(t, "the burst's first write", entered)
@@ -604,6 +332,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 var failureHead = head{"example-org", "example-repo", "42", "3333333333333333333333333333333333333333"}
 
 func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	t.Run("a KV failure", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -691,6 +420,7 @@ func TestAFailedBatchWriteReachesEveryCallerAndTheNextBatchIsWritten(t *testing.
 }
 
 func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -744,6 +474,7 @@ func TestALostCompareAndSwapRetriesTheWholeBatch(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
+	t.Parallel()
 	h := failureHead
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -794,6 +525,7 @@ func TestAWriteThatRunsOutOfItsBudgetLogsTheHeadAndItsAttempts(t *testing.T) {
 }
 
 func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -813,6 +545,7 @@ func TestQueuedCallersReturnPromptlyWhenTheConnectionCloses(t *testing.T) {
 }
 
 func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -842,6 +575,7 @@ func TestATransientKVErrorFailsNoCallerInABurst(t *testing.T) {
 }
 
 func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		hang func(*writeKV) (<-chan struct{}, func())
@@ -891,6 +625,7 @@ func TestAKVCallInFlightAtAReconnectIsRetriedOnTheNewConnection(t *testing.T) {
 }
 
 func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -912,6 +647,7 @@ func TestASlowKVCallOnALiveConnectionIsWaitedFor(t *testing.T) {
 }
 
 func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, kv := wrapStore(t, conn, 0)
@@ -925,7 +661,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 		if i == 1 {
 			ctx = leaving
 		}
-		return s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z"))
+		return errorOf(s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z")))
 	})
 	batch.behind(entered, 3)
 	leave()
@@ -945,6 +681,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 }
 
 func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
+	t.Parallel()
 	for _, lasting := range []error{
 		natsgo.ErrInvalidConnection, natsgo.ErrAuthorization, natsgo.ErrAuthExpired,
 		natsgo.ErrPermissionViolation, natsgo.ErrJetStreamNotEnabled, natsgo.ErrJetStreamNotEnabledForAccount,
@@ -957,7 +694,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 			kv.failNextGet(lasting)
 			h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 			write := newCalls(t, s, kv, h.key(), 1, func(int) error {
-				return s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 			})
 			write.start(0)
 			if err := write.unbacked(steps, start, "a write whose read meets "+lasting.Error())[0]; !errors.Is(err, lasting) {
@@ -969,6 +706,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s, _ := wrapStore(t, conn, 0)
@@ -981,7 +719,7 @@ func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 	var writeErr error
 	drive(t, fake, steps, start, func() {
-		writeErr = s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+		writeErr = errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 	})
 	failedAt := fake.Now()
 	if writeErr == nil {
@@ -1022,5 +760,62 @@ func BenchmarkRecordBurst(b *testing.B) {
 			}
 			b.ReportMetric(float64(writes)/float64(b.N), "writes/burst")
 		})
+	}
+}
+
+func (k *writeKV) failNextGet(err error) {
+	k.mu.Lock()
+	k.getErr = err
+	k.mu.Unlock()
+}
+
+func (k *writeKV) holdNextGet() (entered <-chan struct{}, release func()) {
+	reached := make(chan struct{})
+	gate := make(chan struct{})
+	k.mu.Lock()
+	k.getHold = func() {
+		close(reached)
+		<-gate
+	}
+	k.mu.Unlock()
+	return reached, func() { close(gate) }
+}
+
+func (k *writeKV) writeCalls() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.calls
+}
+
+func (k *writeKV) holdNextWrite() (entered <-chan struct{}, release func()) {
+	reached := make(chan struct{})
+	gate := make(chan struct{})
+	k.onWrite(func(call int) error {
+		if call == 1 {
+			close(reached)
+			<-gate
+		}
+		return nil
+	})
+	return reached, func() { close(gate) }
+}
+
+func onStandingFake(s *Store) {
+	s.clock = standingFake()
+}
+
+func requireNoErrors(t *testing.T, what string, errs []error) {
+	t.Helper()
+	failed, first := 0, -1
+	for i, err := range errs {
+		if err != nil {
+			failed++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if failed > 0 {
+		t.Fatalf("%s: %d of %d calls failed (first, call %d: %v)", what, failed, len(errs), first, errs[first])
 	}
 }

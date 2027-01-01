@@ -1,9 +1,20 @@
-import { type ReactNode, type Ref, type RefObject, useEffect, useRef, useState } from "react";
+import { PaletteScope, TextButton } from "@legion/design/ui";
+import {
+  type ReactNode,
+  type Ref,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
-import { statusGlyph } from "../../components/list/status-glyph";
+import { StatusGlyph } from "../../components/list/status";
+import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
+import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText, pressClearanceRow } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -12,9 +23,12 @@ import type { MarginSections } from "./useMarginSections";
 
 const LIST_PAGE = 20;
 
-export const ENTRY_CONTROLS = "a[href], button:not(:disabled)";
-
-export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
+export const LIST_MORE_WORDS = {
+  authorText,
+  pageChrome,
+  show_more: CONTROL_LABELS.show_more,
+  show_more_left: CONTROL_LABELS.show_more_left,
+};
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
@@ -33,7 +47,7 @@ export function IssueList({
       {issues.slice(0, pages.drawn).map((one) => (
         <IssueLine issueKey={one.key} key={one.key} title={one.title} />
       ))}
-      {pages.more(issues.length)}
+      <ListMoreControl more={pages.more(issues.length)} />
     </div>
   );
 }
@@ -41,30 +55,38 @@ export function IssueList({
 export interface ListPages<E extends Element> {
   readonly drawn: number;
   readonly list: RefObject<E | null>;
-  readonly more: (
-    count: number,
-    entry?: (index: number) => Element | null | undefined,
-    className?: string
-  ) => ReactNode;
+  readonly more: (count: number, options?: ListMore) => ListMoreValue | null;
+  readonly reveal: (count: number) => void;
+  readonly words: ListMoreValue["words"];
+}
+
+export interface ListMore {
+  readonly entry?: (index: number) => Element | null | undefined;
 }
 
 export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
   const [drawn, setDrawn] = useState(LIST_PAGE);
+  const { busy, press } = usePressAndFocus();
   const list = useRef<E>(null);
+  const reveal = useCallback((count: number) => setDrawn(Math.max(LIST_PAGE, count)), []);
   return {
     drawn,
     list,
-    more: (count, entry = (index) => list.current?.children[index], className = "") =>
-      count <= drawn ? null : (
-        <ShowMore
-          className={className}
-          left={count - drawn}
-          onMore={() => {
-            flushSync(() => setDrawn(drawn + LIST_PAGE));
-            focusEntry(entry(drawn));
-          }}
-        />
-      ),
+    reveal,
+    words: LIST_MORE_WORDS,
+    more: (count, { entry = (index: number) => list.current?.children[index] } = {}) => {
+      if (count <= drawn) return null;
+      return {
+        held: busy,
+        left: count - drawn,
+        onMore: () =>
+          void press({
+            draw: () => reveal(drawn + LIST_PAGE),
+            focusTarget: () => entry(drawn),
+          }),
+        words: LIST_MORE_WORDS,
+      };
+    },
   };
 }
 
@@ -81,45 +103,8 @@ export function groupsDrawn<G, T>(
   });
 }
 
-function focusEntry(entry: Element | null | undefined): void {
-  if (!(entry instanceof HTMLElement)) return;
-  const control = entry.matches(ENTRY_CONTROLS)
-    ? entry
-    : entry.querySelector<HTMLElement>(ENTRY_CONTROLS);
-  if (control !== null) {
-    control.focus();
-    return;
-  }
-  if (!entry.hasAttribute("tabindex")) entry.setAttribute("tabindex", "-1");
-  entry.focus();
-}
-
-function ShowMore({
-  className,
-  left,
-  onMore,
-}: {
-  className: string;
-  left: number;
-  onMore: () => void;
-}): ReactNode {
-  return (
-    <div className={`w-full ${className}`}>
-      <button className={SHOW_MORE_CONTROL} onClick={onMore} type="button" {...pageChrome}>
-        <ShowMoreWords count={<span {...authorText}>{left}</span>} />
-      </button>
-    </div>
-  );
-}
-
-export function ShowMoreWords({ count }: { count: ReactNode }): ReactNode {
-  return (
-    <span>
-      {CONTROL_LABELS.show_more}
-      {" ("}
-      {count} {CONTROL_LABELS.show_more_left})
-    </span>
-  );
+export function ShowMoreWords({ children }: { children: ReactNode }): ReactNode {
+  return <ShowMoreLabel words={LIST_MORE_WORDS}>{children}</ShowMoreLabel>;
 }
 
 export function PropertySection({
@@ -155,18 +140,28 @@ export function PropertySection({
   }, [drawerBox, name]);
   return (
     <section data-margin-section={name}>
-      <h2>
-        <button
-          aria-expanded={open}
-          className={`flex min-h-11 w-full items-center justify-between gap-2 text-xs leading-4 font-semibold tracking-[0.08em] uppercase md:min-h-8 ${pageQuietText}`}
-          onClick={() => sections.toggle(name)}
-          ref={headingRef}
-          type="button"
+      <h2
+        className={`relative flex min-h-11 text-xs font-semibold md:min-h-8 any-pointer-coarse:min-h-11 ${pageQuietText}`}
+      >
+        <PaletteScope name="page">
+          <TextButton
+            aria-expanded={open}
+            onClick={() => sections.toggle(name)}
+            ref={headingRef}
+            tone="inherit"
+            wrap
+            {...pageChrome}
+          >
+            <span className="block pr-4">{MARGIN_SECTION_NAMES[name]}</span>
+          </TextButton>
+        </PaletteScope>
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1/2 right-0 -translate-y-1/2"
           {...pageChrome}
         >
-          <span>{MARGIN_SECTION_NAMES[name]}</span>
-          <span aria-hidden="true">{open ? "−" : "+"}</span>
-        </button>
+          {open ? "−" : "+"}
+        </span>
       </h2>
       <div className="flex min-w-0 flex-col" hidden={!open}>
         {children}
@@ -175,12 +170,12 @@ export function PropertySection({
   );
 }
 
-export const SMALL_GLYPH = "⊘";
-
-export const STATUS_ROW_SHAPE = statusGlyph("in_progress");
+export const STATUS_ROW_GLYPH = <StatusGlyph decorative status="in_progress" testId={false} />;
 
 export function Row({
   children,
+  clearsPresses = false,
+  count,
   glyph,
   label,
   row,
@@ -189,8 +184,10 @@ export function Row({
   wide = false,
 }: {
   children: ReactNode;
+  clearsPresses?: boolean;
+  count?: number;
   glyph?: ReactNode;
-  label?: ReactNode;
+  label?: string;
   row?: DetailsRow;
   testId?: string;
   valueRef?: Ref<HTMLDivElement>;
@@ -198,23 +195,26 @@ export function Row({
 }): ReactNode {
   return (
     <div
-      className={`grid min-w-0 gap-2.5 border-b py-2 text-sm leading-5 ${
+      className={`grid min-w-0 gap-2 border-b py-2 text-sm ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
-      } ${pageRowBorder}`}
-      data-details-property={typeof label === "string" ? label : (row ?? testId)}
+      } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
+      data-details-property={label ?? row ?? testId}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >
       {label === undefined ? null : (
         <div className={`flex min-w-0 items-start gap-[7px] ${pageQuietText}`}>
-          <span
-            aria-hidden="true"
-            className={`w-3.5 shrink-0 text-center ${glyph === SMALL_GLYPH ? "text-[9px]" : ""}`}
-          >
+          <span aria-hidden="true" className="w-4 shrink-0 text-center">
             {glyph}
           </span>
           <span className="min-w-0" {...pageChrome}>
             {label}
+            {count === undefined ? null : (
+              <>
+                {" · "}
+                <span {...authorText}>{count}</span>
+              </>
+            )}
           </span>
         </div>
       )}

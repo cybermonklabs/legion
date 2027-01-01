@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -315,10 +314,7 @@ func redactionBranches(t *testing.T) []redactionBranch {
 
 func wantStateRedacted(t *testing.T, d *daemon, issue string, branches []redactionBranch) {
 	t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		t.Fatalf("GET the state = %d; body %s", status, body)
-	}
+	body := d.stateBody()
 	for _, branch := range branches {
 		if bytes.Contains(body, []byte(branch.Credential)) {
 			t.Errorf("the state carries the credential %q of the %s row: %s", branch.Credential, branch.Row, body)
@@ -406,8 +402,8 @@ func TestStateShowsAStoredReportRedactedAfterARestart(t *testing.T) {
 func TestPromptAgentsAreSorted(t *testing.T) {
 	t.Parallel()
 	names := promptrefs.New()
-	names.Text("roles/core/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
-	names.Text("roles/core/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
+	names.Text("roles/architect.md", []byte(`task(agent="plan-gap-analyst") then task(agent="deep-worker")`))
+	names.Text("roles/reviewer.md", []byte(`task(agent="oracle") and skill://legion-worker`))
 	if got, want := promptAgents(names), []string{"deep-worker", "oracle", "plan-gap-analyst"}; !slices.Equal(got, want) {
 		t.Errorf("promptAgents = %v, want %v", got, want)
 	}

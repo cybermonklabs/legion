@@ -221,6 +221,13 @@ for (const [lister, listing] of [
     "its details",
     { key: ["issue", "CORE-1"], data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC } },
   ],
+  [
+    "its whole-issue details",
+    {
+      key: ["issue", "CORE-1", "full"],
+      data: { artifacts: ISSUE_DOCUMENTS, primary_artifact_id: SPEC },
+    },
+  ],
   ["its documents list", { key: ["artifacts", "CORE-1"], data: ISSUE_DOCUMENTS }],
 ] as const) {
   test(`unknown issue event refreshes the question maps of the documents ${lister} lists`, () => {

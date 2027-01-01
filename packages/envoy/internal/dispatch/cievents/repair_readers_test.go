@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -50,7 +51,7 @@ func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base,
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -111,7 +112,7 @@ func TestEachRepairReaderReadsItsOneObject(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
-			want := []lanerepair.Answer{{Kind: row.kind, ID: row.id, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(answer)}}
+			want := []lanerepair.Answer{{Kind: row.kind, ID: row.id, Status: http.StatusOK, Body: json.RawMessage(answer)}}
 			if !reflect.DeepEqual(answers, want) {
 				t.Fatalf("answers = %+v, want %+v", answers, want)
 			}
@@ -269,7 +270,7 @@ func checkSuiteRunsListing(t *testing.T, rig *readerRig, answers []lanerepair.An
 		t.Fatalf("the listing answered %d answers, want at least %d runs", len(answers), runs)
 	}
 	for i, answer := range answers[:runs] {
-		want := lanerepair.Answer{Kind: contracts.GithubCheckRun, ID: int64(i + 1), Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: json.RawMessage(listedSuiteRun(i + 1))}
+		want := lanerepair.Answer{Kind: contracts.GithubCheckRun, ID: int64(i + 1), Status: http.StatusOK, Body: json.RawMessage(listedSuiteRun(i + 1))}
 		if !reflect.DeepEqual(answer, want) {
 			t.Fatalf("answer %d = %+v, want %+v", i, answer, want)
 		}
@@ -320,7 +321,7 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 			answers := listSuiteRuns(t, rig)
 			listed := (row.failed - 1) * 100
 			checkSuiteRunsListing(t, rig, answers, listed, row.failed)
-			want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: row.status, Phase: contracts.RepairPhaseObject}}
+			want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: row.status}}
 			if !reflect.DeepEqual(answers[listed:], want) {
 				t.Fatalf("the answers after the %d runs = %+v, want %+v", listed, answers[listed:], want)
 			}
@@ -353,7 +354,7 @@ func TestTheSuiteRunsListingReadsPastAShortPageAndStopsAtThirtyPages(t *testing.
 		rig := newReaderRig(t, suiteRunsPages(t, 0, 1, func(int) int { return 0 }, noSuiteRunsPageFails))
 		answers := listSuiteRuns(t, rig)
 		checkSuiteRunsListing(t, rig, answers, 0, 1)
-		want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: http.StatusOK, Phase: contracts.RepairPhaseObject}}
+		want := []lanerepair.Answer{{Kind: contracts.GithubCheckSuite, ID: 9001, Status: http.StatusOK}}
 		if !reflect.DeepEqual(answers, want) {
 			t.Fatalf("the listing answered %+v, want the suite's read %+v", answers, want)
 		}

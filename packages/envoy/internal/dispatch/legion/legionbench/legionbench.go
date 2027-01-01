@@ -190,7 +190,7 @@ func settleNumbers(ctx context.Context, pool *store.Pool, projects []string) err
 
 func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]string, error) {
 	rows, err := pool.Query(ctx, `
-		select name from unnest($1::text[]) with ordinality as given(name, position)
+		select position from unnest($1::text[]) with ordinality as given(name, position)
 		where to_regclass(name) is not null order by position`, tables)
 	if err != nil {
 		return nil, fmt.Errorf("read which tables the database holds: %w", err)
@@ -198,11 +198,11 @@ func existingTables(ctx context.Context, pool *store.Pool, tables []string) ([]s
 	defer rows.Close()
 	var held []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
+		var position int
+		if err := rows.Scan(&position); err != nil {
 			return nil, fmt.Errorf("read which tables the database holds: %w", err)
 		}
-		held = append(held, name)
+		held = append(held, tables[position-1])
 	}
 	return held, rows.Err()
 }

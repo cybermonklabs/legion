@@ -14,9 +14,10 @@ import (
 )
 
 type recordReader struct {
-	what   string
-	fields map[string]json.RawMessage
-	err    *error
+	what          string
+	fields        map[string]json.RawMessage
+	err           *error
+	ignoreUnknown bool
 }
 
 func readRecord(what string, raw []byte, maxBytes int) *recordReader {
@@ -44,11 +45,33 @@ func readRecord(what string, raw []byte, maxBytes int) *recordReader {
 }
 
 func (r *recordReader) object(what string, value json.RawMessage) *recordReader {
-	sub := &recordReader{what: r.what + " " + what, err: r.err}
+	sub := &recordReader{what: r.what + " " + what, err: r.err, ignoreUnknown: r.ignoreUnknown}
 	if err := json.Unmarshal(value, &sub.fields); err != nil || sub.fields == nil {
 		sub.fail("not a JSON object")
 	}
 	return sub
+}
+
+func (r *recordReader) apart() *recordReader {
+	return &recordReader{what: r.what, fields: r.fields, err: new(error), ignoreUnknown: r.ignoreUnknown}
+}
+
+func (r *recordReader) refuseRepeatedMember(raw []byte, apart ...string) {
+	if r.failed() != nil {
+		return
+	}
+	named := map[string]bool{}
+	for _, member := range jsonMembers(raw) {
+		name, found := member.name, named[member.name]
+		if !found && !slices.Contains(apart, name) {
+			name, found = member.repeated, member.repeats
+		}
+		if found {
+			r.fail("repeated member %s", name)
+			return
+		}
+		named[member.name] = true
+	}
 }
 
 func (r *recordReader) failed() error {
@@ -69,11 +92,15 @@ func (r *recordReader) keys(required []string, optional ...string) {
 			unknown, found = key, true
 		}
 	}
-	if found {
+	if found && !r.ignoreUnknown {
 		r.fail("unknown field %s", unknown)
 	}
-	for _, key := range required {
-		if _, ok := r.fields[key]; !ok {
+	r.required(required...)
+}
+
+func (r *recordReader) required(keys ...string) {
+	for _, key := range keys {
+		if !r.has(key) {
 			r.fail("missing field %s", key)
 		}
 	}
@@ -82,6 +109,24 @@ func (r *recordReader) keys(required []string, optional ...string) {
 func (r *recordReader) has(key string) bool {
 	_, ok := r.fields[key]
 	return ok
+}
+
+func (r *recordReader) form(what string, forms ...string) string {
+	var present []string
+	for _, form := range forms {
+		if r.has(form) {
+			present = append(present, form)
+		}
+	}
+	switch len(present) {
+	case 1:
+		return present[0]
+	case 0:
+		r.fail("%s of no form", what)
+	default:
+		r.fail("%s of more than one form", what)
+	}
+	return ""
 }
 
 func (r *recordReader) decode(key string, v any, what string) bool {

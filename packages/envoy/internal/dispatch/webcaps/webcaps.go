@@ -7,8 +7,9 @@
 // 4410, a 4412 close where a delete closes its socket, and EARLIER_PAGE_REFUSED where a capable
 // page's out-of-date write is refused with DOCUMENT_DELETED_SINCE_READ. The capability changes no
 // answer's content and exempts no write from the check of its count of deletes. A caller that names
-// no build, an agent or the command line, is no earlier page. Nothing here grants or withholds
-// authority.
+// no build, an agent or the command line, is no earlier page. An unsubscribe has a condition of its
+// own (RequestPredatesUnsubscribeRequests), refused with the same code. Nothing here grants or
+// withholds authority.
 package webcaps
 
 import (
@@ -23,8 +24,24 @@ import (
 // RequestIsEarlierPage reports whether r names a page build (contracts.DispatchWebBuildHeader) and
 // no value of contracts.DispatchWebCapabilitiesHeader holds the document-delete capability.
 func RequestIsEarlierPage(r *http.Request) bool {
-	return r.Header.Get(contracts.DispatchWebBuildHeader) != "" &&
-		!RequestHasCapability(r, contracts.WebCapabilityDocumentDelete)
+	return pageLacks(r, contracts.WebCapabilityDocumentDelete)
+}
+
+// RequestPredatesUnsubscribeRequests reports whether r names a page build
+// (contracts.DispatchWebBuildHeader) and no value of contracts.DispatchWebCapabilitiesHeader holds
+// the unsubscribe-request capability. Such a page says "unsubscribed" of an agent whose own program
+// has not ended the subscription yet.
+func RequestPredatesUnsubscribeRequests(r *http.Request) bool {
+	return pageLacks(r, UnsubscribeRequest)
+}
+
+// RequestNamesPageBuild reports whether r names a page build (contracts.DispatchWebBuildHeader).
+func RequestNamesPageBuild(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchWebBuildHeader) != ""
+}
+
+func pageLacks(r *http.Request, capability string) bool {
+	return RequestNamesPageBuild(r) && !RequestHasCapability(r, capability)
 }
 
 // DocumentSocketIsEarlierPage reports whether no value of a document socket's

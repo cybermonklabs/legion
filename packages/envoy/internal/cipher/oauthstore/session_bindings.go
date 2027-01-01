@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 var ErrSessionHeld = errors.New("oauthstore: another identity holds this session name")
@@ -22,6 +25,69 @@ func (e *SessionHeldError) Error() string {
 }
 
 func (e *SessionHeldError) Unwrap() error { return ErrSessionHeld }
+
+func (e *SessionHeldError) HolderKind(claimant string) string {
+	if e.Fixed {
+		return "the identity the broker's configuration fixes it for"
+	}
+	kind, person := KindOf(e.Holder)
+	claimed, own := KindOf(claimant)
+	same := person != "" && fold.Login(person) == fold.Login(own)
+	switch {
+	case kind == KindPerson && same:
+		return "the same person's own identity"
+	case kind == KindPerson:
+		return "another person"
+	case kind == KindSignIn && same && claimed == KindSignIn:
+		return "another Dispatch sign-in of the same person"
+	case kind == KindSignIn && same:
+		return "a Dispatch sign-in of the same person"
+	case kind == KindSignIn:
+		return "another person's Dispatch sign-in"
+	case kind == KindMachine:
+		return "a machine's own Google identity"
+	case kind == KindPod:
+		return "a Kubernetes service account's pods"
+	case kind == KindWorkflow:
+		return "a GitHub Actions workflow"
+	}
+	return "another identity"
+}
+
+type PrincipalKind int
+
+const (
+	KindOther PrincipalKind = iota
+	KindPerson
+	KindSignIn
+	KindMachine
+	KindPod
+	KindWorkflow
+)
+
+func KindOf(principal string) (PrincipalKind, string) {
+	switch kind, rest, _ := strings.Cut(principal, ":"); kind {
+	case "person":
+		return KindPerson, rest
+	case "consented":
+		if at := strings.LastIndexByte(rest, ':'); at > 0 {
+			return KindSignIn, rest[:at]
+		}
+	case "google":
+		return KindMachine, ""
+	case "account":
+		return KindPod, ""
+	case "workflow", "workflow-results":
+		return KindWorkflow, ""
+	}
+	return KindOther, ""
+}
+
+func SignInOfPerson(holder, principal string) bool {
+	held, of := KindOf(holder)
+	claimant, person := KindOf(principal)
+	return held == KindSignIn && claimant == KindPerson && of != "" && fold.Login(of) == fold.Login(person)
+}
 
 const SessionRetention = 90 * 24 * time.Hour
 
@@ -39,18 +105,44 @@ type ExchangeClaim struct {
 	Registrar          string
 	Actor              string
 	Key, KeyHolder     string
+	SamePerson         string
+	Pane               bool
+	// MoveFrom is the one legacy account a verified person's pod may take Session from.
+	MoveFrom string
 }
 
-func (s *Store) SessionHolder(ctx context.Context, session string) (string, error) {
-	var principal string
-	err := s.db(ctx).QueryRow(ctx, `select principal from oauth_session_bindings where session = $1`, session).Scan(&principal)
+// SessionHolding is a session name's binding: Holder the principal it names, Pane whether that
+// principal last claimed it through a pane's trade, and Registrar and Person the machine and person
+// the name's pane registration records (pane_session_registrars), "" for none. A name nobody holds
+// has the zero SessionHolding.
+type SessionHolding struct {
+	Holder, Registrar, Person string
+	Pane                      bool
+}
+
+// SessionHolder reads session's binding, a lapsed one too: a trade with the holder's enrolled key
+// extends that one for its holder (ExchangeClaim.Key).
+func (s *Store) SessionHolder(ctx context.Context, session string) (SessionHolding, error) {
+	return s.sessionHolding(ctx, session, true)
+}
+
+// LiveSessionHolder reads session's binding while it is live.
+func (s *Store) LiveSessionHolder(ctx context.Context, session string) (SessionHolding, error) {
+	return s.sessionHolding(ctx, session, false)
+}
+
+func (s *Store) sessionHolding(ctx context.Context, session string, lapsed bool) (SessionHolding, error) {
+	var held SessionHolding
+	err := s.db(ctx).QueryRow(ctx, `select binding.principal, binding.pane, coalesce(registrar.machine, ''), coalesce(registrar.person, '')
+		from oauth_session_bindings binding left join pane_session_registrars registrar on registrar.session_name = binding.session
+		where binding.session = $1 and ($2 or binding.expires_at > now())`, session, lapsed).Scan(&held.Holder, &held.Pane, &held.Registrar, &held.Person)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return SessionHolding{}, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the holder of the session name: %w", err)
+		return SessionHolding{}, fmt.Errorf("read the holder of the session name: %w", err)
 	}
-	return principal, nil
+	return held, nil
 }
 
 type SessionHandover struct {
@@ -60,6 +152,8 @@ type SessionHandover struct {
 type SessionTake struct {
 	From       string
 	HandedOver bool
+	Moved      bool
+	SamePerson bool
 	Holder     string
 	Enrollment string
 }
@@ -83,26 +177,32 @@ func (s *Store) BindExchangeSession(ctx context.Context, claim ExchangeClaim) (S
 func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTake, error) {
 	session, principal, fixed := claim.Session, claim.Principal, claim.Fixed
 	db, until := s.db(ctx), claim.Expires.Add(SessionRetention)
+	reservedFor, reserved := s.Reserved[session]
+	if claim.MoveFrom != "" && reserved && reservedFor != principal {
+		return SessionTake{}, &SessionHeldError{Session: session, Holder: reservedFor, Fixed: true}
+	}
 	handover, listed := s.sessionHandovers[session]
-	declared := listed && claim.Registrar != "" && !fixed && handover.To == principal && handover.Registrar == claim.Registrar
+	declared := listed && !fixed && handover.To == principal && (handover.Registrar == "" || handover.Registrar == claim.Registrar)
 	from := ""
 	if declared {
 		from = handover.From
+	} else if !fixed {
+		from = claim.MoveFrom
 	}
 	var holder string
-	var live, held bool
+	var live, held, pane bool
 	for {
-		err := db.QueryRow(ctx, `select principal, expires_at > now(), expires_at = `+heldByConfiguration+` from oauth_session_bindings where session = $1 for update`,
-			session).Scan(&holder, &live, &held)
+		err := db.QueryRow(ctx, `select principal, expires_at > now(), expires_at = `+heldByConfiguration+`, pane from oauth_session_bindings where session = $1 for update`,
+			session).Scan(&holder, &live, &held, &pane)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
-		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at)
-			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end)
-			on conflict (session) do nothing`, session, principal, until, fixed)
+		inserted, err := db.Exec(ctx, `insert into oauth_session_bindings (session, principal, expires_at, pane)
+			values ($1, $2, case when $4 then `+heldByConfiguration+` else $3 end, $5 and not $4)
+			on conflict (session) do nothing`, session, principal, until, fixed, claim.Pane)
 		if err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
@@ -110,8 +210,8 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			return SessionTake{}, nil
 		}
 	}
-	_, reserved := s.Reserved[session]
-	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved {
+	handOver := declared && holder == handover.From
+	if claim.Actor != "" && !fixed && holder == claim.Actor && holder != principal && live && !held && !reserved && !handOver {
 		if _, err := db.Exec(ctx, `update oauth_session_bindings set expires_at = greatest(expires_at, $2) where session = $1`, session, until); err != nil {
 			return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 		}
@@ -133,11 +233,17 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 			}
 		}
 	}
+	ownSignIn := ""
+	if SignInOfPerson(holder, principal) {
+		ownSignIn = holder
+	}
 	updated, err := db.Exec(ctx, `update oauth_session_bindings set principal = $2,
-			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end
+			expires_at = case when $4 then `+heldByConfiguration+` when principal = $2 then greatest(expires_at, $3) else $3 end,
+			pane = $10 and not $4
 		where session = $1 and ($4 or principal = $2 or expires_at <= now()
-			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7)) and expires_at <> `+heldByConfiguration+` and not $6))`,
-		session, principal, until, fixed, s.PairedWith(principal), reserved, from)
+			or ((principal = any($5::text[]) or ($7 <> '' and principal = $7) or ($8 <> '' and principal = $8) or ($9 <> '' and principal = $9 and pane))
+				and expires_at <> `+heldByConfiguration+` and not $6))`,
+		session, principal, until, fixed, s.PairedWith(principal), reserved, from, ownSignIn, claim.SamePerson, claim.Pane)
 	if err != nil {
 		return SessionTake{}, fmt.Errorf("bind session name: %w", err)
 	}
@@ -149,7 +255,8 @@ func (s *Store) bindSession(ctx context.Context, claim ExchangeClaim) (SessionTa
 		return SessionTake{}, refused
 	}
 	if live && holder != principal {
-		return SessionTake{From: holder, HandedOver: declared && holder == handover.From}, nil
+		return SessionTake{From: holder, HandedOver: handOver, Moved: !declared && from != "" && from == holder,
+			SamePerson: claim.SamePerson != "" && holder == claim.SamePerson && pane}, nil
 	}
 	return SessionTake{}, nil
 }
@@ -196,6 +303,11 @@ func (s *Store) SetSessionHandovers(handovers []SessionHandover) {
 	s.sessionHandovers = declared
 }
 
+func (s *Store) DeclaresHandover(session, from, to string) bool {
+	handover, listed := s.sessionHandovers[session]
+	return listed && handover.From == from && handover.To == to && handover.Registrar == ""
+}
+
 func (s *Store) SetSessionPairs(pairs [][2]string) {
 	paired := make(map[string][]string, 2*len(pairs))
 	for _, pair := range pairs {
@@ -220,7 +332,7 @@ func (s *Store) ReserveSessions(ctx context.Context, reserved map[string]string)
 		), held as (
 			insert into oauth_session_bindings (session, principal, expires_at)
 			select session, principal, `+heldByConfiguration+` from unnest($1::text[], $2::text[]) as r (session, principal)
-			on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at
+			on conflict (session) do update set principal = excluded.principal, expires_at = excluded.expires_at, pane = false
 			where oauth_session_bindings.principal = excluded.principal or oauth_session_bindings.expires_at <= now()
 			returning session
 		)

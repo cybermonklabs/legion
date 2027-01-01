@@ -47,6 +47,10 @@ func TestARegistrationInTheOldFormIsToldTheNewFormAndReceivesEither(t *testing.T
 	want := []string{
 		"notifications.agent.*." + sessionID,
 		contracts.LegacyAgentSubject(sessionID),
+		"notifications.dispatch.agent.*." + sessionID,
+		"notifications.github._._.merge_state." + sessionID + ".>",
+		"notifications.envoy.brokerwake." + sessionID,
+		"notifications.envoy.notice.*." + sessionID,
 		legacy,
 		current,
 	}
@@ -260,6 +264,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	waitForRegistry(t, counting)
 	if err := harness.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the holder: %v", err)
@@ -274,7 +279,7 @@ func TestARoleNamedInTheOldFormIsCountedWhereverItIsRead(t *testing.T) {
 	laneConfig := harness.config
 	laneConfig.registry = counting
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
-	lane := coreNATSDeliveryHandler(laneConfig)
+	lane := coreTestHandler(t, laneConfig)
 
 	readEach := func(topic, path string) []string {
 		t.Helper()
@@ -331,6 +336,7 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	waitForRegistry(t, counting)
 	state := withPublishRoute(t, &listenerDeps{client: harness.client, registry: counting, sessions: harness.sessions})
 
@@ -350,7 +356,7 @@ func TestANameThatIsNoRoleIsNotCountedAsAnOldForm(t *testing.T) {
 	laneConfig := harness.config
 	laneConfig.registry = counting
 	laneConfig = wireTestRoleForwarder(t, laneConfig)
-	coreNATSDeliveryHandler(laneConfig)(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+name, "role-read-no-role"))})
+	coreTestHandler(t, laneConfig)(&natsgo.Msg{Data: marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+name, "role-read-no-role"))})
 	laneConfig.roleForwards.settled(t)
 	if got := counter.counted(); len(got) != 0 {
 		t.Fatalf("%s, which is no role, read by the publish route, GET /v1/roles/<name> and the role lane, was counted %q, want nothing", name, got)
@@ -399,6 +405,7 @@ func TestAStoredOldFormTopicIsCountedEachTimeTheRowIsReadIntoTheFilter(t *testin
 	if err != nil {
 		t.Fatalf("open a counting registry: %v", err)
 	}
+	t.Cleanup(counting.StopWatch)
 	rig.deps.consumers.storedFilterWrite(context.Background(), counting, rig.deps.sessions, sessionID, "the test's write")
 	if got := counter.counted(); !slices.Equal(got, []string{"interest"}) {
 		t.Fatalf("a write of the stored row's filter counted %q, want one interest", got)
