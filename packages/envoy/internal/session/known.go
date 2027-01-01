@@ -65,7 +65,13 @@ type KnownSession struct {
 	PendingMove            *pendingRegistrationMove `json:"pending_registration_move,omitempty"`
 	Expiry                 *KnownExpiry             `json:"expiry,omitempty"`
 	Returned               *KnownReturn             `json:"returned,omitempty"`
+
+	unread bool
 }
+
+// Unread says that the stream's leader lists a record of the session and cannot read it, so this one may be
+// older. Only a read of the store's copy finds that (KnownLook.Lookup), also where the copy holds no record.
+func (k KnownSession) Unread() bool { return k.unread }
 
 type KnownScope struct {
 	projects     []string
@@ -602,22 +608,20 @@ func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
 // takes one and judges each of them by that state, also where the copy turns under the request.
 type KnownLook struct {
 	store   *KnownSessions
+	watcher *kvwatch.Watcher
 	err     error
 	missing bool
-	unread  []string
 }
 
 // Look looks at the copy. A missing bucket holds no record, which can be served.
 func (s *KnownSessions) Look() KnownLook {
-	look := KnownLook{store: s}
-	if watcher := s.watch(); watcher == nil {
+	look := KnownLook{store: s, watcher: s.watch()}
+	if look.watcher == nil {
 		if look.missing = s.BucketMissing(); !look.missing {
 			look.err = ErrKnownSessionsUnavailable
 		}
-	} else if err := watcher.Servable(); err != nil {
+	} else if err := look.watcher.Servable(); err != nil {
 		look.err = fmt.Errorf("%w: %w", ErrKnownSessionsUnavailable, err)
-	} else {
-		look.unread = watcher.Unread()
 	}
 	return look
 }
@@ -631,18 +635,27 @@ func (l KnownLook) BucketMissing() bool { return l.missing }
 
 // Lookup answers a session's record, or that the store holds none, and Err where the copy could not be
 // served. A copy that fills again keeps its records until the new read has completed. A look at a missing
-// bucket finds no record, also once the bucket has opened, since that copy can be half filled.
+// bucket finds no record, also once the bucket has opened, since that copy can be half filled. The record's
+// Unread is as the copy stands at this call and not at the look.
 func (l KnownLook) Lookup(sessionID string) (KnownSession, bool, error) {
 	if l.err != nil || l.missing {
 		return KnownSession{}, false, l.err
 	}
-	row, held := l.store.cached(sessionID)
-	return row.session(), held, nil
+	row, held, unread := l.store.cachedUnread(sessionID, l.watcher)
+	record := row.session()
+	record.unread = unread
+	return record, held, nil
 }
 
-// Unread says that the stream's leader lists the session's record and cannot read it, so a row that the copy
-// holds for the session may be older than that record.
-func (l KnownLook) Unread(sessionID string) bool { return slices.Contains(l.unread, sessionID) }
+// cachedUnread asks watcher under the lock that it reads the row under. The watcher forgets an unread record
+// only after the copy, which needs that lock, has replaced or dropped the row, so no old row reads as whole.
+func (s *KnownSessions) cachedUnread(sessionID string, watcher *kvwatch.Watcher) (row knownRow, held, unread bool) {
+	cutoff := s.cutoff()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	row, held = s.rowSinceLocked(sessionID, cutoff)
+	return row, held, slices.Contains(watcher.Unread(), sessionID)
+}
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
 	row, _, _, ok := s.cachedAt(sessionID, 0)

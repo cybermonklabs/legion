@@ -1057,7 +1057,7 @@ func (h *privateHold) hidesRecorded(records session.KnownLook, sessionID string,
 		scopes = []sessionScope{{}}
 	}
 	hidden, err := h.hidesSessionScope(sessionID, scopes...)
-	if err == nil && !hidden && records.Unread(sessionID) && h.over(sessionID).mayHide() {
+	if err == nil && !hidden && record.Unread() && h.over(sessionID).mayHide() {
 		return false, h.unjudged(sessionID, errRecordUnread)
 	}
 	return hidden, err
