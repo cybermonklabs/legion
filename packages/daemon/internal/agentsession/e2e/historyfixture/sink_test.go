@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -266,59 +265,40 @@ func TestCopyRefusesACopyThatStoresFewerRows(t *testing.T) {
 	}
 }
 
-type memorySink struct{ head int64 }
-
-func (m *memorySink) appendInput(event.Event) (int64, error) {
-	m.head++
-	return m.head, nil
-}
-
-func (m *memorySink) write(evs ...event.Event) ([]int64, error) {
-	seqs := make([]int64, len(evs))
-	for i := range evs {
-		m.head++
-		seqs[i] = m.head
-	}
-	return seqs, nil
-}
-
-func (m *memorySink) appendResult(evs ...event.Event) ([]int64, error) {
-	seqs := make([]int64, len(evs))
-	for i, ev := range evs {
-		if ev.Kind != event.KindOutputChunk {
-			m.head++
-			seqs[i] = m.head
-		}
-	}
-	return seqs, nil
-}
-
 func TestHistoryMustFinishIdleAtItsLastSeq(t *testing.T) {
-	written := &memorySink{}
-	w := &writer{ctx: testwait.Context(t), sink: written, rng: rand.New(rand.NewPCG(1, 2))}
-	w.fillPools()
+	const head = 4
+	w := &writer{}
 	w.state, _ = core.Step(core.State{}, core.Opened{})
-	if err := w.turn(); err != nil {
+	start, err := effect[core.StartTurn](w.feed(core.Input{Seq: 1, Wake: true}), "an input")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.finished(written.head); err != nil {
+	call, err := effect[core.CallModel](w.feed(core.TurnStarted{Seq: 2, Turn: start.Turn}), "turn_started")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := effect[core.EndTurn](w.feed(core.Reply{Seq: 3, Turn: call.Turn, Step: call.Step, RequestSeq: 2, Final: true}), "a final reply"); err != nil {
+		t.Fatal(err)
+	}
+	w.feed(core.TurnEnded{Seq: head, Turn: call.Turn, Code: core.CodeDone})
+	if err := w.finished(head); err != nil {
 		t.Fatalf("a history of one closed turn was refused: %v", err)
 	}
-	w.state.Stops = []core.Stop{{Seq: written.head}}
-	if err := w.finished(written.head); err == nil {
+	w.state.Stops = []core.Stop{{Seq: head}}
+	if err := w.finished(head); err == nil {
 		t.Fatal("accepted a pending Stop")
 	}
 	w.state.Stops = nil
 	w.state.Held = []string{"call"}
-	if err := w.finished(written.head); err == nil {
+	if err := w.finished(head); err == nil {
 		t.Fatal("accepted a held call")
 	}
 	w.state.Held = nil
-	if err := w.finished(written.head + 1); err == nil {
+	if err := w.finished(head + 1); err == nil {
 		t.Fatal("a history with an event the core did not see was accepted")
 	}
-	w.feed(core.Input{Seq: written.head + 1, Wake: true})
-	if err := w.finished(written.head + 1); err == nil {
+	w.feed(core.Input{Seq: head + 1, Wake: true})
+	if err := w.finished(head + 1); err == nil {
 		t.Fatal("a history that ends with a wake input no turn took was accepted")
 	}
 }

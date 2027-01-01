@@ -234,11 +234,8 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 			t.Fatalf("turn code mismatch for %s: committed %+v, client code %s", want, end, clientEnd.Code)
 		}
 		got := pending.stopReason(t)
-		if stop != "" && got != stop {
+		if got != stop {
 			t.Fatalf("stop reason mismatch for %s: got %s, want %s", want, got, stop)
-		}
-		if want != event.CodeCancelled && got == acp.StopReasonCancelled {
-			t.Fatalf("stop reason mismatch for %s: got cancelled for a turn the client did not cancel", want)
 		}
 		return sid
 	}
@@ -289,14 +286,14 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 	}{
 		"done":             {"worker", "e2e-resume", acp.StopReasonEndTurn},
 		"cancelled":        {"worker", "e2e-actors", acp.StopReasonCancelled},
-		"cost_limit":       {"costly", "e2e-idle", ""},
+		"cost_limit":       {"costly", "e2e-idle", acp.StopReasonMaxTurnRequests},
 		"context_overflow": {"tiny", strings.Repeat("oversized context window ", 512), acp.StopReasonMaxTokens},
 		"output_limit":     {"pair", "e2e-turn-output-limit", acp.StopReasonMaxTokens},
 		"step_limit":       {"pair", "e2e-turn-step-limit", acp.StopReasonMaxTurnRequests},
 		"model_refused":    {"worker", "e2e-turn-refusal", acp.StopReasonRefusal},
-		"provider_error":   {"worker", "e2e-turn-provider-error", ""},
-		"history_refused":  {"pair", "e2e-turn-history-refused", ""},
-		"refused_loop":     {"worker", "e2e-turn-refused-loop", ""},
+		"provider_error":   {"worker", "e2e-turn-provider-error", acp.StopReasonEndTurn},
+		"history_refused":  {"pair", "e2e-turn-history-refused", acp.StopReasonEndTurn},
+		"refused_loop":     {"worker", "e2e-turn-refused-loop", acp.StopReasonMaxTurnRequests},
 	}
 	if len(cases) != len(event.TurnCodes()) {
 		t.Errorf("the exercised codes %v and event.TurnCodes() %v differ in count", keys(cases), event.TurnCodes())
@@ -373,7 +370,7 @@ func testEveryTurnEndCode(t *testing.T, m mode) {
 		checkRefusals(t, results, 3)
 	})
 	t.Run("changed_call_resets", func(t *testing.T) {
-		sid := do(t, "worker", "e2e-turn-argument-reset", "refused_loop", "")
+		sid := do(t, "worker", "e2e-turn-argument-reset", "refused_loop", acp.StopReasonMaxTurnRequests)
 		evs := r.events(sid)
 		checkRefusals(t, ofKind(evs, event.KindToolResult), 5)
 		checkStoppedAfter(t, evs, "turn-argument-reset", 5)

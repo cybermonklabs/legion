@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -199,10 +200,11 @@ func TestHarnessMaxActiveDescendantsConfig(t *testing.T) {
 }
 
 func TestHarnessToolUserRefusesRoot(t *testing.T) {
-	// Not parallel: the test temporarily replaces the account and group lookups for the process.
+	// Not parallel: the test temporarily replaces the account, group and capability checks for the process.
 	const alias, control = "legion-test-root-alias", "legion-test-uid-control"
+	const capabilities = "the test's capability check ran"
 	accounts := map[string]string{alias: "0", control: "21003"}
-	lookup, groups := lookupHarnessToolUser, lookupHarnessToolGroups
+	lookup, groups, check := lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities
 	lookupHarnessToolUser = func(name string) (*user.User, error) {
 		if uid, ok := accounts[name]; ok {
 			return &user.User{Username: name, Uid: uid, Gid: "21003"}, nil
@@ -215,21 +217,29 @@ func TestHarnessToolUserRefusesRoot(t *testing.T) {
 		}
 		return groups(u)
 	}
-	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups = lookup, groups })
+	checkToolUserCapabilities = func() error { return errors.New(capabilities) }
+	t.Cleanup(func() { lookupHarnessToolUser, lookupHarnessToolGroups, checkToolUserCapabilities = lookup, groups, check })
+	next := map[string]struct{ check, stderr string }{
+		"run":      {"the capability check", capabilities},
+		"executor": {"the capability check", capabilities},
+		"driver":   {"the DSN file check", "--postgres-dsn-file names no file"},
+	}
 	for _, command := range []string{"run", "driver", "executor"} {
 		t.Run(command, func(t *testing.T) {
+			after := next[command]
 			for _, name := range []string{"root", alias, control} {
 				t.Run(name, func(t *testing.T) {
 					code, _, stderr := harnessRun(t, command, "--tool-user", name)
 					refused := code == 1 && strings.Contains(stderr, "--tool-user") &&
-						strings.Contains(stderr, `"`+name+`"`) && strings.Contains(stderr, "is not allowed")
+						strings.Contains(stderr, `"`+name+`"`) && strings.Contains(stderr, "uid 0 is not allowed")
+					reached := code == 1 && strings.Contains(stderr, after.stderr)
 					switch {
-					case name == control && refused:
-						t.Fatalf("an account with no root uid or group was refused: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+					case name == control && !reached:
+						t.Fatalf("a non-root tool user did not pass the identity check and reach %s: %s --tool-user %s exited %d: %s", after.check, command, name, code, stderr)
+					case name != control && reached:
+						t.Fatalf("a uid-0 tool user passed the identity check and reached %s: %s --tool-user %s exited %d: %s", after.check, command, name, code, stderr)
 					case name != control && !refused:
-						t.Fatalf("a uid-0 tool user was accepted: %s --tool-user %s passed the identity check and exited %d: %s", command, name, code, stderr)
-					case name != control && !strings.Contains(stderr, "uid 0"):
-						t.Fatalf("a uid-0 tool user was refused, but not for its uid: %s --tool-user %s exited %d: %s", command, name, code, stderr)
+						t.Fatalf("a uid-0 tool user was not refused for its uid: %s --tool-user %s exited %d: %s", command, name, code, stderr)
 					}
 				})
 			}
