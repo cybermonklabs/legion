@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -97,6 +98,20 @@ func TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds(t *testing.T) {
 		"a later turn began": {want: report.WaitEndInterrupted, ends: func(r *waitingAgentRig) {
 			r.runsTurn("turn-2")
 		}},
+		"delivery reaches the waiting session before the next turn": {want: report.WaitEndInterrupted, ends: func(r *waitingAgentRig) {
+			r.w.taskNotices.Store(r.notices)
+			if _, err := intake.ApplyFact(r.ctx, r.st.Pool(), "listener", "delivery-ready", intake.ListenerWake{
+				Kind: intake.ListenerWakeReady, Session: r.board.proof.Session, At: r.now,
+			}, noticeEvents{r.w}); err != nil {
+				r.t.Fatal(err)
+			}
+			r.passes(1)
+			r.wantEnded("after delivery, before the next turn")
+			if len(r.told) != 0 || len(r.sent) != 0 {
+				r.t.Fatalf("while the wait stands, task notices = %v, deadline notices = %v, want none", r.told, r.sent)
+			}
+			r.runsTurn("turn-2")
+		}},
 		"its time came while the daemon was down": {want: report.WaitEndDeadline, ends: func(r *waitingAgentRig) {
 			r.now = r.now.Add(time.Hour)
 			r.restarts()
@@ -122,6 +137,15 @@ func TestTheMessageAboutATaskGoesOutWhenTheWaitOfItsAgentEnds(t *testing.T) {
 			r.passes(1)
 			r.wantEnded("then", c.want)
 			r.wantTold()
+			r.passes(2)
+			r.wantEnded("after the original deadline", c.want)
+			deadlineNotices := 0
+			if c.want == report.WaitEndDeadline {
+				deadlineNotices = 1
+			}
+			if len(r.sent) != deadlineNotices {
+				t.Fatalf("got %d deadline notices, want %d", len(r.sent), deadlineNotices)
+			}
 		})
 	}
 }
