@@ -810,7 +810,10 @@ function createStore(login: string, issueKey: string): HeldStore {
       else awaitGone(holder);
       return;
     }
-    if (line.text.trim() === "") return;
+    if (line.text.trim() === "") {
+      if (resumed) retries.delete(key);
+      return;
+    }
     if (onlyAKind(line.text) && line.stored === undefined) return;
     if (needsFailsWhen(line)) {
       if (line.tried !== true) patch(key, { tried: true });
@@ -920,7 +923,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (held?.stored === undefined) return;
     const more = pages.size > 0 && unsaved(held);
     if ((askedAgain && !(isLive(key) && pauses.has(key))) || (more && !isLive(key))) save(key);
-    else if (more) restartPause(key);
+    else if (more && savesAtPause(held)) startPause(key, waitOf(held));
     saveBelow(key);
   };
 
@@ -972,7 +975,14 @@ function createStore(login: string, issueKey: string): HeldStore {
         : {}),
     }));
     if (pages.size === 0) return;
-    if (askedAgain && changed === undefined) {
+    const newer = lineOf(key);
+    const isNext =
+      outright &&
+      !creating &&
+      !(error instanceof ApiError && error.beforeKey) &&
+      newer?.typed?.left === true &&
+      wordsPastBoth(newer, frozen);
+    if ((askedAgain || isNext) && changed === undefined) {
       save(key);
       return;
     }
