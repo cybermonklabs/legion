@@ -124,14 +124,16 @@ func AtPublicAddress(t testing.TB, table []core.ApiRouteForTest, route core.ApiR
 	served, entry := caseServing(t, table, route)
 	asked, members := AtCase(t, served, entry, target)
 	asked.Body = withMembers(t, route.Method+" "+route.Pattern, body, members)
-	asked = namingCase(t, served, entry, asked)
+	asked = NamingCase(t, served, entry, asked)
 	RequireCase(t, served, entry, asked)
 	return asked
 }
 
-func namingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
+// NamingCase is asked with the name of entry in the field whose value chooses the case, where its
+// words choose another one and leave that field out.
+func NamingCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) Asked {
 	t.Helper()
-	if caseFault(served, entry, asked) == "" {
+	if len(served.By.Finds) > 0 || caseFault(served, entry, asked) == "" {
 		return asked
 	}
 	declared, err := core.V2QuerySchemaFor(reflect.TypeOf(served.Query))
@@ -166,9 +168,10 @@ func membersOf(t testing.TB, body any) map[string]any {
 	return members
 }
 
-// AddressValues makes the path values of an address with cases, named as in
-// "PATCH /api/v2/deliveries/{id}", from those of a case's entry. An address needs a row, in the
-// module's file of this package, where the Path of a case gives no value for one of its wildcards.
+// AddressValues makes the values that an address with cases reads, named as in
+// "PATCH /api/v2/deliveries/{id}", from the path values of a case's entry. An address needs a row, in
+// the module's file of this package, where the Path of a case gives no value for one of its
+// wildcards, or for the field by which its choice finds the case.
 var AddressValues = map[string]func(entry map[string]string) map[string]string{}
 
 // AtCase is the method and the target at which a client asks served for entry in the place of
@@ -278,8 +281,9 @@ func withMembers(t testing.TB, name string, body any, members map[string]any) an
 
 // RequireCase fails the test where the words of asked choose another case of served than entry, or
 // none. It judges no choice that reads the store: one that asks for its viewer, and one whose row
-// states Finds, which it looks up. A choice that reads the store in neither of these ways is judged
-// by what it answers here.
+// states Finds, which it looks up. Of such a row it asks that the request sends a field to look up by,
+// since a hidden target and a missing one are asked alike without it. A choice that reads the store in
+// neither of these ways is judged by what it answers here.
 func RequireCase(t testing.TB, served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) {
 	t.Helper()
 	if fault := caseFault(served, entry, asked); fault != "" {
@@ -317,7 +321,7 @@ func (request TourRequest) With(t *testing.T, served core.ApiRouteForTest, field
 }
 
 func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) string {
-	if served.By.Pick == nil || len(served.By.Finds) > 0 {
+	if served.By.Pick == nil {
 		return ""
 	}
 	request := httptest.NewRequest(asked.Method, asked.Target, nil)
@@ -343,6 +347,15 @@ func caseFault(served core.ApiRouteForTest, entry core.CaseEntry, asked Asked) s
 	}
 	looked := false
 	sent := core.NewCaseFields(len(values) > 0, values, texts)
+	if len(served.By.Finds) > 0 {
+		for _, field := range entry.Path {
+			if slices.Contains(served.By.Finds, field) && !slices.ContainsFunc(served.By.Fields, sent.Has) {
+				return fmt.Sprintf("%s %s sends none of %s, by which %s finds the %s of its case %s: state one in a row of testserver.AddressValues",
+					asked.Method, asked.Target, strings.Join(served.By.Fields, ", "), served.Pattern, field, entry.Name)
+			}
+		}
+		return ""
+	}
 	chosen, err := served.By.Pick(request, sent, func() (model.Viewer, error) {
 		looked = true
 		return model.Viewer{}, errors.New("a walk has no viewer")

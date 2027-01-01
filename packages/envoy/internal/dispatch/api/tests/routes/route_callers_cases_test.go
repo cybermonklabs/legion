@@ -223,15 +223,18 @@ func (s callerSend) atItsCase(t *testing.T) callerSend {
 		}
 	}
 	body := map[string]any{}
-	if len(encoded) > 0 && json.Unmarshal(encoded, &body) != nil {
+	readable := len(encoded) == 0 || json.Unmarshal(encoded, &body) == nil
+	maps.Copy(body, members)
+	asked.Body = body
+	asked = testserver.NamingCase(t, s.at.route, s.at.entry, asked)
+	moved.target = asked.Target
+	if !readable {
 		return moved
 	}
-	maps.Copy(body, members)
-	if len(members) > 0 {
-		moved.raw, moved.body = nil, body
-	}
-	asked.Body = body
 	testserver.RequireCase(t, s.at.route, s.at.entry, asked)
+	if named := asked.Body.(map[string]any); len(members) > 0 || len(named) > len(body) {
+		moved.raw, moved.body = nil, named
+	}
 	return moved
 }
 
