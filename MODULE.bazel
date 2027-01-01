@@ -45,6 +45,7 @@ single_version_override(
         "//patches:rules_go-test-archive-nogo.patch",
         "//patches:rules_go-sdk-license.patch",
         "//patches:rules_go-sdk-package-list.patch",
+        "//patches:rules_go-share-stdlib-archives.patch",
         "//bazel/patches:rules_go-test-binary.patch",
         "//bazel/patches:rules_go-control-patch-config.patch",
         "//bazel/patches:rules_go-nogo-types-in-facts.patch",
@@ -159,10 +160,6 @@ baseline_history_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-go_deps.module(
-    path = "go.ate.dev/substrate",
-    version = "v0.0.0-20261222091443-ef10c1dfc027",
-)
 go_deps.archive_override(
     patch_strip = 1,
     patches = ["//patches:substrate-fork-sources.patch"],
@@ -170,11 +167,6 @@ go_deps.archive_override(
     sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
-)
-go_deps.module(
-    path = "github.com/spiffe/go-spiffe/v2",
-    sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
-    version = "v2.8.1",
 )
 
 go_deps.gazelle_override(
@@ -244,6 +236,7 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_kms",
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sns",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -251,9 +244,9 @@ use_repo(
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
+    "com_github_containerd_errdefs",
     "com_github_coreos_go_oidc_v3",
     "com_github_distribution_reference",
-    "com_github_docker_docker",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -274,6 +267,8 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
+    "com_github_moby_moby_api",
+    "com_github_moby_moby_client",
     "com_github_nats_io_jwt_v2",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
@@ -749,3 +744,7 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
+
+skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
+
+skew_packs(name = "daemon_dispatch_skew_packs")

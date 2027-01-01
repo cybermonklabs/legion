@@ -19,8 +19,13 @@ type SubagentDirectRender = RenderInboundResult & {
   readonly mayBeRepeat?: boolean;
 };
 
+interface SubagentFollow {
+  readonly since: number;
+  isAsked: boolean;
+}
+
 export interface SubagentTopicTarget {
-  readonly topics: Map<string, number>;
+  readonly topics: Map<string, SubagentFollow>;
   readonly open: () => boolean;
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
@@ -34,13 +39,13 @@ export interface SubagentTopicTarget {
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[],
+    named: readonly string[],
     saves?: FollowSaves
   ): Promise<{
     readonly answer: SubscribeResult;
     readonly added: string[];
     readonly already: string[];
-    readonly refused: string[];
+    readonly refused: ReadonlyMap<string, string>;
   }>;
   directAddress(
     target: SubagentTopicTarget,
@@ -51,7 +56,7 @@ export interface SubagentTopicRelay {
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[],
+    named: readonly string[],
     saves?: FollowSaves
   ): Promise<string[]>;
 }

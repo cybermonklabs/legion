@@ -1,0 +1,13 @@
+# nats-forms-came-back-counts-in-a-new-log: a list that goes back into a new log keeps a number of the old one in came_back.
+# package: ./internal/catchup/forms/
+# must fail: TestAnEntryGoesBackAsWhatItWas
+--- a/packages/envoy/internal/catchup/forms/list.go
++++ b/packages/envoy/internal/catchup/forms/list.go
+@@ -274,7 +274,6 @@
+ 	}
+ 	if stored.CameBack != nil && entry.LogID != logID {
+ 		came := *stored.CameBack
+-		came.After = 0
+ 		list.CameBack = &came
+ 	}
+ 	return list

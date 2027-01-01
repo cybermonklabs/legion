@@ -63,9 +63,9 @@ type Config struct {
 	Pool                                              bool
 	selfPID                                           int
 
-	// ReapOrphans is for a launcher that has no namespaces for its role and is not the first process of
-	// a container. It becomes the parent of every orphan of what it starts, so that it can end all of
-	// an agent run, and can tell when nothing of it is left.
+	// ReapOrphans is for a launcher that has no namespaces for its role. It becomes the parent of every
+	// orphan of what it starts, so that it can end all of an agent run, and can tell when nothing of it is
+	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
 
 	containerInit                                        func() bool
@@ -141,7 +141,9 @@ func Run(ctx context.Context, cfg Config) error {
 	var address string
 	network := "tcp"
 	var err error
-	if strings.HasPrefix(cfg.Connect, "wss://") {
+	if socket, local := strings.CutPrefix(cfg.Connect, "unix://"); local {
+		address, network = socket, "unix"
+	} else if strings.HasPrefix(cfg.Connect, "wss://") {
 		address = cfg.Connect
 		network = "wss"
 		err = transport.ValidateAddress(address)
@@ -178,6 +180,7 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 		cfg.Workspace = workspace
 	}
+	cfg.ReapOrphans = cfg.ReapOrphans || cfg.RolesDir == "" && os.Getpid() == 1
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
 		return err
@@ -196,17 +199,7 @@ func Run(ctx context.Context, cfg Config) error {
 		go reapOrphans(ctx, exits, managers, pids)
 	}
 	if cfg.RolesDir == "" {
-		memory := serveMemoryGuard(ctx, cfg, managers, pids)
-		metadata, err := serveMetadataFor(ctx, cfg, managers, managers[0].logf)
-		if err != nil {
-			return err
-		}
-		err = managers[0].serveUntil(ctx, address, dial)
-		if metadata != nil {
-			<-metadata
-		}
-		<-memory
-		return err
+		return managers[0].serveUntil(ctx, address, dial)
 	}
 	locks := serveGitLockSweep(ctx, managers)
 	memory := serveMemoryGuard(ctx, cfg, managers, pids)
@@ -377,7 +370,7 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{
 		Token: m.token, Sandbox: m.cfg.Sandbox, Role: m.role, PodUID: m.cfg.PodUID, LauncherID: m.launcherID, CredentialWait: true,
-		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
+		ResumesBySession: true, ReadsWorkspace: true, ActsAfterGiveUp: true, NestedFiles: true, AgentPrograms: agentPrograms, Orders: controllerOrders,
 	}
 	hello.LeakCheckTag, hello.LeakCheckInstalled = m.check.hello()
 	if err := writer.WriteFrame(hello); err != nil {
@@ -672,6 +665,9 @@ func (c Config) validateMetadata() error {
 	}
 	if !c.MicroVM {
 		return errors.New("launcher: the metadata endpoint serves a microVM's pod: it needs --microvm")
+	}
+	if c.RolesDir == "" {
+		return errors.New("launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir")
 	}
 	return nil
 }
@@ -996,6 +992,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 			return refuse(err)
 		}
 	}
+	if err := CheckLaunchRules(command, m.roleGenerationDir(command.Generation)); err != nil {
+		err = fmt.Errorf("%w; the launcher wrote no file of generation %d and started no process", err, command.Generation)
+		m.logf("launcher: refuse the start of generation %d of role %s: %v", command.Generation, m.role, err)
+		return refuse(err)
+	}
 	env, err := workspace.RoleGitEnvironment(os.Environ(), command.Env)
 	if err != nil {
 		return refuse(err)
@@ -1011,6 +1012,12 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	dir, err := m.writeFiles(command)
 	if err != nil {
 		return refuse(err)
+	}
+	if m.cfg.ReapOrphans {
+		// Plain `tmux` of the agent starts a server below the launcher, which ends with the run. It must not
+		// find the one of its pane, or one that somebody else uses. The directory of the run goes before the
+		// end of the run is proved, and tmux then takes the server of the user.
+		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
@@ -1336,9 +1343,6 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 		m.logf("launcher: wait for generation %d: %v", active.generation, waitErr)
 	}
 	flushRoleOutput(active.output)
-	if !m.namespaced {
-		m.cleanExitedGeneration()
-	}
 	if m.namespaced {
 		m.endRoleCommands(active.generation) // The look below counts only those that are left.
 	}
@@ -1580,6 +1584,15 @@ func generationDir(private string, generation uint64) string {
 	return filepath.Join(private, shimwire.GenerationDir(generation))
 }
 
+// roleGenerationDir is where the role's own processes see the files of a generation's start: role-init
+// binds the launcher's copy there in a namespaced role.
+func (m *manager) roleGenerationDir(generation uint64) string {
+	if m.namespaced {
+		return generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+	}
+	return generationDir(m.private, generation)
+}
+
 func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 	entries, err := os.ReadDir(m.private)
 	if err != nil {
@@ -1595,7 +1608,12 @@ func (m *manager) writeFiles(command shimwire.LauncherStart) (string, error) {
 		return "", fmt.Errorf("make credential directory for generation %d: %v", command.Generation, err)
 	}
 	for name, content := range command.Files {
-		if err := writeCredential(filepath.Join(dir, name), content); err != nil {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			_ = rolefile.RemoveTree(dir)
+			return "", fmt.Errorf("make the directory of %s for generation %d: %v", name, command.Generation, err)
+		}
+		if err := writeCredential(file, content); err != nil {
 			_ = rolefile.RemoveTree(dir)
 			return "", fmt.Errorf("write credential %s for generation %d: %v", name, command.Generation, err)
 		}

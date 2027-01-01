@@ -219,6 +219,7 @@ export interface ClaudeRecordRuntime {
   owe(identity: HandledIdentity, debt: Debt): Promise<void>
   readonly knowsTakes: boolean
   mayBeRepeat(identity: HandledIdentity): boolean
+  mayHaveShown(identity: HandledIdentity): void
   handOver(identity: HandledIdentity): Promise<void>
   carriedEnd(
     identity: HandledIdentity,
@@ -267,6 +268,7 @@ export interface ClaudeRecordRuntime {
   messageOf(row: string): string | undefined
   displaysConfirmed(): Promise<void>
   idle(): Promise<void>
+  savesSettled(): Promise<void>
   close(): Promise<void>
 }
 
@@ -348,6 +350,7 @@ export function createClaudeRecordRuntime(
 
   const { opened, knowsTakes = false } = options
   const handedOverBefore = opened === undefined ? [] : openHandOvers(opened, knowsTakes, now())
+  const unsure: HandledIdentity[] = []
   const tags = new Map<string, string>()
   const carried: HandledIdentity[] = []
   const stoppedCards: HandledIdentity[] = []
@@ -635,7 +638,11 @@ export function createClaudeRecordRuntime(
       tracked(saved).catch(() => undefined)
     },
     knowsTakes,
-    mayBeRepeat: (identity) => handedOverBefore.some((earlier) => mayRepeat(earlier, identity)),
+    mayBeRepeat: (identity) =>
+      [...handedOverBefore, ...unsure].some((earlier) => mayRepeat(earlier, identity)),
+    mayHaveShown(identity) {
+      unsure.push(identity)
+    },
     async handOver(identity) {
       await tracked(append([record("hand-over", { identity })]))
     },
@@ -836,6 +843,13 @@ export function createClaudeRecordRuntime(
     },
     async idle() {
       while (pending.size > 0) await Promise.allSettled(pending)
+    },
+    async savesSettled() {
+      const saves = (): readonly Promise<unknown>[] => {
+        const deliveries = new Set<Promise<unknown>>(recording.values())
+        return [...pending].filter((work) => !deliveries.has(work))
+      }
+      while (saves().length > 0) await Promise.allSettled(saves())
     },
     async close() {
       lifetime.abort()
@@ -1833,9 +1847,8 @@ export interface ClaudeRecordLifetime {
   readonly recordsEnd: AbortController
   readonly closeRecords: () => Promise<unknown>
   readonly endRecords: (
-    saves: readonly unknown[],
-    settleBy: number,
-    answersBy: number,
+    works: { readonly closing: readonly unknown[]; readonly saves: readonly unknown[] },
+    limits: { readonly settleBy: number; readonly savedBy: number; readonly answersBy: number },
   ) => Promise<void>
 }
 
@@ -1858,18 +1871,23 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       recordSteps.end(),
     ])
   }
-  const endRecords = async (
-    saves: readonly unknown[],
-    settleBy: number,
-    answersBy: number,
-  ): Promise<void> => {
+  const endRecords: ClaudeRecordLifetime["endRecords"] = async (
+    { closing: relays, saves },
+    { settleBy, savedBy, answersBy },
+  ) => {
     recordsEnd.abort()
     for (const active of recordRuntimes) active.endRowWaits()
-    const left = settleBy - Date.now()
-    const closing = Math.min(RECORDS_CLOSE_MS, left / 2)
+    const closing = Math.min(RECORDS_CLOSE_MS, (savedBy - Date.now()) / 2)
     await settledWithin(
-      Promise.allSettled([...saves, ...Array.from(recordRuntimes, (active) => active.idle())]),
-      left - closing,
+      Promise.allSettled([...relays, ...Array.from(recordRuntimes, (active) => active.idle())]),
+      Math.max(0, settleBy - closing - Date.now()),
+    )
+    await settledWithin(
+      Promise.allSettled([
+        ...saves,
+        ...Array.from(recordRuntimes, (active) => active.savesSettled()),
+      ]),
+      Math.max(0, savedBy - closing - Date.now()),
     )
     await settledWithin(
       Promise.all(Array.from(recordRuntimes, (active) => active.answersPosted())),
@@ -1880,7 +1898,7 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS).then(closeRecords)
       return
     }
-    await settledWithin(closeRecords(), Math.max(closing, settleBy - Date.now()))
+    await settledWithin(closeRecords(), Math.max(closing, savedBy - Date.now()))
   }
   return {
     recordRuntimes,

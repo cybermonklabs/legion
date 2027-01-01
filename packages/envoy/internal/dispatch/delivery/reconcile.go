@@ -52,10 +52,8 @@ type Reconcile struct {
 	branches          *Branches
 	prCloses          PullRequestCloses
 	ciRepair          *cievents.RepairStep
+	appCoverage       ProjectAppCoverage
 	interval          time.Duration
-	ciResults         *CIResultsRepair
-	PassTimeout       time.Duration
-	PassDeadline      clock.Deadline
 	gitHubReads       githubreads.Recorder
 	mergedHeadRecords CIRecords
 	pushes            PushImports
@@ -193,10 +191,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	if r.prCloses != nil {
 		closeErr = r.prCloses.ClosePass(ctx, now)
 	}
-	r.repairCIResults(ctx, now)
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
+	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
+	cancelCoverage()
 	r.pruneChangeLog(ctx)
 	_, replayErr := r.replayOwedDeliveries(ctx, nil, kindsThatUse(settingsUnused), now, false, nil)
 	logEarlyFailures := func() {
@@ -408,11 +408,15 @@ func boundedFanOut[T any](ctx context.Context, concurrency int, items []T, fn fu
 const reconcilePartialConcurrency = 8
 
 func (r *Reconcile) reconcilePartialPullRequests(ctx context.Context) error {
-	partials, err := ListPartialPullRequests(ctx, r.pool)
+	now := r.clock.Now()
+	partials, err := ListPartialPullRequests(ctx, r.pool, now)
 	if err != nil {
 		return fmt.Errorf("list partial pull requests: %w", err)
 	}
-	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, r.completePartialPullRequest); err != nil {
+	complete := func(ctx context.Context, pr DeliveryPullRequest) error {
+		return r.completePartialPullRequest(ctx, pr, now)
+	}
+	if err := boundedFanOut(ctx, reconcilePartialConcurrency, partials, complete); err != nil {
 		return fmt.Errorf("rate-limited completing partial pull requests: %w", err)
 	}
 	return nil
@@ -554,7 +558,7 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 	return nil
 }
 
-func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest) error {
+func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryPullRequest, now time.Time) error {
 	owner, repo, err := refs.SplitGitHubRepo(pr.Repo)
 	if err != nil {
 		slog.Warn("dispatch delivery: partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
@@ -574,9 +578,11 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 		}
 		slog.Warn("dispatch delivery: complete partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
+		r.backOffPartial(ctx, pr, now)
 		return nil
 	}
 	if fetched.MergedAt == nil {
+		r.backOffPartial(ctx, pr, now)
 		return nil
 	}
 	if _, err := r.attributor.completePullRequest(ctx, r.clock, r.pool, r.github, owner, repo, pr.Repo, pr.Number, fetched, nil, nil); err != nil {
@@ -584,10 +590,20 @@ func (r *Reconcile) completePartialPullRequest(ctx context.Context, pr DeliveryP
 			slog.Warn("dispatch delivery: stopped completing partial pull requests: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
 		}
-		slog.Warn("dispatch delivery: complete partial pull request; it stays partial for the next pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+		slog.Warn("dispatch delivery: complete partial pull request; it stays partial, read again after a back-off", "repo", pr.Repo, "number", pr.Number, "error", err)
 		githubreads.NoteFailuref(ctx, "complete partial pull request %s #%d: %w", pr.Repo, pr.Number, err)
+		r.backOffPartial(ctx, pr, now)
 	}
 	return nil
+}
+
+func (r *Reconcile) backOffPartial(ctx context.Context, pr DeliveryPullRequest, now time.Time) {
+	if ctx.Err() != nil {
+		return
+	}
+	if err := backOffPartialPullRequest(ctx, r.pool, pr.Repo, pr.Number, now); err != nil {
+		slog.Warn("dispatch delivery: back off a partial pull request", "repo", pr.Repo, "number", pr.Number, "error", err)
+	}
 }
 
 const runsWindow = 100

@@ -1628,6 +1628,7 @@ test("every role claim and every release carries that same instance id, not one 
   const releases: Array<{
     readonly sessionID: string
     readonly topics: readonly string[]
+    readonly exactTopics?: boolean | undefined
     readonly clientInstanceID?: string | undefined
   }> = []
   const client = recordingClient([], {
@@ -1660,7 +1661,12 @@ test("every role claim and every release carries that same instance id, not one 
       claims.length,
     )
     expect(releases).toEqual([
-      { sessionID: "ses_claude", topics: [issueTopic], clientInstanceID: instance },
+      {
+        sessionID: "ses_claude",
+        topics: [issueTopic],
+        exactTopics: true,
+        clientInstanceID: instance,
+      },
     ])
   } finally {
     await session.shutdown()
