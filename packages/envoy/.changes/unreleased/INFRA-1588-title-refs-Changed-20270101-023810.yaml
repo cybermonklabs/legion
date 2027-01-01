@@ -1,0 +1,5 @@
+kind: Changed
+body: "A new issue whose title is a dollar sign and digits, such as \"$5\", keeps its title when the command bar leaves out a split part that already exists; only the places of a change that refer to an earlier change are renumbered."
+time: 2027-01-01T02:38:10Z
+custom:
+  Issue: INFRA-1588

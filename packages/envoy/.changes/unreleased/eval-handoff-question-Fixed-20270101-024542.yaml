@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A change task of the command bar eval can want a question and no plan (grade asks), and handoff-09 ("hand this to legion") now wants one'
+time: 2027-01-01T02:45:42.000000000Z
+custom:
+  Issue: INFRA-1588

@@ -38,7 +38,7 @@ func parseCall(raw json.RawMessage) (goingapi.Call, error) {
 	return call, nil
 }
 
-func callRefs(call goingapi.Call) []int {
+func callRefs(call goingapi.Call, needs []int) []int {
 	var refs []int
 	for segment := range strings.SplitSeq(call.Path, "/") {
 		if index, symbolic := issueRef(segment); symbolic {
@@ -46,24 +46,29 @@ func callRefs(call goingapi.Call) []int {
 		}
 	}
 	for _, value := range call.Body {
-		refs = append(refs, valueRefs(value)...)
+		refs = append(refs, valueRefs(value, needs)...)
 	}
 	return refs
 }
 
-func valueRefs(value any) []int {
+func valueRefs(value any, needs []int) []int {
 	if list, isList := value.([]any); isList {
 		var refs []int
 		for _, item := range list {
-			refs = append(refs, valueRefs(item)...)
+			refs = append(refs, valueRefs(item, needs)...)
 		}
 		return refs
 	}
-	text, _ := value.(string)
-	if index, symbolic := issueRef(text); symbolic {
+	if index, bound := valueRef(value, needs); bound {
 		return []int{index}
 	}
 	return nil
+}
+
+func valueRef(value any, needs []int) (int, bool) {
+	text, _ := value.(string)
+	index, symbolic := issueRef(text)
+	return index, symbolic && slices.Contains(needs, index)
 }
 
 func checkCallInput(raw json.RawMessage, needs []int, earlier []agentwire.PlanChange) (goingapi.Call, error) {
@@ -74,7 +79,7 @@ func checkCallInput(raw json.RawMessage, needs []int, earlier []agentwire.PlanCh
 	if call.Method == http.MethodGet {
 		return call, refusal("a read is no change: the bar runs %s as it plans", call.Path)
 	}
-	for _, index := range callRefs(call) {
+	for _, index := range callRefs(call, needs) {
 		switch {
 		case index < 0 || index >= len(earlier):
 			return call, refusal("$%d is not an earlier change", index)
@@ -138,7 +143,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		return Observation{}, err
 	}
 	shown.Before = json.RawMessage("null")
-	if len(callRefs(call)) != 0 {
+	if len(callRefs(call, row.Needs)) != 0 {
 		return shown, nil
 	}
 	if operation.Since.Kept() {
@@ -311,7 +316,7 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	if err != nil {
 		return Call{}, err
 	}
-	if len(callRefs(call)) != 0 {
+	if len(callRefs(call, row.Needs)) != 0 {
 		return Call{}, refusal("the change names a record an earlier change has not made")
 	}
 	operation, _, err := callOperation(lookups, call)
@@ -372,20 +377,18 @@ func rewriteCallRefs(row Row, to func(int) (string, error)) (Row, error) {
 		return Row{}, err
 	}
 	resolve := func(value any) (any, error) {
-		text, _ := value.(string)
-		index, symbolic := issueRef(text)
-		if !symbolic {
-			return value, nil
+		if index, bound := valueRef(value, row.Needs); bound {
+			return to(index)
 		}
-		return to(index)
+		return value, nil
 	}
 	segments := strings.Split(call.Path, "/")
 	for at, segment := range segments {
-		resolved, err := resolve(segment)
-		if err != nil {
-			return Row{}, err
+		if index, symbolic := issueRef(segment); symbolic {
+			if segments[at], err = to(index); err != nil {
+				return Row{}, err
+			}
 		}
-		segments[at] = resolved.(string)
 	}
 	call.Path = strings.Join(segments, "/")
 	for name, value := range call.Body {
@@ -418,11 +421,11 @@ func editCall(row Row, values map[string]json.RawMessage) (Row, error) {
 		if SameValue(current, raw) {
 			continue
 		}
-		if len(valueRefs(call.Body[member])) != 0 {
+		if len(valueRefs(call.Body[member], row.Needs)) != 0 {
 			return Row{}, refusal("%q is bound to a change of this plan", member)
 		}
 		value, err := decodeValue(raw)
-		if err != nil || len(valueRefs(value)) != 0 {
+		if err != nil || len(valueRefs(value, row.Needs)) != 0 {
 			return Row{}, refusal("%q takes a value of its own, not one of this plan's changes", member)
 		}
 		if queried(row, member) {

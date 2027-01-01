@@ -226,9 +226,9 @@ func (w *Work) answerWith(ctx context.Context, request question.Request) (string
 func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
 	arguments, refused := readCall(path)
 	if refused != nil {
-		return w.notSent(label, path, refused), nil
+		return w.notSent(path, refused), nil
 	}
-	read := heldRead{label: label, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
+	read := heldRead{label: label, path: path, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
 	if !w.holding {
 		step, err := w.starts(ctx, label)
 		if err != nil {
@@ -251,11 +251,11 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 	for at, path := range paths {
 		arguments, refused := readCall(path)
 		if refused != nil {
-			reads[at] = w.notSent(labels[at], path, refused)
+			reads[at] = w.notSent(path, refused)
 			continue
 		}
 		sending = append(sending, at)
-		held = append(held, heldRead{label: labels[at], tool: agentwire.ToolDispatch, arguments: arguments})
+		held = append(held, heldRead{label: labels[at], path: path, tool: agentwire.ToolDispatch, arguments: arguments})
 	}
 	if w.holding || len(sending) < 2 {
 		for _, at := range sending {
@@ -303,9 +303,17 @@ func (w questionWork) GetEach(ctx context.Context, labels, paths []string) ([]qu
 	return reads, nil
 }
 
-func (w questionWork) notSent(label, path string, refused *agentwire.Error) question.Read {
-	w.a.log().Warn("dispatch: a question's read was not sent", "run", w.run.ID, "label", label, "path", path, "error", refused)
+func (w questionWork) notSent(path string, refused *agentwire.Error) question.Read {
+	w.a.log().Warn("dispatch: a question's read was not sent", "run", w.run.ID, "path", withoutQuery(path), "refusal_code", refused.Code)
 	return question.Read{Unread: readRefusals[apicode.AgentBadRequest.FrameName()]}
+}
+
+// withoutQuery is a read's path without its query and fragment, which can hold the person's words.
+func withoutQuery(path string) string {
+	if end := strings.IndexAny(path, "?#"); end >= 0 {
+		return path[:end]
+	}
+	return path
 }
 
 func (w questionWork) answered(ctx context.Context, read heldRead, answer agentwire.CallAnswer, refusal *agentwire.Error) (question.Read, error) {
@@ -314,7 +322,7 @@ func (w questionWork) answered(ctx context.Context, read heldRead, answer agentw
 		return question.Read{}, ctx.Err()
 	case refusal != nil && readRefusals[refusal.Code] != "":
 		if wrongCalls[refusal.Code] {
-			w.a.log().Warn("dispatch: the server refused a question's read", "run", w.run.ID, "label", read.label, "error", refusal)
+			w.a.log().Warn("dispatch: the server refused a question's read", "run", w.run.ID, "path", withoutQuery(read.path), "refusal_code", refusal.Code)
 		}
 		return w.unread(ctx, read, refusalAnswer(refusal), readRefusals[refusal.Code])
 	case refusal != nil:
@@ -367,11 +375,11 @@ func (w questionWork) unread(ctx context.Context, read heldRead, answer agentwir
 }
 
 type heldRead struct {
-	label, tool, why string
-	arguments        json.RawMessage
-	answer           agentwire.CallAnswer
-	step, call       int
-	shown            bool
+	label, path, tool, why string
+	arguments              json.RawMessage
+	answer                 agentwire.CallAnswer
+	step, call             int
+	shown                  bool
 }
 
 func (w questionWork) starts(ctx context.Context, label string) (int, error) {
