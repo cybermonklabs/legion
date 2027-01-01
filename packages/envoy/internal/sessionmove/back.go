@@ -254,6 +254,9 @@ func withStart(record native.Transfer, change func(start *native.TransferStart, 
 func correctedStart(record native.Transfer, found reading) (start native.TransferStart, waited, anew bool) {
 	start = *record.Change.Start
 	owed := start.Back.EndOwed
+	if start.Source == native.StartSourceEnd && found.entries.endOf(record.Change.Place) != nil {
+		return start, false, false
+	}
 	list := found.entries.listOf(owed.Stay)
 	if found.entries.handover() != nil || start.Source == native.StartSourceEnd && list != nil {
 		start, waited = found.start(owed.Stay, &native.TransferStart{Log: start.Log, Topics: start.Topics}, record.Log)

@@ -119,6 +119,13 @@ func (l ListEntries) handover() *ListEntry {
 	return nil
 }
 
+func (l ListEntries) endOf(move uint64) *ListEntry {
+	if last := l.last(); last != nil && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == move {
+		return last
+	}
+	return nil
+}
+
 func (l ListEntries) listOf(stay uint64) *ListEntry {
 	var handover *ListEntry
 	for i := range slices.Backward(l.Each) {

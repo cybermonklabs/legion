@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -396,9 +395,7 @@ func (b *back) endList(ctx context.Context) *Result {
 	result, log, err := b.askEnd(ctx)
 	if held && log.ID != "" && (err != nil || result.Status == MoveEndChanged) {
 		entries, unread := b.NewSide.Entries(ctx, b.Session)
-		if held = unread != nil || b.endIn(entries) == nil; !held {
-			err = cmp.Or(err, errStillAnother)
-		}
+		held = unread != nil || entries.endOf(b.record.Change.Place) == nil
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -437,16 +434,9 @@ func (b *back) endList(ctx context.Context) *Result {
 	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log))
 }
 
-func (b *back) endIn(entries ListEntries) *ListEntry {
-	if last := entries.last(); last != nil && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place {
-		return last
-	}
-	return nil
-}
-
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
 	entries, unread := b.NewSide.Entries(ctx, b.Session)
-	standing, held := b.endIn(entries), b.record.Change.Start.Source == native.StartSourceEnd
+	standing, held := entries.endOf(b.record.Change.Place), b.record.Change.Start.Source == native.StartSourceEnd
 	if unread != nil || entries.handover() != nil || held && standing == nil {
 		whom, end, err := b.correct(ctx)
 		if err != nil {
