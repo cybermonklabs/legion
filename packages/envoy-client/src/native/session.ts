@@ -2,7 +2,6 @@ import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import { bounded, NEW_BOUND, settle } from "./call-bound";
 import {
   change,
-  type Follows,
   heartbeat as followsBeat,
   isHostAsked,
   isListWithHost,
@@ -14,6 +13,7 @@ import {
   signIn,
   standUnder,
 } from "./follows";
+import { failGiven, hearGiven, isOfGiven, knowGiven, leaveGiven, NONE_GIVEN } from "./given-again";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { NO_LIST_ROW, rowTried, withOwnStart } from "./list-row";
@@ -21,6 +21,7 @@ import { askEndFailed, endAsk, saveNews } from "./list-save";
 import { bring, cut, newMailbox, saveGap } from "./mailbox";
 import { hearNewest, inEach, MOST_OTHERS, NO_OTHERS } from "./other-mailboxes";
 import { EMPTY_ROW, HOST_CALLS_MAX, hostSince, markFailed, PUT_OFF_MS } from "./row";
+import { allEntries } from "./session-again";
 import { answer, hearRead, malformed } from "./session-answers";
 import {
   callList,
@@ -30,7 +31,6 @@ import {
   isReadOwed,
   restLanes,
 } from "./session-calls";
-import { chain, type PendingChange } from "./session-changes";
 import { confirm } from "./session-confirmation";
 import {
   dropToldGaps,
@@ -43,7 +43,6 @@ import {
 import { reconnect as reconnectElsewhere } from "./session-elsewhere";
 import { callEnds, hasEnded, isEndOpen, takeEnd } from "./session-ends";
 import { forgetMail, restore } from "./session-moves";
-import { isAnswerBeingSaved } from "./session-news";
 import { numbered, paced, reconnect as reconnectRefusals } from "./session-refusals";
 import {
   type HeartbeatFence,
@@ -54,6 +53,7 @@ import {
   type Turn,
   update,
 } from "./session-state";
+import { unanswered, unansweredChanges, waitsSince } from "./session-unanswered";
 import { notBefore, reconnect, regular } from "./session-waits";
 import { observe } from "./session-watch";
 import type { Standstill } from "./standstill";
@@ -78,6 +78,7 @@ export function newSession(inputs: {
 }): Session {
   const { handledBefore = [] } = inputs.options;
   const isPending = handledBefore instanceof Promise;
+  const handled = isPending ? [] : handledBefore;
   return {
     name: inputs.session,
     capabilities: [],
@@ -86,10 +87,14 @@ export function newSession(inputs: {
     barred: false,
     version: 0,
     follows: newFollows(inputs.session, inputs.options),
-    mailbox: bring(newMailbox(inputs.session), isPending ? [] : handledBefore),
+    mailbox: bring(
+      newMailbox(inputs.session),
+      handled.filter((id) => !isOfGiven(id))
+    ),
     others: NO_OTHERS,
     ...(isPending ? { awaitsHandled: true } : {}),
     row: { ...EMPTY_ROW, pause: "from-first-held" },
+    again: knowGiven(NONE_GIVEN, handled.filter(isOfGiven)),
     refusals: { pending: new Map(), reasons: new Map(), closed: new Map() },
     calls: 0,
     bound: NEW_BOUND,
@@ -104,7 +109,7 @@ export function newSession(inputs: {
     lastHandledTold: false,
     atHost: new Map(),
     counters: { live: 0, page: 0, dropped: 0, reads: {} },
-    changeSince: new Map(),
+    changeSince: new Map(inputs.options.changes.map(({ id }) => [id, undefined])),
     nothingMissingAt: new Map(),
     watched: { mail: undefined, changes: new Map() },
     quietBeats: 0,
@@ -157,7 +162,7 @@ export function status(state: Session): MailStatus {
     reach: state.mailbox.reach,
     answered: state.mailbox.answered,
     movedAt: state.movedAt,
-    oldestOpen: hostSince(state.row),
+    oldestOpen: hostSince(allEntries(state)),
     handledAbove: [...state.mailbox.identities.values()].filter(
       ({ completed, numbers }) =>
         completed !== undefined &&
@@ -179,7 +184,7 @@ export function step(
   const turn: Turn = { state, now, random, acts: [], due: [] };
   take(turn, event);
   settle(turn, state, event);
-  stamp(turn);
+  stamp(turn, event);
   if (event.kind === "time" && !hasEnded(turn.state, now)) {
     dropToldGaps(turn);
     save(turn);
@@ -216,6 +221,7 @@ function reset(turn: Turn, rights: boolean): void {
     follows: rights ? signIn(state.follows, "rights") : reconnectFollows(state.follows),
     ...(rights ? { listRow: { ...NO_LIST_ROW, parts: state.listRow.parts } } : {}),
     row: forgetMail(state.row),
+    again: leaveGiven(state.again, state.calls),
     attempts: [],
     past: new Map(),
     lanes: {
@@ -227,6 +233,11 @@ function reset(turn: Turn, rights: boolean): void {
     elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
+}
+
+function bar(turn: Turn): void {
+  reset(turn, false);
+  update(turn, { up: false, barred: true, offSince: undefined, unknownSince: undefined });
 }
 
 function regularBeat(turn: Turn): void {
@@ -274,6 +285,8 @@ function heartbeat(turn: Turn, event: Extract<SessionEvent, { kind: "heartbeat" 
     turn.state.mailbox.savedGaps.length === 0
   )
     update(turn, { gapDemand: turn.state.gapDemand ?? turn.state.calls });
+  if (mail.given_again && event.fence.receipts === turn.state.receipts)
+    update(turn, { again: hearGiven(turn.state.again, turn.state.calls) });
   if (!isMailHeld(turn.state.follows) && !isReadOwed(turn.state))
     update(turn, { quietBeats: turn.state.quietBeats + 1 });
   confirm(turn, event.fence, mail);
@@ -291,8 +304,19 @@ function take(turn: Turn, event: SessionEvent): void {
       update(turn, { up: false, offSince: turn.state.offSince ?? turn.now });
       return;
     case "no-rights":
-      reset(turn, false);
-      update(turn, { up: false, barred: true, offSince: undefined, unknownSince: undefined });
+      bar(turn);
+      return;
+    case "path-unknown":
+      turn.acts.push({ kind: "tell", notice: { kind: "path-unknown", reason: event.reason } });
+      return;
+    case "old-path":
+      bar(turn);
+      turn.acts.push({
+        kind: "tell",
+        notice: { kind: "old-path", changes: unansweredChanges(turn.state) },
+      });
+      if (!turn.state.ready) turn.acts.push({ kind: "ready" });
+      update(turn, { ready: true });
       return;
     case "rights-ended":
     case "rights":
@@ -327,15 +351,23 @@ function take(turn: Turn, event: SessionEvent): void {
       malformed(turn, event.call);
       return;
     case "handled-before":
-      update(turn, { awaitsHandled: undefined, mailbox: bring(turn.state.mailbox, event.ids) });
+      update(turn, {
+        awaitsHandled: undefined,
+        mailbox: bring(
+          turn.state.mailbox,
+          event.ids.filter((id) => !isOfGiven(id))
+        ),
+        again: knowGiven(turn.state.again, event.ids.filter(isOfGiven)),
+      });
       return;
     case "word":
       word(turn, event.call, event.word);
       return;
     case "failure": {
       const failed = markFailed(turn.state.row, event.call);
-      update(turn, { row: failed.row });
-      if (failed.isNews) turn.acts.push({ kind: "failed", error: event.error });
+      const again = failGiven(turn.state.again, event.call);
+      update(turn, { row: failed.row, again: again.state });
+      if (failed.isNews && again.isNews) turn.acts.push({ kind: "failed", error: event.error });
       word(turn, event.call, "not-now");
       return;
     }
@@ -387,21 +419,13 @@ function take(turn: Turn, event: SessionEvent): void {
   }
 }
 
-function stamp(turn: Turn): void {
-  const { changeSince, follows, mailHeldSince = turn.now } = turn.state;
-  const times = [...follows.changes.values()].flatMap((word) =>
-    unanswered(follows, word).map((id) => [id, changeSince.get(id) ?? turn.now] as const)
-  );
+function stamp(turn: Turn, event: SessionEvent): void {
+  const { follows, mailHeldSince = turn.now } = turn.state;
   update(turn, {
-    changeSince: new Map(times),
+    changeSince: waitsSince(turn.state, event, turn.now),
     mailHeldSince: isMailHeld(follows) ? mailHeldSince : undefined,
   });
 }
-
-const unanswered = (follows: Follows, word: PendingChange): readonly string[] =>
-  chain(word)
-    .map(({ id }) => id)
-    .filter((id) => !isAnswerBeingSaved(follows, id));
 
 function save(turn: Turn): void {
   if (!turn.state.row.entries.some(({ item }) => "gap" in item))
@@ -465,7 +489,7 @@ function watch(turn: Turn): void {
         { what: "unknown", since: turn.state.unknownSince ?? Infinity },
         { what: "connection", since: turn.state.offSince ?? Infinity },
         { what: "answer", since: mailHeldSince },
-        { what: "host", since: hostSince(turn.state.row) ?? Infinity },
+        { what: "host", since: hostSince(allEntries(turn.state)) ?? Infinity },
       ].filter(isRunning),
       progress: mailbox.pagedFrom + turn.state.quietBeats,
       receipts: standing(
