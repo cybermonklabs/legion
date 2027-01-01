@@ -298,18 +298,22 @@ func TestARecordedMergeWaitAndAPlannedOneMakeOneCycle(t *testing.T) {
 	}
 }
 
-func TestRecordedMergeWaitsRequireASingleBoundProducer(t *testing.T) {
+func TestWhichJoinAttemptsMakeARecordedMergeWait(t *testing.T) {
 	t.Parallel()
 	const issue = "LEG-1"
 	pull := report.ResultPullRequest{Repository: "acme/widgets", Number: 70}
+	atPull := report.Placement{Repository: pull.Repository, PullRequest: pull.Number}
+	noPull := report.Placement{Repository: pull.Repository}
 	runner := mergePlanTask("runner", "implementer", new(false), nil)
 	join := mergePlanTask("join", "joiner", new(true), nil)
 	next := mergePlanTask("next", "implementer", new(false), []string{"join"})
-	accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"runner", "next"})
 	other := mergePlanTask("other", "implementer", new(true), nil)
 	for _, tc := range []struct {
 		name                     string
 		joinPull, otherPull      *report.ResultPullRequest
+		running, failed, empty   bool
+		joinAt, acceptAt         *report.Placement
+		onlyNext                 bool
 		cancelled, deliveryReady bool
 		wantCycle                bool
 	}{
@@ -318,8 +322,19 @@ func TestRecordedMergeWaitsRequireASingleBoundProducer(t *testing.T) {
 		{name: "two producers for the same pull", joinPull: &pull, otherPull: &pull},
 		{name: "the gate skips a cancelled acceptance", joinPull: &pull, cancelled: true},
 		{name: "the join's delivery is already ready", joinPull: &pull, deliveryReady: true},
+		{name: "the join's pass does not stand", joinPull: &pull, failed: true},
+		{name: "the join runs and has not reported", running: true, joinAt: &atPull, wantCycle: true},
+		{name: "the join is taken and not launched", running: true, wantCycle: true},
+		{name: "the running join holds no recorded work", running: true, joinAt: &atPull, empty: true},
+		{name: "the running join's delivery is already ready", running: true, joinAt: &atPull, deliveryReady: true},
+		{name: "an acceptance placed at the running join's pull", running: true, joinAt: &atPull, acceptAt: &atPull, onlyNext: true, wantCycle: true},
+		{name: "an acceptance and a running join placed at no pull", running: true, joinAt: &noPull, acceptAt: &noPull, onlyNext: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			accept := mergePlanTask("accept", RoleAcceptance, nil, []string{"runner", "next"})
+			if tc.onlyNext {
+				accept = mergePlanTask("accept", RoleAcceptance, nil, []string{"next"})
+			}
 			w := TaskWorkflow{
 				Plan:      &Plan{Issue: issue, Tasks: []PlanTask{runner, join, next, accept, other}},
 				byAttempt: make(map[string]taskAttemptState),
@@ -331,17 +346,33 @@ func TestRecordedMergeWaitsRequireASingleBoundProducer(t *testing.T) {
 				w.byTaskKey[task.TaskKey()] = taskSlotState{index: i}
 				w.bySlug[task.ID] = i
 			}
-			for _, a := range []TaskAttempt{
+			joined := TaskAttempt{ID: "a-join", TaskKey: join.TaskKey(), Definition: report.AttemptPlanTask(join), Current: true}
+			if !tc.running {
+				joined.PassStands = !tc.failed
+				joined.Report = &report.Receipt{Facts: report.Facts{PullRequest: tc.joinPull}}
+			}
+			attempts := []TaskAttempt{
 				{ID: "a-runner", TaskKey: runner.TaskKey(), Definition: report.AttemptPlanTask(runner)},
-				{ID: "a-join", TaskKey: join.TaskKey(), Definition: report.AttemptPlanTask(join), PassStands: true,
-					Report: &report.Receipt{Facts: report.Facts{PullRequest: tc.joinPull}}},
+				joined,
 				{ID: "a-other", TaskKey: other.TaskKey(), Definition: report.AttemptPlanTask(other),
 					Report: &report.Receipt{Facts: report.Facts{PullRequest: tc.otherPull}}},
-			} {
+			}
+			if tc.acceptAt != nil {
+				attempts = append(attempts, TaskAttempt{ID: "a-accept", TaskKey: accept.TaskKey(), Definition: report.AttemptPlanTask(accept)})
+			}
+			for _, a := range attempts {
 				w.addAttempt(a)
 				w.Slot(a.TaskKey).Attempt = a.ID
 			}
-			w.Attempt("a-join").Inputs = []AttemptInput{{Attempt: "a-runner"}}
+			if !tc.empty {
+				w.Attempt("a-join").Inputs = []AttemptInput{{Attempt: "a-runner"}}
+			}
+			if tc.joinAt != nil {
+				w.Attempt("a-join").Launches = []AttemptLaunch{{Number: 1, Placement: tc.joinAt}}
+			}
+			if tc.acceptAt != nil {
+				w.Attempt("a-accept").Launches = []AttemptLaunch{{Number: 1, Placement: tc.acceptAt}}
+			}
 			w.Slot(accept.TaskKey()).Cancelled = tc.cancelled
 			w.Slot(join.TaskKey()).DeliveryReady = &tc.deliveryReady
 			err := w.ValidateRecordedMergeWaits()

@@ -1427,22 +1427,26 @@ func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t 
 // which needs runner's review, and any review of runner. When such a check also needs next, the
 // join's merge waits for itself, and the write refuses the version and keeps the selected plan,
 // whether the join reached runner by attests or by needs, and also when the version gives runner a
-// new id. Controls: the version in which no check of runner needs next, and the same version after
-// a join that never held runner's work; the write selects both, and the gate then waits for accept,
-// which has not started, only where the join held runner's work.
+// new id. The same holds while the join runs: it took runner's work and has not reported, and once it
+// reports, the gate holds its merge for the same checks. Controls: the version in which no check of
+// runner needs next, and the same version after a join that never held runner's work, standing or
+// running; the write selects each, and the gate then waits for accept, which has not started, only
+// where the standing join held runner's work.
 func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, edge := range []string{"attests", "needs"} {
 		for _, row := range []struct {
-			name                   string
-			held, renamed, refused bool
-			waiting                string
+			name                            string
+			held, renamed, running, refused bool
+			waiting                         string
 		}{
 			{name: "no_check_needs_next", held: true},
 			{name: "accept_needs_next", held: true, waiting: "accept", refused: true},
 			{name: "a_review_of_runner_needs_next", held: true, waiting: "recheck", refused: true},
 			{name: "renamed_runner_accept_needs_next", held: true, renamed: true, waiting: "accept", refused: true},
 			{name: "join_never_held_runner_accept_needs_next", waiting: "accept"},
+			{name: "running_join_accept_needs_next", held: true, running: true, waiting: "accept", refused: true},
+			{name: "running_join_never_held_runner_accept_needs_next", running: true, waiting: "accept"},
 		} {
 			t.Run(edge+"_"+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -1462,7 +1466,12 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 				}
 				f := joinedInputFixture(t, first...)
 				holdInputPull(t, f, apiPull)
-				passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+				if row.running {
+					passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review")
+					f.StartOn(t, "join", apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead)
+				} else {
+					passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "join", "join-review")
+				}
 				runner := "runner"
 				if row.renamed {
 					runner = "runner-new"
@@ -1488,6 +1497,9 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 					apitest.WantStatus(t, "select the version", response, http.StatusOK)
 					if _, after := f.WorkflowWithPlan(t); after == before {
 						t.Fatalf("selecting the version kept the plan %s", before)
+					}
+					if row.running {
+						return
 					}
 					if passed := joinAcceptancePassed(t, f, "after the version"); passed == row.held {
 						t.Fatalf("after the version, the gate says that accept passed %t; want %t, since the join held runner's work %t and accept has not started",
