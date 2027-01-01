@@ -2847,22 +2847,45 @@ A person can end the repeated line with an edit or move that writes the issue's 
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished and holds the record, which a job of an earlier
-    attempt whose end was lost does not, `suites` names each check suite that holds it,
+    attempt or of a re-run that has ended does not, `suites` names each check suite that holds it,
     with its App: a suite not completed that is GitHub Actions' or whose App the record does not
     know, or a GitHub Actions suite of a workflow run waiting for a person to approve it (a fork's
     pull request from a first-time contributor), which GitHub reports completed with
     `conclusion=action_required` and no pull request listed, and which the record holds as
     `status=waiting conclusion=action_required` until the approved runs are read; the same suite
     listing its pull request, as a bot's review wait on a head in the pull request's own
-    repository, holds nothing. `overflowed`, `event_refused` (the head's event was past its size
-    limit, or NATS refused it), `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
+    repository, holds nothing. `held` names each check suite whose record is incomplete, by its id
+    and a reason, once for each reason, and can be the only hold named: `running` and `suites` are then both empty.
+    `overflowed`, `event_refused` (the head's event was past its size limit, or NATS refused it),
+    `no_run_id`, `legacy` and `claimed` name the other holds. It is a warning when the record holds a check run and
     `running` is empty. The listener reads the record from the bucket's stream leader for this
     line; when that read fails, the line is a warning with `record_unread`, the read's error, and
-    names the head and its holds without `running`, `suites` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
+    names the head and its holds without `running`, `suites`, `held` or `no_run_id`. A read that finds no record writes no line: the bucket has moved on
     from that record, and a later record that is still held gets its own line.
-  - Such a head waits for a webhook of the run that holds it: the listener's record takes the
-    run's end only from a webhook of that run, so the head stays held until GitHub delivers one,
-    as it does when the run is re-run.
+  - The reasons in `held`:
+    - `run's suite missing`: the record holds a run or a started workflow, and no check suite for it.
+    - `suite short of its runs`: GitHub counts more runs in the suite than the record holds for its
+      newest attempt.
+    - `suite's newest attempt running`: a re-run started, and the suite's recorded end is an earlier
+      attempt's.
+    - `suite's run count unknown`: the suite completed, and the record has no count of its runs.
+    - `completion of suite's newest attempt unknown`: the record cannot tell which attempt the
+      suite's recorded end belongs to.
+  - Such a head settles once the missing fact arrives: from a webhook of the run, the suite or the
+    workflow run that holds it, or from a read of GitHub. The listener asks Dispatch for that read
+    after the same 10 minutes, or sooner for a re-run of some jobs, and asks again on waits that
+    double up to 6 hours. It logs `checks asked Dispatch to read a held head from GitHub` with
+    `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
+    recorded and that only waits for a run or a suite to finish: before `ci-lane serve`, the
+    passes of Dispatch's CI reconcile read that one.
+  - Dispatch's CI verify loop answers those requests, also after `ci-lane serve`
+    ([CI lane controls](/legion/dispatch/server/ci-lane/)). It runs in a server that has NATS, the
+    GitHub App's configuration and the `worker` role. That server's rate reading counts its calls
+    under `ci_verify`. `github.ci_reconcile.state` in `GET /healthz` says nothing about it: that is
+    the CI reconcile, which is `off` while the lane serves.
+    Without that loop, a held head still settles if a later webhook or a repair answer brings the
+    missing fact. A webhook cannot bring every fact: a re-run of only the failed jobs keeps the
+    others, and GitHub sends no webhook for a job that it keeps.
   - Dispatch's own CI record is separate from the listener's record. [CI repair](/legion/dispatch/server/ci-repair/) reads an object only when a retained receipt names its lost copy. If the broker still has the copy, repair leaves it to the normal intake.
   - The listener writes `checks settlement published` for each settlement it publishes.
 

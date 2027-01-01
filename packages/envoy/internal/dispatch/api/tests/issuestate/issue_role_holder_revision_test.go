@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var roleHolderSetRoutes = []struct {
+var roleHolderSetReads = []struct {
 	version string
 	path    func(issue string) string
 }{
@@ -121,8 +121,8 @@ func inRoleOrder(holders []issues.IssueRoleHolderForTest) []issues.IssueRoleHold
 	return slices.SortedFunc(slices.Values(holders), func(a, b issues.IssueRoleHolderForTest) int { return strings.Compare(a.Role, b.Role) })
 }
 
-// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the read and the PUT of an issue's
-// role-holder set answer the set's revision, at /api/v1 and at /api/v2 (issue_role_holder_revisions).
+// TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet: the reads of an issue's role-holder set, at
+// /api/v1 and at /api/v2, and its PUT, at /api/v2, answer the set's revision (issue_role_holder_revisions).
 // A PUT raises it by one where it changes a pair of the fold it answers, and nothing else; the
 // triggers on issue_role_session_holders raise it by one for every other transaction that changes a
 // pair. A set that no write changed reads 0, a set stored before the migration among them. Each other
@@ -161,7 +161,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 		}
 	})
 
-	for _, route := range roleHolderSetRoutes {
+	for _, route := range roleHolderSetReads {
 		t.Run(route.version, func(t *testing.T) {
 			put := func(t *testing.T, credential apitest.LegionCredential, issue string, holders []issues.IssueRoleHolderForTest, expected ...int64) *httptest.ResponseRecorder {
 				t.Helper()
@@ -172,7 +172,7 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 				if len(expected) > 0 {
 					body["expected_revision"] = expected[0]
 				}
-				return credential.Send(t, http.MethodPut, route.path(issue), body)
+				return credential.Send(t, http.MethodPut, "/api/v2/issues/"+issue+"/role-holder-set", body)
 			}
 			read := func(t *testing.T, issue string) (int64, []issues.IssueRoleHolderForTest) {
 				t.Helper()

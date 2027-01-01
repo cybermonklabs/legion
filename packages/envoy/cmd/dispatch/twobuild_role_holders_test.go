@@ -92,7 +92,7 @@ func holdOutOfDateOlderRoleHolders(t *testing.T, database *store.Store, issue st
 // published set, and once with the rows the two builds leave there: the set the previous build
 // published last, which it then publishes again after the current build replaced it. A changed set
 // raises the revision by one, appends one event that names the set before it, and both builds read it;
-// a repeated set changes no row, no revision and no event.
+// a repeated set changes no row, no revision and no event. The per-role set is read at /api/v1 too.
 func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
@@ -106,15 +106,20 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 	second := []roleHolderPair{{"architect", "ses-1"}, {"tester", "ses-3"}}
 	swapped := []roleHolderPair{{"architect", "ses-3"}, {"tester", "ses-1"}}
 	none := []roleHolderPair{}
-	for _, route := range []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set", "/api/v2/issues/%s/role-holder-session-set"} {
+	for _, route := range []struct {
+		put   string
+		reads []string
+	}{
+		{"/api/v2/issues/%s/role-holder-set", []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set"}},
+		{"/api/v2/issues/%s/role-holder-session-set", []string{"/api/v2/issues/%s/role-holder-session-set"}},
+	} {
 		for _, planted := range []bool{true, false} {
-			name := route + " with the older rows the builds leave"
+			name := route.put + " with the older rows the builds leave"
 			if planted {
-				name = route + " with older rows of no published set"
+				name = route.put + " with older rows of no published set"
 			}
 			t.Run(name, func(t *testing.T) {
 				issue := createLegionIssue(t, current, project, "R of "+name)
-				path := fmt.Sprintf(route, issue)
 				stored, before := none, readRoleHolderState(t, builds.database, issue)
 				for step, publication := range []struct {
 					build *dispatchProcess
@@ -136,16 +141,19 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 					if planted {
 						holdOutOfDateOlderRoleHolders(t, builds.database, issue, outOfDate)
 					}
-					answer := publication.build.send(t, http.MethodPut, path,
+					answer := publication.build.send(t, http.MethodPut, fmt.Sprintf(route.put, issue),
 						roleHolderBody(t, "legion-daemon:"+project, map[string]any{"holders": publication.set}), roleHolderAgent())
 					if answer.status != http.StatusOK {
 						t.Fatalf("%s: %s", what, answer)
 					}
-					for reader, body := range map[string][]byte{
-						"its answer": answer.body,
-						"a read from the " + builds.previousName(): previous.call(t, http.MethodGet, path, "", http.StatusOK),
-						"a read from the " + builds.currentName():  current.call(t, http.MethodGet, path, "", http.StatusOK),
-					} {
+					answers := map[string][]byte{"its answer": answer.body}
+					for _, read := range route.reads {
+						path := fmt.Sprintf(read, issue)
+						for _, build := range []*dispatchProcess{previous, current} {
+							answers["a read of "+path+" from the "+builds.buildName(build)] = build.call(t, http.MethodGet, path, "", http.StatusOK)
+						}
+					}
+					for reader, body := range answers {
 						var read struct {
 							Holders []roleHolderPair `json:"holders"`
 						}

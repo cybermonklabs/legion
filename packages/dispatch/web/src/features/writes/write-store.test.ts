@@ -2347,7 +2347,7 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
   });
 });
 
-test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
+test("a write answered 503 because the server is busy waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
     const gapsAfter = async (code: string, ms: number) => {
       const { writes } = storeOf();
@@ -2364,6 +2364,7 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
     };
     expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter("REQUEST_BODIES_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
   });
 });

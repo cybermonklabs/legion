@@ -140,8 +140,8 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	}
 }
 
-// role-holder-set folds to one session per role, so a role named twice is refused 400, as the
-// /api/v1 route refuses it (its shape's oneSessionPerRole on). Control: the shape with
+// role-holder-set folds to one session per role, so a role named twice is refused 400
+// (its shape's oneSessionPerRole on). Control: the shape with
 // oneSessionPerRole off takes the doubled role.
 func TestRoleHolderSetRefusesADoubledRole(t *testing.T) {
 	t.Parallel()
@@ -309,10 +309,15 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 	if len(ofAnother) != 1 {
 		t.Fatalf("the other issue stores %+v, want the one holder published on it", ofAnother)
 	}
-	for _, route := range []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set", "/api/v2/issues/%s/role-holder-session-set"} {
-		t.Run(route, func(t *testing.T) {
+	for _, route := range []struct {
+		put   string
+		reads []string
+	}{
+		{"/api/v2/issues/%s/role-holder-set", []string{"/api/v1/issues/%s/role-holders", "/api/v2/issues/%s/role-holder-set"}},
+		{"/api/v2/issues/%s/role-holder-session-set", []string{"/api/v2/issues/%s/role-holder-session-set"}},
+	} {
+		t.Run(route.put, func(t *testing.T) {
 			issue := testserver.CreateAdviceIssue(t, handler, "ACME", "Role holders", nil).Key
-			path := fmt.Sprintf(route, issue)
 			for _, publication := range []struct {
 				what     string
 				holders  []issues.IssueRoleHolderForTest
@@ -323,11 +328,15 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 				{"another set", []issues.IssueRoleHolderForTest{{Role: "architect", Session: "ses-a"}, {Role: "tester", Session: "ses-b"}}, 2},
 				{"no holder", []issues.IssueRoleHolderForTest{}, 3},
 			} {
-				put := apitest.BearerRequest(t, handler, http.MethodPut, path, map[string]any{"holders": publication.holders, "actor": apitest.DaemonSessionOf("ACME")})
+				put := apitest.BearerRequest(t, handler, http.MethodPut, fmt.Sprintf(route.put, issue), map[string]any{"holders": publication.holders, "actor": apitest.DaemonSessionOf("ACME")})
 				apitest.RequireTaken(t, "the PUT of "+publication.what, put, http.StatusOK)
-				read := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-				apitest.RequireTaken(t, "the read after the PUT of "+publication.what, read, http.StatusOK)
-				for _, answer := range []*httptest.ResponseRecorder{put, read} {
+				answers := []*httptest.ResponseRecorder{put}
+				for _, path := range route.reads {
+					read := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf(path, issue), nil, "alice")
+					apitest.RequireTaken(t, "the read of "+path+" after the PUT of "+publication.what, read, http.StatusOK)
+					answers = append(answers, read)
+				}
+				for _, answer := range answers {
 					if pairs := sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer).Holders); !slices.Equal(pairs, publication.holders) {
 						t.Errorf("after the PUT of %s a route answered %v, want %v", publication.what, pairs, publication.holders)
 					}

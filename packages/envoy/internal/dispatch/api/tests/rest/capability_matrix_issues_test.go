@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -659,50 +661,48 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	for _, key := range []string{matrixIssue(matrixDoneParent), matrixIssue(matrixClosed), matrixIssue(matrixClosedChild), matrixUnruledIssue(matrixUnruledDone)} {
 		apitest.RequireTaken(t, "close "+key, fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
 	}
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	for number, holder := range map[int]model.Actor{
-		matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
-		matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,
-	} {
-		if err := issuekit.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
-			return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
+	apitest.AccessWrite(t, fill.database, "make "+matrixIssuesPrivate+" private", func(tx pgx.Tx) error {
+		for number, holder := range map[int]model.Actor{
+			matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
+			matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,
+		} {
+			if err := issuekit.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
+				return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
+			}
 		}
-	}
-	for _, holder := range []struct {
-		key    string
-		proven bool
-	}{
-		{matrixIssue(matrixLegionRoot), false},
-		{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
-		{matrixProvenIssue(matrixProvenArchitectRoot), true},
-	} {
-		if _, err := tx.Exec(fill.ctx, `insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
-			values ($1, 'architect', $2, $3)`,
-			holder.key, apitest.BrokerTestSession, holder.proven); err != nil {
-			return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
+		for _, holder := range []struct {
+			key    string
+			proven bool
+		}{
+			{matrixIssue(matrixLegionRoot), false},
+			{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
+			{matrixProvenIssue(matrixProvenArchitectRoot), true},
+		} {
+			if _, err := tx.Exec(fill.ctx, `insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
+				values ($1, 'architect', $2, $3)`,
+				holder.key, apitest.BrokerTestSession, holder.proven); err != nil {
+				return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
+			}
 		}
-	}
-	for number, url := range map[int]string{
-		matrixLinkedIssue:     issuekit.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
-		matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
-		matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
-	} {
-		if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
-			return fmt.Errorf("link %s: %w", matrixIssue(number), err)
+		for number, url := range map[int]string{
+			matrixLinkedIssue:     issuekit.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
+			matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
+			matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
+		} {
+			if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
+				return fmt.Errorf("link %s: %w", matrixIssue(number), err)
+			}
 		}
-	}
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	return tx.Commit(fill.ctx)
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
+	return nil
 }
 
 func matrixPrivateReaders(want apitest.MatrixWant) map[string]apitest.MatrixWant {

@@ -30,10 +30,6 @@ var ServerQueueUndeliveredForTest = func(s *server, arg0 context.Context, arg1 p
 	return (&conversations.Server{Server: s.Server}).QueueUndelivered(arg0, arg1, arg2)
 }
 
-var ServerReadDeliveryPopulationForTest = (*server).ReadDeliveryPopulation
-
-var ServerReadPipelinePopulationForTest = (*server).ReadPipelinePopulation
-
 func ServerSettleOwedDeliveriesFuncForTest(v *server) func(ctx context.Context) error {
 	return (&conversations.Server{Server: v.Server}).SettleOwedDeliveries
 }
