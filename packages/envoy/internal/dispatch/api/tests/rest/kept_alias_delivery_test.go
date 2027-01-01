@@ -24,7 +24,9 @@ import (
 // Legion daemon reports (e2e-legion) and a spelling that names no project Dispatch holds. Nobody holds the role, so Dispatch keeps
 // each post for it. The listener then forwards each kept copy to the role's new holder, and Dispatch's outbox settles the attempt
 // sent to that session. Carol reads each attempt, in each read of the two posts, queued for the role with no session, and then sent
-// to that session. Control: bob, a full member, reads each attempt sent to that session through the same reads.
+// to that session, and so does bob, a full member of TEST, who reads no project that e2elegion spells either. Controls: each post
+// is kept for the role, queued under its copy's envelope, and the store holds each attempt sent to that session once the outbox
+// read the copy's forward, both read from the store and not through a read that judges who may see the attempt.
 func TestARestrictedWriterReadsItsSendToARoleSpeltWithItsDaemonsTokenQueuedThenSent(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewStoppedAgentListener(t)
@@ -99,6 +101,16 @@ func TestARestrictedWriterReadsItsSendToARoleSpeltWithItsDaemonsTokenQueuedThenS
 			return state, nil, nil, ""
 		}
 		forwardExpiredKeptAttempt(t, deps, copies, kept.post, read, role, kept.envelope)
+		var state, session string
+		if err := database.Pool.QueryRow(t.Context(), `select state, coalesce(session_id, '') from (`+
+			`select state, session_id from message_deliveries where message_id = $1 and attempt = 1 union all `+
+			`select state, session_id from comment_deliveries where comment_id = $1 and attempt = 1) stored`, kept.post.ID).
+			Scan(&state, &session); err != nil {
+			t.Fatalf("read %s %s's stored attempt: %v", kept.post.Kind, kept.post.ID, err)
+		}
+		if state != model.DeliveryStateSent || session != holder {
+			t.Fatalf("control: the store holds %s %s's attempt %s to %q, want it sent to %s", kept.post.Kind, kept.post.ID, state, session, holder)
+		}
 	}
 	for _, login := range []string{"bob", apitest.RestrictedCarol} {
 		for what, attempts := range reads(login) {
