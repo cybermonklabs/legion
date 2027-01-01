@@ -26,6 +26,9 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 		t.Fatalf("migrate: %v", err)
 	}
 
+	if _, err := store.Pool.Exec(ctx, `delete from refs_decisions_forms_seed_owed where kind = 'ask' and id = $1`, fixture.ask); err != nil {
+		t.Fatalf("simulate the seed omitting one old ask: %v", err)
+	}
 	assertOwedIn(t, store, "refs_decisions_forms_seed_owed",
 		owedSource{"artifact", fixture.document},
 		owedSource{"ask", fixture.ask},
