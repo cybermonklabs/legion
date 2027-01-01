@@ -23,10 +23,10 @@ import (
 // launch after, so for a while the task is closed and the merger's worker still runs. In that
 // window the verification's required check "CI / Startup" fails at that head. The failure starts
 // no separate fix of the work the merger merges, because the merger's worker can still write to
-// the pull request's branch. A failure that came while the task was open and is published again
-// after the close is held the same way. The hold ends when Dispatch retires the launch, by either
-// of the daemon's two writes: it retires the launch, or it opens the task with the launch's end
-// proof.
+// the pull request's branch. A check that failed while the task was open and fails again in a new
+// run after the close is held the same way. The hold ends when Dispatch retires the launch, by
+// either of the daemon's two writes: it retires the launch, or it opens the task with the launch's
+// end proof.
 // A recorded end of the launch alone keeps the hold, so the merger's own failing report could still
 // return the work; the daemon then opens the task. Then the held failure starts its fix. The
 // control retires the launch before the check fails: nothing holds the work, and the failure
@@ -34,7 +34,7 @@ import (
 func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 	t.Parallel()
 	const before = "ended before the failure"
-	const again = "task opened, the failure published before the close and again after it"
+	const again = "task opened, the check failed before the close and failed again after it"
 	for _, kind := range []struct {
 		name    string
 		fixture func(*testing.T) boundMergerFixture
@@ -77,6 +77,9 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 				}
 				if end == before {
 					endLaunch("retired")
+				}
+				if end == again {
+					m.publish("no", "no_result", "not_completed")
 				}
 				m.publish("no", "fail", "failure")
 				if end != before {
