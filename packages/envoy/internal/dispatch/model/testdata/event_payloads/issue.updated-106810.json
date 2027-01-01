@@ -27,16 +27,12 @@
     "number": 57,
     "parent": "ACME-2",
     "status": "triage",
-    "changed": [
-      "title"
-    ],
+    "changed": ["title"],
     "project": "ACME",
     "assignee": null,
     "last_seq": 2,
     "priority": null,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": null,
     "blocked_by": [],
     "components": {

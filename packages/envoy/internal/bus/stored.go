@@ -1346,7 +1346,10 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 			return nil, err
 		}
 		answer, err := refusedByContext(c, ctx, watch.conn, func() []string { return []string{subject} }, func(sends context.Context) (*nats.Msg, error) {
-			return c.requestCoreOn(sends, watch, subject, reply, header)
+			return c.requestCoreOn(sends, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
+				func(requestCtx context.Context, request *nats.Msg) error {
+					return c.publishConfirmedOn(sends, requestCtx, watch, request)
+				})
 		})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
@@ -1354,30 +1357,30 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 	}
 }
 
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
-	conn, life := watch.conn, watch.life
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *nats.Msg, publish func(context.Context, *nats.Msg) error) (*nats.Msg, error) {
+	conn, life, subject := watch.conn, watch.life, request.Subject
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(reply, replies) })
+	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
+	// answer that has arrived does not wait for it.
+	defer endReplies(subscription, false)
+	err = publish(requestCtx, request)
 	if err != nil {
 		// A reply that came before the send ended wins over what ended it. A refusal of the subject
 		// that the flush read, or that ended the send, ends the request as it arrives.
 		select {
 		case answer := <-replies:
-			replied = true
 			if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 				return nil, nats.ErrNoResponders
 			}
@@ -1396,7 +1399,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		if heard := uncertainThatEnded(ctx); heard != nil {
 			select {
 			case answer = <-replies:
-				replied = true
 				if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 					return nil, nats.ErrNoResponders
 				}
@@ -1421,7 +1423,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 			return nil, requestCtx.Err()
 		}
 	}
-	replied = true
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 		return nil, nats.ErrNoResponders
 	}
