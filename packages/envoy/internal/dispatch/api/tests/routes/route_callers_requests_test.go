@@ -40,6 +40,13 @@ import (
 
 type callerRequest func(t *testing.T, w *callerWorld, mount callerMount) func(t *testing.T) callerBuilt
 
+func (built *callerBuilt) nameNewSession() string {
+	session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
+	built.target.session = session
+	return session
+}
+
 func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest {
 	t.Helper()
 	requests := map[string]callerRequest{}
@@ -216,6 +223,19 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 			}
 		}
 	}
+	if build, ok := requests[callerAgentMark]; ok {
+		requests[callerAgentMark] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
+			made := build(t, w, m)
+			takeBackFilledPairs(t, w)
+			return func(t *testing.T) callerBuilt {
+				w.tour.Project(t)
+				built := made(t)
+				session := built.nameNewSession()
+				w.placeSession(t, session, built.target.project)
+				return built
+			}
+		}
+	}
 	for _, name := range callerIssueCreateMounts {
 		if build, ok := requests[name]; ok {
 			requests[name] = func(t *testing.T, w *callerWorld, m callerMount) func(t *testing.T) callerBuilt {
@@ -234,9 +254,7 @@ func callerRequests(t *testing.T, mounts []callerMount) map[string]callerRequest
 				made := build(t, w, m)
 				return func(t *testing.T) callerBuilt {
 					built := made(t)
-					session := "ses_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
-					built.send.target = strings.Replace(built.send.target, built.target.session, session, 1)
-					built.target.session = session
+					session := built.nameNewSession()
 					if err := access.TieSession(t.Context(), w.database.Pool, session, apitest.DrivePerson); err != nil {
 						t.Fatalf("tie %s to a person who is no caller's: %v", session, err)
 					}
@@ -564,7 +582,7 @@ func (w *callerWorld) freshGETValue(t *testing.T, name string) string {
 	t.Helper()
 	ctx := context.Background()
 	if name == "going" {
-		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v1/whoami"}, callerTarget{}))
+		alice, _, err := api.ServerOptionalActorForTest(w.served, callerCookie("alice")(t, w, callerSend{method: http.MethodGet, target: "/api/v2/me"}, callerTarget{}))
 		if err != nil {
 			t.Fatalf("resolve alice's browser: %v", err)
 		}

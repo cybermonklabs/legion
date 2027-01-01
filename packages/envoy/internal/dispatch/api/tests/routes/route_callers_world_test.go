@@ -563,7 +563,6 @@ func callerReadsGitHub(t *testing.T, drive string) string {
 func callerWritesGitHub(t *testing.T, tour *apitest.TourGitHub) string {
 	t.Helper()
 	results := &apitest.SpecGitHub{
-		CheckRuns: map[int64]apitest.SpecCheckRunAnswer{apitest.SpecResultsCheckRun: {Name: "go-checks", HeadSHA: apitest.SpecResultsCommit}},
 		Files:     map[string]map[string]string{apitest.SpecResultsCommit: apitest.SpecResultsFiles},
 		Workflows: map[string]map[string]string{apitest.SpecResultsCommit: {apitest.SpecResultsWorkflowPath: apitest.SpecResultsWorkflow}},
 	}
@@ -611,7 +610,7 @@ func (w *callerWorld) equip(t *testing.T, service *apitest.ServiceTokenIssuer, i
 		w.handler.ServeHTTP(rw, r)
 	}))
 	testcleanup.Add(t, w.listener.Close)
-	if created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v1/projects", map[string]string{
+	if created := apitest.DispatchRequest(t, w.handler, http.MethodPost, "/api/v2/projects", map[string]string{
 		"key": callerOtherProject, "name": "The other project",
 	}, "alice"); created.Code != http.StatusCreated {
 		t.Fatalf("create %s: status=%d body=%s", callerOtherProject, created.Code, apitest.CutBody(created.Body.String()))

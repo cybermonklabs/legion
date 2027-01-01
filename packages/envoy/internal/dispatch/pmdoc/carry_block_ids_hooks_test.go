@@ -31,8 +31,8 @@ func TestTheSearchsPoolsAndBoundsKeepTheAnswerOfEachStandInRow(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse the upload: %v", err)
 			}
-			compared := stripAnchorMarksShared(live)
-			comparedNext := stripAnchorMarksShared(unstamped)
+			compared := asReadBack(live)
+			comparedNext := asReadBack(unstamped)
 			written := writtenBlockIDs(unstamped)
 			if failure, _ := theWholeSearchAgrees(compared, comparedNext, written, alignForTest(compared, comparedNext, written, alignBudget)); failure != "" {
 				t.Errorf("the search's pools and bounds change its answer: %s", failure)

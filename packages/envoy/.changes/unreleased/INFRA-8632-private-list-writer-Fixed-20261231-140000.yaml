@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Dispatch writes the completion marker of the list of private projects only over the revision that it read, and
+  writes it again where it was stored without that condition.
+  Dispatch writes the key of a private project again, over its own number, where the stream's leader lists it and
+  cannot read it, so that each reader can read the whole list again.
+  Dispatch also answers a deletion of such a key by hand: with its own deletion where the project is public, and with
+  the key again where the database does not have the project, which it logs as a warning.
+  Where the leader refuses a write because it finds no number for the key, Dispatch logs the key once and writes the
+  others.
+  Dispatch logs that the bucket holds the private projects only once the completion marker stands for its own
+  comparison, and warns once where a refused entry keeps the list from being whole.
+time: 2026-12-31T14:00:00Z
+custom:
+  Issue: INFRA-8632
