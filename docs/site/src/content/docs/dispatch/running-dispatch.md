@@ -1959,6 +1959,10 @@ Otherwise searches, issue lists, priorities, session names and the Legion board 
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
 
+A backup made with Dispatch's backup command restores with Dispatch's restore command.
+The restore removes everything that Dispatch's login owns in the target database first, so a backup must hold all it needs.
+Both commands are tasks that the AWS component makes; the `pg_restore` and `psql` commands below restore a dump by hand.
+
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
 
