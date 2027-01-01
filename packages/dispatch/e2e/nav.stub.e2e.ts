@@ -73,14 +73,14 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
 
   await page.getByRole("tab", { name: "Children" }).focus();
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Conversation" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Artifacts" })).toBeFocused();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tab", { name: "Conversation" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "Artifacts" })).toHaveAttribute(
     "aria-selected",
     "true"
   );
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/conversation$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/artifacts$`));
 
   await page.keyboard.press("End");
   await expect(page.getByRole("tab", { name: "Collaborators" })).toBeFocused();
@@ -92,9 +92,9 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/activity$`));
   await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Artifacts" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Children" })).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/artifacts$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
 
   const retries = 2;
   const missing = reads(page, "/api/v1/issues/CORE-999");
