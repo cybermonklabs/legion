@@ -1,0 +1,6 @@
+conversations.agentChangeInput model none
+conversations.agentChangeInput take_back_turn.cursor none
+conversations.agentChangeInput take_back_turn.seq none
+conversations.agentChangeInput thinking none
+conversations.agentInterruptInput turn_id none
+path agents/{session_id} none

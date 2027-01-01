@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
-import { type RenderResult, waitFor, within } from "@testing-library/react";
+import { type RenderResult, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -148,7 +148,7 @@ function githubAnswer(body: unknown): Response {
 interface Stubs {
   readonly defineWords: Mock<typeof api.defineWords>;
   readonly getArchitecture: Mock<typeof api.getArchitecture>;
-  readonly getArtifact: Mock<typeof api.getArtifact>;
+  readonly getArtifact: Mock<typeof api.getArtifactWithVersions>;
   readonly getArtifactBlocks: Mock<typeof api.getArtifactBlocks>;
   readonly getArtifactText: Mock<typeof api.getArtifactText>;
   readonly getDocumentRead: Mock<typeof api.getDocumentRead>;
@@ -180,7 +180,7 @@ beforeEach(() => {
   stubs = {
     defineWords: spyOn(api, "defineWords"),
     getArchitecture: spyOn(api, "getArchitecture"),
-    getArtifact: spyOn(api, "getArtifact"),
+    getArtifact: spyOn(api, "getArtifactWithVersions"),
     getArtifactBlocks: spyOn(api, "getArtifactBlocks"),
     getArtifactText: spyOn(api, "getArtifactText"),
     getDocumentRead: spyOn(api, "getDocumentRead"),
@@ -537,7 +537,7 @@ const MOUNTS: readonly Mount[] = [
       });
       if (requestChanges === undefined) throw new Error("no Request changes");
       await user.click(requestChanges);
-      await within(view.container).findByRole("dialog", { name: "Request changes" });
+      await screen.findByRole("dialog", { name: "Request changes" });
     },
   },
   {
@@ -550,7 +550,7 @@ const MOUNTS: readonly Mount[] = [
     outside: markdownBodies,
     settle: async (view, user) => {
       await user.click(within(view.container).getByRole("button", { name: "Changes requested" }));
-      const dialog = await within(view.container).findByRole("dialog", { name: "Reviews" });
+      const dialog = await screen.findByRole("dialog", { name: "Reviews" });
       await within(dialog).findByText("Please tighten the intro.");
       await settleReads();
     },
@@ -1449,7 +1449,7 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
   ],
   [
     mountNamed("ApprovalChip, each state, and the Request changes dialog"),
-    ["Say what needs to change.", "Approved at version 3; the latest version is 5"],
+    ["Approved at version 3; the latest version is 5", "Say what needs to change."],
   ],
   [
     mountNamed("ApprovalChip, the Reviews dialog"),

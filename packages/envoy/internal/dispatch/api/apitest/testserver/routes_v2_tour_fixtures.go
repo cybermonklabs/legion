@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -204,6 +206,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		PushPublicKey:            apitest.PushTestPublicKey,
 		routeRequests:            requests,
 		Files:                    filestest.NewMemory(),
+		CheckInClock:             checkins.NewOffsetClock(clocktest.New(time.Now())),
 	})
 	principals.Header = apitest.HeaderIdentity(database)
 	tour := &RouteTour{
@@ -446,7 +449,7 @@ func (tour *RouteTour) ArchitectureRepo(t *testing.T) string {
 func OutageByItsDaemon(t *testing.T, tour *RouteTour, key string, body map[string]any) TourRequest {
 	t.Helper()
 	caller := NewBrokerCaller(t)
-	token := "a-tour-outage-daemon-token-" + key
+	token := "a-tour-outage-daemon-token-" + key + "-" + caller.Jkt
 	answer := LiveDaemonTokenOf(caller.Jkt, key)
 	tour.BrokerSays(token, answer)
 	return TourRequest{

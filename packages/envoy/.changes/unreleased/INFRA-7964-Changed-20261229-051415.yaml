@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  The merge bot's build-service tester now learns from Kubernetes when its Jobs end, and ties each
+  result to the worker pod that ran its Job. It keeps watches open on its Jobs on the manager and on
+  their copies and pods on each worker that the new required `workers` setting names
+  (`{"<name>": {"server", "ca_file"}}`, by the name the manager's Workloads give each worker), and
+  at start reads from its journal the runs that have no result before the worker watches open. A
+  Job that the manager places on a cluster outside `workers` is refused (`job_refused`): the Job is
+  deleted, the run has no result, and the bot tests again. It reads the manager for a run only after a change, after a read
+  that failed or started part Jobs, or at one of the run's limits, and after a lost connection reads
+  its Jobs once and opens the watch again after the last change it delivered; a watch that did not
+  open opens again from the same place with no new read. It journals the
+  worker's copy of the Job, each pod with its owner, and each pod's end with its termination
+  messages, again at each later change of the pod's phase, before the worker removes them. A result
+  counts only where the run's manifest has the SHA-256 that the `test` container's termination
+  message gives (`LEGION_REMOTE_TEST_MANIFEST_SHA256`) and names that pod (`pod`, `pod_uid`) and the
+  worker's copy of the Job (`job_uid`); the pod is the one that the run's `one-shot-claim` names for
+  a one-shot Job, if it did not end `Failed`, and otherwise the one pod that succeeded. A manager Job
+  marked for deletion before it completed, and any other run, is lost. The bot's command writes those fields and the
+  digest file, and the Job's pods carry the run token label. A settings file without `workers`, or
+  with `worker` or `interval`, now refuses startup.
+time: 2026-12-29T05:14:15Z
+custom:
+  Issue: INFRA-7964

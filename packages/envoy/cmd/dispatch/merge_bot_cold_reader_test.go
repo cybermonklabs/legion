@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -118,15 +119,16 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		t.Fatal(err)
 	}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{repo: mergebot.ModePrint}}, database.Pool, nil,
-		core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{})
+		core.Deps{Store: database, Docs: documents, Attributor: delivery.NewAttributor(), StagedCI: true, CIRecords: records}, nil, mergeBotWriter{}, nil)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
-		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue}}
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"},
+		Rank:             mergewindow.DeliveryRank{Known: true, HasIssue: true, IssueKey: issue}}
+	mergewindowtest.SetGitHubInputs(&pr, base)
 	var at time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
-	bot.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, PullRequests: []mergewindow.PullRequest{pr}},
+	bot.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: base, GitHubReadinessCompleteAt: &at, PullRequests: []mergewindow.PullRequest{pr}},
 		mergewindow.Evaluation{Judgement: storetest.Judgement(t, database.Pool, at), PassAt: at,
 			Admissions: []mergewindow.Admission{{Number: 7, Head: head, Kind: mergewindow.Free}}})
 	ctx, cancel := context.WithCancel(t.Context())

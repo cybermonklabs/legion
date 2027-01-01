@@ -3,7 +3,7 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Message, MessageDelivery } from "../../api/types";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
   deliveryMode,
@@ -37,12 +37,6 @@ export function sendStateText(state: AgentStreamSendState): string {
   return state.name === "waiting"
     ? "The agent reads this at its next turn."
     : "A stop came before the agent read this. It goes in again with the agent's next turn.";
-}
-
-function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
-  return (source.deliveries ?? [])
-    .filter((tried) => tried.session_id === sessionId || tried.session_id === "")
-    .at(-1);
 }
 
 interface UnacceptedWait {
@@ -106,6 +100,10 @@ export function sendStatusMarks(
   if (latest?.withdrawn_at != null) return {};
   if (state !== undefined) return { sendStatus: sendStateText(state) };
   if (latest === undefined) return {};
+  if (latest.state === "failed") {
+    const failed = failedSend(source, latest);
+    return failed === undefined ? {} : { sendStatus: failed };
+  }
   const seen = watched || rowsReachBack(rowsSince, source);
   if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
     return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
@@ -116,10 +114,6 @@ export function sendStatusMarks(
   const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
-  if (attempt.state === "failed") {
-    const own = taken || (source.author.kind === "user" && latest.reply_id == null);
-    return own ? { sendStatus: words } : {};
-  }
   if (!taken) {
     const wait = unacceptedWait(source, latest);
     if (wait === undefined || now >= wait.end) return {};
