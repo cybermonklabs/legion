@@ -149,6 +149,20 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_replicas_restored": struct(
+        label = "//bazel/clickhouse:replicas_restored",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated on two replicas",
+            "TELEMETRY_REPLICAS_LIVE_DIGEST": "$(rlocationpath //bazel/clickhouse:replicas_live_digest)",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_restored.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2_restored.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_restored.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2_restored.native}",
+            "TELEMETRY_REPLICA_SERVICE_1": "@@//bazel/clickhouse:replica_1_restored",
+            "TELEMETRY_REPLICA_SERVICE_2": "@@//bazel/clickhouse:replica_2_restored",
+        },
+        data = ["//bazel/clickhouse:replicas_live_digest"],
+    ),
     "clickhouse_replicas_first_migrated": struct(
         label = "//bazel/clickhouse:replicas_first_migrated",
         env = {
