@@ -2,14 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -137,10 +135,9 @@ func queueRequest(t *testing.T, tx pgx.Tx) {
 	queueExec(t, tx, "set local role dispatch_app")
 }
 
-func wantQueueRefusal(t *testing.T, what string, err error) {
+func wantInsufficientPrivilege(t *testing.T, what string, err error) {
 	t.Helper()
-	var refused *pgconn.PgError
-	if !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("%s: %v, want SQLSTATE %s", what, err, pgerrcode.InsufficientPrivilege)
 	}
 }
@@ -169,7 +166,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 				queueExec(t, tx, "alter function public."+test.function+" security invoker")
 				queueRequest(t, tx)
 				_, err := tx.Exec(t.Context(), queueSQL(test.write))
-				wantQueueRefusal(t, "the write while "+test.function+" has the rights of its caller", err)
+				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
 	}
