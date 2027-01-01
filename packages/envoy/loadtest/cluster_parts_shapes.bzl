@@ -21,6 +21,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-copy-stops",
     "prepare-ready-tier",
     "prepare-fill-rules",
+    "prepare-fill-rules-open",
     "prepare-copy-check",
     "prepare-visibility-stops",
     "prepare-mark-stops",
