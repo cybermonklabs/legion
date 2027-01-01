@@ -23,7 +23,8 @@ import (
 // TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce records a failed result of an
 // after_merge check at the commit of the issue's protected merge while the issue stays open.
 // Dispatch keeps the result as a defect of the issue and sends the issue architect one message that
-// names the check, the result and the commit. A later task settlement, a later pass of the check
+// names the check, the result and the commit. Where a child of the issue holds the result, the
+// message names the check and the result alone. A later task settlement, a later pass of the check
 // and the architect's plan of a task whose fixes_defect is the result send nothing more, and the
 // defect holds the close while that task is undelivered.
 // With no architect registered, the failure at the merge sends nothing and is still a defect.
@@ -32,12 +33,13 @@ import (
 // defect open.
 func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.T) {
 	for _, row := range []struct {
-		name               string
-		atMerge, architect bool
+		name                        string
+		atMerge, architect, onChild bool
 	}{
-		{"at the protected merge", true, true},
-		{"at the protected merge with no architect", true, false},
-		{"control: at the pull's head, which the merge does not hold", false, true},
+		{"at the protected merge", true, true, false},
+		{"at the protected merge, in a child's result", true, true, true},
+		{"at the protected merge with no architect", true, false, false},
+		{"control: at the pull's head, which the merge does not hold", false, true, false},
 	} {
 		atMerge := row.atMerge
 		t.Run(row.name, func(t *testing.T) {
@@ -75,11 +77,15 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md",
 				":::check{#late when=\"after_merge\"}\nThe merged build passes the end-to-end run.\n:::\n")
 
+			holder := f.Issue.Key
+			if row.onChild {
+				holder = apitest.CreateChildIssue(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), f.Issue.Key, "Part of the work.").Key
+			}
 			record := func(t *testing.T, verdict, commit string, fields map[string]any) string {
 				t.Helper()
 				body := apitest.ResultBody("late", verdict, commit, fields)
 				delete(body, "role")
-				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.Handler, f.Issue.Key, body), http.StatusCreated)
+				recorded := apitest.WantStatus(t, "record a "+verdict+" of late at "+commit, testserver.RecordResult(t, f.Handler, holder, body), http.StatusCreated)
 				return apitest.DecodeBody[struct {
 					Result struct {
 						ID string `json:"id"`
@@ -131,9 +137,10 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 				t.Helper()
 				messages := naming(t)
 				if len(messages) != 1 || messages[0].Target != "session:"+architect.Token || messages[0].Type != "message.created" ||
-					!strings.Contains(messages[0].Body, "`late`") || !strings.Contains(messages[0].Body, merge) {
-					t.Fatalf("%s: messages naming the failed result %s are %+v, want one to the architect %s naming `late` and commit %s",
-						what, failed, messages, architect.Token, merge)
+					!strings.Contains(messages[0].Body, "`late`") || strings.Contains(messages[0].Body, merge) == row.onChild ||
+					row.onChild && strings.Contains(messages[0].Body, holder) {
+					t.Fatalf("%s: messages naming the failed result %s of %s are %+v, want one to the architect %s naming `late`, and commit %s only for a result of the issue itself",
+						what, failed, holder, messages, architect.Token, merge)
 				}
 			}
 			told(t, "after the failure")
