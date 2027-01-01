@@ -965,6 +965,8 @@ type searchEngine struct {
 	phrase, or, exclude bool
 	nodes               int
 	keysAlone           bool
+	leftOut             int
+	untitled            bool
 }
 
 func (e searchEngine) parts() core.SearchQueryParts {
@@ -988,29 +990,26 @@ func ReadSearchEngine(ctx context.Context, querier searchQuerier, q string) (sea
 	if err := querier.QueryRow(ctx, searchEngineReadingSQL, q).Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
-	return engine, nil
+	return engine.withinRankedWords(ctx, querier, q)
 }
 
-var searchEngineAndKeysReadingSQL = `with key_viewer as materialized (select ` + access.ResolveArgumentSQL("$3") + ` as arg)
-select e.*, not exists (select from unnest($2::text[]) k
-                         where not exists (select from projects p cross join key_viewer v
-                                            where p.key = k and ` + access.ProjectClause("p.key", "v.arg") + `))
+var searchEngineAndKeysReadingSQL = `select e.*, ` + searchEveryKeyReadable("$2", "$3") + `
   from (` + searchEngineReadingSQL + `) e`
 
 func (s *Server) ReadSearchEngineOf(ctx context.Context, querier searchQuerier, parameters SearchParameters) (searchEngine, error) {
 	if !s.searchMayRerank(parameters) {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
-	projects, credential := searchKeyProjectsAlone(parameters.Text), searchKeyCredential(ctx)
-	if len(projects) == 0 || credential == nil {
+	projects := searchKeyProjectsAlone(parameters.Text)
+	if len(projects) == 0 {
 		return ReadSearchEngine(ctx, querier, parameters.Text)
 	}
 	var engine searchEngine
-	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, credential).
+	if err := querier.QueryRow(ctx, searchEngineAndKeysReadingSQL, parameters.Text, projects, access.VisibilityArgument(parameters.Viewer)).
 		Scan(&engine.ranked, &engine.conditions, &engine.phrase, &engine.or, &engine.exclude, &engine.nodes, &engine.keysAlone); err != nil {
 		return searchEngine{}, fmt.Errorf("read the search's query: %w", err)
 	}
-	return engine, nil
+	return engine.withinRankedWords(ctx, querier, parameters.Text)
 }
 
 func (e searchEngine) Operators() []string {
@@ -1061,19 +1060,24 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine, n
 	arguments := append(append([]any{pgx.QueryExecModeExec}, searchBM25FilterArguments(parameters, engine)...),
 		credential, string(access.VisibilityArgument(parameters.Viewer)))
 	if names {
-		arguments = append(arguments, store.SearchNameWords(engine.ranked))
+		name, documentName := engine.nameWords(parameters.Text)
+		arguments = append(arguments, name)
 		if !parameters.builtin {
-			arguments = append(arguments, store.SearchDocumentNameWords(searchDocumentNameText(parameters, engine)))
+			arguments = append(arguments, documentName)
 		}
 	}
 	return arguments
 }
 
-func searchDocumentNameText(parameters SearchParameters, engine searchEngine) string {
-	if strings.Contains(parameters.Text, `"`) && !engine.or && !engine.exclude {
-		return parameters.Text
+func (e searchEngine) nameWords(q string) (name, documentName string) {
+	if e.untitled {
+		return "", ""
 	}
-	return engine.ranked
+	document := e.ranked
+	if strings.Contains(q, `"`) && !e.or && !e.exclude {
+		document = q
+	}
+	return store.SearchNameWords(e.ranked), store.SearchDocumentNameWords(document)
 }
 
 func readBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (searchBM25Read, error) {
@@ -1165,8 +1169,8 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts core.SearchQueryParts) (read string, names bool) {
-	if p.lists == SearchOneKeywordList && parts != core.SearchWordsAlone {
-		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
+	if p.lists == SearchOneKeywordList && (parts != core.SearchWordsAlone || p.listDepths != nil) {
+		return p.keywordListRead(path, p.keywordListDepths(), parts)
 	}
 	statements := p.statements()
 	read = statements.bm25Read[path]

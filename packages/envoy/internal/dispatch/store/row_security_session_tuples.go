@@ -43,6 +43,13 @@ func beforeSessionTuples(source RowSecurityList) RowSecurityList {
 
 // RowSecuritySessionTuplesSQL creates server-only marks. Where graph tuples are installed, it also reinstalls the functions
 // that pass a session's keys on, since those read the marks.
+//
+// sessionTuplesPrepareSQL is how a session change counts up to 201 naming tuples under its row lock, then makes or resets
+// its mark before it touches other tables, including its node. A mark keeps made_at, the earliest start of the
+// transactions that made or reset it, across a repeated session change and every committed step. Up to 200 tuples are stamped in that commit
+// when no mark exists (sessionTuplesFinishSQL); a session's node leaves those tuples to the session once the session has
+// a row. Before the tuple fill starts, an existing unfilled session's first keys may pass over tuples, but a session-row
+// insert never does.
 func RowSecuritySessionTuplesSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(sessionTupleMarksDDL)

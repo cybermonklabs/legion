@@ -1,6 +1,10 @@
 package core
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
 
 // InternalPrefix is the root of the calls that only Dispatch's own programs make. The public
 // document and the index of /api/v2 name none of them.
@@ -14,7 +18,9 @@ type Program string
 const (
 	AnyProgram   Program = "any program"
 	LegionDaemon Program = "the Legion daemon"
+	WebPage      Program = "the web page"
 	LegionTool   Program = "the plugins' legion tool"
+	PrivacyStore Program = "a store that holds a copy"
 )
 
 // InternalAddress is the address of a row under InternalPrefix. An empty Method or Pattern is the
@@ -37,9 +43,10 @@ type RowAddress struct {
 }
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule
-// that looks a route up by its method and path looks it up by this one.
+// that looks a route up by its method and path looks it up by this one. An address under
+// InternalPrefix may be another than its row's, so that mount alone keeps the row's.
 func (route ApiRoute) RowAddress() RowAddress {
-	if route.OfRow != (RowAddress{}) {
+	if route.AtInternal() {
 		return route.OfRow
 	}
 	return RowAddress{Method: route.Method, Pattern: strings.TrimPrefix(route.Pattern, VersionPrefix(route.Version))}
@@ -58,10 +65,10 @@ func (route ApiRoute) KeyedAddress() (method, pattern string) {
 
 // AtInternal says that the route is its row's mount under InternalPrefix.
 func (route ApiRoute) AtInternal() bool {
-	return strings.HasPrefix(route.Pattern, InternalPrefix+"/")
+	return route.Pattern == InternalPrefix || strings.HasPrefix(route.Pattern, InternalPrefix+"/")
 }
 
 // AtSecondAddress says that the route is the internal address of a row that has a public one too.
 func (route ApiRoute) AtSecondAddress() bool {
-	return route.AtInternal() && route.Versions != OnlyInternal
+	return route.AtInternal() && route.Versions != routing.OnlyInternal
 }

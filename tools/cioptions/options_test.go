@@ -136,7 +136,9 @@ func buildAndTestScript(file, text string) (string, error) {
 	return scripts[0], nil
 }
 
-func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
+var droppingAnalysis = []string{"--notrack_incremental_state", "--discard_analysis_cache", "--nokeep_state_after_build"}
+
+func appendsOnlyExecutionFlags(call *syntax.CallExpr, testAlone bool) bool {
 	if len(call.Args) != 0 || len(call.Assigns) != 1 {
 		return false
 	}
@@ -149,7 +151,10 @@ func appendsOnlyFailFastFlags(call *syntax.CallExpr) bool {
 		if elem.Index != nil || elem.Value == nil {
 			return false
 		}
-		if flag := elem.Value.Lit(); flag != "--nokeep_going" && flag != "--notest_keep_going" {
+		switch flag := elem.Value.Lit(); {
+		case flag == "--nokeep_going", flag == "--notest_keep_going":
+		case testAlone && slices.Contains(droppingAnalysis, flag):
+		default:
 			return false
 		}
 	}
@@ -186,6 +191,70 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 		}
 	}
 
+	source := func(node syntax.Node) string { return script[node.Pos().Offset():node.End().Offset()] }
+	keepsNoAnalysis := []string{"shutdown", "info", "version", "help", "clean", "license"}
+	analyses := func(call *syntax.CallExpr) bool {
+		args := call.Args
+		for len(args) > 0 && (shellWord(args[0]) == "command" || shellWord(args[0]) == "--") {
+			args = args[1:]
+		}
+		if len(args) > 0 && shellWord(args[0]) == "timeout" {
+			args = args[1:]
+			for len(args) > 0 && strings.HasPrefix(shellWord(args[0]), "-") {
+				args = args[1:]
+			}
+			if len(args) > 0 {
+				args = args[1:]
+			}
+		}
+		if len(args) == 0 {
+			return false
+		}
+		if executable := filepath.Base(shellWord(args[0])); executable != "bazel" && executable != "bazelisk" {
+			return false
+		}
+		return len(args) < 2 || !slices.Contains(keepsNoAnalysis, shellWord(args[1]))
+	}
+	phasesLoop := func(loop *syntax.ForClause) bool {
+		iter, ok := loop.Loop.(*syntax.WordIter)
+		return ok && len(iter.Items) == 1 && source(iter.Items[0]) == `"${phases[@]}"`
+	}
+	testAlone := map[*syntax.CallExpr]bool{}
+	syntax.Walk(tree, func(node syntax.Node) bool {
+		branch, ok := node.(*syntax.IfClause)
+		if !ok {
+			return true
+		}
+		for i, stmt := range branch.Then {
+			call, ok := stmt.Cmd.(*syntax.CallExpr)
+			if !ok || i == 0 || source(branch.Then[i-1]) != "phases=(test)" {
+				continue
+			}
+			alone := true
+			syntax.Walk(tree, func(node syntax.Node) bool {
+				if !alone || node == nil || (branch.Else != nil && node == syntax.Node(branch.Else)) {
+					return false
+				}
+				switch n := node.(type) {
+				case *syntax.Assign:
+					if n.Name != nil && n.Name.Value == "phases" && n.Pos().After(call.Pos()) &&
+						source(n) != "phases=(test)" && source(n) != "phases=()" {
+						alone = false
+					}
+				case *syntax.CallExpr:
+					if n.Pos().After(call.Pos()) && analyses(n) {
+						alone = false
+					}
+				case *syntax.ForClause:
+					return !phasesLoop(n)
+				}
+				return true
+			})
+			testAlone[call] = alone
+		}
+		return true
+	})
+
 	var calls []workflowInvocation
 	expandedArgs := map[*syntax.Word]bool{}
 	syntax.Walk(tree, func(node syntax.Node) bool {
@@ -211,7 +280,7 @@ func workflowInvocations(script string) ([]workflowInvocation, error) {
 			}
 		case *syntax.CallExpr:
 			// These flags affect execution. A Bash declaration can shadow the array instead.
-			if appendsOnlyFailFastFlags(n) {
+			if appendsOnlyExecutionFlags(n, testAlone[n]) {
 				return false
 			}
 			args := n.Args
@@ -718,6 +787,49 @@ func TestUnaccountedSharedBuildFlagsAreReported(t *testing.T) {
 		`--build_event_json_file="$BEP_DIR/test-build.json"; }; fixture || status=$?`, 1)
 	if found := analysisDifferences(files, workflow); len(found) == 0 {
 		t.Error("the comparison did not report a local array that shadows the shared build flags")
+	}
+}
+
+func TestFlagsThatDropTheAnalysisStandOnlyWhereBazelTestRunsAlone(t *testing.T) {
+	const alone = "phases=(test)\n"
+	const before = "phases=(test-build test build)\n"
+	const dropping = "bazel_flags+=(--notrack_incremental_state --discard_analysis_cache --nokeep_state_after_build)"
+	const afterLoop = "if [[ $result == 0 && -n ${LEGION_PACKAGE_TESTS:-} ]]; then\n"
+	for _, workflow := range ciWorkflows {
+		files := readCIFiles(t)
+		text := files[workflow]
+		if strings.Count(text, alone) != 1 || strings.Count(text, before) != 1 || strings.Count(text, dropping) != 1 ||
+			strings.Count(text, afterLoop) != 1 {
+			t.Fatalf("%s: could not find the phases, the flags that drop the analysis and the end of the loop over the phases", workflow)
+		}
+		indentOf := func(line string) string {
+			return text[strings.LastIndex(text[:strings.Index(text, line)], "\n")+1 : strings.Index(text, line)]
+		}
+		indent := indentOf(alone)
+		after := func(command string) string {
+			return strings.Replace(text, afterLoop, command+"\n"+indentOf(afterLoop)+afterLoop, 1)
+		}
+		for _, example := range []struct {
+			name, text string
+			wantError  bool
+		}{
+			{"as written", text, false},
+			{"after a build", strings.Replace(text, before, before+indent+"bazel_flags+=(--discard_analysis_cache)\n", 1), true},
+			{"before a later build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases=(test build)", 1), true},
+			{"with an unread phase", strings.Replace(text, alone, "phases=(\"$first\")\n", 1), true},
+			{"after phases+=(test)", strings.Replace(text, alone, "phases=(build)\n"+indent+"phases+=(test)\n", 1), true},
+			{"after phases=(test test)", strings.Replace(text, alone, "phases=(test test)\n", 1), true},
+			{"before phases+=(build)", strings.Replace(text, dropping, dropping+"\n"+indent+"phases+=(build)", 1), true},
+			{"before phases[1]=build", strings.Replace(text, dropping, dropping+"\n"+indent+"phases[1]=build", 1), true},
+			{"before a bazel build after the loop", after(`bazel build "${bazel_flags[@]}" "$patterns"`), true},
+			{"before a timed bazel build after the loop", after("timeout 600s bazel build //..."), true},
+			{"before a timed bazel info after the loop", after("timeout 30s bazel info release"), false},
+		} {
+			files[workflow] = example.text
+			if found := analysisDifferences(files, workflow); (len(found) > 0) != example.wantError {
+				t.Errorf("%s, %s: %v", workflow, example.name, found)
+			}
+		}
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,7 +52,7 @@ func (s *Server) beginMessageCorrection(
 }
 
 func (s *Server) requireMessageReads(w http.ResponseWriter, r *http.Request) bool {
-	return s.RequireCallerReads(w, r, pgx.ErrNoRows, core.ProjectPathMessageForAPI)
+	return s.RequireCallerReads(w, r, pgx.ErrNoRows, routing.ProjectPathMessage)
 }
 
 func MessageCorrectionRefusal(message model.Message, actor model.Actor, verb, past string) error {
@@ -159,7 +160,7 @@ func (s *Server) editMessageAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	s.Publish(r.Context(), event)
-	core.WriteJSON(w, http.StatusOK, message)
+	routing.WriteJSON(w, http.StatusOK, message)
 }
 
 func (s *Server) deleteMessage(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +188,7 @@ func (s *Server) deleteMessageAs(w http.ResponseWriter, r *http.Request, actor m
 		message, appended, err := s.deleteMessageAttempt(r, actor)
 		if err == nil {
 			s.Publish(r.Context(), appended...)
-			core.WriteJSON(w, http.StatusOK, message)
+			routing.WriteJSON(w, http.StatusOK, message)
 			return
 		}
 		if attempt == messageDeleteDeadlockAttempts || !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
@@ -219,7 +220,7 @@ func (s *Server) deleteMessageAttempt(r *http.Request, actor model.Actor) (model
 	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if err := s.HydrateWrittenMessage(r.Context(), tx, &message); err != nil {
+	if message.Deliveries, err = conversationkit.LoadStoredMessageDeliveries(r.Context(), tx, message.ID); err != nil {
 		return model.Message{}, nil, err
 	}
 	laterRelease, err := MessagePostAttempts.laterReleasePending(r.Context(), tx, message.ID)

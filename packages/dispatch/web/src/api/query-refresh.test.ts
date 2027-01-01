@@ -10,9 +10,9 @@ import {
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
-import { questionsQuery } from "../features/refs/reference-target";
+import { questionsQuery } from "../features/refs/reference-queries";
 import type { TextSource } from "../features/refs/text-references";
-import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
+import { useQueriesOnScreen } from "../hooks/useQueriesOnScreen";
 import { ApiError, type ReferenceSourceKind } from "./client";
 import { questionMapTargets } from "./event-refresh";
 import { GITHUB } from "./queries";
