@@ -1242,6 +1242,16 @@ func KeepClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, err
 	return readClaimStopHolds(ctx, tx, token, claimStopHolds+" for share")
 }
 
+const claimStopKeepsWait = claimStopHolds + ` and not exists (select 1 from outbox o
+	where o.issue = claims.issue and o.id > greatest(claims.stopped_start_row, 0) and o.kind = 'supervise' and o.payload->>'op' = 'start'
+		and coalesce(o.payload->>'claim', 'legion-' || claims.project || '-' || lower(o.issue) || '-' || (o.payload->>'role')) = claims.token)`
+
+// ClaimStopKeepsWait says whether a stop of the claim holds and the outbox has no start of it after that stop. Such a start
+// ends the stop once it runs, and it can need the admission slot that the issue gave up for the wait.
+func ClaimStopKeepsWait(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	return readClaimStopHolds(ctx, tx, token, claimStopKeepsWait)
+}
+
 // ClaimWasGivenRow says whether the claim took a task or a message from that row of the outbox.
 func ClaimWasGivenRow(ctx context.Context, tx pgx.Tx, token claim.Token, row int64) (given bool, err error) {
 	err = tx.QueryRow(ctx, `select $2 = any(delivered_rows) from claims where token = $1`, string(token), row).Scan(&given)

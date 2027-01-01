@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -238,4 +240,94 @@ func TestAPausedProjectKeepsTheWaitUntilThePauseEnds(t *testing.T) {
 	}
 	applyBlockerFact(t, rig, "resumed", intake.ProjectResumed{Pause: pause})
 	oneBlockerWake(t, rig, run)
+}
+
+// Under a stop of the claim neither the time of a wait nor the end of its blockers ends it. Once the stop is lifted, the due
+// event of its time, which stays in the outbox, ends it, and any fact ends it for its blockers. A start of the claim that is
+// queued after the stop lets any fact end it, before the start has run.
+func TestAWaitOfAStoppedClaimStandsUntilTheStopEnds(t *testing.T) {
+	t.Parallel()
+	due := func(rig wakeRig, run record.Run) error {
+		_, err := intake.ApplyFact(t.Context(), testpg.ForProject(rig.pool), "outbox", "wait-due:"+run.Wait.ID,
+			intake.WaitDue{Issue: run.Ref.Issue(), ID: run.Wait.ID}, rig.engine, admissionStub{}, WaitReconciler{Engine: rig.engine})
+		return err
+	}
+	news := func(t *testing.T, rig wakeRig, time int64) {
+		t.Helper()
+		blockerMoves(t, rig, "LEGION-90", "in_progress", time)
+	}
+	for name, c := range map[string]struct {
+		comes func(t *testing.T, rig wakeRig, run record.Run)
+		again func(t *testing.T, rig wakeRig, run record.Run, time int64)
+	}{
+		"its blockers finish": {comes: func(t *testing.T, rig wakeRig, _ record.Run) {
+			blockerMoves(t, rig, firstBlocker, "done", 2)
+			blockerMoves(t, rig, secondBlocker, "done", 2)
+		}, again: func(t *testing.T, rig wakeRig, _ record.Run, time int64) { news(t, rig, time) }},
+		"its time comes": {comes: func(t *testing.T, rig wakeRig, run record.Run) {
+			rig.clock.now = run.Wait.WakeAt
+			for range 2 {
+				if err := due(rig, run); !errors.Is(err, wait.ErrWaiting) || !wait.OnlyRoutine(err) {
+					t.Fatalf("the time of a wait whose claim is stopped = %v, want it to wait for the lift", err)
+				}
+			}
+		}, again: func(t *testing.T, rig wakeRig, run record.Run, _ int64) {
+			if err := due(rig, run); err != nil {
+				t.Fatalf("the time of a wait after the lift = %v", err)
+			}
+		}},
+	} {
+		for _, started := range []bool{false, true} {
+			t.Run(name+map[bool]string{false: ", and the stop is lifted", true: ", and a start is queued after the stop"}[started], func(t *testing.T) {
+				t.Parallel()
+				rig := newWakeRig(t)
+				run := declareBlockedWait(t, rig, firstBlocker, secondBlocker)
+				start := func() (row int64) {
+					t.Helper()
+					if err := rig.pool.QueryRow(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+						values ('supervise', $1, $2, 0, now(), '') returning id`,
+						run.Ref.Issue(), fmt.Sprintf(`{"op": "start", "role": "implementer", "claim": %q, "task": "Work."}`, run.Claim)).Scan(&row); err != nil {
+						t.Fatalf("queue a start of %s: %v", run.Claim, err)
+					}
+					return row
+				}
+				stop := func(mark int64) {
+					t.Helper()
+					if made, err := rig.pool.Exec(t.Context(), `update claims set stopped_start_row = $2, last_start_row = 0 where token = $1`,
+						string(run.Claim), mark); err != nil || made.RowsAffected() != 1 {
+						t.Fatalf("set the stop mark of %s to %d: %d rows, %v", run.Claim, mark, made.RowsAffected(), err)
+					}
+				}
+				words := func() (words []record.SuperviseRequest) {
+					for _, row := range superviseRowsOf(t, rig.pool, run.Ref.Issue(), "start") {
+						if row.WaitID != "" {
+							words = append(words, row)
+						}
+					}
+					return words
+				}
+				stop(start())
+				c.comes(t, rig, run)
+				news(t, rig, 1)
+				if kept := runWaitOf(t, rig.pool, run.Ref); kept.Wait == nil || kept.Wait.EndedAt != nil || len(words()) != 0 {
+					t.Fatalf("under the stop the wait is %+v and its words are %+v, want it standing and none", kept.Wait, words())
+				}
+				if started {
+					start()
+					news(t, rig, 2)
+					if len(words()) != 1 {
+						t.Fatalf("after the fact that came behind the start the words of the wait are %+v, want one", words())
+					}
+				} else {
+					stop(0)
+				}
+				for time := range int64(2) {
+					c.again(t, rig, run, time+3)
+				}
+				if ended := words(); len(ended) != 1 || ended[0].WaitID != run.Wait.ID {
+					t.Fatalf("the words of the wait are %+v, want one, of wait %s", ended, run.Wait.ID)
+				}
+			})
+		}
+	}
 }
