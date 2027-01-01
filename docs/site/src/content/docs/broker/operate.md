@@ -6011,6 +6011,9 @@ The command does this in one transaction:
   A session gets its next token by a new trade, as when a token expires.
 - It deletes the grants behind the placeholders of CI runs' results and of approve sessions, since each of them gives new tokens.
 - It deletes the kept answers of Dispatch that let somebody in: that a person is a full member, that a person is not held, and every answer about a project.
+- It deletes the set of group members that a sync told the broker, since the set may list a person that a group dropped after the backup.
+  Until the sync's next write, every group admits nobody, and `broker_group_members_age_seconds` is `NaN`.
+  The broker takes the sync's next write whatever its `as_of` ([A group's secret](/legion/broker/concepts/#a-groups-secret)).
 
 It keeps the answers that refuse a person, since nothing else keeps that person out while Dispatch does not answer.
 It keeps the machine logins and the sign-ins too: they get a token with a project only once Dispatch has said that the person sees the project.

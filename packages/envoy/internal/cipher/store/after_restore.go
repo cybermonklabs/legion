@@ -22,6 +22,15 @@ var restoredRights = []struct{ what, statement string }{
 	{`kept answers "full member" deleted`, `delete from person_member_kind where member_kind = 'full'`},
 	{`kept answers "not held" deleted`, `delete from person_standing where not held`},
 	{"kept answers about projects deleted", `delete from project_standing`},
+	// The set of group members a sync told the broker (groups.Directory) goes too: it may list a
+	// person a group dropped after the backup, and every decision that names a group reads it. The
+	// head forgets the set's as_of, as before any sync, so the set reads as told by no sync
+	// (broker_group_members_age_seconds NaN) and the sync's next write is taken whatever its
+	// as_of. The revision moves, as it does at each change of the set's content.
+	{"group member lists deleted", `delete from group_member_lists`},
+	{"group members' set forgotten", `update group_members_head
+		set revision = revision + 1, as_of = null, written_at = now(), written_by = 'after-restore'
+		where as_of is not null`},
 }
 
 // RightsTaken is one kind of right that TakeRestoredRights took away, and of how many rows.

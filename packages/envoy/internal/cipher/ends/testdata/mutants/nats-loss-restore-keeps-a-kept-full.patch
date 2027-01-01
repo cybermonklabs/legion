@@ -10,4 +10,4 @@
 -	{`kept answers "full member" deleted`, `delete from person_member_kind where member_kind = 'full'`},
  	{`kept answers "not held" deleted`, `delete from person_standing where not held`},
  	{"kept answers about projects deleted", `delete from project_standing`},
- }
+ 	// The set of group members a sync told the broker (groups.Directory) goes too: it may list a
