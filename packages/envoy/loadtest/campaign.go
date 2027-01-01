@@ -791,6 +791,7 @@ type campaignCopy struct {
 	Recall      *campaignCopyRecall      `json:"recall,omitempty"`
 	OwnCheck    bool                     `json:"own_check,omitempty"`
 	SearchIndex *campaignSearchIndexHold `json:"search_index,omitempty"`
+	KeptFor     string                   `json:"kept_for,omitempty"`
 }
 
 type campaignSearchIndexHold struct {
@@ -4299,10 +4300,15 @@ func (c *campaign) deleteInstance(ctx context.Context, j *campaignJob, name, wha
 	return del, c.create(ctx, del)
 }
 
-// releaseCopies deletes each copy that this campaign prepared at its end (copyDeleted), or once its dump
-// is over, unless -keep-copy names it.
+// releaseCopies deletes each copy at its end (copyDeleted), or once no run can be cloned from it, unless
+// -keep-copy names it. A process with no Google identity can list no instance, so it deletes the one that
+// the copy's own record names, until the time at which the sweeper does.
 func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 	var made []*campaignJob
+	rep, err := c.latestReport()
+	if err != nil {
+		return nil, err
+	}
 	for _, d := range c.st.Dumps {
 		for _, cp := range d.Copies {
 			j := c.job(cp.Job)
@@ -4317,7 +4323,10 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 			if err != nil {
 				return nil, err
 			}
-			if c.now().Before(ends) && (c.keptCopy(cp) || !c.dumpOver(d)) {
+			if c.now().Before(ends) && (c.keptCopy(cp) || (!c.dumpOver(d) && !c.served(d, cp, rep))) {
+				if err := c.sayKeptForVoid(d, cp, rep); err != nil {
+					return nil, err
+				}
 				continue
 			}
 			if held, err := c.cloning(ctx, cp.Instance); err != nil {
@@ -4327,12 +4336,24 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 			}) {
 				continue
 			}
-			_, listed, err := c.scratchInstances(ctx)
-			if err != nil {
-				c.say("dump %d: the copy %s is not deleted yet: listing the scratch instances: %v", d.Index, cp.Key, err)
-				return made, nil
+			gone := false
+			if c.googleLater {
+				swept, err := c.copySwept(cp)
+				if err != nil {
+					return nil, err
+				}
+				if gone = !c.now().Before(swept); gone {
+					c.say("dump %d: the copy %s's instance %s reached its delete time %s: the sweeper deletes it, and not this campaign", d.Index, cp.Key, cp.Instance, stampUTC(swept))
+				}
+			} else {
+				_, listed, err := c.scratchInstances(ctx)
+				if err != nil {
+					c.say("dump %d: the copy %s is not deleted yet: listing the scratch instances: %v", d.Index, cp.Key, err)
+					return made, nil
+				}
+				gone = !slices.Contains(listed, cp.Instance)
 			}
-			if !slices.Contains(listed, cp.Instance) {
+			if gone {
 				j.NoInstance = true
 				if err := c.save(); err != nil {
 					return nil, err
@@ -4349,10 +4370,43 @@ func (c *campaign) releaseCopies(ctx context.Context) ([]*campaignJob, error) {
 	return made, nil
 }
 
-// copyStands is whether a copy that this campaign prepared was ready and no Job has deleted it.
+// served is whether no run can be cloned any more from a copy made from the prepared one while its dump
+// goes on, since none of its shapes needs one. After a void run its shape does, so the copy stays.
+func (c *campaign) served(d *campaignDump, cp *campaignCopy, rep *campaignReport) bool {
+	if cp.Role != campaignRoleDerive || rep == nil || c.st.ReportDue || slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool {
+		return j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && !j.Decided
+	}) {
+		return false
+	}
+	return !slices.ContainsFunc(cp.Shapes, func(shape string) bool { return !rep.needsNoRun(shape, c.st.Config.DryRun) })
+}
+
+func (c *campaign) sayKeptForVoid(d *campaignDump, cp *campaignCopy, rep *campaignReport) error {
+	if cp.Role != campaignRoleDerive || rep == nil {
+		return nil
+	}
+	void := ""
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.Dump == d.Index && slices.Contains(cp.Shapes, j.Shape) && rep.void(j.Dir) {
+			void = j.Name
+		}
+	}
+	if void == "" || void == cp.KeptFor {
+		return nil
+	}
+	swept, err := c.copySwept(cp)
+	if err != nil {
+		return err
+	}
+	cp.KeptFor = void
+	c.say("dump %d: the copy %s stays on its instance %s, since its run %s is void: it is deleted once the run that follows has its verdict, or by the sweeper at %s", d.Index, cp.Key, cp.Instance, void, stampUTC(swept))
+	return c.save()
+}
+
+// copyStands is whether a copy was ready and no Job has deleted it.
 func (c *campaign) copyStands(cp *campaignCopy) bool {
 	j := c.job(cp.Job)
-	if cp.Role != campaignRolePrepare || cp.Instance == "" || j == nil || j.NoInstance {
+	if cp.Instance == "" || j == nil || j.NoInstance {
 		return false
 	}
 	last, _ := c.deletion(j)
@@ -5082,6 +5136,8 @@ func (c *campaign) instancesLeft(names []string) []campaignLeft {
 			why = fmt.Sprintf("it is dump %d's copy %s, whose Job failed, left for a person to read", j.Dump, j.Copy)
 		case j.Role == campaignRolePrepare:
 			why = fmt.Sprintf("it is dump %d's copy %s, from which a run can still be made; a -resume deletes it once it has stood %s", j.Dump, j.Copy, campaignCopyStands)
+		case j.Role == campaignRoleDerive:
+			why = fmt.Sprintf("it is dump %d's copy %s, from which a run can still be made; a -resume deletes it once none can", j.Dump, j.Copy)
 		}
 		left = append(left, campaignLeft{Kind: "Cloud SQL instance", Name: name, Why: why, DeleteAfter: argAfterFlag(j.Args, "--delete-after"),
 			Delete: "cluster.sh " + strings.Join(c.deleteInstanceArgs(name), " ")})
@@ -6242,8 +6298,10 @@ type campaignReport struct {
 		Stopped  string `json:"stopped"`
 		Held     bool   `json:"held"`
 		Eligible bool   `json:"eligible"`
+		Out      bool   `json:"out"`
 		Runs     []struct {
 			Dir       string `json:"dir"`
+			Pending   string `json:"pending"`
 			Counted   bool   `json:"counted"`
 			Void      bool   `json:"void"`
 			VoidClass string `json:"void_class"`
@@ -6251,6 +6309,36 @@ type campaignReport struct {
 			NextDump  bool   `json:"next_dump"`
 		} `json:"runs"`
 	} `json:"shapes"`
+}
+
+// needsNoRun is whether a shape is out of its case or holds every passing run that it needs, or in a dry
+// run has its one run.
+func (r *campaignReport) needsNoRun(shape string, dryRun bool) bool {
+	for _, s := range r.Shapes {
+		if s.Name != shape {
+			continue
+		}
+		if s.Out || s.Eligible {
+			return true
+		}
+		for _, run := range s.Runs {
+			if dryRun && run.Counted && !run.Void && !run.Late && run.Pending == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *campaignReport) void(dir string) bool {
+	for _, s := range r.Shapes {
+		for _, run := range s.Runs {
+			if run.Dir == dir && run.Void {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *campaignReport) heldShapes() []string {
