@@ -90,7 +90,7 @@ func TestAFillingGivesTheStoresThatItPlanned(t *testing.T) {
 	}
 	rec := f.Record()
 	var filled *Filled
-	if err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(ctx, rig, "n2", made, rec); return err }); err != nil {
+	if err := onLists(t, ctx, conn, w, func() (err error) { filled, _, err = f.Write(ctx, oneSet(rig), "n2", made, rec); return err }); err != nil {
 		t.Fatalf("the filling: %v", err)
 	}
 	if len(filled.Rows) != 40 || filled.LastCopy != uint64(len(f.Copies)) || rec.LargestRow < 2000 || rec.RowBytes < 500 || rec.MailboxBytes < 13*8<<20 {
@@ -170,7 +170,7 @@ func TestAFillingIsVoidOnceALeadLeftItsServer(t *testing.T) {
 		moved <- errors.Join(err, moveLeader(ctx, conn, "KV_"+native.FanoutBucket, "n3"))
 	}()
 	rec := f.Record()
-	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, rig, "n2", made, rec); return err })
+	err = onLists(t, ctx, conn, w, func() error { _, _, err := f.Write(ctx, oneSet(rig), "n2", made, rec); return err })
 	if err := <-moved; err != nil {
 		t.Fatal(err)
 	}
