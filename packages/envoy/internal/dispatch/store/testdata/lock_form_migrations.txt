@@ -1,7 +1,7 @@
 # The migrations that hold up the saves or the reads of a standing table in one of the two lock forms: one table under a
 # lock_timeout of at most 3 s, or several at once with nowait. The test
-# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each beside a holder of its tables. A migration
-# that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+# TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that older_migrations.txt does not name beside
+# a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225194950_issue_row_security.up.sql
 20261229080002_delivery_pull_request_deploys.up.sql
 20261229080003_merge_bot_queue_read_entries.up.sql
