@@ -892,7 +892,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a converted merger or a retro, it checks the repository name, the number and the head.
   A retro with an assigned pull request launches, at its first launch or after an ended one, only while that pull request's head holds the approved report or the work it serves is delivered.
   A converted merger moves to a new head only when that head holds the report of the producer whose result binds the pull request, or is a merge of main that carries that report, and only while that producer's pass stands: the merge gate sends that producer back to an ordinary new commit, a stale pass offers its task again, and two writers must not work on one branch.
-  A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, not by its id.
+  A merger that a plan names, and not the import, keeps the rules of an ordinary task, whatever its name: Dispatch knows a converted merger by the stored import, or the import continuation, that holds its attempt, or an earlier attempt of the same plan and task that its attempt follows (as when the task is opened again), not by its id.
   At that launch a converted merger keeps the ended launch's workspace and place key, and takes only the pull request's present head.
   At an unchanged head the daemon opens the imported worktree again.
   At a new head the daemon makes the merger a copy of its own at that head, since it opens an imported worktree only at the imported launch's place key and revision.

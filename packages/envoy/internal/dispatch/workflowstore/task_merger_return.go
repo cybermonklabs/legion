@@ -17,10 +17,10 @@ func GeneratedMerger(key string) bool {
 }
 
 // ConvertedMerger reports whether a is an attempt of a merger of a pull request that the import of
-// a legacy workflow converted: the stored import, or a continuation of it, holds the attempt, or an
-// earlier attempt of the same plan and task that a follows by its previous attempt, as after the
-// task is opened again or after a failing report (TaskAttempt.Imported). A merger that a plan names
-// keeps the rules of an ordinary task, whatever its id.
+// a legacy workflow converted (TaskAttempt.Imported): the stored import, or a continuation of it,
+// holds the attempt, or holds an earlier attempt of the same plan and task that a reaches through its
+// previous attempts (TaskAttempt.Previous), as when the task takes a new attempt after it is opened
+// again. A merger that a plan names keeps the rules of an ordinary task, whatever its id.
 func ConvertedMerger(a *TaskAttempt) bool {
 	return a.Imported && a.Definition.Role == "merger" && a.Definition.PullRequest > 0
 }
