@@ -98,6 +98,7 @@ func nativeHoles() []nativeHole {
 		sessionsMail                         = "notifications.envoy.mailbox.session.>"
 		sessionsAnswers                      = "_INBOX_envoy.session.*.*.catchup.>"
 		sessionsList                         = "envoy.catchup.v1.*.session.>"
+		fanoutDirectGet                      = "$JS.API.DIRECT.GET.KV_envoy_fanout"
 		sessionsRoleCalls                    = "envoy.roles.v1.*.session.>"
 		sessionsRoleAnswers                  = "_INBOX_envoy.session.*.*.roles.>"
 		outcomesPurge                        = "$JS.API.STREAM.PURGE.KV_envoy_role_outcomes"
@@ -238,6 +239,10 @@ func nativeHoles() []nativeHole {
 			i := slices.IndexFunc(a.StreamImports, func(i natslayout.StreamImport) bool { return i.Subject == natsgrant.AuditSubject })
 			a.StreamImports[i].Local = natslayout.MapTo("envoy.audit.elsewhere")
 		}, RuleReviewedCrossing, natsgrant.AuditSubject},
+		{"a-crossing-that-is-missing", reviewedCrossing, func(t *testing.T, in *Input) { dropServiceImport(t, &in.Layout, clients, sessionsRoleAnswers) }, RuleReviewedCrossing, sessionsRoleAnswers},
+		{"a-call-that-gets-one-answer-of-many", reviewedCrossing, func(t *testing.T, in *Input) {
+			serviceExport(t, &in.Layout, store, fanoutDirectGet).Response = natslayout.Response{}
+		}, RuleReviewedCrossing, fanoutDirectGet},
 		{"a-right-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, readService, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
 		}, RuleRightWithoutCrossing, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},

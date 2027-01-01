@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The rules that judge natslayout.StepNative alone.
@@ -68,24 +69,53 @@ func reviewedCrossing(j *judge) {
 	if !j.onNewServers() {
 		return
 	}
-	written := reviewed.Native().Crossings
-	known := func(crossing reviewed.NativeCrossing) bool {
-		return slices.ContainsFunc(written, func(w reviewed.NativeCrossing) bool {
-			return w.From == crossing.From && w.To == crossing.To && w.Subject == crossing.Subject && w.Local == crossing.Local && (w.Answers == "") == (crossing.Answers == "")
-		})
+	written, found := reviewed.Native().Crossings, j.crossings()
+	for _, c := range found {
+		if !slices.Contains(written, c) {
+			j.refuse(RuleReviewedCrossing, c.To, c.Subject, "it crosses from %s as %s with %s, and no row of reviewed says so", c.From, c.Local, answersOf(c))
+		}
 	}
+	for _, c := range written {
+		if !slices.Contains(found, c) {
+			j.refuse(RuleReviewedCrossing, c.To, c.Subject, "reviewed has it cross from %s as %s with %s, and the layout does not", c.From, c.Local, answersOf(c))
+		}
+	}
+}
+
+func (j *judge) crossings() []reviewed.NativeCrossing {
+	var crossings []reviewed.NativeCrossing
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
-			if !known(reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject(), Answers: reviewed.AnswersOnce}) {
-				j.refuse(RuleReviewedCrossing, a.Name, i.Subject, "no row of reviewed lets this service cross from %s as %s", i.From, i.LocalSubject())
-			}
+			crossings = append(crossings, reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject(), Answers: j.answers(i)})
 		}
 		for _, i := range a.StreamImports {
-			if !known(reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject()}) {
-				j.refuse(RuleReviewedCrossing, a.Name, i.Subject, "no row of reviewed lets this stream cross from %s as %s", i.From, i.LocalSubject())
+			crossings = append(crossings, reviewed.NativeCrossing{From: i.From, To: a.Name, Subject: i.Subject, Local: i.LocalSubject()})
+		}
+	}
+	return crossings
+}
+
+func (j *judge) answers(i natslayout.ServiceImport) string {
+	answers := reviewed.AnswersOnce
+	if exporter := j.account(i.From); exporter != nil {
+		for _, e := range exporter.ServiceExports {
+			switch {
+			case e.Subject != i.Subject:
+			case e.Response.Type == topology.ResponseStream:
+				answers = reviewed.AnswersMany
+			case e.Response.Threshold > 0:
+				answers = reviewed.AnswersRead
 			}
 		}
 	}
+	return answers
+}
+
+func answersOf(c reviewed.NativeCrossing) string {
+	if c.Answers == "" {
+		return "no answer"
+	}
+	return "the answers " + c.Answers
 }
 
 func (j *judge) reachedStores(grant natsgrant.Permissions) []string {
