@@ -86,10 +86,7 @@ func TestTheBuiltCLIAgainstMoto(t *testing.T) {
 	if endpoint == "" {
 		t.Fatal("AGENT_SECRETS_MOTO_URL is unset: run bazel test //packages/envoy/cmd/cipher:cipher_moto_test, whose moto service names it")
 	}
-	binary := os.Getenv("AGENT_SECRETS_BINARY")
-	if binary == "" {
-		binary = buildAgentSecrets(t)
-	}
+	binary := buildAgentSecrets(t)
 
 	root := motoKeys{"AKIAROOTEXAMPLE", "root"}
 	writer := motoUser(t, endpoint, root, "writer", `{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["secretsmanager:*","sts:GetCallerIdentity"],"Resource":"*"}]}`)

@@ -124,10 +124,9 @@ Keep `one-collection.sh`'s checks before and after writes so a limit that makes 
 The checks catch that growth and a collection outside the expected ones; they do not catch every growth the master starts on its own.
 
 The `moto` service starts moto's server on loopback and gives the test its URL in `AGENT_SECRETS_MOTO_URL`.
-It runs the server from `//bazel/moto:runtime`, which one build action makes: it puts the pinned wheels into the site-packages of a pinned CPython and compiles their bytecode, so the test reads no package index and no host Python.
+It runs the server from `//bazel/moto:runtime`: the `@moto_runtime` repository unpacks a pinned CPython and the pinned wheels of moto with flask and flask-cors into one tree, and one build action compiles its bytecode, so the test reads no package index and no host Python.
 The pins are for x86_64 Linux only, so a target that names the service carries the `x86_64` tag.
-No bot raises them: the author of a change that needs a newer moto or CPython raises the constants at the top of `bazel/moto/lock.py` and runs `python3 bazel/moto/lock.py` from the repository root, with `uv` on `PATH`, which writes `bazel/moto/moto.MODULE.bazel` and `bazel/moto/pins.bzl` again.
-`LEFT_OUT` there names the packages that moto's server extra requires and that the IAM, STS, Secrets Manager and `/moto-api/reset-auth` calls of `cipher_moto_test` do not import.
+No bot raises them: the author of a change that needs a newer moto or CPython raises the constants at the top of `bazel/moto/lock.py` and runs `python3 bazel/moto/lock.py` from the repository root, with `uv` on `PATH`, which writes `bazel/moto/moto.MODULE.bazel` again.
 
 The migrated ClickHouse services in `//bazel/clickhouse` use a cached native backup of `events` and a startup file with its role definitions, grants and migration records.
 They restore nothing else outside `events`, so a check of what a migration makes there, such as a settings profile, always finds none.
