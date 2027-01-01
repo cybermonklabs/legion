@@ -23,9 +23,9 @@ type RunStart struct {
 }
 
 // StartsAt answers the starts of the run under which session can have recorded something at the time
-// at, in their order. Nothing holds the time at which a start began, two writes retire a start
-// without an end, and a session can still record after its start ended. So a start is ruled out only
-// where a later one of the session had ended by then, or an earlier one ended after. Ends that
+// at, in their order. Not every start has a record of the time at which it began, two writes retire a
+// start without an end, and a session can still record after its start ended. So a start is ruled out
+// only where a later one of the session had ended by then, or an earlier one ended after. Ends that
 // contradict the order of the starts rule out none.
 func (run StepRead) StartsAt(session string, at time.Time) []RunStart {
 	if session == "" {
@@ -127,7 +127,7 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 // OverNode gives the one run that a node and the attempt of its id make. The node holds, and the
 // attempt fills what the import left open: the start, the agent with its session, the pull request,
 // the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
-// and the report that the node lacks. Each reader of the two records takes its run from here.
+// and the report that the node lacks. The attempt alone names the document of its plan.
 func OverNode(node, attempt StepRead) StepRead {
 	node.Starts = slices.Clone(attempt.Starts)
 	for i := range node.Starts {
@@ -135,7 +135,7 @@ func OverNode(node, attempt StepRead) StepRead {
 			start.Type, start.PullRequest = cmp.Or(start.Type, node.Type), cmp.Or(start.PullRequest, node.PullRequest)
 		}
 	}
-	node.TeamProject, node.PullRequests = attempt.TeamProject, attempt.PullRequests
+	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
 	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
 	node.Agent, node.Session = cmp.Or(node.Agent, attempt.Agent), cmp.Or(node.Session, attempt.Session)
 	node.PullRequest, node.Rating = cmp.Or(node.PullRequest, attempt.PullRequest), cmp.Or(node.Rating, attempt.Rating)
@@ -148,7 +148,6 @@ func OverNode(node, attempt StepRead) StepRead {
 	return node
 }
 
-// whole answers whether the node holds each field that OverNode would fill.
 func (node StepRead) whole() bool {
 	return node.StartedAt != nil && node.EndedAt != nil && node.PullRequest != nil && node.Agent != "" && node.Session != "" &&
 		(node.Kind != StepKindRetro || node.Rating != nil)

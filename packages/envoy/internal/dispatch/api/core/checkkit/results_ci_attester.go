@@ -181,10 +181,6 @@ func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.Plan
 	return nil
 }
 
-// ciAttesterTypes answers whether a result that a start of one of types recorded decides its check as
-// a tester's, or as a reviewer's. It decides only where each of the types may, and a reviewer's rule
-// holds where one of them is a review. The role's own name tells the type only where no start names
-// one: a start without a type beside a start with one can have had any.
 func ciAttesterTypes(role string, types []string) (tests, reviews bool) {
 	if !slices.ContainsFunc(types, func(roleType string) bool { return roleType != "" }) {
 		return role == "tester", role == "reviewer"
@@ -201,8 +197,6 @@ func ciAttesterTypes(role string, types []string) (tests, reviews bool) {
 	return !reviews, reviews
 }
 
-// recordingStep answers the run under which result was recorded, and the type of each start of it
-// that can have recorded the result.
 func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *workflowstore.StepRead, types []string) {
 	if result.Session == "" {
 		return nil, nil

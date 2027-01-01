@@ -97,9 +97,9 @@ func PutStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 // PutOwnAcceptance writes one run of role acceptance as PutStep writes a run, for a writer that may
 // touch only a run it made itself: the issue's assignee, or a session acting with the assignee's
 // person-scoped token, recording that it accepted a pull request. The route has held actor to that
-// writer. A write of an id whose node another actor made, the daemon's run among them, or that an
-// attempt of a task has, is refused ErrStepOtherWriter and writes nothing, so such a writer never
-// sets a field of another writer's run; actors are the same where model.Actor.SameAs says so (a
+// writer. A write of an id whose node another actor made, the daemon's run among them, or that would
+// make the node of an attempt of a task, is refused ErrStepOtherWriter and writes nothing, so such a
+// writer never sets a field of another writer's run; actors are the same where model.Actor.SameAs says so (a
 // person by the canonical login, whatever session it acted through). A write that names another
 // role than RoleAcceptance or another kind than StepKindStep is refused ErrStepOtherWriter too: such
 // a run is the daemon's record alone, and so is a write that states a field an acceptance does not
@@ -287,10 +287,6 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 	return step, set, nil
 }
 
-// refuseNodeOfAnotherRun refuses ErrStepOtherWriter the write that would make a step node under the
-// id of an attempt of a task of issue, for every actor but the daemon of the attempt's project: each
-// reader takes the identity and the end of the run from its node (OverNode). That daemon can still
-// deliver a step of the run after it imported the run.
 func refuseNodeOfAnotherRun(ctx context.Context, tx pgx.Tx, issue, id string, actor model.Actor) error {
 	var project string
 	err := tx.QueryRow(ctx, `

@@ -129,7 +129,8 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 	}
 	runsRevision := func(t *testing.T) int64 {
 		t.Helper()
-		return apitest.DecodeLegionIssue(t, get(t, "/api/v1/issues/"+f.Issue.Key+"/legion", f.insider)).RunsRevision
+		path := "/api/v2/issues/" + f.Issue.Key + "?include=legion&exclude=artifacts"
+		return apitest.DecodeLegionIssue(t, apitest.LegionOfIssue(t, path, get(t, path, f.insider))).RunsRevision
 	}
 
 	t.Run("page and list", func(t *testing.T) {
@@ -361,6 +362,15 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 			if len(plans.Issues) != 1 || plans.Issues[0].Issue != f.Issue.Key {
 				t.Fatalf("the %s reads the plans of %+v, want those of %s", reader.name, plans.Issues, f.Issue.Key)
 			}
+			var listed struct {
+				Items []struct {
+					PlanFacts model.PlanFacts `json:"plan_facts"`
+				} `json:"items"`
+			}
+			decode(t, get(t, "/api/v2/issues?include=plan_facts&key="+f.Issue.Key, reader.TourCaller), &listed)
+			if len(listed.Items) != 1 {
+				t.Fatalf("the %s reads the plan facts of %d issues, want those of %s", reader.name, len(listed.Items), f.Issue.Key)
+			}
 			var first, last *time.Time
 			failed := 0
 			want := f.seenBy(reader.TourCaller)
@@ -375,18 +385,19 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 					last = run.end
 				}
 			}
-			got := plans.Issues[0]
-			if got.Attempts != len(want) {
-				t.Errorf("the list of plans counts %d runs for the %s, want %d without the run \"silent\"", got.Attempts, reader.name, len(want))
-			}
-			if got.Failures != failed {
-				t.Errorf("the list of plans counts %d failed steps for the %s, want %d", got.Failures, reader.name, failed)
-			}
-			if models := got.SetModelSteps; models.On+models.Off+models.Unknown != len(want) {
-				t.Errorf("the list of plans has %+v of the runs that name an agent for the %s, want %d in all", models, reader.name, len(want))
-			}
-			if !sameMoment(got.StartedAt, first) || !sameMoment(got.EndedAt, last) {
-				t.Errorf("the list of plans has the runs from %v to %v for the %s, want %v to %v", moment(got.StartedAt), moment(got.EndedAt), reader.name, first, last)
+			for where, got := range map[string]model.PlanFacts{"list of plans": plans.Issues[0].PlanFacts, "list of issues with plan_facts": listed.Items[0].PlanFacts} {
+				if got.Attempts != len(want) {
+					t.Errorf("the %s counts %d runs for the %s, want %d without the run \"silent\"", where, got.Attempts, reader.name, len(want))
+				}
+				if got.Failures != failed {
+					t.Errorf("the %s counts %d failed steps for the %s, want %d", where, got.Failures, reader.name, failed)
+				}
+				if models := got.SetModelSteps; models.On+models.Off+models.Unknown != len(want) {
+					t.Errorf("the %s has %+v of the runs that name an agent for the %s, want %d in all", where, models, reader.name, len(want))
+				}
+				if !sameMoment(got.StartedAt, first) || !sameMoment(got.EndedAt, last) {
+					t.Errorf("the %s has the runs from %v to %v for the %s, want %v to %v", where, moment(got.StartedAt), moment(got.EndedAt), reader.name, first, last)
+				}
 			}
 		}
 	})
