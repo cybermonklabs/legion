@@ -25,6 +25,7 @@ func TestAKindLeftInADatabaseNeedsAStatement(t *testing.T) {
 		want             []string
 	}{
 		{"no table of the graph", `create table posts (kind text); insert into posts values ('parcel')`, nil},
+		{"a table of a test's own with a name of the graph", `create table graph_nodes (id int); insert into graph_nodes values (1)`, nil},
 		{"kinds with statements", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('artifact', 'document'), ('document version', 'document version');
 			create table graph_tuples ` + tuples + `; insert into graph_tuples values ('mentions', 'comment', 'issue')`, nil},
 		{"a kind that the test invents", `create table graph_nodes ` + nodes + `; insert into graph_nodes values ('` + statements.InventedKind + `parcel', '` + statements.InventedKind + `box')`, nil},

@@ -21,7 +21,8 @@ import (
 // test's pool. A database that is gone, or that takes no connections, is not read, and the test's log says so.
 //
 // It reads Tables and not the view graph_edges, which costs more than all of them: each kind that the view gives stands
-// in one of Tables or is a word of its definition, which TestEveryKindOfTheViewSaysWhatItIs reads once.
+// in one of Tables or is a word of its definition, which TestEveryKindOfTheViewSaysWhatItIs reads once. A table of one of
+// these names that has no column for a kind is a test's own, and is not read.
 func Check(t testing.TB, databaseURL string) {
 	t.Helper()
 	testcleanup.Add(t, func() {
@@ -62,7 +63,8 @@ declare
 	held jsonb := '[]';
 begin
 	foreach relation in array string_to_array('%s', ' ') loop
-		if pg_relation_size(to_regclass('public.' || relation)) > 0 then
+		if pg_relation_size(to_regclass('public.' || relation)) > 0
+			and exists (select from pg_attribute where attrelid = to_regclass('public.' || relation) and attname = 'kind') then
 			part := case when relation like '%%nodes' then 'kind, supertag from public.%%I'
 				when relation like '%%block_refs' then 'kind, to_kind from public.%%I'
 				else 'kind, from_kind, to_kind from public.%%I where to_kind <> ''value''' end;
