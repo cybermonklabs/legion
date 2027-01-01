@@ -452,9 +452,9 @@ func TestWriterFromFile(t *testing.T) {
 
 // TestWriterFollowsALandingPastAMovedMain checks the writer against a landing that goes on past a
 // main that another merge moved: a row's first layer may sit on a later commit of main than the
-// one its row read, and a row may read main above the bot's merge before it. Only the other merge,
-// which no journal row records, fails the day, also where the bot made it. A first layer below the
-// commit its row read still fails.
+// one its row read, main may move between a row's read and its write, and a row may read main
+// above the bot's merge before it. Only the other merge, which no journal row records, fails the
+// day, also where the bot made it. A first layer below the commit its row read still fails.
 func TestWriterFollowsALandingPastAMovedMain(t *testing.T) {
 	t.Parallel()
 	other := func(r *writerRecord, name string, number int, landed string, by *runActor) {
@@ -468,6 +468,8 @@ func TestWriterFollowsALandingPastAMovedMain(t *testing.T) {
 	}{
 		{"squash-above-its-read", func(r *writerRecord) { other(r, "c1c0", 120, "2026-12-22T03:00:01Z", pusher) },
 			"commit " + sha("c1c0") + " on main (#120, merged by sjawhar at 2026-12-22T03:00:01Z) has no journal row", "#104's squash commit"},
+		{"other-merge-between-the-read-and-the-write", func(r *writerRecord) { other(r, "c1c3", 123, "2026-12-22T02:59:59Z", pusher) },
+			"commit " + sha("c1c3") + " on main (#123, merged by sjawhar at 2026-12-22T02:59:59Z) has no journal row", "which main no longer held"},
 		{"read-above-the-last-merge", func(r *writerRecord) {
 			other(r, "c1c1", 121, "2026-12-22T02:30:00Z", pusher)
 			r.Journal[1].MainBefore = sha("c1c1")
