@@ -379,17 +379,14 @@ type IssueRowForm struct {
 	Progress, AtCut, Visible, Eligibility bool
 }
 
-var IssueRowAdvancesTermsAtCut = PrioritiesLiveAtCutTerm + `,
-		` + issueAdvancesTermsAtCut
-
 var IssueRowStatements = func() map[IssueRowForm]string {
 	const forms = 1 << 4
 	statements := make(map[IssueRowForm]string, forms)
 	for bits := range forms {
 		form := IssueRowForm{Progress: bits&1 != 0, AtCut: bits&2 != 0, Visible: bits&4 != 0, Eligibility: bits&8 != 0}
-		advances, components, progress := IssueAdvancesTerms, core.IssueComponentsTerms, IssueProgressLateral
+		progress := IssueProgressLateral
 		if form.AtCut {
-			advances, components, progress = IssueRowAdvancesTermsAtCut, IssueComponentsTermsAtCut, IssueProgressLateralAtCut
+			progress = IssueProgressLateralAtCut
 		}
 		if !form.Progress {
 			progress = ""
@@ -402,10 +399,25 @@ var IssueRowStatements = func() map[IssueRowForm]string {
 		if form.Visible {
 			viewerParam = "$2"
 		}
-		statements[form] = IssueRowSelectForViewer(`select $1::text as key`, extra, `i.key = $1`, advances, components, progress, form.AtCut, viewerParam)
+		const subjects = `select $1::text as key`
+		const where = `i.key = $1`
+		if form.AtCut {
+			statements[form] = issueRowSelectWithTerms(issueRowSharedHistoricalTerms, extra, where, progress, true, viewerParam)
+		} else {
+			statements[form] = IssueRowSelectForViewer(subjects, extra, where, IssueAdvancesTerms, core.IssueComponentsTerms, progress, false, viewerParam)
+		}
 	}
 	return statements
 }()
+
+const issueRowHistoricalChain = "issue_read_chain"
+
+var issueRowSharedHistoricalTerms = "\n\t\twith recursive " +
+	refs.IssueChainTermByKey(issueRowHistoricalChain, `issues i where i.key = $1`, nil) + ",\n\t\t" +
+	PrioritiesLiveAtCutTerm + ",\n\t\t" +
+	prioritystore.AdvancesTermsJoining(prioritystore.AdvancesChainOf(issueRowHistoricalChain), IssueAdvancesLiveAtCut) + ",\n\t\t" +
+	IssueComponentsTermsAtCutOver(refs.IssueComponentOwnerTermsByKey(refs.IssueComponentChainOn(issueRowHistoricalChain))) + ",\n\t\t" +
+	refs.IssueRepoTermsOn(issueRowHistoricalChain) + ",\n\t\t" + refs.IssuePriorityTermsOn(issueRowHistoricalChain)
 
 func IssueRowFormAt(ctx context.Context, progress bool) IssueRowForm {
 	_, atCut := asof.CutFrom(ctx)
@@ -440,6 +452,13 @@ func issueRowSelect(subjects, extra, where, advances, components, progress strin
 }
 
 func IssueRowSelectForViewer(subjects, extra, where, advances, components, progress string, atCut bool, viewerParam string) string {
+	terms := IssueRowCTEsStart + subjects + `),
+		` + advances + `,
+		` + components + IssueRowCTEsEnd
+	return issueRowSelectWithTerms(terms, extra, where, progress, atCut, viewerParam)
+}
+
+func issueRowSelectWithTerms(terms, extra, where, progress string, atCut bool, viewerParam string) string {
 	progressColumns := IssueProgressColumnsUnread
 	if progress != "" {
 		progressColumns = IssueProgressColumns
@@ -449,9 +468,7 @@ func IssueRowSelectForViewer(subjects, extra, where, advances, components, progr
 		parent = visibleIssueKeyColumn(parent, viewerParam)
 		priority = refs.IssuePriorityResolved + ", " + visibleIssueKeyColumn(refs.IssuePrioritySource, viewerParam)
 	}
-	return IssueRowCTEsStart + subjects + `),
-		` + advances + `,
-		` + components + IssueRowCTEsEnd + IssueRowColumns(parent, priority, atCut) + progressColumns +
+	return terms + IssueRowColumns(parent, priority, atCut) + progressColumns +
 		IssueRowColumnsAfterProgress + extra + IssueRowFrom + progress + IssueRowJoins + where + "\n\t"
 }
 
