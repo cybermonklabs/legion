@@ -783,7 +783,7 @@ def closure_changes(base, merge, paths):
     return selected
 
 
-def plan(base, merge, unknown=True):
+def plan(base, merge, unknown=None):
     """Return (migrations, templates, reasons): which checks the merge needs, and why, each reason on one line.
 
     The template replay runs with the migration jobs: a pull request that adds a migration usually adds
