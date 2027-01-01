@@ -813,12 +813,6 @@ func (l Locking) watchDial(conn *pgx.Conn, signIn func(context.Context, *pgx.Con
 				return nil, nil, fmt.Errorf("sign the lock watch in: %w", err)
 			}
 		}
-		// FAULT CONTROL, reverted before merge: a new connection takes 1.5 s to open, as a dial can under the full run's load.
-		select {
-		case <-time.After(1500 * time.Millisecond):
-		case <-ctx.Done():
-			return nil, nil, ctx.Err()
-		}
 		dialed, err := pgx.ConnectConfig(ctx, config)
 		if err != nil {
 			return nil, nil, fmt.Errorf("connect the lock watch: %w", err)
