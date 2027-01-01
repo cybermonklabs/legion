@@ -58,9 +58,7 @@ func TestAPlaceInTheConversationTreeIsNoReferencedByCandidate(t *testing.T) {
 	seed := beginReferencedBySeed(t, fixture.database)
 	for minute := range 3 {
 		comment, ask := seed.comment(fixture.issue, nil, seed.at(20+minute)), seed.ask(fixture.issue, seed.at(20+minute))
-		seed.storeNode("comment", comment, "ACME", seed.at(20+minute))
 		seed.storeTuple("comment", comment, graphstore.TuplePartOf, "issue", fixture.issue, seed.at(20+minute))
-		seed.storeNode("ask", ask, "ACME", seed.at(20+minute))
 		seed.storeTuple("ask", ask, graphstore.TuplePartOf, "issue", fixture.issue, seed.at(20+minute))
 	}
 	seed.commit()
