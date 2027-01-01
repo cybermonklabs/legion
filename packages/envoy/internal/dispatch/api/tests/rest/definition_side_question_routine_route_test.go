@@ -477,7 +477,7 @@ func TestASideQuestionThatAnOlderReleaseSettledStaysSettledOutsideTheIntentDay(t
 		unavailable bool
 		age         time.Duration
 	}{
-		{"control: no send of it failed for want of the routine route", false, core.SideQuestionWaitForTest + time.Second},
+		{"control: an older release wrote it and no send of it failed for want of the routine route", false, core.SideQuestionWaitForTest + time.Second},
 		{"control: its intent day has ended", true, model.IntentMaxRetryAge + time.Second},
 	} {
 		t.Run(row.name, func(t *testing.T) {
