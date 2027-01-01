@@ -312,7 +312,8 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
 - `owner` — `legion_owner` where the token carries it, and `theorem-session` for a person's pod.
   It is left out for every other token, and never empty.
 
-- `binding_generation` — 0 for every token this broker mints. The member stays in the object because Envoy's native contract (`native.TokenAnswer`) names it, and a reader refuses an object without it.
+- `binding_generation` — 0 for every token this broker mints.
+  The member stays in the object because Envoy's native contract (`native.TokenAnswer`) names it, and a reader refuses an object without it.
 
 - `on_behalf_of` — who stands behind the session, and nothing about its rights: `person:<person>`, `service:<service>` for a token that names no person, or `consented:<person>:<sign-in>` for a token of a Dispatch sign-in that the person approved (`oauthwire.OnBehalfOf`).
   It is always there, 1 to 512 bytes of visible ASCII (0x21 to 0x7e), and a reader compares it and reads nothing out of it.
