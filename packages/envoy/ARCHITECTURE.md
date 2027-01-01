@@ -980,18 +980,18 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An open document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
   Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
-  Once it is loaded, it is charged for what it holds (`stateContent.charge`): a price for each piece, writer, nested type and key of its history, one for each byte of text, and still 96 bytes for each byte of the values in attributes and formats, which can take almost that much.
+  Once it is loaded, it is charged for what it holds (`openCharge`): what the ygo fork counts in the document (`crdt.Doc.HeldBytes`), what cuts can still add to it (`crdt.Doc.CutBytes`), and two bytes for each stored byte, for the kept rendering of its text.
   A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
-  The same test holds the prices after a load to the heap of the shapes that cost the most.
-  An edit is charged at the price before a load until the next fold, and each range that it deletes at the price of two pieces or more, because a deletion inside a piece leaves three.
-  An update that the count cannot read (`updateContentOf`) is charged at the price before a load for good, and a warning in the log names its document.
+  What its rendering keeps is charged as it changes (`roomRendering.chargeKept`): 192 bytes for each block, and the blocks of the last read until the next edit drops them.
+  The same test holds the charge to the heap of the shapes that cost the most.
+  An edit is charged what its update can add to any document (`crdt.UpdateHeldBytes`) and three bytes for each of its own, and the next fold counts the document again.
+  A count after every edit would take milliseconds for a document of 40,000 pieces.
   A document is also charged 40 bytes for each client id that it refuses: the writers of a history that a rebuild replaced, and those of whom the page check refused a parked part.
   Those ids live as long as the open document and the room's instance only points weakly at them (`roomClients`): an idle database connection keeps the context of its last query, and through it the instance of a closed document.
   So a write empties what its context carries once it has ended: what stays there is in memory for as long as the connection is idle, and the limit does not count it.
   A page writes only under the document's text (`prosemirror`) and its marks (`marks`): a room applies nothing of a page's update that writes under another root, and answers it as not applied (`installPageUpdateCheck`).
   The part of an update that waits for a missing edit shows its root only once that edit arrives, and is refused then.
   A fold shortens the stored rows and leaves the open document as it is, with its items apart, so the charge after a fold counts the items that the open document has.
-  Deleted text needs no price of its own: what a cut leaves of a text holds at most twice its own length (`ContentString.Splice` in the ygo fork).
   A process's first document also sets up what the process holds once, less than 1 MiB, and no document is charged for that.
   An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
   When one of those uses ends, the process checks the limit again and closes documents that nothing uses.
@@ -1661,6 +1661,13 @@ The four share one module, which pins their dependency versions, and one image; 
   The publisher holds no transaction during a bus call and marks each acknowledgement on the connection that holds that lock.
   A publish pass ends at the first failure so announcements reach the stream in their order.
   A process that freezes while publishing keeps the session lock until its connection ends; the idle-transaction limit does not release it.
+
+- A route that no limited member needs, because neither the web page nor the `dispatch` command calls it, sets `FullMembersOnly` beside its sight class (`internal/dispatch/platform/routing/policy.go`).
+  A limited member, also with a personal token, gets `403 RESTRICTED_MEMBER` there before any layer reads a row, so the answer is the same whether or not the row exists (`HoldToFullMembers`, `internal/dispatch/api/access/sight.go`).
+  A caller rule that is judged early (`GateCallerRule`), as the one for a Legion daemon is, stands before it, so a limited member whom it refuses gets that rule's refusal.
+  A caller rule that is judged late (`GateCallerRuleLate`) stands behind it, so there they get `RESTRICTED_MEMBER`, also where the rule admits no person.
+  Everyone else meets the route's own class.
+  Before the page or the command calls such a route, it loses the mark and answers a limited member with what they may see.
 
 - A route that returns a credential declares `AnswerHoldsSecret` (`internal/dispatch/platform/routing/policy.go`), so the keyed-write layer keeps the credential out of the cached answer (`internal/dispatch/api/usecases/request_keys.go`).
 
@@ -2339,6 +2346,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
   `delivery_freshness` says more: two times and a fixed sentence.
+  `dispatch_event_commits` carries, for each event just committed, its number and the moments it was written and committed.
   `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
   A server drops a message there that has no seal.
   On the other channels it also takes the message that the build before sends, which can hold a key.
@@ -3071,7 +3079,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A hub move with a writer running: a restore whose snapshot lacks the copy leads the relay to treat the copy body as gone while only the source hub holds the copy; the move stops every writer first ([the same users](infra/docs/nats-hub.md#the-same-users)).
   The same-epoch paths: in the receipt race, a stale answer at the reference's own epoch with the sequence below its first counts as a gone body, and so does a stale GET that finds an older message at that sequence; both come from the same-epoch proof and the copy's own checks, not from the newer-epoch proof.
 
-- A write of Dispatch waits for the lock of an issue, a document or a project only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
+- A write of Dispatch waits for the lock of an issue, a document, a project or the head of a pull request only in `store.Pool.BeginInTurn`, which opens the write's transaction and takes its locks, but for the functions that `outside_turn.txt` lists (below).
   The writers of one process wait for each other in memory, in the order in which they came and with no connection, so one busy issue cannot take the pool's connections from the rest of the process.
   A request pool and its system pool have one such order between them, so a request and the server's own work wait for each other in it.
   Writers that share a lock hold each other up only where one of them stands at that lock.
@@ -3087,7 +3095,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   The lock of a project's board comes last in that order: a create only tries it, and when another write holds it, the create gives every lock back, waits for it alone and then only tries the others.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
-  A lock that a trigger takes later, such as the project's row that the event of a new issue takes for a published controller (`events_controller_feed_lock`), belongs in the opening too, or the write would wait for it with its connection and all its locks.
+  A create takes the rows of all projects in which it writes events in one statement, in the order of their keys, directly before its first write.
+  It waits for them in Postgres, with its connection and its locks.
+  They do not belong in the opening: while the create works on its document, another write whose event needs such a row would wait, and the live feed waits for each write that has written an event.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
@@ -3095,6 +3105,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
+  The write of a head's CI records (`ci-head-records`) may keep the head of its pull request for 70 s: 10 s to check it, and a minute to send one record after another to NATS.
   A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.

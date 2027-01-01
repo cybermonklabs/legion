@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -218,6 +219,28 @@ func TestAClaimOfTheOldShapeTakesNoUpkeepSlot(t *testing.T) {
 	write := begin(t, f, pgx.ReadCommitted)
 	exec(t, write, `update embeddings set content_hash = 'a different hash' where kind = $1 and id = $2`, kind, id)
 	sqlState(t, tryLockSlot(t, f, slot), pgerrcode.LockNotAvailable)
+}
+
+func TestAnAsksWindowBelongsToTheOwnerOfItsAsk(t *testing.T) {
+	f := openFixture(t, false)
+	exec(t, f.Pool, requestWriterSeed)
+	const (
+		document   = "d0000000-0000-4000-8000-000000000003"
+		onIssue    = "a0000000-0000-4000-8000-000000000001"
+		onDocument = "a0000000-0000-4000-8000-000000000002"
+		gone       = "a0000000-0000-4000-8000-000000000003"
+	)
+	exec(t, f.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'SEEN', 'notes', 'Notes', 'doc', '{"kind":"user","id":"owner@example.com"}')`, document)
+	exec(t, f.Pool, `insert into asks (id, issue_key, artifact_id, author, question) values
+		($1, 'SEEN-1', null, '{"kind":"user","id":"owner@example.com"}', 'On an issue?'),
+		($2, null, $3, '{"kind":"user","id":"owner@example.com"}', 'On a document?')`, onIssue, onDocument, document)
+	windows := []string{"ask/" + onIssue + "#b1", "ask/" + onDocument + "#b1", "ask/" + gone + "#b1"}
+	owners, err := upkeep.ItemOwners(t.Context(), f.Pool, []string{"ask_part", "ask_part", "ask_part"}, windows)
+	must(t, err)
+	if want := []store.Owner{store.IssueOwner("SEEN-1"), store.ArtifactOwner(document), {}}; !slices.Equal(owners, want) {
+		t.Fatalf("the windows %v belong to %v, want %v", windows, owners, want)
+	}
 }
 
 func TestTheEmbeddingTriggerLocksOnlyChangedInputs(t *testing.T) {

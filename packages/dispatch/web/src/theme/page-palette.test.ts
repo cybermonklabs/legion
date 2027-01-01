@@ -16,12 +16,14 @@ const STAYS_THE_APPS = [
   "success-hover",
 ];
 const BY_SURFACE = [
+  "ink-muted",
   "link-hover",
   "page-hair",
   "page-ink",
   "page-muted",
   "page-paper",
   "page-question",
+  "primary-hover",
 ];
 const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
 const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
