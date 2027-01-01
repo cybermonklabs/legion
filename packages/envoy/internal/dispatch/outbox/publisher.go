@@ -142,9 +142,7 @@ type Deps struct {
 	// SelectWriteDestinations): whether the publisher that it answers for sends to roles through the role
 	// service. That publisher skips or holds back copies of a comment that one at the listener sends, and the
 	// service keeps a copy whose holder does not respond. An outbox that sends says it by its RoleSender.
-	RolesAtService bool
-	// PrivateCopyRefusal asks Envoy whether session may have an event of the private project, and answers
-	// why not, or "". Nil asks for no copy.
+	RolesAtService     bool
 	PrivateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	// Undelivered queues, in tx, the comment about an event's copy or a kept delivery that this
 	// outbox ends undelivered in tx, and answers what commits both, or nil where no comment tells of

@@ -109,7 +109,7 @@ func refusedWith(answer *ResolvedMention) SendOutcome {
 
 type resolvedDelivery struct {
 	project        string
-	private        bool // project is private now
+	private        bool
 	target         ResolvedMention
 	route          string
 	post           listenerwire.DispatchPost

@@ -9,13 +9,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
-// privateCopyRefused is why a session may not have a copy, in the word that refused_destinations keeps.
 type privateCopyRefused string
 
 func (r privateCopyRefused) Error() string { return string(r) }
 func (r privateCopyRefused) Unwrap() error { return bus.ErrUnsent }
 
-// askedSession is the session that Envoy is asked about before s goes out, or "".
 func (s *chainSend) askedSession() string {
 	if !s.event.asksSessions {
 		return ""
@@ -24,8 +22,6 @@ func (s *chainSend) askedSession() string {
 	return session
 }
 
-// askThenPublish waits for Envoy's answer on a goroutine of its own, so that one that is slow holds back
-// its own chain alone. An answer that does not come leaves the copy unsent, and the event is tried again.
 func askThenPublish(
 	ctx context.Context, deps Deps, sender bus.Sender, session, project, subject string, item contracts.Envelope,
 ) <-chan error {

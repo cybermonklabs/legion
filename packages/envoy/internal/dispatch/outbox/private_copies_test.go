@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// batchingPublisher takes each fast batch, and calls stored once it has a message.
 type batchingPublisher struct {
 	*recordingPublisher
 	stored func(contracts.Envelope)
@@ -44,7 +43,6 @@ func (p batchingPublisher) WindowUntil(deadline func() time.Time) envoybustest.S
 
 type askedCopy struct{ session, project string }
 
-// standInEnvoy answers whether a session may have a private copy: why not, by session.
 type standInEnvoy struct {
 	refusals map[string]string
 	wait     func(ctx context.Context) error
@@ -89,7 +87,6 @@ func TestAPrivateCopyAsksBeforeItIsSent(t *testing.T) {
 		publisher *recordingPublisher
 		scan      func()
 	}
-	// Three replies of one thread are long enough for one fast batch to each session.
 	start := func(t *testing.T, envoy *standInEnvoy, stored func(contracts.Envelope), after ...string) rig {
 		t.Helper()
 		database, broker := storetest.Open(t), events.NewBroker()

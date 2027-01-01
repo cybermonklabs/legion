@@ -131,16 +131,14 @@ type DispatchArgs struct {
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
-	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
-	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
-	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
-	NatsAudience   string             `pulumi:"natsAudience,optional"`
-	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
-	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
-	// SessionDelivery and DispatchEndpoints are two inputs, since the endpoints have to serve before
-	// Dispatch asks them.
-	SessionDelivery   string `pulumi:"sessionDelivery,optional"`
-	DispatchEndpoints bool   `pulumi:"dispatchEndpoints,optional"`
+	NatsUrl           pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls    []string           `pulumi:"nativeNatsUrls,optional"`
+	NatsSeedSecret    pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
+	NatsAudience      string             `pulumi:"natsAudience,optional"`
+	OwnReplyInbox     bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery      string             `pulumi:"roleDelivery,optional"`
+	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
+	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`

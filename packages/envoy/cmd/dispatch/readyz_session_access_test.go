@@ -122,7 +122,6 @@ func TestReadyzNamesWhatASessionReadLacks(t *testing.T) {
 				t.Fatalf("a right that is in place is named as missing:\n%s", web.Output)
 			}
 			hub.giveOnNewConnections(t, denial)
-			// A read while the connection is made anew says nothing about the right.
 			testwait.Eventually(t, "/healthz to name what a read of the sessions was refused", func() bool {
 				readSessions()
 				return slices.Equal(web.sessionHealth(t).Refused, []string{name})

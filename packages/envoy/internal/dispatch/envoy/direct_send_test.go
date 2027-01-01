@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// standInStream answers each publish with the next of answers, and the last one again. stored keeps what it was
-// asked to store.
 type standInStream struct {
 	answers []streamAnswer
 	origin  error
@@ -76,7 +74,6 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 		failed error
 		stream []streamAnswer
 
-		// stored is how many messages went to the stream, and asked how many requests to the endpoint.
 		stored, asked int
 		want          SendResult
 		is            []error

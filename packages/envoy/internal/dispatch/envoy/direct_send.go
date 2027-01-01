@@ -24,7 +24,6 @@ var ErrOutsideProjects = errors.New(listenerwire.DispatchOutcomeOutsideProjects 
 
 var errSessionStopped = errors.New("the session is stopped")
 
-// requestRefusedError reads as the endpoint's words alone, as the send route's refusal does.
 type requestRefusedError struct{ cause *envoybus.ErrBadRequest }
 
 func (e requestRefusedError) Error() string { return e.cause.Words }
@@ -52,7 +51,6 @@ func (d *Direct) Send(ctx context.Context, input SendInput) (SendResult, error) 
 
 func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) {
 	asked, project := "the send to session "+input.TargetSession, cmp.Or(input.Project, contracts.NoProject)
-	// An id that fits no subject is no session that is away: the relay would try that one again.
 	subject, topic, err := contracts.DispatchSessionCopyNames(project, input.TargetSession)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("no message can go to session %q: %w", input.TargetSession, err)
@@ -101,8 +99,6 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 
 func (input SendInput) limitPassed() bool { return input.LimitPassed != nil && input.LimitPassed() }
 
-// store stores item. A person's direct Send that receiver proves goes out with its proof, and its first copy's
-// place is recorded for the listener. The message is stored before that record, so a record that fails ends no send.
 func (d *Direct) store(ctx context.Context, subject string, item contracts.Envelope, input SendInput, receiver *listenerwire.DirectSendReceiver) (envoybus.StoredAck, error) {
 	id := envoybus.SessionSendMsgID(item, input.TargetSession)
 	if receiver == nil || input.DirectSend == nil {
@@ -135,8 +131,6 @@ func (d *Direct) resolveFailure(asked string, err error) error {
 	return d.failure(asked, err)
 }
 
-// storeFailure asks for a message that the stream may hold before everything else: a later try of the same
-// publish can have been refused for a reason that is final.
 func storeFailure(asked string, err error) error {
 	switch {
 	case errors.Is(err, envoybus.ErrUnacknowledged), errors.Is(err, envoybus.ErrPublicationInProcess):

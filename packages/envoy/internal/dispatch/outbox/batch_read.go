@@ -62,7 +62,6 @@ type recordIssue struct {
 
 const recordLanePrefix = "record-event:"
 
-// batchProjectSQL is the project of an event of eventRowsWithPayloadSQL (pendingEvent.project).
 const batchProjectSQL = `coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)`
 
 const controllerFeedOwnerPrefix = "controller-feed:"

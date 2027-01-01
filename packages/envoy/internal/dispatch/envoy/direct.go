@@ -36,8 +36,6 @@ type SessionsClient interface {
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
 }
 
-// roleRoutes is the whole of a Client that a Direct uses. A Direct embeds no Client, so that a question that
-// Directory gains does not compile until Direct answers it, rather than go to the listener's route unseen.
 type roleRoutes interface {
 	Send(ctx context.Context, input SendInput) (SendResult, error)
 	Role(ctx context.Context, role string) (Session, error)

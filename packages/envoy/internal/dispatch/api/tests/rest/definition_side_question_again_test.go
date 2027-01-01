@@ -31,8 +31,6 @@ type sideQuestionRig struct {
 	tries     atomic.Int64
 }
 
-// newSideQuestionRig serves one Define whose writer runs. resolve answers each try to send its question, by
-// the try's number.
 func newSideQuestionRig(t *testing.T, resolve func(try int64, request listenerwire.SendsResolveRequest) (string, error)) *sideQuestionRig {
 	t.Helper()
 	start := time.Now().Truncate(time.Second)
@@ -73,7 +71,6 @@ func (rig *sideQuestionRig) moveTo(t *testing.T, after time.Duration) {
 
 func (rig *sideQuestionRig) firstTry() string { return slog.TimeValue(rig.start).String() }
 
-// ends are the lines that tell the end of a question, each as its reason and its first try.
 func (rig *sideQuestionRig) ends() [][2]string {
 	var ends [][2]string
 	for _, record := range rig.logs.Records() {
