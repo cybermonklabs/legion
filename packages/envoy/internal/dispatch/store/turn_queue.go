@@ -96,6 +96,7 @@ type turn struct {
 
 	aged     bool
 	released map[turnLock]turnMode
+	created  turnLock
 
 	gaveBack    uint64
 	waitedRound bool
@@ -177,10 +178,10 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	ask := turnAsk{rank: reached + 1, listed: listed}
-	if locks[0].ofOwner() {
-		ask.rank = turnRanks[locks[0].owner.Kind]
+	if rank := locks[0].rank(); rank != 0 {
+		ask.rank = rank
 		for _, lock := range locks[1:] {
-			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+			ask.rank = min(ask.rank, lock.rank())
 		}
 	}
 	for _, lock := range locks {
@@ -254,6 +255,7 @@ func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	}
 	t.state = turnWaiting
 	clear(t.claims)
+	q.forgetNew(t)
 	if t.aged {
 		q.keepBusyAlone(t)
 	}
@@ -299,7 +301,7 @@ func (l turnLock) isOf(busy turnLock) bool {
 }
 
 func (t *turn) needsAloneWhatOthersShare(lock turnLock) bool {
-	return lock.owner == (Owner{}) && t.known[lock] == turnExclusive
+	return lock.owner == (Owner{}) && !lock.advisory.Last && t.known[lock] == turnExclusive
 }
 
 func (t *turn) yieldsAt(lock turnLock) bool { return t.aged && t.needsAloneWhatOthersShare(lock) }

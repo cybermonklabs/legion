@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/service/hub.go
++++ b/packages/envoy/internal/fanout/service/hub.go
+@@ -22,7 +22,7 @@
+ 	if err != nil {
+ 		return natsversion.HubBuild{}, fmt.Errorf("%w: %w", natsversion.ErrHubUnread, err)
+ 	}
+-	if !s.rule.Carries(build, OldBlockGetFix) {
++	if !s.rule.Passes(build) {
+ 		return natsversion.HubBuild{}, fmt.Errorf("%w: no listed build is nats-server %q at commit %q with %s", natsversion.ErrHubNotFixed, build.Version, build.GitCommit, OldBlockGetFix)
+ 	}
+ 	return build, nil

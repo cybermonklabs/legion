@@ -15,11 +15,11 @@ const (
 		" order by pg_catalog.hashtext(listed.key), listed.mode)" +
 		" select wanted.key from wanted union all select wanted.key from wanted" +
 		" cross join lateral public.owner_lock(wanted.mode, $1, array[wanted.key], 0, 0) as locked"
-	lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, (%s)::bigint as key from rows from (" +
+	lineOfAdvisories = "with wanted as materialized (select listed.arg, listed.alone, %[2]s as key from rows from (" +
 		"pg_catalog.unnest($1::text[]), pg_catalog.unnest($2::bool[])) as listed(arg, alone)" +
 		" order by key, listed.alone desc)" +
 		" select wanted.arg from wanted union all select wanted.arg from wanted where case when wanted.alone" +
-		" then pg_advisory_xact_lock(wanted.key)::text else pg_advisory_xact_lock_shared(wanted.key)::text end is not null"
+		" then pg_advisory_xact_lock(%[1]s)::text else pg_advisory_xact_lock_shared(%[1]s)::text end is not null"
 )
 
 func lineStatement(wants []turnWant) (string, []any) {
@@ -33,7 +33,7 @@ func lineStatement(wants []turnWant) (string, []any) {
 	if locks[0].ofOwner() {
 		return lineOfOwners, []any{OwnerLockNamespace, ownerKeysOf(locks), modes}
 	}
-	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
+	return fmt.Sprintf(lineOfAdvisories, locks[0].advisory.inSpace("wanted.key"), locks[0].advisory.keyOfListed()), append(advisoryArgs(locks), alone)
 }
 
 func ownerKeysOf(locks []turnLock) []string {
@@ -47,9 +47,9 @@ func ownerKeysOf(locks []turnLock) []string {
 func turnStatement(locks []turnLock, mode turnMode) (string, []any) {
 	if advisory := locks[0].advisory; !locks[0].ofOwner() {
 		if len(locks) == 1 {
-			return "select " + advisoryFunction(mode) + "(" + advisory.Key + ")", advisory.args()
+			return "select " + advisoryFunction(mode) + "(" + advisory.inSpace(advisory.Key) + ")", advisory.args()
 		}
-		return "select " + advisoryFunction(mode) + "(keys.key) from (select distinct (" + advisory.keyOfListed() + ")::bigint as key" +
+		return "select " + advisoryFunction(mode) + "(" + advisory.inSpace("keys.key") + ") from (select distinct " + advisory.keyOfListed() + " as key" +
 			" from " + listedAdvisories + " order by key offset 0) keys", advisoryArgs(locks)
 	}
 	keys := ownerKeysOf(locks)
@@ -68,8 +68,22 @@ func advisoryFunction(mode turnMode) string {
 
 const listedAdvisories = "pg_catalog.unnest($1::text[]) as listed(arg)"
 
-func (l AdvisoryLock) keyOfListed() string {
+func (l AdvisoryLock) ofListed() string {
 	return strings.ReplaceAll(l.Key, "$1", "listed.arg")
+}
+
+func (l AdvisoryLock) keyOfListed() string {
+	if l.Space != 0 {
+		return "(" + l.ofListed() + ")::int4"
+	}
+	return "(" + l.ofListed() + ")::bigint"
+}
+
+func (l AdvisoryLock) inSpace(key string) string {
+	if l.Space == 0 {
+		return key
+	}
+	return fmt.Sprintf("%d, %s", l.Space, key)
 }
 
 func advisoryArgs(locks []turnLock) []any {
@@ -95,9 +109,9 @@ func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
 	if advisory := locks[0].advisory; !locks[0].ofOwner() {
 		names := "select listed.arg from " + listedAdvisories + " where "
 		if mode == turnShared {
-			return names + "not pg_try_advisory_xact_lock_shared(" + advisory.keyOfListed() + ") order by (" + advisory.keyOfListed() + ")", advisoryArgs(locks)
+			return names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ") order by " + advisory.keyOfListed(), advisoryArgs(locks)
 		}
-		return names + "pg_try_advisory_xact_lock(" + advisory.keyOfListed() + ")", advisoryArgs(locks)
+		return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
 	}
 	_, args := turnStatement(locks, mode)
 	if mode == turnShared {
