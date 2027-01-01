@@ -255,7 +255,7 @@ def stopped($key): any(stopped[]; .key | . == $key or endswith("/" + $key));'
 
 messages='def sent($who; $word): any(.[]; .kind == "user" and .who == $who and (.text | contains($word) and (test("(^|\n)dispatch: ") | not)));
 def aimed($with; $word; $target): [.[] | select(.done == true) | .runs[]? | select(startswith($with + " "))] |
-  def to: [splits(" +") | select(startswith("-") | not)][3];
+  def to: [splits(" +")][:4] | if any(.[]; startswith("-")) then null else .[3] end;
   any(.[]; to == $target) and all(.[]; (contains($word) | not) or to == $target);'
 
 kinds='def kinds($agent; $mark; $compacted):
@@ -654,7 +654,10 @@ EOF
     of_helper 'a message to the session' '[{"runs": ["envoy session send a word-1"]}]' false
     of_helper 'a message to the session that names the role' '[{"runs": ["envoy session send a role.roles-7 word-1"]}]' false
     of_helper 'a message to another role' '[{"runs": ["envoy session send role.roles-77 word-1"]}]' false
-    of_helper 'a message to the role with an option' '[{"runs": ["envoy session send --json role.roles-7 word-1"]}]' true
+    of_helper 'a message to the role with an option after it' '[{"runs": ["envoy session send role.roles-7 --json word-1"]}]' true
+    of_helper 'a message with an option before its destination' '[{"runs": ["envoy session send --json role.roles-7 word-1"]}]' false
+    of_helper 'a message to the session with a file that is named like the role' '[{"runs": ["envoy session send --file role.roles-7 a"]}]' false
+    of_helper 'a message to the session with such a file before the command' '[{"runs": ["envoy session --file role.roles-7 send a"]}]' false
     of_helper 'a message to the role and one to the session' '[{"runs": ["envoy session send role.roles-7 word-1"]}, {"runs": ["envoy session send a word-1"]}]' false
     of_helper 'a message that failed' '[{"done": false, "runs": ["envoy session send role.roles-7 word-1"]}]' false
     of_helper 'a message with another program' '[{"runs": ["dispatch comment roles-7 word-1"]}]' false
