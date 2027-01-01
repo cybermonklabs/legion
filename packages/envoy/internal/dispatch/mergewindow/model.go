@@ -201,6 +201,9 @@ type CheckRun struct {
 // whose trunk's rules require a review and whose other facts pass: GitHub answers a pull request's
 // review decision under the rules of its own base branch, so the layer's decision under its trunk's
 // rules is read only once the layer is in a GitHub stack, which the merge bot makes of the chain.
+// The window's verdict on a lower layer of the same chain takes no rank such a layer may lend it,
+// since no read gives that decision before the merge bot makes the stack; a pull request outside
+// the chain is still judged with the rank such a layer may lend the chain.
 type Readiness struct {
 	Ready, Copied                      bool
 	Basis, Unread, Fact, Cause, Reason string

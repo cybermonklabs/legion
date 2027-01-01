@@ -281,20 +281,23 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 			add(replayKey{kind: replayOffer, name: offer}, "", i)
 		}
 	}
-	addWithLenders := func(i int) {
+	addWithLenders := func(i int, own bool) {
 		addPR(i)
 		for _, lender := range x.lenders[i] {
+			if own && w.unreadLayer[lender].AwaitsGitHubStack {
+				continue
+			}
 			addPR(lender)
 			if w.s.QueueCap == 0 || w.queueAlone(lender) {
 				addQueue(lender)
 			}
 		}
 	}
-	addRun := func(i int) {
+	addRun := func(i int, own bool) {
 		addPR(i)
 		addRunRanks := func() {
 			for _, layer := range w.chain[i] {
-				addWithLenders(layer)
+				addWithLenders(layer, own)
 				if layer != i && (w.s.QueueCap == 0 || w.strictQueueUnread[layer]) {
 					addQueue(layer)
 				}
@@ -317,16 +320,16 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				add(replayKey{kind: replayConflict, name: name, question: q.key}, "", q.x)
 			}
 			addRunRanks()
-			addWithLenders(q.q)
+			addWithLenders(q.q, false)
 		}
 	}
 	for _, i := range members {
-		addRun(i)
+		addRun(i, true)
 	}
 	if trackQueueWait || x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] }) {
 		for i, viable := range x.viable {
 			if viable && !slices.Contains(members, i) && (trackQueueWait || w.capContends(x, members, i)) {
-				addRun(i)
+				addRun(i, false)
 			}
 		}
 	}
