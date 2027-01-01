@@ -657,16 +657,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   CodeGraph has three locks in `.codegraph/`, each with the process ID of its holder: `codegraph.lock` and, for `codegraph index`, `rebuild.pid` and `writer.pid`.
   Another process soon has the ID of a dead build, since each role of a gVisor pod and each warm-up beside an agent has process IDs of its own that start at 1; CodeGraph then takes that build for a live one and refuses the next one with exit 1.
   So each warm-up in a pod that has the lease first removes every lock that nobody holds.
-  A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease, and the warm-up builds nothing while the process that `codegraph.lock` names holds it.
+  A lock that a running CodeGraph holds stays where the warm-up sees that process, whatever the age of the lease.
+  While the process that `codegraph.lock` names holds it, the warm-up makes no repair (`codegraph index`): where `status` reports an index that is not current, or gives no answer it can read, the warm-up runs `status` alone; where `status` reports no index, it still runs `codegraph init`.
   A lock holds while the process that it names runs and started before the lock was written; a process that started later only has the number again.
   The start comes from `/proc`, so a process that seems to have started up to 1 s after the write still counts as the holder, and a step of the wall clock forward of more than that can make a warm-up remove the lock of a CodeGraph that runs.
   A lock that names no process holds while it is younger than 5 s.
   When its own build ends in any way, the warm-up removes that build's locks, since `codegraph index` leaves `rebuild.pid` and `writer.pid` at a non-zero exit (CodeGraph 1.6.4).
   The record of the last build (`.codegraph/legion-warm.build`) also names the process ID of the build and, for a role that the launcher runs, the name of the agent's run; it is written once more with the process ID when the build runs.
-  A build whose record still says `running` died with its container or its pod, and counts as a non-zero exit: one more build runs, and a second death in a row holds every later warm-up of that workspace, each of which runs `status` alone.
-  It counts as none where the record names another run under the launcher that runs now: that launcher ended the build of a task's working copy at a stop of the agent.
+  A record that still says `running` counts as a non-zero exit of its build: one more build runs after it, and a second such failure in a row holds every later warm-up of that workspace, each of which runs `status` alone.
+  A build that died with its container or its pod leaves such a record.
+  The record counts as none where it names another run under the launcher that runs now: a stop of that run's agent, at which the launcher ends the build of a task's working copy, is one cause of such a record.
   The record cannot tell such a stop from the death of a build of another role that still runs, so that build is made once more and does not count.
-  One of the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
+  A record that names the very run that asks counts: its agent lives, so no stop ended the build, as when the memory guard ends the build of a task's working copy.
   CodeGraph's own lock is no help between roles of a gVisor pod: it knows its holder by a process ID, and there each role, and each warm-up that the launcher runs beside an agent, has process IDs of its own.
   The warm-up has the same limit: it can remove the lock of a CodeGraph that runs in another role, and it can take a process of its own role for the holder of such a lock and build nothing at that start.
   The lease keeps the warm-ups of all roles apart while its holder touches it, so this concerns only a CodeGraph that a role runs by itself against its role prompt, and the build of a warm-up that itself stood still for more than 60 s.
@@ -855,7 +857,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each sweep that finds the pod held logs `supervise: the pod of this update round is held; the replacement waits until nothing holds it`, which names each claim under the hold it makes: `unfinishedTask`, `deciding`, `working`, `turnUnread`, `reportOwed`, and `background` with the kinds of work each claim reports.
   A pod with no role process in it has no process to replace it through, and a role launched into it would be launched a second time once the round replaces the pod.
   So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).
-  Only the project's pause holds it.
+  The project's pause holds it.
   The sweep makes that replacement after its walk, through the runtime's `ReplaceIssuePod` (`replaceIssuePodForRound`), which ends the round's own pod of the issue's Sandbox as `ReplacePod` ends a pod, and replaces nothing where the issue has no Sandbox, where the Sandbox is suspended, or where it holds another pod.
   It reads the claims again before the pod's launch turn and under it, and gives the replacement up for that sweep while a claim's machine is in a decision, which can be a launch into the pod that has not recorded its process yet, while a claim records a process in the pod or its launch waits on it, while the project's pause holds the pod, or where a role of the issue started a turn after the replacement began.
   A replacement by issue that Kubernetes refuses is retried at the next sweep.
