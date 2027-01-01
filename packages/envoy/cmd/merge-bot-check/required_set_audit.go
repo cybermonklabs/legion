@@ -22,14 +22,14 @@ type requiredSetAudit struct {
 	protectionError     error
 }
 
-func bindRequiredSet(root evidence.Value) (a requiredSetAudit, err error) {
-	if unread := evidence.Decision(func() { err = a.bind(root) }); unread != nil {
+func bindRequiredSet(root evidence.Value, legacy requiredSetTarget) (a requiredSetAudit, err error) {
+	if unread := evidence.Decision(func() { err = a.bind(root, legacy) }); unread != nil {
 		err = unread
 	}
 	return a, err
 }
 
-func (a *requiredSetAudit) bind(root evidence.Value) error {
+func (a *requiredSetAudit) bind(root evidence.Value, legacy requiredSetTarget) error {
 	a.root = root
 	a.repo = root.Field("repo").Text()
 	if !repoName.MatchString(a.repo) {
@@ -46,8 +46,25 @@ func (a *requiredSetAudit) bind(root evidence.Value) error {
 		RulesetID: t.Field("ruleset_id").Positive(), Branch: t.Field("branch").Text(),
 		Workflow: t.Field("workflow").Text(), CIAppID: t.Field("ci_app_id").Positive(), MergeBotAppID: t.Field("merge_bot_app_id").Positive(),
 	}
+	if t.Field("ci_job").Missing() && t.Field("ci_check").Missing() &&
+		t.Field("merge_bot_check").Missing() && t.Field("ref_prefix").Missing() {
+		a.target.CIJob, a.target.CICheck = legacy.CIJob, legacy.CICheck
+		a.target.MergeBotCheck, a.target.RefPrefix = legacy.MergeBotCheck, legacy.RefPrefix
+	} else {
+		a.target.CIJob = t.Field("ci_job").Text()
+		a.target.CICheck = t.Field("ci_check").Text()
+		a.target.MergeBotCheck = t.Field("merge_bot_check").Text()
+		a.target.RefPrefix = t.Field("ref_prefix").Text()
+	}
 	if err := a.target.checkInputs(); err != nil {
 		return err
+	}
+	a.profile.from, a.profile.to = a.target.CICheck, a.target.CICheck
+	if a.profile.fromBot {
+		a.profile.from = a.target.MergeBotCheck
+	}
+	if a.profile.toBot {
+		a.profile.to = a.target.MergeBotCheck
 	}
 	now, before, branch := root.Field("ruleset"), root.Field("before"), root.Field("main_rules")
 	a.now = indexAuditRules(now.Field("rules").Items(false, "ruleset enumerated no rules"))
@@ -531,6 +548,7 @@ func (a requiredSetAudit) checkReplayFlags(supplied map[string]string) error {
 	for _, flag := range []struct{ name, recorded string }{
 		{"ruleset-id", strconv.FormatInt(t.RulesetID, 10)}, {"branch", t.Branch}, {"workflow", t.Workflow},
 		{"ci-app-id", strconv.FormatInt(t.CIAppID, 10)}, {"merge-bot-app-id", strconv.FormatInt(t.MergeBotAppID, 10)},
+		{"ci-job", t.CIJob}, {"ci-check", t.CICheck}, {"merge-bot-check", t.MergeBotCheck}, {"ref-prefix", t.RefPrefix},
 	} {
 		if value, explicit := supplied[flag.name]; explicit && value != flag.recorded {
 			return fmt.Errorf("--%s=%q differs from recorded %q", flag.name, value, flag.recorded)

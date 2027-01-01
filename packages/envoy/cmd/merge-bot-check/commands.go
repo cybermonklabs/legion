@@ -5,21 +5,19 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path"
 	"reflect"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-)
-
-const (
-	cutoverRulesetID int64 = 12331919
-	legionAppID      int64 = 5341240
 )
 
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha, base, head, fault string
 	run, self                                                            int64
 	days, layers                                                         int
+	layersGiven                                                          bool
 	attempt                                                              int
 	members                                                              []causeMember
 	staging                                                              bool
@@ -37,7 +35,48 @@ type options struct {
 	buildStep, mainRecordWorkflow                                        string
 	mainCacheWorkflow, mainCacheJob                                      string
 	forbidJob                                                            string
+	branch                                                               string
+	botLogin                                                             string
+	botUserID                                                            int64
 	requiredSet                                                          requiredSetTarget
+	stackTarget                                                          githubStackTarget
+	writer                                                               writerTarget
+	verdictTime                                                          verdictTimeTarget
+	buildRun, objects, queryFile, queryRun                               string
+	cacheFirst, cacheSecond, cacheTarget                                 string
+	cluster, project, namespace, principal                               string
+	foreignJob, ownJob, ownJobToCancel                                   string
+	live                                                                 bool
+	command                                                              commandRunner
+}
+
+var stagedBranchSuffix = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/[1-9][0-9]*$`)
+
+// isStagingBranch reports whether branch is <prefix><staging UUIDv7>/<push n>.
+func isStagingBranch(branch, prefix string) bool {
+	suffix, found := strings.CutPrefix(branch, prefix)
+	return prefix != "" && found && stagedBranchSuffix.MatchString(suffix)
+}
+
+func validStagingPrefix(prefix string) bool {
+	return !strings.HasPrefix(prefix, "refs/heads/") && strings.HasSuffix(prefix, "/") &&
+		!strings.ContainsAny(prefix, " \t\r\n*?[]+!\\")
+}
+
+// replayRepo refuses a replay whose --repo names another repository than the record's: the
+// record wins, and a flag that contradicts it leaves the replay unreadable rather than judging
+// one repository's evidence as another's.
+func replayRepo(recorded string, o options) error {
+	if o.fromFile == "" || o.repo == "" || strings.EqualFold(o.repo, recorded) {
+		return nil
+	}
+	return fmt.Errorf("--repo=%q differs from recorded %q", o.repo, recorded)
+}
+
+func validWorkflowPath(file string) bool {
+	extension := path.Ext(file)
+	return path.Clean(file) == file && path.Dir(file) == ".github/workflows" &&
+		(extension == ".yml" || extension == ".yaml")
 }
 
 func actionsConfigFlag(fs *flag.FlagSet, o *options) {
@@ -104,4 +143,8 @@ var subcommands = []subcommand{
 	failingFirst(goalCommand()),
 	untouchedCommand(),
 	verdictTimeCommand(),
+	buildRunCommand(),
+	groupTargetsCommand(),
+	ownJobsCommand(),
+	buildTimeCommand(),
 }

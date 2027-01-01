@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-const goalBotMerger = "legion-implementer[bot]"
-
 const goalPersonAccount = "User"
 
 func goalAddJournal(r *goalRecord, rows []goalJournalRow) {
@@ -86,13 +84,13 @@ func goalLandings(r *goalRecord) (landings []goalLanding, others, problems []str
 		case len(bound) == 0:
 			switch {
 			case pr.MergedBy == "":
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s and the identity that merged it was not read", pr.Number, merged))
-			case pr.MergedBy == goalBotMerger:
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s and the identity that merged it was not read", pr.Number, r.Branch, merged))
+			case pr.MergedBy == r.BotLogin:
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy))
 			case pr.MergedByType == "":
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, whose account type was not read, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, whose account type was not read, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy))
 			case pr.MergedByType != goalPersonAccount:
-				problems = append(problems, fmt.Sprintf("#%d merged into main at %s as commit %s by %s, an account of type %s, and no receipt of the merge bot holds it", pr.Number, merged, pr.MergeCommitSHA, pr.MergedBy, pr.MergedByType))
+				problems = append(problems, fmt.Sprintf("#%d merged into %s at %s as commit %s by %s, an account of type %s, and no receipt of the merge bot holds it", pr.Number, r.Branch, merged, pr.MergeCommitSHA, pr.MergedBy, pr.MergedByType))
 			default:
 				others = append(others, fmt.Sprintf("#%d by %s", pr.Number, pr.MergedBy))
 			}
@@ -154,7 +152,7 @@ func goalCheckLandings(r *goalRecord, out *result) {
 		out.unread("%s", problem)
 	}
 	if len(others) > 0 {
-		out.summary = append(out.summary, "merged into main by another identity, outside the failed-test rule: "+strings.Join(others, ", "))
+		out.summary = append(out.summary, "merged into "+r.Branch+" by another identity, outside the failed-test rule: "+strings.Join(others, ", "))
 	}
 	recorded := map[string]landedRecord{}
 	for _, land := range r.Landed {

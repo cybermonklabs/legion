@@ -43,12 +43,12 @@ func referenceLabelDecisions(r verdictTimeRecord, bounded bool) map[verdictSimKe
 			}
 		}
 		key := verdictSimKey{row.Number, row.DecidedAt.UTC()}
-		out[key] = referenceOneDecision(pulls[row.Number], row, evidence, r.SourceManifest, day, end, bounded).status()
+		out[key] = referenceOneDecision(pulls[row.Number], row, evidence, r.SourceManifest, day, end, bounded, r.MergeBotAppID).status()
 	}
 	return out
 }
 
-func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest []verdictManifestEvent, day, end time.Time, bounded bool) referenceLabelAnswer {
+func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest []verdictManifestEvent, day, end time.Time, bounded bool, app int64) referenceLabelAnswer {
 	if p.Number == 0 || p.IssueEvents == nil || row.DecidedAt == nil || row.DecidedAt.IsZero() ||
 		row.PeerReadUntil != nil && row.PeerReadUntil.IsZero() {
 		return referenceLabelAnswer{unresolved: true}
@@ -138,7 +138,7 @@ func referenceOneDecision(p dayPull, row journalRow, rows []journalRow, manifest
 		label := event.Label != nil && event.Label.Name == "merge-window:held"
 		unnamed := event.Label == nil || event.Label.Name == ""
 		c := choice{event: event, label: label, unnamed: unnamed,
-			app: event.App != nil && event.App.ID == 5341240, person: event.App == nil || event.App.ID <= 0}
+			app: event.App != nil && event.App.ID == app, person: event.App == nil || event.App.ID <= 0}
 		c.begin = event.CreatedAt.Truncate(time.Second).Add(-3 * time.Second)
 		c.end = event.CreatedAt.Truncate(time.Second).Add(4*time.Second - time.Nanosecond)
 		events = append(events, c)
@@ -246,12 +246,26 @@ func referenceVerdictTimeExit(record verdictTimeRecord, baseline []verdictManife
 	}
 	end := day.Add(24 * time.Hour)
 	active := record.LabelWrites != nil
+	if record.Branch == "" || record.MergeBotAppID <= 0 {
+		return 3
+	}
 	if !active {
-		writer := record.LabelWriter
-		if !record.LabelsAbsent || writer == nil ||
-			writer.MergedAt == nil && writer.State != "open" ||
-			writer.MergedAt != nil && writer.MergedAt.Before(end) {
+		if !record.LabelsAbsent {
 			return 3
+		}
+		if writer := record.LabelWriter; writer != nil {
+			if writer.MergedAt == nil && writer.State != "open" || writer.MergedAt != nil && writer.MergedAt.Before(end) {
+				return 3
+			}
+		} else {
+			for _, pull := range record.PullRequests {
+				for _, event := range pull.IssueEvents {
+					if (event.Event == "labeled" || event.Event == "unlabeled") && event.Label != nil && event.Label.Name == "merge-window:held" &&
+						event.App != nil && event.App.ID == record.MergeBotAppID && event.CreatedAt.Before(end) {
+						return 3
+					}
+				}
+			}
 		}
 	}
 	sourceExit, compareLabels := referenceSourceExit(record, baseline, day, end)
