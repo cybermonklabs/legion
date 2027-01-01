@@ -51,6 +51,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/handoffs issue": pagedHandoffs,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -579,6 +580,50 @@ func pagedIssues(t *testing.T) pagedList {
 				}
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 			},
+		},
+	}
+}
+
+func pagedHandoffs(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "PAGE", "Paged handoffs", "spec").Key
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	id := func(number int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", number) }
+	put := func(number int, phase string, version, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, database, "handoff "+id(number), `
+			insert into handoffs (id, issue_key, phase, version, body, author, created_at)
+			values ($1::uuid, $2, $3, $4, '{}', '{"kind":"session","id":"ses_paged"}'::jsonb, $5) on conflict (id) do nothing`,
+			id(number), issue, phase, version, start.Add(time.Duration(minute)*time.Minute))
+	}
+	leave := func(id string) {
+		t.Helper()
+		apitest.SeedExec(t, database, id+" leaves", `delete from handoffs where id = $1::uuid`, id)
+	}
+	const first, last = 90, 91
+	return pagedList{
+		target: "/api/v2/handoffs?issue=" + issue, id: "id", leave: leave,
+		send: func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		},
+		noHidden: "a reader sees every handoff of one issue or none",
+		seed: func() {
+			put(1, "plan", 1, 1)
+			put(2, "implement", 1, 1)
+			put(3, "review", 1, 2)
+			put(4, "plan", 2, 2)
+			put(5, "implement", 2, 2)
+			put(6, "plan", 3, 3)
+			leave(id(first))
+			leave(id(last))
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put(first, "retro", 1, 0)
+			} else {
+				put(last, "retro", 9, 9)
+			}
 		},
 	}
 }

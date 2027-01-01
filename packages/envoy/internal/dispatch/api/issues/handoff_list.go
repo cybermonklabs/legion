@@ -6,22 +6,37 @@ import (
 	"net/http"
 	"slices"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var handoffListBounds = core.ListBoundsForAPI{Default: core.DefaultListLimit, Max: core.MaxListLimit, Counts: true}
 
+var (
+	handoffCreated    = keyset.Column{SQL: "created_at", Type: keyset.Time}
+	handoffID         = keyset.Column{SQL: "id", Type: keyset.UUID}
+	handoffsByVersion = keyset.Order{Name: "version", Fixed: true, Columns: []keyset.Column{
+		{SQL: "version", Type: keyset.Integer}, handoffCreated, handoffID,
+	}}
+	handoffOrders = []keyset.Order{
+		{Name: "created_at", Fixed: true, Columns: []keyset.Column{handoffCreated, handoffID}}, handoffsByVersion,
+	}
+)
+
 type issueHandoffListQuery struct {
-	Phase   string         `query:"phase"`
-	IDs     *string        `query:"ids"`
-	Include []string       `query:"include,comma" enum:"body" renders:"body"`
-	Sort    core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
-	Limit   int            `query:"limit"`
+	routing.ListQuery `dispatch:"private"`
+	Phase             string         `query:"phase"`
+	IDs               *string        `query:"ids"`
+	Include           []string       `query:"include,comma" enum:"body" renders:"body"`
+	Sort              core.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
 }
 
 type handoffListQuery struct {
@@ -32,6 +47,7 @@ type handoffListQuery struct {
 type handoffList struct {
 	Items []handoffV2 `json:"items"`
 	Total int         `json:"total"`
+	Next  *string     `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
 	Left  []string    `json:"left,omitempty"`
 }
 
@@ -39,19 +55,21 @@ type handoffSelection struct {
 	Issue  string
 	Where  string
 	Args   []any
+	Behind string
+	Place  []any
 	Order  string
 	Limit  int
 	Offset int
 	Body   bool
 }
 
-func handoffsOf(issue, phase string) (handoffSelection, error) {
+func handoffsOf(issue, phase string, invalid apicode.Code) (handoffSelection, error) {
 	kept := handoffSelection{Issue: issue, Where: "issue_key = $1", Args: []any{issue}}
 	if phase == "" {
 		return kept, nil
 	}
 	kept.and("phase = $%d", phase)
-	return kept, HandoffPhaseRefusal(phase)
+	return kept, HandoffPhaseRefusal(phase, invalid)
 }
 
 func (kept *handoffSelection) and(condition string, value any) {
@@ -59,12 +77,21 @@ func (kept *handoffSelection) and(condition string, value any) {
 	kept.Where += " and " + fmt.Sprintf(condition, len(kept.Args))
 }
 
-func handoffListOrderByID(sort core.QuerySort) string {
-	direction := core.SqlDirection(sort)
-	if sort.Field == "version" {
-		return fmt.Sprintf("version %[1]s, created_at %[1]s, id %[1]s", direction)
+func (kept *handoffSelection) page(page *keyset.Page, order keyset.Order) {
+	kept.Order, kept.Limit = order.Terms(), page.Fetch()
+	if page.After != nil {
+		kept.Behind, kept.Place = " and "+order.After(len(kept.Args)+1), order.Arguments(page.After)
 	}
-	return fmt.Sprintf("created_at %[1]s, id %[1]s", direction)
+}
+
+func handoffPlace(order keyset.Order) func(handoffV2) keyset.Place {
+	return func(handoff handoffV2) keyset.Place {
+		place := keyset.Place{keyset.IntegerValue(handoff.CreatedAt.UnixMicro()), keyset.UUIDValue(uuid.MustParse(handoff.ID))}
+		if order.Name == handoffsByVersion.Name {
+			return slices.Insert(place, 0, keyset.IntegerValue(int64(handoff.Version)))
+		}
+		return place
+	}
 }
 
 func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
@@ -72,13 +99,18 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	kept, err := handoffsAsked(key, core.V2Query[issueHandoffListQuery](r))
+	query := core.V2Query[issueHandoffListQuery](r)
+	kept, err := handoffsAsked(key, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	page := core.V2Page(r)
+	order, _ := routing.OrderNamed(handoffOrders, query.Sort)
+	kept.page(page, order)
 	var list handoffList
 	list.Items, list.Total, err = s.readHandoffs(r.Context(), kept)
+	list.Items, list.Next = keyset.Cut(*page, list.Items, handoffPlace(order))
 	if err == nil && kept.Body {
 		err = list.boundBodies(texttrees.Wanted(r))
 	}
@@ -90,13 +122,13 @@ func (s *Server) listHandoffsOfIssue(w http.ResponseWriter, r *http.Request) {
 }
 
 func handoffsAsked(issue string, query issueHandoffListQuery) (handoffSelection, error) {
-	kept, err := handoffsOf(issue, query.Phase)
+	kept, err := handoffsOf(issue, query.Phase, apicode.InvalidInput)
 	if err != nil {
 		return kept, err
 	}
-	kept.Order, kept.Limit, kept.Body = handoffListOrderByID(query.Sort), query.Limit, slices.Contains(query.Include, "body")
+	kept.Body = slices.Contains(query.Include, "body")
 	if query.IDs != nil {
-		ids, err := parseHandoffBodyIDs([]string{*query.IDs})
+		ids, err := parseHandoffBodyIDs([]string{*query.IDs}, apicode.InvalidInput, apicode.InvalidInput, apicode.CapExceeded)
 		if err != nil {
 			return kept, err
 		}
@@ -120,8 +152,9 @@ func (s *Server) readHandoffs(ctx context.Context, kept handoffSelection) ([]han
 		if err := tx.QueryRow(ctx, `select count(*) from handoffs where `+kept.Where, kept.Args...).Scan(&total); err != nil {
 			return fmt.Errorf("count the issue's handoffs: %w", err)
 		}
-		rows, err := tx.Query(ctx, `select `+columns+` from handoffs where `+kept.Where+` order by `+kept.Order+
-			fmt.Sprintf(` limit $%d offset $%d`, len(kept.Args)+1, len(kept.Args)+2), append(slices.Clone(kept.Args), kept.Limit, kept.Offset)...)
+		rows, err := tx.Query(ctx, `select `+columns+` from handoffs where `+kept.Where+kept.Behind+` order by `+kept.Order+
+			fmt.Sprintf(` limit $%d offset $%d`, len(kept.Args)+len(kept.Place)+1, len(kept.Args)+len(kept.Place)+2),
+			slices.Concat(kept.Args, kept.Place, []any{kept.Limit, kept.Offset})...)
 		if err != nil {
 			return err
 		}

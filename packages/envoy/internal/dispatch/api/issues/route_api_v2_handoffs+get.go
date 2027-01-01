@@ -25,9 +25,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"one after it, is listed with no body and named in left. The first handoff's text and trees are always there, "+
 			"whatever their size, and so can pass it alone. limit 0 to %d "+
 			"(default %d), at most %d with include=body, which is its default there too; limit=0 answers the count alone. "+
-			"{items, total}, total the exact count of the handoffs that the filters keep. "+
-			"Without issue 400 INVALID_QUERY; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, core.MaxListLimit, core.DefaultListLimit, routing.IncludedPageMax),
+			"{items, total, next}, total the exact count of the handoffs that the filters keep, and next the address of the next page, "+
+			"to be sent as it stands, or null on the last page. A handoff never changes its place in either order, so the pages hold "+
+			"each one once, also where others are recorded between two of them. "+
+			"Without issue 400 INVALID_QUERY; 400 INVALID_INPUT for a phase that is no lowercase slug and for ids that hold an "+
+			"empty id, one id twice or an id that is no whole uuid; 400 CAP_EXCEEDED for more than %d ids; 400 PAGE_TOKEN_INVALID "+
+			"for a page_token of another list, and 400 PAGE_TOKEN_FILTERS for one of another query; 404 ISSUE_NOT_FOUND for "+
+			"an issue that does not exist.",
+			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, core.MaxListLimit, core.DefaultListLimit, routing.IncludedPageMax, contracts.HandoffBodiesMaxIDs),
 		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       handoffListQuery{},
 		List:        handoffListBounds,
@@ -46,13 +51,14 @@ func issueHandoffListRow(s *core.Server) core.RouteRow {
 		Description: "The handoffs of one issue, as GET /api/v2/handoffs lists them.",
 		Handler:     (&Server{Server: s}).listHandoffsOfIssue,
 		Resource:    "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query: issueHandoffListQuery{},
-		List:  handoffListBounds,
-		Shape: core.RouteShape{Status: http.StatusOK, Response: handoffList{}},
+		Query:  issueHandoffListQuery{},
+		List:   handoffListBounds,
+		Orders: handoffOrders,
+		Shape:  core.RouteShape{Status: http.StatusOK, Response: handoffList{}},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.LimitRefusal, documentkit.IssueMissingRefusal, handoffInputRefusal,
-			{Condition: apicode.HandoffBodiesIDsInvalid, Code: apicode.InvalidQuery},
-			{Condition: apicode.HandoffBodiesIDMalformed, Code: apicode.HandoffIDInput},
+			core.UndeclaredKeyRefusal, core.LimitRefusal, documentkit.IssueMissingRefusal, core.ValuePastBoundRefusal, core.ValueInvalidRefusal,
+			{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
+			{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 		},
 		RefusalForm: core.RefusalProblem,
 	}

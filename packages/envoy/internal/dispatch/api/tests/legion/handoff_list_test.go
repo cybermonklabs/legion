@@ -20,6 +20,7 @@ import (
 type listedHandoffs struct {
 	Items []json.RawMessage `json:"items"`
 	Total *int              `json:"total"`
+	Next  *string           `json:"next"`
 	Left  []string          `json:"left"`
 }
 
@@ -82,8 +83,13 @@ func TestHandoffsListsAnIssuesHandoffsAsTheIssuesAddressDoes(t *testing.T) {
 	}
 	apitest.SeedExec(t, database, "more handoffs than one page holds", `insert into handoffs (issue_key, phase, version, body, author)
 		select $1, 'retro', n, '{}', '{"kind":"session","id":"ses_many"}'::jsonb from generate_series(1, 50) n`, issue)
-	if page := read(""); len(page.Items) != 50 || *page.Total != 55 {
-		t.Errorf("a list with no limit holds %d of %d, want 50 of 55", len(page.Items), *page.Total)
+	page := read("")
+	if len(page.Items) != 50 || *page.Total != 55 || page.Next == nil {
+		t.Fatalf("a list with no limit holds %d of %d, next %v, want 50 of 55 and a next page", len(page.Items), *page.Total, page.Next)
+	}
+	rest := apitest.DecodeBody[listedHandoffs](t, apitest.WantStatus(t, *page.Next, apitest.DispatchRequest(t, handler, http.MethodGet, *page.Next, nil, "alice"), http.StatusOK))
+	if read := append(handoffIDsOf(t, page.Items), handoffIDsOf(t, rest.Items)...); len(slices.Compact(slices.Sorted(slices.Values(read)))) != 55 || *rest.Total != 55 || rest.Next != nil {
+		t.Errorf("both pages hold %v of %d, next %v, want each of the 55 once and no further page", read, *rest.Total, rest.Next)
 	}
 	if picked := read("limit=2&ids=" + strings.Join(ids, ",")); len(picked.Items) != 2 || *picked.Total != 5 {
 		t.Errorf("limit=2 of five ids holds %d of %d, want 2 of 5", len(picked.Items), *picked.Total)
@@ -130,6 +136,14 @@ func TestHandoffsLeavesOutTheTextsPastItsBoundAndNamesThem(t *testing.T) {
 		record("small", `{}`)
 	}
 	requireTexts("more texts than one page holds", false, 20)
+	full := apitest.DecodeBody[listedHandoffs](t, apitest.TreesRequest(t, handler, "/api/v2/handoffs?include=body&issue="+issue, false))
+	behind := apitest.WantStatus(t, "the page behind the first 20 texts", apitest.TreesRequest(t, handler, *full.Next, true), http.StatusOK)
+	var oldest wireHandoffBody
+	if last := apitest.DecodeBody[listedHandoffs](t, behind); len(last.Items) != 1 || last.Next != nil || len(last.Left) != 0 {
+		t.Errorf("the page behind the first 20 texts lists %d, next %v and leaves out %v, want the oldest alone", len(last.Items), last.Next, last.Left)
+	} else if err := json.Unmarshal(last.Items[0], &oldest); err != nil || oldest.ID != ids[20] || oldest.Body == nil || *oldest.Body != texts[ids[20]] || oldest.FieldTrees == nil {
+		t.Errorf("the page behind the first 20 texts holds %.300s, %v, want the text of %s with its trees", last.Items[0], err, ids[20])
+	}
 	record("escaped", `{"text":"`+strings.Repeat("<", contracts.HandoffBodiesMaxBytes/len(`\u003c`))+`"}`)
 	requireTexts("a first text that passes the bound alone", false, 1)
 }
@@ -138,6 +152,16 @@ func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "LIST", "Refused lists", "spec").Key
+	other := apitest.CreateInteractionIssue(t, handler, "ELSE", "Another issue", "spec").Key
+	for range 2 {
+		apitest.RecordedHandoff(t, handler, issue, "plan", `{}`)
+	}
+	first := apitest.DecodeBody[listedHandoffs](t, apitest.WantStatus(t, "the first page", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs?sort=version&limit=1&issue="+issue, nil, "alice"), http.StatusOK))
+	_, query, _ := strings.Cut(*first.Next, "?")
+	tooMany := make([]string, contracts.HandoffBodiesMaxIDs+1)
+	for index := range tooMany {
+		tooMany[index] = uuid.NewString()
+	}
 	for _, refused := range []struct {
 		query, code string
 		status      int
@@ -146,13 +170,17 @@ func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 		{"", "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
 		{"ids=" + uuid.NewString(), "INVALID_QUERY", http.StatusBadRequest, []string{"issue is required"}},
 		{"issue=LIST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, []string{"LIST-999"}},
-		{"issue=" + issue + "&phase=Plan", "HANDOFF_INPUT", http.StatusBadRequest, []string{"phase"}},
+		{"issue=" + issue + "&phase=Plan", "INVALID_INPUT", http.StatusBadRequest, []string{"phase"}},
 		{"issue=" + issue + "&limit=201", "INVALID_LIMIT", http.StatusBadRequest, []string{"200"}},
 		{"issue=" + issue + "&include=body&limit=21", "INVALID_LIMIT", http.StatusBadRequest, []string{"from 0 to 20"}},
 		{"issue=" + issue + "&sort=phase", "INVALID_QUERY", http.StatusBadRequest, []string{"created_at", "version"}},
 		{"issue=" + issue + "&offset=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest, []string{"offset", "issue", "phase", "ids", "include", "sort", "limit"}},
-		{"issue=" + issue + "&ids=", "INVALID_QUERY", http.StatusBadRequest, []string{"ids"}},
-		{"issue=" + issue + "&ids=first", "HANDOFF_ID_INPUT", http.StatusBadRequest, []string{"first"}},
+		{"issue=" + issue + "&ids=", "INVALID_INPUT", http.StatusBadRequest, []string{"ids"}},
+		{"issue=" + issue + "&ids=first", "INVALID_INPUT", http.StatusBadRequest, []string{"first"}},
+		{"issue=" + issue + "&ids=" + strings.Join(tooMany, ","), "CAP_EXCEEDED", http.StatusBadRequest, []string{"ids", "at most"}},
+		{"issue=" + issue + "&page_token=first", "PAGE_TOKEN_INVALID", http.StatusBadRequest, []string{"page_token"}},
+		{strings.Replace(query, "sort=version", "sort=-version", 1), "PAGE_TOKEN_FILTERS", http.StatusBadRequest, []string{"another sort"}},
+		{strings.Replace(query, "issue="+issue, "issue="+other, 1), "PAGE_TOKEN_FILTERS", http.StatusBadRequest, []string{"other filters"}},
 	} {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/handoffs?"+refused.query, nil, "alice")
 		code, words := testserver.RefusalOf(t, answer)
