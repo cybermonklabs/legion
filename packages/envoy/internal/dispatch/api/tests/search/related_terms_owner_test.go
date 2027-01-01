@@ -207,8 +207,8 @@ func TestTheTermsStepWeighsAsTheOwnerUnderEachRouteThatPicks(t *testing.T) {
 	for _, name := range termsOwnerRoutes {
 		routeCtx := store.WithOwnerRules(ctx, name, routes[name].OwnerRules)
 		outside, err := termsOwnerOnRequests(routeCtx, rig, requests, readers[termsOwnerOutsider], priv)
-		if err != nil || outside.Items != 0 || slices.ContainsFunc(outside.Terms, func(term searchkit.RelatedTermForTest) bool { return term.DF != 0 }) {
-			t.Errorf("%s: erin, who does not read PRIV, gets %s, %v for PRIV, want no count", name, relatedTermsExact(outside), err)
+		if err != nil || outside.Items != 0 || slices.ContainsFunc(outside.Terms, func(term searchkit.RelatedTermForTest) bool { return term.DF != 1 }) {
+			t.Errorf("%s: erin, who does not read PRIV, gets %s, %v for PRIV, want no count: no items, and each word at 1, where the pick puts a word that nothing counted", name, relatedTermsExact(outside), err)
 		}
 		inside, err := termsOwnerOnRequests(routeCtx, rig, requests, readers[apitest.BrokerTestPerson], priv)
 		if err != nil || inside.Items == 0 {
