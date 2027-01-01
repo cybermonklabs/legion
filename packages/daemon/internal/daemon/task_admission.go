@@ -232,12 +232,17 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			fact.TodoMoveSeq = todo.move
 		}
-		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
+		stranded := recorded != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.ReadmittedSeq == 0 && treeEnded(records[recorded.Tree])
+		if recorded != nil && (fact.TodoMoveSeq <= recorded.ReadmittedSeq || stranded) && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			var passed []intake.IssueHint
 			err := intake.ErrTaskLogUnusable
-			if claim.IsTreeRoot(recorded.Key, recorded.Tree) && recorded.Behind(fact.Seq) {
-				passed, err = w.listingPassesStopOfRoot(ctx, readLog, *recorded, fact)
+			if (stranded || claim.IsTreeRoot(recorded.Key, recorded.Tree)) && recorded.Behind(fact.Seq) {
+				if stranded {
+					passed, err = w.listingPassesParkBelowEndedTree(ctx, readLog, *recorded, fact)
+				} else {
+					passed, err = w.listingPassesStopOfRoot(ctx, readLog, *recorded, fact)
+				}
 				if err != nil && !errors.Is(err, intake.ErrTaskLogUnusable) {
 					w.log.Warn("could not read whether the listing passes a stop of the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
 					w.taskIssues.deferAdmissionRead(fact.Key)
@@ -380,6 +385,16 @@ func (w *workflowRuntime) todoWaitsForStopAbove(ctx context.Context, todo intake
 	w.wakeIssueReconcile(above)
 	w.wakeIssueReconcile(todo.Key)
 	return true, nil
+}
+
+func (w *workflowRuntime) listingPassesParkBelowEndedTree(ctx context.Context, read eventPageRead, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {
+	missed, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
+	if err != nil || !slices.ContainsFunc(missed, func(event intake.TaskMissedEvent) bool {
+		return event.Lifecycle != nil && event.Lifecycle.Change.Parked
+	}) {
+		return nil, err
+	}
+	return w.listingPassesStopOfRoot(ctx, read, recorded, listed)
 }
 
 func treeEnded(top *record.Issue) bool {
