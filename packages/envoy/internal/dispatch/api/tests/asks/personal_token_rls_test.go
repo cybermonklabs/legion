@@ -144,7 +144,7 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 		http.StatusNotFound, "NOT_FOUND")
 	rig.Admit(t, "PRIV", apitest.AccessFull)
 	requireMarks("to a reader who sees the private project", every)
-	apitest.RequireTaken(t, "revoke the token", apitest.DispatchRequest(t, requests, http.MethodDelete, "/api/v1/me/agent-tokens/"+own.ID, nil, apitest.AccessFull), http.StatusNoContent)
+	apitest.RequireTaken(t, "revoke the token", apitest.DispatchRequest(t, requests, http.MethodDelete, "/api/v2/tokens/"+own.ID, nil, apitest.AccessFull), http.StatusNoContent)
 	requireMarks("after the token is revoked", every)
 	rig.MakeRestricted(t, apitest.AccessFull)
 	requireAgreementRefusal(t, "a limited member reads their agreements",

@@ -26,6 +26,8 @@ const (
 	tokenCallerProject = "TOKENS"
 )
 
+var bothTokensAddresses = []string{oldTokensAddress, finalTokensAddress}
+
 type tokenCallerWorld struct {
 	*callerWorld
 	target callerTarget
@@ -54,14 +56,7 @@ type tokenAnswer struct {
 	body          string
 }
 
-const tokenAnswerReplayed = ", replayed"
-
 func (answer tokenAnswer) String() string { return answer.reply + "\n\t\t" + answer.fields }
-
-func (answer tokenAnswer) beforeItsKeyIsRead() tokenAnswer {
-	answer.reply = strings.Replace(strings.TrimSuffix(answer.reply, tokenAnswerReplayed), callerNamesKey, "", 1)
-	return answer
-}
 
 func (w tokenCallerWorld) ask(t *testing.T, kind capturedCaller, send callerSend, varies ...string) tokenAnswer {
 	t.Helper()
@@ -72,7 +67,7 @@ func (w tokenCallerWorld) ask(t *testing.T, kind capturedCaller, send callerSend
 		bytes.NewReader(response.Body.Bytes()), request.Header.Get(contracts.IdempotencyKeyHeader))
 	answer := tokenAnswer{status: response.Code, reply: reply.withCaller(), body: response.Body.String()}
 	if response.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
-		answer.reply += tokenAnswerReplayed
+		answer.reply += ", replayed"
 	}
 	if response.Code < http.StatusBadRequest {
 		answer.fields = tokenFields(t, response.Body.Bytes(), varies)
@@ -121,7 +116,7 @@ type tokenCase struct {
 	send        func(t *testing.T) (suffix string, body any)
 }
 
-func (w tokenCallerWorld) holdOldAddress(t *testing.T, method string, cases []tokenCase, varies ...string) {
+func (w tokenCallerWorld) hold(t *testing.T, method string, addresses []string, cases []tokenCase, varies ...string) {
 	t.Helper()
 	statuses := map[int]int{}
 	for _, c := range cases {
@@ -129,8 +124,8 @@ func (w tokenCallerWorld) holdOldAddress(t *testing.T, method string, cases []to
 			if kind.only != nil {
 				continue
 			}
-			var answers [2][2]tokenAnswer
-			for at, address := range []string{oldTokensAddress, finalTokensAddress} {
+			answers := make([][2]tokenAnswer, len(addresses))
+			for at, address := range addresses {
 				suffix, body := c.send(t)
 				send := callerSend{method: method, target: address + suffix, body: body}
 				if method != http.MethodGet {
@@ -144,11 +139,7 @@ func (w tokenCallerWorld) holdOldAddress(t *testing.T, method string, cases []to
 				statuses[answers[at][0].status]++
 			}
 			for round, when := range []string{"", ", sent once more"} {
-				was, is := answers[0][round], answers[1][round]
-				if was.status == http.StatusNotFound {
-					was = was.beforeItsKeyIsRead()
-				}
-				if was.String() != is.String() {
+				if was, is := answers[0][round], answers[len(answers)-1][round]; was.String() != is.String() {
 					t.Errorf("%s, as %s%s:\n\tthe old address answered %s\n\tthe final one answered %s", c.name, kind.id, when, was, is)
 				}
 			}
@@ -168,12 +159,12 @@ func TestTheTokenListAnswersEachCallerAsItsOldAddressDoes(t *testing.T) {
 	hidden := w.mint(t, "alice", "lists another project", []string{model.ScopePerson}, callerOtherProject)
 	w.mint(t, "alice", "reads", []string{model.ScopeRead})
 	revoked := w.mint(t, "alice", "was revoked", []string{model.ScopePerson})
-	apitest.RequireTaken(t, "revoke a token", apitest.DispatchRequest(t, w.handler, http.MethodDelete, oldTokensAddress+"/"+revoked.ID, nil, "alice"), http.StatusNoContent)
+	apitest.RequireTaken(t, "revoke a token", apitest.DispatchRequest(t, w.handler, http.MethodDelete, finalTokensAddress+"/"+revoked.ID, nil, "alice"), http.StatusNoContent)
 	others := w.mint(t, callerOutsider, "another person's", []string{model.ScopePerson})
 	query := func(suffix string) func(*testing.T) (string, any) {
 		return func(*testing.T) (string, any) { return suffix, nil }
 	}
-	w.holdOldAddress(t, http.MethodGet, []tokenCase{
+	w.hold(t, http.MethodGet, bothTokensAddresses, []tokenCase{
 		{"every token", 200, 200, query("")},
 		{"the newest token alone", 200, 200, query("?limit=1")},
 		{"a page past the most", 400, 400, query("?limit=201")},
@@ -320,7 +311,7 @@ func TestATokenIsMadeForEachCallerAsAtItsOldAddress(t *testing.T) {
 		return func(*testing.T) (string, any) { return "", fields }
 	}
 	person := []string{model.ScopePerson}
-	w.holdOldAddress(t, http.MethodPost, []tokenCase{
+	w.hold(t, http.MethodPost, bothTokensAddresses, []tokenCase{
 		{"a token of the default scopes", 201, 409, body(map[string]any{"name": "default"})},
 		{"a token that lists a project", 201, 409, body(map[string]any{"name": "listing", "scopes": person, "projects": []string{callerOtherProject}})},
 		{"a read-only token", 201, 409, body(map[string]any{"name": "reader", "scopes": []string{model.ScopeRead}})},
@@ -355,7 +346,7 @@ func TestATokenIsMadeForEachCallerAsAtItsOldAddress(t *testing.T) {
 	}
 }
 
-func TestATokensScopesChangeForEachCallerAsAtItsOldAddress(t *testing.T) {
+func TestATokensScopesChangeAtItsFinalAddress(t *testing.T) {
 	t.Parallel()
 	w := newTokenCallerWorld(t)
 	person := []string{model.ScopePerson}
@@ -369,7 +360,7 @@ func TestATokensScopesChangeForEachCallerAsAtItsOldAddress(t *testing.T) {
 	missing := func(id string) func(*testing.T) (string, any) {
 		return func(*testing.T) (string, any) { return "/" + id, map[string]any{"scopes": person} }
 	}
-	w.holdOldAddress(t, http.MethodPatch, []tokenCase{
+	w.hold(t, http.MethodPatch, []string{finalTokensAddress}, []tokenCase{
 		{"a token it sees", 200, 200, change("alice", both, map[string]any{"scopes": person})},
 		{"a token that lists a project some do not see", 200, 200, change("alice", both, map[string]any{"scopes": person}, callerOtherProject)},
 		{"another person's token", 404, 404, change(callerOutsider, both, map[string]any{"scopes": person})},

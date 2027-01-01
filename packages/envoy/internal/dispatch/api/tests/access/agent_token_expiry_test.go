@@ -275,7 +275,7 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	t.Run("a revoked token past its expiry", func(t *testing.T) {
 		kind := tokenKinds[0]
 		minted := mintTokenAt(t, handler, "/api/v2/me/agent-tokens", tokenExpiryLogin, "revoked, then expired", kind.scopes, nil)
-		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, tokenExpiryLogin); response.Code != http.StatusNoContent {
+		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, tokenItems+minted.ID, nil, tokenExpiryLogin); response.Code != http.StatusNoContent {
 			t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 		}
 		expiry := testserver.DatabaseNow(t, database.Pool).Add(time.Hour)
@@ -550,10 +550,10 @@ func TestAScopeChangeKeepsTheExpiry(t *testing.T) {
 		} {
 			t.Run(version+", "+mint.name, func(t *testing.T) {
 				minted := mintTokenAt(t, handler, version+"/me/agent-tokens", tokenExpiryLogin, version+", "+mint.name, []string{model.ScopePerson}, mint.expiresAt)
-				patched := apitest.DispatchRequest(t, handler, http.MethodPatch, version+"/me/agent-tokens/"+minted.ID,
+				patched := apitest.DispatchRequest(t, handler, http.MethodPatch, tokenItems+minted.ID,
 					map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, tokenExpiryLogin)
 				if patched.Code != http.StatusOK {
-					t.Fatalf("PATCH %s/me/agent-tokens/{id}: status=%d body=%s", version, patched.Code, patched.Body.String())
+					t.Fatalf("PATCH %s{id}: status=%d body=%s", tokenItems, patched.Code, patched.Body.String())
 				}
 				answered := apitest.DecodeBody[apitest.AgentTokenRow](t, patched)
 				if !slices.Equal(answered.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {

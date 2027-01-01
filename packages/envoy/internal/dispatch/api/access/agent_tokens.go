@@ -115,32 +115,19 @@ func (s *Server) holdsAgentToken(ctx context.Context, id, owner string, reach ag
 	return held, nil
 }
 
-func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string, missing error) (agentTokenReach, bool) {
+func (s *Server) requireAgentToken(w http.ResponseWriter, r *http.Request, owner string) (agentTokenReach, bool) {
 	reach, err := s.agentTokenReachOf(r)
 	held, id := false, r.PathValue("id")
 	if err == nil && uuid.Validate(id) == nil {
 		held, err = s.holdsAgentToken(r.Context(), id, owner, reach)
 	}
 	if err == nil && !held {
-		err = missing
+		err = missingAgentTokenV2(id)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 	}
 	return reach, err == nil
-}
-
-func (s *Server) authorizeStoredAgentToken(w http.ResponseWriter, r *http.Request, missing error) bool {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return false
-	}
-	_, held := s.requireAgentToken(w, r, actor.ID, missing)
-	return held
-}
-
-func (s *Server) authorizeStoredAgentTokenV1(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-	return s.authorizeStoredAgentToken(w, r, core.Errorf(apicode.NotFound, "not found"))
 }
 
 // listAgentTokens is GET /api/v1/me/agent-tokens: the caller's tokens of both tables that the
@@ -337,50 +324,24 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	core.WriteJSON(w, http.StatusCreated, CreateAgentTokenResponse{AgentToken: token, Token: plaintext})
 }
 
-// updateAgentTokenScopesInput is the body of the /api/v1 and /api/v2 token PATCHes.
+// updateAgentTokenScopesInput is the body of PATCH /api/v2/tokens/{id}.
 // No token changes to or from read only.
 type updateAgentTokenScopesInput struct {
 	Scopes *[]string `json:"scopes" required:"true" enum:"person,approve,p0,settings,issue-create"`
 }
 
-// updateAgentTokenScopes is PATCH /api/v1/me/agent-tokens/{id}: the whole set one of the
-// caller's own tokens is to hold, with the mint's refusals. Its answer holds no plaintext — the
-// token's secret was shown once, at the mint — so its key keeps that answer, which is why its
-// declaration states no AnswerHoldsSecret. The update runs in a transaction of the shared
-// pool, as every keyed write does: the commit step marks the request's key committed with the
-// write itself (MarkRequestKeyCommitted).
+// updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
+// and answers the token: the work of PATCH /api/v2/tokens/{id} once it has read its body, with the
+// mint's refusals. Its answer holds no plaintext — the token's secret was shown once, at the mint —
+// so its key keeps that answer, which is why its declaration states no AnswerHoldsSecret. It writes
+// the scopes alone, so the token keeps its expires_at: a change of scopes never extends a token. The
+// update runs in a transaction of the shared pool, as every keyed write does: the commit step marks
+// the request's key committed with the write itself (MarkRequestKeyCommitted).
 //
 // No token changes to or from read only, so both are 400 TOKEN_SCOPES_INPUT: a set that holds
 // read, since a token that writes never gains it, and any set for a read-only token, whose scopes
 // never change at all. An agent holding a token keeps what it was given until the token is
 // revoked; a person who wants it to read only, or to write, makes a new token.
-func (s *Server) updateAgentTokenScopes(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	if !core.RequireUUIDPath(w, r, "token", apicode.TokenIDInput) {
-		return
-	}
-	var input updateAgentTokenScopesInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	reach, err := s.agentTokenReachOf(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.updateAgentTokenScopesFrom(w, r, actor, reach, input)
-}
-
-// updateAgentTokenScopesFrom gives the caller's token the path's {id} names the set input holds
-// and answers the token: the work of PATCH /api/v1/me/agent-tokens/{id} and PATCH
-// /api/v2/me/agent-tokens/{id} once each has read its body. It writes the scopes alone, so the
-// token keeps its expires_at: a change of scopes never extends a token. A token of another
-// person's, one out of the request's reach, or none, is 404 NOT_FOUND; the /api/v2 route has
-// answered its own 404 for one already.
 func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Request, actor model.Actor, reach agentTokenReach, input updateAgentTokenScopesInput) {
 	if input.Scopes == nil {
 		core.WriteError(w, r, apicode.TokenScopesInput,
@@ -438,7 +399,7 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 				"this request's token lists projects, so it gives a token that lists none no scope that the other does not hold already")
 			return
 		}
-		core.WriteError(w, r, apicode.NotFound, "not found")
+		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
 		return
 	}
 	if err != nil {
@@ -584,39 +545,13 @@ func credentialListsProjects(r *http.Request) bool {
 	return caller.Credential != nil && (len(caller.Credential.Projects) > 0 || len(caller.Credential.LostProjects) > 0)
 }
 
-// revokeAgentToken is DELETE /api/v1/me/agent-tokens/{id}: it revokes one of the caller's tokens,
-// whichever table keeps it, in one statement. A token already revoked keeps the time it was first
-// revoked, so a repeat answers 204 as the first did. Once the statement commits, this process
-// drops the token from its identity cache (identity.Cache.ForgetToken, in revokeAgentTokenOf), so
-// the token's next request here is refused 401 TOKEN_REVOKED. Every other process refuses the
-// token's requests and closes its sockets once its own entry ends, at most
-// identity.IdentityCacheTTL (five seconds) from the read that made it, and the socket's next
+// revokeAgentTokenOf revokes a token, whichever table keeps it, in one statement. A token already
+// revoked keeps the time it was first revoked, so a repeat answers 204 as the first did. Once the
+// statement commits, this process drops the token from its identity cache
+// (identity.Cache.ForgetToken), so the token's next request here is refused 401 TOKEN_REVOKED.
+// Every other process refuses the token's requests and closes its sockets once its own entry ends,
+// at most identity.IdentityCacheTTL (five seconds) from the read that made it, and the socket's next
 // check (Deps.CredentialCheck, one second) after that.
-func (s *Server) revokeAgentToken(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	if !core.RequireUUIDPath(w, r, "token", apicode.TokenIDInput) {
-		return
-	}
-	reach, err := s.agentTokenReachOf(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !revoked {
-		core.WriteError(w, r, apicode.NotFound, "not found")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func (s *Server) revokeAgentTokenOf(ctx context.Context, rule store.OwnerRule, id, by string, reach agentTokenReach) (bool, error) {
 	tx, err := s.Begin(ctx)
 	if err != nil {

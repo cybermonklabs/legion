@@ -99,6 +99,18 @@ func TestAnEndedAPIV2RouteNamesWhatTookItsPlace(t *testing.T) {
 	}
 }
 
+func TestTheOldAddressOfATokenNamesItsNewOne(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	for _, method := range []string{http.MethodDelete, http.MethodPatch} {
+		const old = "/api/v2/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+		refusal := requireCodedRefusal(t, method+" "+old, serveAt(handler, method, old), http.StatusGone, "API_ROUTE_ENDED")
+		if want := method + " /api/v2/tokens/{id}"; refusal.Hint != want || !strings.Contains(refusal.Error, ". Use "+want+" in its place. ") {
+			t.Errorf("%s %s answered %q with the hint %q, want both to name %s", method, old, refusal.Error, refusal.Hint, want)
+		}
+	}
+}
+
 func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	t.Parallel()
 	handler, ctx := newTestRouter(t)

@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `DELETE` and `PATCH` of `/api/v1/me/agent-tokens/{id}` and of `/api/v2/me/agent-tokens/{id}`. Revoke a personal agent token with `DELETE /api/v2/tokens/{id}` and set its scopes with `PATCH /api/v2/tokens/{id}`.
+  The old `/api/v2` addresses answer `410 API_ROUTE_ENDED`, which names the new one, and the old `/api/v1` addresses answer `410 API_V1_ENDED`. `GET` and `POST` of `/me/agent-tokens` stay in both versions.
+  A Settings page that was open before the update uses the old addresses, so reload it.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-10470

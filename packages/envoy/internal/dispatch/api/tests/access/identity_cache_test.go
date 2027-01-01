@@ -654,7 +654,7 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     /api/v2/tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
 //     drop still finds the entry the lower-case id::text keyed.
-//   - A change of a token's scopes (PATCH /api/v2/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
+//   - A change of a token's scopes (PATCH /api/v2/tokens/{id}: updateAgentTokenScopesFrom)
 //     from person and approve to person alone, which the next request acts under.
 func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 	t.Parallel()
@@ -796,7 +796,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 				t.Fatalf("the token acts under %q before the change, want approve and person", before)
 			}
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
-			if response := p.serve(write(cookie, http.MethodPatch, "/api/v2/me/agent-tokens/"+id, map[string]any{"scopes": []string{model.ScopePerson}})); response.Code != http.StatusOK {
+			if response := p.serve(write(cookie, http.MethodPatch, "/api/v2/tokens/"+id, map[string]any{"scopes": []string{model.ScopePerson}})); response.Code != http.StatusOK {
 				t.Fatalf("change the token's scopes: status=%d body=%s, want 200", response.Code, response.Body.String())
 			}
 			if after := scopes(); !slices.Equal(after, []string{model.ScopePerson}) {

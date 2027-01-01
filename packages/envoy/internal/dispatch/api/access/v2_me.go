@@ -141,32 +141,16 @@ func missingAgentTokenV2(id string) error {
 }
 
 func (s *Server) authorizeAgentTokenKeyV2(w http.ResponseWriter, r *http.Request) bool {
-	return s.authorizeStoredAgentToken(w, r, missingAgentTokenV2(r.PathValue("id")))
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return false
+	}
+	_, held := s.requireAgentToken(w, r, actor.ID)
+	return held
 }
 
 func (s *Server) authorizeStoredAgentTokenV2(w http.ResponseWriter, r *http.Request, _ []byte) bool {
 	return s.authorizeAgentTokenKeyV2(w, r)
-}
-
-func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
-	if !held {
-		return
-	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if !revoked {
-		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func noRevocableAgentTokenV2(id string) error {
@@ -253,7 +237,7 @@ func (s *Server) updateAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	reach, held := s.requireAgentToken(w, r, actor.ID, missingAgentTokenV2(r.PathValue("id")))
+	reach, held := s.requireAgentToken(w, r, actor.ID)
 	if !held {
 		return
 	}

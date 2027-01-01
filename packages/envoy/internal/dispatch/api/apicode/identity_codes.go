@@ -71,7 +71,6 @@ var (
 )
 
 var (
-	TokenIDInput     = both("TOKEN_ID_INPUT", http.StatusBadRequest, "The agent token id in the path is not a whole UUID.")
 	TokenExpired     = both("TOKEN_EXPIRED", http.StatusUnauthorized, "The personal agent token is past its expiry; its owner mints a new one in Settings.")
 	TokenRevoked     = both("TOKEN_REVOKED", http.StatusUnauthorized, "The personal agent token has been revoked.")
 	TokenScopesInput = both("TOKEN_SCOPES_INPUT", http.StatusBadRequest, "The token's scopes are invalid: for example a change omits scopes, names read, or changes a read-only token, whose scopes never change; one is no scope this deployment knows; approve is named without person; or read is named beside a scope that writes.")

@@ -94,6 +94,8 @@ func TestAnAPIV1AddressNoRouteServesSaysWhereToGo(t *testing.T) {
 		{"the old write of the delivery settings", http.MethodPut, "/api/v1/settings/delivery"},
 		{"the old write of the new-issue settings", http.MethodPut, "/api/v1/settings/new-issue"},
 		{"the old removal of the new-issue settings", http.MethodDelete, "/api/v1/settings/new-issue"},
+		{"the old revoke of an agent token", http.MethodDelete, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
+		{"the old change of an agent token", http.MethodPatch, "/api/v1/me/agent-tokens/5a660655-04ad-4ce0-8a9b-93dd03c412b7"},
 		{"an ask's rewrite", http.MethodPost, "/api/v1/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/rewrites"},
 		{"the count of asks waiting on a person", http.MethodGet, "/api/v1/me/asks/waiting-count"},
 		{"an ask's snooze", http.MethodPut, "/api/v1/me/asks/5a660655-04ad-4ce0-8a9b-93dd03c412b7/snooze"},

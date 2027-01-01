@@ -1235,7 +1235,6 @@ describe("every committed recording answers what the generated contract declares
       ["PATCH", "/api/v2/tokens/one"],
       ["GET", "/api/v2/me/agent-tokens"],
       ["GET", "/api/v1/me/agent-tokens"],
-      ["PATCH", "/api/v1/me/agent-tokens/one"],
       ["PATCH", "/api/v1/issues/CORE-1"],
     ].map(([method = "", path = ""]) => ({ method, path }));
     const { done, har } = await recordingRun(asked);

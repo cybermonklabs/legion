@@ -121,7 +121,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
 		return credential{header: apitest.WithBearer(secret), end: func(t *testing.T) {
 			t.Helper()
-			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 			}
 		}}

@@ -5,7 +5,6 @@ package access_test
 var sendsNothing = []string{
 	"DELETE /api/v2/credential-grants/{id}",
 	"DELETE /api/v2/machine-logins/{id}",
-	"DELETE /api/v2/me/agent-tokens/{id}",
 	"DELETE /api/v2/me/github-account",
 	"DELETE /api/v2/me/push-subscriptions/{id}",
 	"DELETE /api/v2/me/signins/{id}",
@@ -104,7 +103,6 @@ var sendsNothing = []string{
 	"GET /api/v2/words",
 	"GET /api/v2/workflow-changes",
 	"GET /api/v2: a page of it",
-	"PATCH /api/v2/me/agent-tokens/{id}",
 	"PATCH /api/v2/me/marks/{kind}/{id}: agent",
 	"PATCH /api/v2/me/marks/{kind}/{id}: message",
 	"PATCH /api/v2/me/marks/{kind}/{id}: message dismissed as the page drew it",

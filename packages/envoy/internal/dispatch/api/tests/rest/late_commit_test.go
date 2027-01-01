@@ -246,7 +246,7 @@ func TestAWriteWhoseTokenEndsWhileItWaitsForALockStoresNothing(t *testing.T) {
 		code string
 	}{
 		{name: "revoked", code: "TOKEN_REVOKED", end: func(t *testing.T, pair *testserver.CheckPair, id string) {
-			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+			if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 			}
 		}},
@@ -291,7 +291,7 @@ func TestATokenThatRevokesItselfBehindALockIsRevoked(t *testing.T) {
 	holdToken := func(t *testing.T, pair *testserver.CheckPair) func() {
 		return lockstep.HoldRow(t, pair.Database, &lockstep.Hold{Name: "the token", Step: "token"}, `select 1 from agent_tokens where id = $1 for update`, id).Release
 	}
-	revoke := lockedWrite{method: http.MethodDelete, path: "/api/v2/me/agent-tokens/" + id}
+	revoke := lockedWrite{method: http.MethodDelete, path: "/api/v2/tokens/" + id}
 	late := answeredBehindALock(t, pair, holdToken, revoke.request(apitest.WithBearer(secret)), func(*testing.T) {})
 	if revoked := apitest.CountRows(t, pair.Database, `select count(*) from agent_tokens where id = $1 and revoked_at is not null`, id); late.Code != http.StatusNoContent || revoked != 1 {
 		t.Errorf("the token's own revoke was answered %d %s and %d tokens are revoked, want 204 and one", late.Code, late.Body, revoked)

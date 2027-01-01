@@ -347,11 +347,11 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 		t.Fatalf("mint agent token: status=%d body=%s", minted.Code, minted.Body.String())
 	}
 	revoked := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+revoked.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	revokedReader := apitest.MintPersonalToken(t, handler, "alice", "revoked-reader", []string{model.ScopeRead, model.ScopePerson})
-	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
+	if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	unknown, _ := access.NewAgentTokenForTest()

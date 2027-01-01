@@ -25,7 +25,6 @@ type limitedTokenGrant struct {
 var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"DELETE /api/v2/credential-grants/{id}":               {approveOnly: true},
 	"DELETE /api/v2/machine-logins/{id}":                  {approveOnly: true},
-	"DELETE /api/v2/me/agent-tokens/{id}":                 {approveOnly: true},
 	"DELETE /api/v2/me/signins/{id}":                      {approveOnly: true},
 	"DELETE /api/v2/tokens/{id}":                          {approveOnly: true},
 	"GET /api/v2/_test/read-check/{kind}/{id}":            {approveOnly: true},

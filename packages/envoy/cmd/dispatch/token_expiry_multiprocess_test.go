@@ -96,7 +96,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Run("a change of scopes keeps the expiry", func(t *testing.T) {
 		named := expiryDatabaseNow(t, database).Add(20 * 24 * time.Hour)
 		token := minted(t, mint(t, map[string]any{"name": "its scopes change", "scopes": []string{model.ScopePerson}, "expires_at": named.Format(time.RFC3339Nano)}))
-		patched := process.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID,
+		patched := process.send(t, http.MethodPatch, "/api/v2/tokens/"+token.ID,
 			encodedBody(t, map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}), person)
 		var answered expiringToken
 		if patched.status != http.StatusOK || json.Unmarshal(patched.body, &answered) != nil {

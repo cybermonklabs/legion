@@ -240,7 +240,7 @@ func TestPersonalTokenAPIsRemoveAndRestoreIssueCreate(t *testing.T) {
 				{model.ScopeIssueCreate}, {}, {model.ScopeIssueCreate},
 			} {
 				if step > 0 {
-					changed := send(t, http.MethodPatch, path+"/"+minted.ID, map[string]any{"scopes": scopes})
+					changed := send(t, http.MethodPatch, "/api/v2/tokens/"+minted.ID, map[string]any{"scopes": scopes})
 					if changed.Code != http.StatusOK {
 						t.Fatalf("change creator to %q: status %d, want %d", scopes, changed.Code, http.StatusOK)
 					}
@@ -280,7 +280,7 @@ func TestPersonalTokenAPIsBoundIssueCreateDelegation(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		path := prefix + "/me/agent-tokens"
 		for _, target := range targets {
-			method, route := http.MethodPatch, path+"/"+target
+			method, route := http.MethodPatch, "/api/v2/tokens/"+target
 			body := map[string]any{"scopes": []string{model.ScopePerson, model.ScopeIssueCreate}}
 			if target == "" {
 				method, route = http.MethodPost, path
@@ -323,9 +323,9 @@ func TestPersonalTokenAPIsRefuseReadBesideIssueCreateBeforeStorage(t *testing.T)
 		}{
 			{http.MethodPost, path, []string{model.ScopeRead, model.ScopeIssueCreate}},
 			{http.MethodPost, path, []string{model.ScopeRead, model.ScopePerson, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + reader, []string{model.ScopeRead, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + writer, []string{model.ScopeRead, model.ScopeIssueCreate}},
-			{http.MethodPatch, path + "/" + reader, []string{model.ScopeIssueCreate}},
+			{http.MethodPatch, "/api/v2/tokens/" + reader, []string{model.ScopeRead, model.ScopeIssueCreate}},
+			{http.MethodPatch, "/api/v2/tokens/" + writer, []string{model.ScopeRead, model.ScopeIssueCreate}},
+			{http.MethodPatch, "/api/v2/tokens/" + reader, []string{model.ScopeIssueCreate}},
 		} {
 			before := apitest.ListedTokenScopes(t, handler)
 			writers := apitest.CountRows(t, database, "select count(*) from agent_tokens")

@@ -80,7 +80,7 @@ func TestEachAnswerToAPersonalTokenCarriesItsExpiry(t *testing.T) {
 	other := mint("other", []string{model.ScopePerson}, expiry.Add(24*time.Hour))
 	readOnly := mint("read-only", []string{model.ScopeRead}, expiry)
 	revoked := mint("revoked", []string{model.ScopePerson}, expiry)
-	if response := asPerson(http.MethodDelete, "/api/v2/me/agent-tokens/"+revoked.ID, nil); response.Code != http.StatusNoContent {
+	if response := asPerson(http.MethodDelete, "/api/v2/tokens/"+revoked.ID, nil); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	expired := mint("expired", []string{model.ScopePerson}, expiry)

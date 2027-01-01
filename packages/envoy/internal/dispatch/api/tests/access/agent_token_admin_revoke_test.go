@@ -97,7 +97,7 @@ func TestATokenIsRevokedByItsOwnerAndByAnAdministrator(t *testing.T) {
 	}
 	ownerRevokes := func(t *testing.T, id string) {
 		t.Helper()
-		apitest.WantAccess(t, "the owner's own revoke", f.Send(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, apitest.AccessFull),
+		apitest.WantAccess(t, "the owner's own revoke", f.Send(t, http.MethodDelete, "/api/v2/tokens/"+id, nil, apitest.AccessFull),
 			http.StatusNoContent, apicode.Code{})
 	}
 
@@ -513,7 +513,7 @@ func TestATokenThatListsProjectsNeitherMakesNorWidensATokenWithoutAList(t *testi
 
 			person := atABrowser(t, apitest.AccessAdmin, map[string]any{"name": "acts as the person", "scopes": []string{model.ScopePerson}})
 			change := func(id, credential string, scopes ...string) *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, f.Handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes}, credential)
+				return apitest.AgentRequest(t, f.Handler, http.MethodPatch, tokenItems+id, map[string]any{"scopes": scopes}, credential)
 			}
 			apitest.WantAccess(t, "approve, given to a token without a list by one that lists a project",
 				change(person.ID, listing.Token, both...), http.StatusBadRequest, apicode.ProjectsRequired)

@@ -108,9 +108,9 @@ func TestACredentialWithoutP0CannotGiveIt(t *testing.T) {
 		body               map[string]any
 	}{
 		{"its mint naming p0", http.MethodPost, apitest.AgentTokensPath, map[string]any{"name": "a token with p0", "scopes": withP0}},
-		{"its change of its own scopes adding p0", http.MethodPatch, apitest.AgentTokensPath + "/" + apitest.PersonalTokenID(t, database, without), map[string]any{"scopes": withP0}},
-		{"its change of another token adding p0", http.MethodPatch, apitest.AgentTokensPath + "/" + apitest.PersonalTokenID(t, database, other), map[string]any{"scopes": withP0}},
-		{"its change of a token that holds p0 already to a set that names p0", http.MethodPatch, apitest.AgentTokensPath + "/" + apitest.PersonalTokenID(t, database, holding), map[string]any{"scopes": withP0}},
+		{"its change of its own scopes adding p0", http.MethodPatch, tokenItems + apitest.PersonalTokenID(t, database, without), map[string]any{"scopes": withP0}},
+		{"its change of another token adding p0", http.MethodPatch, tokenItems + apitest.PersonalTokenID(t, database, other), map[string]any{"scopes": withP0}},
+		{"its change of a token that holds p0 already to a set that names p0", http.MethodPatch, tokenItems + apitest.PersonalTokenID(t, database, holding), map[string]any{"scopes": withP0}},
 	} {
 		t.Run(attempt.name, func(t *testing.T) {
 			apitest.RequireP0Refusal(t, send(t, attempt.method, attempt.path, attempt.body))
@@ -137,7 +137,7 @@ func TestAChangeOfScopesGivesP0FromACredentialThatHoldsIt(t *testing.T) {
 	} {
 		t.Run(change.name, func(t *testing.T) {
 			id := apitest.PersonalTokenID(t, database, testserver.PersonalTokenHolding(t, database, model.ScopePerson, model.ScopeApprove))
-			response := change.by(t, http.MethodPatch, apitest.AgentTokensPath+"/"+id, map[string]any{"scopes": want})
+			response := change.by(t, http.MethodPatch, tokenItems+id, map[string]any{"scopes": want})
 			if response.Code != http.StatusOK {
 				t.Fatalf("status=%d, want 200", response.Code)
 			}
@@ -174,9 +174,9 @@ func TestReadAndP0NeverShareAToken(t *testing.T) {
 			map[string]any{"name": "read and p0", "scopes": []string{model.ScopeRead, model.ScopeP0}}},
 		{"a mint naming read, person and p0", http.MethodPost, apitest.AgentTokensPath,
 			map[string]any{"name": "read, person and p0", "scopes": []string{model.ScopeRead, model.ScopePerson, model.ScopeP0}}},
-		{"a change of a read-only token to person and p0", http.MethodPatch, apitest.AgentTokensPath + "/" + reader,
+		{"a change of a read-only token to person and p0", http.MethodPatch, tokenItems + reader,
 			map[string]any{"scopes": []string{model.ScopePerson, model.ScopeP0}}},
-		{"a change of a token that writes to read and p0", http.MethodPatch, apitest.AgentTokensPath + "/" + writer,
+		{"a change of a token that writes to read and p0", http.MethodPatch, tokenItems + writer,
 			map[string]any{"scopes": []string{model.ScopeRead, model.ScopeP0}}},
 	} {
 		t.Run(attempt.name, func(t *testing.T) {

@@ -1868,7 +1868,7 @@ func TestNoMintHoldsLegionStatus(t *testing.T) {
 				}
 			}
 			before := heldScopes(t)
-			edited := minter.send(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+held, map[string]any{
+			edited := minter.send(t, http.MethodPatch, "/api/v2/tokens/"+held, map[string]any{
 				"scopes": []string{model.ScopePerson, model.ScopeLegionStatus},
 			})
 			apitest.RequireRefused(t, edited, minter.status, minter.code)

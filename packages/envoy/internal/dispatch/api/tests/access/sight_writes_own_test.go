@@ -153,14 +153,14 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	send(boxed, "the requests to the own session to leave a hidden issue", http.MethodGet, unsubscribe, sessions, nil, false)
 	send(boxed, "the report that the own session left a hidden issue", put, unsubscribe+"/{event_id}/report", sessions+"/"+events.EnvelopeEventID(request.ID)+"/report", nil, false)
 
-	for at, address := range tokenAddresses {
+	for _, address := range tokenAddresses {
 		tokens := address.path
 		pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
 		ask("a token that lists a visible project", post, tokens, tokens, map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}})
-		if at < len(past.tokens) && past.tokens[at] != "" {
-			ask("an own earlier token that lists HIDDEN changed", patch, tokens+"/{id}", tokens+"/"+past.tokens[at], map[string]any{"scopes": []string{model.ScopePerson}})
-			ask("an own earlier token that lists HIDDEN deleted", remove, tokens+"/{id}", tokens+"/"+past.tokens[at], nil)
-		}
+	}
+	if len(past.tokens) > 0 && past.tokens[0] != "" {
+		ask("an own earlier token that lists HIDDEN changed", patch, tokenItems+"{id}", tokenItems+past.tokens[0], map[string]any{"scopes": []string{model.ScopePerson}})
+		ask("an own earlier token that lists HIDDEN deleted", remove, tokenItems+"{id}", tokenItems+past.tokens[0], nil)
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
 	const push = "/api/v2/me/push-subscriptions"

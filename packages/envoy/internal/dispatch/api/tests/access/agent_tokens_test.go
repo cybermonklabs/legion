@@ -49,7 +49,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	}{
 		{name: "list", method: http.MethodGet, path: "/api/v2/me/agent-tokens"},
 		{name: "mint", method: http.MethodPost, path: "/api/v2/me/agent-tokens", body: map[string]string{"name": "agent"}},
-		{name: "revoke", method: http.MethodDelete, path: "/api/v2/me/agent-tokens/00000000-0000-0000-0000-000000000000"},
+		{name: "revoke", method: http.MethodDelete, path: "/api/v2/tokens/00000000-0000-0000-0000-000000000000"},
 	} {
 		t.Run("the shared token cannot "+test.name, func(t *testing.T) {
 			response := apitest.AgentRequest(t, handler, test.method, test.path, test.body, "agent-token")
@@ -93,7 +93,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 		t.Fatalf("bob agent tokens = %#v, want none", got)
 	}
 
-	bobRevoke := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "bob")
+	bobRevoke := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+minted.ID, nil, "bob")
 	if bobRevoke.Code != http.StatusNotFound {
 		t.Fatalf("bob revokes alice token: status=%d body=%s", bobRevoke.Code, bobRevoke.Body.String())
 	}
@@ -160,7 +160,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	}
 
 	for attempt := 1; attempt <= 2; attempt++ {
-		revoked := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "alice")
+		revoked := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+minted.ID, nil, "alice")
 		if revoked.Code != http.StatusNoContent {
 			t.Fatalf("revoke token attempt %d: status=%d body=%s", attempt, revoked.Code, revoked.Body.String())
 		}
@@ -374,7 +374,7 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 	reader := apitest.MintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
 	patch := func(login, id string, scopes []string) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/agent-tokens/"+id, map[string]any{"scopes": scopes}, login)
+		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/tokens/"+id, map[string]any{"scopes": scopes}, login)
 	}
 	requireRefused := func(what string, response *httptest.ResponseRecorder) {
 		t.Helper()
@@ -446,12 +446,12 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 			}
 		}
 		reads("before the revoke", http.StatusOK)
-		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "bob"); response.Code != http.StatusNotFound {
+		if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+minted.ID, nil, "bob"); response.Code != http.StatusNotFound {
 			t.Fatalf("%s: bob revokes alice's token: status=%d body=%s, want 404", name, response.Code, response.Body.String())
 		}
 		reads("after bob's refused revoke", http.StatusOK)
 		for attempt := 1; attempt <= 2; attempt++ {
-			if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/me/agent-tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
+			if response := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/tokens/"+minted.ID, nil, "alice"); response.Code != http.StatusNoContent {
 				t.Fatalf("%s: revoke attempt %d: status=%d body=%s, want 204", name, attempt, response.Code, response.Body.String())
 			}
 		}

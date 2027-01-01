@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The Dispatch OpenAPI documents no longer have `DELETE` and `PATCH` of `/me/agent-tokens/{id}`, in `/api/v1` and in `/api/v2`. The `/api/v2` document has both for a token at `/api/v2/tokens/{id}`.
+time: 2027-01-01T12:00:00Z
+custom:
+  Issue: INFRA-10470
