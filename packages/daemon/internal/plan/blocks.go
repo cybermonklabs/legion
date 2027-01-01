@@ -78,7 +78,7 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 	for i, task := range read {
 		block, place := taskBlocks[i], places[task.ID]
 		if place.Kind == PlaceElement {
-			if task.Authored != nil {
+			if task.Authored != nil || block.Attributes["check"] != "" {
 				return Plan{}, fmt.Errorf("detail block %s cannot declare a runnable role", task.ID)
 			}
 			p.Elements = append(p.Elements, elementOf(block, task, place, parents[block.ID]))
@@ -91,6 +91,9 @@ func FromBlocks(artifactID, document string, version int, blocks []Block) (Plan,
 			if task.Authored, err = authoredTask(block, string(claim.RoleReviewer)); err != nil {
 				return Plan{}, err
 			}
+		}
+		if task.Authored == nil && block.Attributes["check"] != "" {
+			return Plan{}, fmt.Errorf("task %s names a check without a task role", block.ID)
 		}
 		task.PartOf = place.Task
 		p.Tasks = append(p.Tasks, task)
@@ -151,6 +154,9 @@ func taskOf(block Block) (Task, error) {
 		task.Authored = authored
 		return task, nil
 	}
+	if attributes["merge_of"] != "" {
+		return Task{}, fmt.Errorf("task %s names merge_of without a task role", block.ID)
+	}
 	steps, err := ParseSteps(attributes["steps"])
 	if err != nil {
 		return Task{}, fmt.Errorf("task %s: %w", block.ID, err)
@@ -164,7 +170,8 @@ func taskOf(block Block) (Task, error) {
 func checksWithoutRole(block Block) bool {
 	attributes := block.Attributes
 	_, named := attributes["role"]
-	return !named && len(strings.Fields(attributes["attests"])) > 0 && strings.TrimSpace(attributes["steps"]) == "" && attributes["owner"] == ""
+	return !named && (len(strings.Fields(attributes["attests"])) > 0 || strings.TrimSpace(attributes["check"]) != "") &&
+		strings.TrimSpace(attributes["steps"]) == "" && attributes["owner"] == ""
 }
 
 func authoredTask(block Block, role string) (*AuthoredTask, error) {
@@ -172,6 +179,7 @@ func authoredTask(block Block, role string) (*AuthoredTask, error) {
 	authored := AuthoredTask{
 		Role: role, Agent: attributes["agent"], Model: attributes["model"],
 		Attests: strings.Fields(attributes["attests"]), PullRequest: attributes["pull_request"],
+		Check: attributes["check"], MergeOf: attributes["merge_of"],
 	}
 	if workspace, explicit := attributes["workspace"]; explicit {
 		authored.Workspace = &workspace

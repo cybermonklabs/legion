@@ -10,8 +10,19 @@
     "issue": {
       "type": "string"
     },
+    "pull_id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "pull_request": {
+      "type": "integer"
+    },
     "repository": {
       "type": "string"
+    },
+    "repository_id": {
+      "format": "int64",
+      "type": "integer"
     },
     "revision": {
       "type": "string"

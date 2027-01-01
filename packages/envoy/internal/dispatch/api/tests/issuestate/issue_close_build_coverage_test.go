@@ -327,7 +327,7 @@ func TestAVerifiedCloseReadsAgainForAMergeItsReadDidNotCover(t *testing.T) {
 		}
 		err = rig.Database.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
 			_, err := closes.VerifiedCloseBlockers(t.Context(), tx, model.Issue{Key: rig.Issue, Project: rig.Project}, held,
-				func(string) bool { return true }, nil, verification)
+				func(string) bool { return true }, nil, false, verification)
 			return err
 		})
 		if !errors.Is(err, core.ErrStaleCloseChecks) {

@@ -55,7 +55,7 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheDeliveryOfAJoinThatAttestsItsInp
 				mergePlanTask("next", "implementer", new(true), []string{"join"}),
 				mergePlanTask("accept", RoleAcceptance, nil, tc.acceptNeeds),
 			}
-			err := validateTaskPlan("LEG-1", tasks)
+			err := validateTaskPlan("LEG-1", tasks, "")
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("validateTaskPlan = %v, want no refusal", err)
@@ -261,7 +261,7 @@ func TestAPlanRefusesAnAcceptanceThatWaitsForTheMergeItChecksByFullReferences(t 
 				mergePlanTask("review", "reviewer", nil, nil, "work"),
 				mergePlanTask("next", "implementer", new(true), []string{"work"}),
 				accept,
-			})
+			}, "")
 			switch {
 			case tc.want == "" && err != nil:
 				t.Fatalf("validateTaskPlan = %v, want no refusal", err)

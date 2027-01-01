@@ -337,8 +337,13 @@ func TestAnOwnerPlanEditedWhileLegionPassesItOverIsDecidedAgainFromItsNewVersion
 		named = append(named, *write.PassesOverVersion)
 		mu.Unlock()
 		if *write.PassesOverVersion == edited {
+			if write.MergeMode != dispatch.ExplicitMerges || !slices.ContainsFunc(write.Tasks, func(task dispatch.WorkflowTask) bool {
+				return task.Role == "merger" && task.MergeOf == "implementer"
+			}) {
+				t.Errorf("the selected default write has mode %q and tasks %v, want an explicit merger for implementer", write.MergeMode, write.Tasks)
+			}
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowPlan{ID: workflow.PlanID(custodyTestIssue, 1), Generation: 1, Source: record.PlanSourceDefault,
-				Group: string(config.PlanGroupDefault), Tasks: []dispatch.WorkflowTask{{ID: "implement", Role: "implementer"}}})
+				Group: string(config.PlanGroupDefault), MergeMode: write.MergeMode, Tasks: write.Tasks})
 			return
 		}
 		document := ownerPlanDocument

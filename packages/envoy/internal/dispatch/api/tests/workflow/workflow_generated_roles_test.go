@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -34,11 +35,16 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 	const head = apitest.TaskWorkflowHead
 	for _, role := range []struct {
 		name, kind string
+		upgrade    bool
 	}{
 		{name: "tester", kind: "testing"},
 		{name: "repo-checker", kind: "implementation"},
+		{name: "repo-checker", kind: "implementation", upgrade: true},
 	} {
 		for _, namesPull := range []bool{true, false} {
+			if role.upgrade && namesPull {
+				continue
+			}
 			name := role.name + "/launch_pull"
 			if namesPull {
 				name = role.name + "/reported_pull"
@@ -47,11 +53,30 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 			if waitForScope {
 				name += "_after_checks"
 			}
+			if role.upgrade {
+				name += "_after_merge_migration"
+			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				f := testserver.NewTaskSettlementFixture(t,
-					map[string]any{"id": "work", "role": "implementer", "merges": false},
-					map[string]any{"id": "check", "role": role.name, "type": role.kind, "attests": []string{"work"}, "merges": true})
+				tasks := []map[string]any{
+					{"id": "work", "role": "implementer", "merges": false},
+					{"id": "check", "role": role.name, "type": role.kind, "attests": []string{"work"}, "merges": true},
+				}
+				var f testserver.TaskSettlementFixture
+				if role.upgrade {
+					rig := testserver.NewTaskWorkflowRigOnStore(t, storetest.OpenBeforeExplicitMergeUpgrade(t))
+					rig.HoldSettlementRepository(t)
+					rig.SetPlan(t, tasks...)
+					apitest.WriteHead(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, head, "open", rig.Issue.Key)
+					apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
+					f = testserver.TaskSettlementFixture{
+						TaskWorkflowRig: rig,
+						Settler:         apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(rig.Served), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{}),
+						Team:            uuid.NewString(),
+					}
+				} else {
+					f = testserver.NewTaskSettlementFixture(t, tasks...)
+				}
 				apitest.SeedExec(t, f.Database, "record the protected branch", `
 					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
@@ -59,6 +84,9 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 					update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
 					apitest.SettlementRepo, apitest.SettlementPull)
 				pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+				if role.upgrade {
+					pull.RepositoryID, pull.PullID = apitest.TestPullIDs(pull.Repository, pull.Number)
+				}
 				work, writer := f.Take(t, "work", f.Team), f.Worker(t, "session-write-the-change")
 				f.ReportFor(t, work, f.ConfirmAt(t, work, writer, head), writer,
 					report.Facts{Summary: "Built the change", Commit: head, Body: "{}", PullRequest: pull})
@@ -78,7 +106,44 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 				if namesPull {
 					facts.PullRequest = pull
 				}
-				f.ReportFor(t, check, binding.BindingID, tester, facts)
+				read := func() *workflowstore.TaskWorkflow {
+					t.Helper()
+					w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return w
+				}
+				requireFrozen := func(w *workflowstore.TaskWorkflow) {
+					t.Helper()
+					p := w.Plan
+					if p == nil || p.MergeMode != "" || p.LegacyMergeSlots == nil || len(p.LegacyMergeSlots) != 0 ||
+						p.LegacyMergeWaits == nil || len(p.LegacyMergeWaits) != 0 {
+						t.Fatalf("the migrated plan must retain its original graph without a merge slot or wait: %+v", p)
+					}
+				}
+				if role.upgrade {
+					if err := f.Database.Migrate(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					storetest.ActivateNamedMergeFixture(t, f.Database)
+					apitest.WriteHead(t, f.Database, pull.Repository, pull.Number+1, head, "open", f.Issue.Key)
+					apitest.VerifyFixturePullRepository(t, f.Database, pull.Repository, pull.Number+1)
+					requireNoDuties := func() {
+						t.Helper()
+						w := read()
+						requireFrozen(w)
+						a := w.Attempt(check)
+						if a == nil || a.Report != nil || w.Slot("generated/merger/1/"+a.TaskKey) != nil ||
+							w.Slot("generated/retro/1/"+a.TaskKey) != nil {
+							t.Fatalf("the original attempt must have no report or merge duties: %+v", w)
+						}
+					}
+					requireNoDuties()
+					apitest.RequireRefused(t, f.Submit(t, check, binding.BindingID, writer, facts), http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
+					requireNoDuties()
+				}
+				receipt := f.ReportFor(t, check, binding.BindingID, tester, facts)
 				if waitForScope {
 					if pending := apitest.TaskAttemptIn(t, f.Workflow(t), check); pending.Decision != report.TaskWaiting {
 						t.Fatalf("the tester must wait for its assigned check scope, got %q", pending.Decision)
@@ -86,11 +151,27 @@ func TestAnExplicitlyMergingAttesterGetsDutiesForItsInputPull(t *testing.T) {
 					f.PublishAt(t, head, nil)
 				}
 
-				w, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
-				if err != nil {
-					t.Fatal(err)
+				w := read()
+				if role.upgrade {
+					requireFrozen(w)
 				}
 				checked, input := w.Attempt(check), w.Attempt(work)
+				if role.upgrade {
+					if checked.Report == nil || checked.Report.ID != receipt.ID {
+						t.Fatalf("the migrated plan did not select its signed receipt %s: %+v", receipt.ID, checked.Report)
+					}
+					if producer := w.MergeProducer(pull.Repository, pull.Number); producer != checked {
+						t.Fatalf("the original signed attester was not selected to merge its input pull: %+v", producer)
+					}
+					if producer := w.MergeProducer(pull.Repository, pull.Number+1); producer != nil {
+						t.Fatalf("the signed report also authorized a same-head sibling pull: %+v", producer)
+					}
+					gate := apidelivery.NewGateReader(*api.ServerDepsForTest(f.Served), nil)
+					at, err := gate.ResultsAt(t.Context(), f.Issue.Key, head, pull.Repository, "", pull.Number)
+					if err != nil || !at.Read || !at.AcceptancePassed || len(at.Failing) != 0 {
+						t.Fatalf("the original signed receipt did not open the protected gate for its pull: %+v, %v", at, err)
+					}
+				}
 				if !checked.PassStands || !slices.Contains(checked.Independent, input.TaskKey) {
 					t.Fatalf("the attester must have passed its input independently: %+v", checked)
 				}
@@ -322,52 +403,33 @@ func TestGeneratedMergerAndRetroKeepTheirReportRulesAcrossLaunchTypes(t *testing
 	}
 }
 
-// R2 and R13: in the default plan, whose tasks are those taskgraph.DefaultGraph makes of an
-// implementer, a reviewer and acceptance, the generated merger and retro wait for the architect's
-// acceptance as well as the independent review. After the review passes neither is ready; the
-// acceptance at the reviewed head makes one of each ready.
 func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
-	rig := testserver.NewTaskWorkflowRig(t)
+	rig := testserver.NewActivatedTaskWorkflowRig(t)
 	rig.HoldSettlementRepository(t)
 	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
-	rig.SetPlan(t,
-		map[string]any{"id": "implementer", "role": "implementer", "type": "implementation"},
-		map[string]any{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
-		map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"reviewer"}})
-	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
-	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
-		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
-		t.Fatal(err)
+	const merger = "deliver"
+	apitest.WantStatus(t, "select the default plan with a named merge", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 1, "merge_mode": workflowstore.ExplicitMerges,
+		"tasks": append(acceptanceWorkflowTasks(), map[string]any{
+			"id": merger, "role": "merger", "merge_of": "implementer", "needs": []string{"acceptance"},
+		}),
+	}), http.StatusOK)
+	after := readyAfterAcceptance(t, f, true)
+	if len(after) != 2 || !slices.ContainsFunc(after, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "merger" && slot.ID == merger && slot.Key == "default/deliver"
+	}) || !slices.ContainsFunc(after, func(slot workflowstore.TaskSlot) bool {
+		return slot.Role == "retro" && slot.Serves != nil && *slot.Serves == "default/implementer"
+	}) {
+		t.Fatalf("acceptance made tasks %+v ready, want the selected merger and one retrospective of its work", after)
 	}
-	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	finish := func(task string, worker testserver.TourCaller, facts report.Facts) {
-		t.Helper()
-		attempt := f.Take(t, task, f.Team)
-		binding := uuid.NewString()
-		apitest.WantStatus(t, "confirm "+task+" at the pull request's head", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
-			"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token,
-			"repository": apitest.SettlementRepo, "pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead,
-			"readiness_revision": f.LaunchRevision(t, attempt),
-		}), http.StatusOK)
-		f.ReportFor(t, attempt, binding, worker, facts)
-	}
-	ready := func() []workflowstore.TaskSlot {
-		slots := generatedRoleSlots(f.Workflow(t), "implementer", "reviewer", "acceptance")
-		return slices.DeleteFunc(slots, func(slot workflowstore.TaskSlot) bool { return !slot.Ready })
-	}
-	finish("implementer", f.Worker(t, "session-default-implementer"), report.Facts{Summary: "The change is ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	finish("reviewer", f.Worker(t, "session-default-reviewer"), report.Facts{Summary: "Independent review", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	if pass := apitest.TaskAttemptIn(t, f.Workflow(t), apitest.TaskSlotIn(t, f.Workflow(t), "reviewer").Attempt); !pass.PassStands {
-		t.Fatalf("the independent review did not stand: %+v", pass)
-	}
-	if early := ready(); len(early) != 0 {
-		t.Fatalf("generated tasks %+v became ready while acceptance was pending", early)
-	}
-	architect := f.Worker(t, "session-default-architect")
-	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
-	finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
-	after := ready()
+}
+
+func TestTheLegacyDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	rig.SetPlan(t, acceptanceWorkflowTasks()...)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	after := readyAfterAcceptance(t, f, false)
 	roles := make([]string, 0, len(after))
 	for _, slot := range after {
 		roles = append(roles, slot.Role)
@@ -376,6 +438,113 @@ func TestTheDefaultPlansMergerAndRetroWaitForAcceptance(t *testing.T) {
 	if !slices.Equal(roles, []string{"merger", "retro"}) {
 		t.Fatalf("acceptance made generated tasks %+v ready, want one merger and one retro", after)
 	}
+}
+
+func TestACompletedCustomPlanWithoutAMergeTaskDoesNotOfferAMerger(t *testing.T) {
+	rig := testserver.NewActivatedTaskWorkflowRig(t)
+	rig.HoldSettlementRepository(t)
+	f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString()}
+	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", `:::plan_task{#implementer}
+Prepare the change.
+:::
+
+:::plan_task{#reviewer}
+Review the change.
+:::
+
+:::plan_task{#acceptance}
+Accept the reviewed change without asking Legion to merge it.
+:::
+`)
+	plan := uuid.NewString()
+	apitest.WantStatus(t, "select the custom plan without a merge task", rig.Call(t, http.MethodPut, "/plans/"+plan, rig.Daemon, map[string]any{
+		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "merge_mode": workflowstore.ExplicitMerges,
+		"tasks": acceptanceWorkflowTasks(),
+	}), http.StatusOK)
+	if ready := readyAfterAcceptance(t, f, true); len(ready) != 0 {
+		t.Fatalf("the completed custom plan offered tasks that the owner did not select: %+v", ready)
+	}
+	state := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, apitest.WantStatus(t, "read the completed custom plan as its daemon",
+		f.Call(t, http.MethodGet, "/workflow", f.Daemon, nil), http.StatusOK))
+	if state.Plan == nil || state.Plan.ID != plan || state.Plan.Source != "owner" ||
+		state.Plan.MergeMode != workflowstore.ExplicitMerges || state.TaskWorkflow == nil || len(state.Tasks) < 3 {
+		t.Fatalf("the completed explicit owner plan is not selected: %+v", state.Plan)
+	}
+	for _, slot := range state.Tasks {
+		if slot.Role == "merger" || slot.Role == "retro" {
+			t.Fatalf("the completed custom plan produced an unrequested delivery task: %+v", slot)
+		}
+	}
+}
+
+func acceptanceWorkflowTasks() []map[string]any {
+	return []map[string]any{
+		{"id": "implementer", "role": "implementer", "type": "implementation"},
+		{"id": "reviewer", "role": "reviewer", "type": "review", "needs": []string{"implementer"}, "attests": []string{"implementer"}},
+		{"id": "acceptance", "role": "acceptance", "agent": "owner", "needs": []string{"reviewer"}},
+	}
+}
+
+func readyAfterAcceptance(t *testing.T, f testserver.TaskSettlementFixture, explicit bool) []workflowstore.TaskSlot {
+	t.Helper()
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
+		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+	finish := func(task string, worker testserver.TourCaller, facts report.Facts) string {
+		t.Helper()
+		var attempt string
+		if explicit {
+			attempt = takeAuthoredCheckFixtureTask(t, f, task)
+		} else {
+			attempt = f.Take(t, task, f.Team)
+		}
+		f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead), worker, facts)
+		return attempt
+	}
+	ready := func(state workflowstore.TaskWorkflow) []workflowstore.TaskSlot {
+		slots := generatedRoleSlots(state, "implementer", "reviewer", "acceptance")
+		return slices.DeleteFunc(slots, func(slot workflowstore.TaskSlot) bool { return !slot.Ready })
+	}
+	producerFacts := report.Facts{Summary: "The change is ready", Commit: apitest.TaskWorkflowHead, Body: "{}"}
+	if explicit {
+		repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+		producerFacts.PullRequest = &report.ResultPullRequest{
+			Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, RepositoryID: repositoryID, PullID: pullID,
+		}
+	}
+	producer := finish("implementer", f.Worker(t, "session-default-implementer"), producerFacts)
+	review := finish("reviewer", f.Worker(t, "session-default-reviewer"), report.Facts{
+		Summary: "Independent review", Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}",
+	})
+	before := f.Workflow(t)
+	if pass := apitest.TaskAttemptIn(t, before, review); !pass.PassStands {
+		t.Fatalf("the independent review did not stand: %+v", pass)
+	}
+	if early := ready(before); len(early) != 0 {
+		t.Fatalf("delivery tasks %+v became ready while acceptance was pending", early)
+	}
+	architect := f.Worker(t, "session-default-architect")
+	apitest.WantStatus(t, "the daemon names the architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+		map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}}}), http.StatusOK)
+	acceptance := finish("acceptance", architect, report.Facts{Summary: "Accepted the change", Verdict: "pass", Commit: apitest.TaskWorkflowHead})
+	state := f.Workflow(t)
+	if accepted := apitest.TaskAttemptIn(t, state, acceptance); !accepted.PassStands {
+		t.Fatalf("the architect's acceptance did not stand: %+v", accepted)
+	}
+	if explicit {
+		work := apitest.TaskAttemptIn(t, state, producer)
+		pull := state.ReportedPull(&work)
+		if !work.PassStands || work.Delivered || work.Report == nil || work.Report.PullRequest == nil ||
+			*work.Report.PullRequest != *producerFacts.PullRequest || pull == nil || pull.State != "open" ||
+			pull.Head != apitest.TaskWorkflowHead || pull.RepositoryID != producerFacts.PullRequest.RepositoryID ||
+			pull.PullID != producerFacts.PullRequest.PullID {
+			t.Fatalf("acceptance did not leave standing work on its exact open pull: work %+v, pull %+v", work, pull)
+		}
+	}
+	return ready(state)
 }
 
 func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {

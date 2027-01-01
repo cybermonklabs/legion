@@ -367,7 +367,7 @@ func TestQualifiedCodeUsesTheSameRenamedDeliveryAsVerifiedClose(t *testing.T) {
 	}
 	reader := newDependencyResultsReader(nil)
 	reader.workflows[w.Issue] = w
-	got, err := reader.taskResult(t.Context(), w.Issue, top.TaskKey, true)
+	got, err := reader.taskResult(t.Context(), w.Issue, top.TaskKey, false, true)
 	if err != nil || got == nil || got.Repository != repository || got.Revision != merge || got.Attempt != top.ID {
 		t.Fatalf("qualified code input = %+v, %v; want %s at %s from %s", got, err, repository, merge, top.ID)
 	}

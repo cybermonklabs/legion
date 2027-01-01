@@ -116,6 +116,7 @@ type Task struct {
 	Role             Role
 	Needs            []string
 	Attests          []string
+	MergeOf          string
 	MergeOpeningPull bool
 }
 
@@ -150,19 +151,32 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
 			if implementation != "" {
 				task.Attests = []string{implementation}
 			}
-		case role.Type == "implementation":
+		case role.Type == "implementation" || role.Name == "implementer":
 			implementation = id
 		}
 		group = append(group, id)
 		tasks = append(tasks, task)
 	}
+	source := implementation
 	if existingPullRequest {
-		if acceptance < 0 {
-			acceptance = lastCheck
+		pullTask := acceptance
+		if pullTask < 0 {
+			pullTask = lastCheck
 		}
-		if acceptance >= 0 {
-			tasks[acceptance].MergeOpeningPull = true
+		if pullTask >= 0 {
+			tasks[pullTask].MergeOpeningPull = true
+			source = tasks[pullTask].ID
 		}
+	}
+	if source != "" {
+		merge := Task{ID: "merge", Role: Role{Name: "merger"}, MergeOf: source}
+		for suffix := 2; slices.ContainsFunc(tasks, func(task Task) bool { return task.ID == merge.ID }); suffix++ {
+			merge.ID = "merge-" + strconv.Itoa(suffix)
+		}
+		if acceptance >= 0 && tasks[acceptance].ID != source {
+			merge.Needs = []string{tasks[acceptance].ID}
+		}
+		tasks = append(tasks, merge)
 	}
 	return tasks
 }

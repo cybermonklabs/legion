@@ -3446,6 +3446,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		starts.examinedAll()
 		return errors.Join(outsideErr, w.scheduleTaskWaits(ctx, snapshot, ""))
 	}
+	if err := w.tellProductionVerificationEnded(ctx, snapshot); err != nil {
+		return errors.Join(outsideErr, err)
+	}
 	if err := w.closeDelivered(ctx, snapshot); err != nil {
 		return err
 	}
@@ -4189,10 +4192,13 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		}
 		// Older Dispatch versions omit the selected delivery decision.
 		deliveryReady := task.Merges == nil || !*task.Merges || attempt != nil && attempt.Delivered
-		if slot.DeliveryReady != nil {
+		if slot.DeliveryReady != nil && (snapshot.Plan.MergeMode != dispatch.ExplicitMerges || task.MergeOf != "") {
 			deliveryReady = *slot.DeliveryReady
 		}
 		done := !slot.Ready && !slot.LaunchReady && attempt != nil && deliveryReady
+		if task.MergeOf != "" {
+			done = slot.DeliveryReady != nil && *slot.DeliveryReady
+		}
 		if child := slot.Child; child != nil {
 			done = !child.Open && child.Status == "done"
 		}
@@ -4215,6 +4221,71 @@ func selectedTaskWork(snapshot dispatch.WorkflowSnapshot) []taskgraph.TaskSettle
 		}
 	}
 	return selected
+}
+
+func (w *workflowRuntime) tellProductionVerificationEnded(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if !snapshot.Open || snapshot.Plan == nil || w.closeState == nil {
+		return nil
+	}
+	results := make(map[string]dispatch.WorkflowAttempt)
+	for _, attempt := range snapshot.Attempts {
+		settled := attempt.PassStands && attempt.Decision == string(report.TaskPass) || attempt.Decision == string(report.TaskFail)
+		if settled && attempt.Definition.Check != nil && attempt.Report != nil {
+			results[attempt.Task] = attempt
+		}
+	}
+	slots := make(map[string]string, len(snapshot.Tasks))
+	for _, slot := range snapshot.Tasks {
+		if !slot.Cancelled {
+			slots[slot.ID] = slot.Key
+		}
+	}
+	ready := make(map[string]report.TaskDependencyResult)
+	for _, task := range snapshot.Plan.Tasks {
+		if task.Check == nil {
+			continue
+		}
+		merger := slots[task.Check.Merger]
+		if merger == "" {
+			continue
+		}
+		attempt := results[task.ID]
+		delivery := report.CheckDelivery(attempt.Definition.DependencyInputs)
+		if delivery == nil || delivery.Evidence == "" || delivery.TaskKey != merger || attempt.Report.Commit != delivery.Revision {
+			continue
+		}
+		if earlier, ok := ready[merger]; ok && (earlier.Evidence != delivery.Evidence || earlier.RepositoryID != delivery.RepositoryID) {
+			continue
+		}
+		ready[merger] = *delivery
+	}
+	if len(ready) == 0 {
+		return nil
+	}
+	state, err := readVerificationCloseState(ctx, w.dispatch, snapshot.Issue, "")
+	if err != nil {
+		return err
+	}
+	if state.Issue != snapshot.Issue || state.State != "open" || state.Revision != snapshot.Revision || state.Verification == nil {
+		return nil
+	}
+	for _, delivery := range state.Verification.Deliveries {
+		matches := false
+		for _, settled := range ready {
+			if delivery.MergeCommit == settled.Revision && delivery.PullRequest == settled.PullRequest &&
+				strings.EqualFold(delivery.Repository, settled.Repository) {
+				matches = true
+				break
+			}
+		}
+		if !matches {
+			continue
+		}
+		if err := queueOutstandingDeliveryChecks(ctx, w.pool, w.records, state, delivery, w.clockNow(), w.wakeOutbox); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -4336,15 +4407,25 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 		})
 	}
 	tasks := make([]dispatch.WorkflowTask, 0, len(graph))
+	mergeMode := ""
+	if snapshot.NamedMergesActive {
+		mergeMode = dispatch.ExplicitMerges
+	}
 	for _, task := range graph {
+		// Earlier Dispatch reads the pull binding on the checked task, not the named merger.
+		if task.MergeOf != "" && mergeMode == "" {
+			continue
+		}
 		definition := dispatch.WorkflowTask{
 			ID: task.ID, Role: task.Role.Name, Type: task.Role.Type, Agent: task.Role.Agent, Model: task.Role.Model,
-			Needs: append([]string{}, task.Needs...), Attests: task.Attests,
+			Needs: append([]string{}, task.Needs...), Attests: task.Attests, MergeOf: task.MergeOf,
 		}
 		if task.MergeOpeningPull {
 			definition.Repository = snapshot.OpeningPullRequest.Repository
 			definition.PullRequest = snapshot.OpeningPullRequest.Number
-			definition.Merges = new(true)
+			if mergeMode == "" {
+				definition.Merges = new(true)
+			}
 		}
 		tasks = append(tasks, definition)
 	}
@@ -4365,6 +4446,7 @@ func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispa
 	}
 	written, err := plans.PutTaskPlan(ctx, issue, workflow.PlanID(issue, generation), dispatch.TaskPlanWrite{
 		Generation: generation, Source: "default", Group: group, Tasks: tasks,
+		MergeMode:   mergeMode,
 		PlanAttempt: attempt, ArchitectSession: selected.architectSession, PassesOverVersion: passesOver,
 	})
 	switch {

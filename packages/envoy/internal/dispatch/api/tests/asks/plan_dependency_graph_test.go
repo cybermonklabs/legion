@@ -5,6 +5,7 @@ package asks_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +17,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -1350,10 +1353,20 @@ func TestPlanTwinsStartOnTheReportedRevisionOrOnTheProtectedDelivery(t *testing.
 }
 
 func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T) {
-	tour := testserver.NewRouteTour(t)
+	planDependencyUsesContainingFinalization(t, testserver.NewRouteTour(t), false)
+}
+
+func TestExplicitMergeUpgradeKeepsContainingPullGrant(t *testing.T) {
+	database := storetest.OpenBeforeExplicitMergeUpgrade(t)
+	planDependencyUsesContainingFinalization(t, testserver.NewRouteTourOnStore(t, database), true)
+}
+
+func planDependencyUsesContainingFinalization(t *testing.T, tour *testserver.RouteTour, upgrade bool) {
+	t.Helper()
 	w := newProtectedMergeWaiters(t, tour)
 	named := testserver.NewDependencyPlanIssue(t, tour, "work")
-	apitest.WantStatus(t, "select the named prerequisite", tour.Serve(named.Selection(t, uuid.NewString(), 2,
+	namedPlanID := uuid.NewString()
+	apitest.WantStatus(t, "select the named prerequisite", tour.Serve(named.Selection(t, namedPlanID, 2,
 		apitest.GraphTask("work", w.producer.Need("first")))), http.StatusOK)
 	containing := tour.Issue(t).Key
 	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
@@ -1389,6 +1402,9 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 	inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs
 	if inputs[0].Evidence != containingEvidence || inputs[1].Evidence != secondEvidence {
 		t.Fatalf("release inputs = %+v, want containing outcome %s and exact second outcome %s", inputs, containingEvidence, secondEvidence)
+	}
+	if upgrade {
+		requireContainingGrantThroughExplicitUpgrade(t, tour, named, namedPlanID, w.producer.Issue.Key, containingEvidence)
 	}
 	t.Run("whole issue admission", func(t *testing.T) {
 		w.requireReleased(t, []string{joinedMerge, secondMerge}, []string{containingEvidence, secondEvidence})
@@ -1455,6 +1471,67 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 			t.Fatal("the containing project's owner lost the retained delivery evidence")
 		}
 	})
+}
+
+func requireContainingGrantThroughExplicitUpgrade(t *testing.T, tour *testserver.RouteTour, waiter testserver.DependencyPlanIssue, planID, producerIssue, evidence string) {
+	t.Helper()
+	ctx := t.Context()
+	view := testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig)
+	if len(view.Tasks) != 1 || len(view.Tasks[0].DependencyInputs) != 1 ||
+		view.Tasks[0].DependencyInputs[0].Issue != producerIssue || view.Tasks[0].DependencyInputs[0].Evidence != evidence {
+		t.Fatalf("the held task did not derive the existing containing pull: %+v", view.Tasks)
+	}
+	slot := view.Tasks[0]
+	take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+	take["dependency_inputs"] = slot.DependencyInputs
+	path := "/tasks/" + testserver.SelectedDependencyTaskPath(t, waiter, "work") + "/take"
+	readGrant := func() apitest.TaskTakeResult {
+		t.Helper()
+		return apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take or replay the exact containing pull grant",
+			waiter.Call(t, http.MethodPost, path, waiter.Daemon, take), http.StatusOK))
+	}
+	grant := readGrant()
+	if grant.Attempt == "" {
+		t.Fatal("the pre-upgrade request returned no attempt")
+	}
+	earlierWrite := `update workflow_nodes
+		set attributes = jsonb_set(attributes, '{tasks,0,role}', '"tester"')
+		where kind = 'plan' and id = $1`
+	tx, err := tour.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, earlierWrite, planID)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the earlier structural write did not reach the selected plan: %s (%v)", tag, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := tour.Database.Migrate(ctx); err != nil {
+		t.Fatalf("upgrade with the live qualified grant %s: %v", grant.Attempt, err)
+	}
+	var refusal *pgconn.PgError
+	if _, err := tour.Database.Pool.Exec(ctx, earlierWrite, planID); !errors.As(err, &refusal) || refusal.Code != pgerrcode.CheckViolation ||
+		refusal.Message != "this writer cannot replace the selected merge graph" {
+		t.Fatalf("the migrated schema accepted or misclassified the earlier structural write: %v", err)
+	}
+	source := slot.DependencyInputs[0]
+	var mergeSlot string
+	if err := tour.Database.Pool.QueryRow(ctx, `select attributes #>> array['legacy_merge_waits', $2, $3]
+		from workflow_nodes where kind = 'plan' and id = $1`, planID, slot.Key, producerIssue+"/"+source.TaskKey).Scan(&mergeSlot); err != nil ||
+		mergeSlot != "generated/merger/2/"+source.TaskKey {
+		t.Fatalf("the migrated graph did not keep the selected merge task of %s/%s: %q (%v)", producerIssue, source.TaskKey, mergeSlot, err)
+	}
+	after := testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig)
+	held := apitest.TaskAttemptIn(t, *after.TaskWorkflow, grant.Attempt)
+	if !held.Current || !slices.Equal(held.Definition.DependencyInputs, slot.DependencyInputs) {
+		t.Fatalf("upgrade changed the current grant's containing pull evidence: before %+v, after %+v", slot.DependencyInputs, held)
+	}
+	if replayed := readGrant(); replayed != grant {
+		t.Fatalf("upgrade and replay changed grant %+v to %+v", grant, replayed)
+	}
 }
 
 // A pull request whose head moved after its task's report delivers the task only with a recorded

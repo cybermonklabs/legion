@@ -235,10 +235,10 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 // or the recorded end of a merger's launch, or of a generated retrospective's, can release the
 // work that it held from a separate CI fix.
 func (s *Server) settleEndedMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject core.ProjectTie, actor model.Actor) ([]model.Event, error) {
-	var key, role string
-	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
-		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && !workflowstore.GeneratedRetro(key) && role != "merger" {
+	var key, role, mergeOf string
+	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', ''), coalesce(task->>'merge_of', '')
+		from workflow_task_attempts where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role, &mergeOf)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && !workflowstore.GeneratedRetro(key) && role != "merger" && mergeOf == "" {
 		return nil, nil
 	}
 	if err != nil {

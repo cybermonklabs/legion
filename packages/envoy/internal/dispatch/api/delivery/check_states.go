@@ -1281,6 +1281,23 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("stamp %s's legacy check sets: %w", issue, err)
 		}
 	}
+	wakeChangedTasks := len(part) == 0 || settled.parts > 0 || computed.legacySerialMoved
+	if taskWorkflow && len(marks) != 0 && tasks.Plan.TaskForm() && tasks.Open {
+		authored, err := checkkit.SettleAuthoredChecks(ctx, tx, tasks, serial+1)
+		if err != nil {
+			return settled, err
+		}
+		if len(authored) != 0 {
+			serial++
+		}
+		for _, task := range authored {
+			wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
+			if err != nil {
+				return settled, err
+			}
+			part = append(part, wake)
+		}
+	}
 	restamp := stampLegacy || computed.legacySerialMoved || computed.basisOwed != nil || computed.parentBasisOwed != nil
 	if len(part) > 0 || settled.parts > 0 || restamp {
 		if _, err := tx.Exec(ctx, `
@@ -1375,7 +1392,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 					return settled, err
 				}
 			}
-			if len(part) == 0 || settled.parts > 0 || computed.legacySerialMoved {
+			if wakeChangedTasks {
 				for _, task := range changed {
 					wake, err := c.events.Append(ctx, tx, model.WorkflowTaskChanged.New(owner.Event(model.CheckStatesActor), model.CheckStatesActor, report.TaskChanged{Task: task}))
 					if err != nil {

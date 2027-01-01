@@ -80,9 +80,8 @@ func TestTheNextChangeWaitsForEachCurrentMergeAndForEachDelegatedChildClose(t *t
 				w.Tasks[w.bySlug[a.task]].DeliveryReady = &a.deliveryReady
 			}
 			if len(tc.attempts) == 0 {
-				// derive recomputes attempt standings from stored reports, so only rows without
-				// attempts go through it.
-				w.derive()
+				w.deriveSelectedAttempts()
+				w.deriveTaskSlots()
 			}
 			w.applyNextChangeHold()
 			if w.nextChangeHeld != tc.held {
