@@ -356,10 +356,9 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 }
 
 // Refresh first records each force push owed, when it starts, to one of its repositories
-// (markOwedBaseMoves), which needs no GitHub read, so no failed read keeps it owed. It waits at
-// most two seconds for each such repository's base lock, so a lock another session holds keeps no
-// other repository from its reads; a failure is logged and leaves the push owed. It then repairs
-// queue state and issue links. Independent readers renew GitHub readiness after events and on the
+// (markOwedBaseMoves), which needs no GitHub read, so no failed read keeps it owed. It waits for
+// locks as Sweep does, and a failure is logged and leaves the push owed. It then repairs queue
+// state and issue links. Independent readers renew GitHub readiness after events and on the
 // complete sweep's own schedule.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
