@@ -41,22 +41,21 @@ export function IssueReferencedBy({
   const drawn = referencedByDrawing({ count: count.data, pages: query.data, read: query, state });
   const nextRetry = useRef<HTMLButtonElement>(null);
 
-  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) => {
-    const pressed = document.activeElement;
-    return press({
-      focusTarget: (answer) => {
+  const pressNext = (rowAt: RowAt, read: () => Promise<boolean>) =>
+    press({
+      focusTarget: (answer, pressed) => {
         if (answer === false) return nextRetry.current;
         if (answer !== true) return undefined;
         return rowAt(drawn.rows) ?? (pressed?.isConnected === false ? rowAt(-1) : undefined);
       },
       read,
     });
-  };
   return (
     <ListDrawing
       {...drawing}
       edges={edges}
       empty={drawn.empty}
+      filling={drawn.loading || (drawn.footer?.kind === "more" && drawn.rows < state.window)}
       loading={drawn.loading}
       page={pages !== undefined}
       part={{

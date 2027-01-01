@@ -1,12 +1,13 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
 import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
 import {
@@ -348,6 +349,7 @@ export function ListDrawing({
   empty,
   heading,
   loading,
+  filling = loading,
   page,
   part,
   retried,
@@ -358,6 +360,7 @@ export function ListDrawing({
 }: ListPlace & {
   edges: readonly ReadEdge[] | undefined;
   empty: boolean;
+  filling?: boolean;
   heading?: number;
   loading: boolean;
   page: boolean;
@@ -392,9 +395,23 @@ export function ListDrawing({
     });
   };
   const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
+  const list = useRef<HTMLElement>(null);
+  const focus = useReadAgainFocus({
+    attribute: "data-reference-row",
+    holder: list,
+    readingAgain: filling,
+    rows: list,
+  });
 
   return (
-    <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
+    <section
+      {...focus}
+      aria-label="Referenced by"
+      className={`space-y-2 outline-none ${className ?? ""}`}
+      id={toggle?.id}
+      ref={list}
+      tabIndex={-1}
+    >
       {toggle === undefined ? (
         <h3 className={`text-sm font-semibold ${tokens.heading}`}>
           Referenced by{heading === undefined ? "" : ` (${heading})`}
@@ -422,6 +439,7 @@ export function ListDrawing({
             <li
               className={`rounded-lg border p-3 ${tokens.row}`}
               data-reference-card={part === undefined ? undefined : ""}
+              data-reference-row={group.key}
               key={group.key}
             >
               <div className={`text-xs font-medium ${tokens.line}`}>
@@ -447,6 +465,7 @@ export function ListDrawing({
                   const deleted = postDeletion(edge.node);
                   return (
                     <li
+                      data-reference-row={referencedByRowKey(edge)}
                       data-reference-rows={part === undefined ? undefined : rowsMark}
                       key={referencedByRowKey(edge)}
                     >
