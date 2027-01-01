@@ -212,6 +212,7 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 		return nil
 	}
 	note := []acp.ContentBlock{acp.TextBlock(strings.Join(lines, "\n"))}
+	t.notes = quiet
 	for _, it := range quiet {
 		r.given(it, t, Sought{Blocks: note, More: true, Since: time.Now().Add(-time.Millisecond)}, true)
 	}
@@ -352,7 +353,9 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 		}
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		r.went(it)
+		if slices.Contains(r.items, it) {
+			r.went(it)
+		}
 		if !shown {
 			r.hub.MessageState(it.id, legionacp.MessageSaved)
 		}

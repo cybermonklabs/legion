@@ -326,6 +326,11 @@ func (r *runner) saveEnd(t *turn) error {
 			later.keys = slices.Compact(later.keys)
 		}
 	}
+	if t.answered() {
+		for _, it := range t.notes {
+			r.went(it)
+		}
+	}
 	r.ended = append(r.ended, end)
 	r.turn = nil
 	r.past++
