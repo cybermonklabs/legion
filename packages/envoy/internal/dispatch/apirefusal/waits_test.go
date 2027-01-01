@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 func answerWith(t *testing.T, err error, done func(ctx context.Context)) (*httptest.ResponseRecorder, bool) {
@@ -22,7 +23,7 @@ func answerWith(t *testing.T, err error, done func(ctx context.Context)) (*httpt
 	response, wrote := httptest.NewRecorder(), false
 	accesslog.HandlerOn("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		done(r.Context())
-		wrote = apirefusal.WriteWaitRefusal(w, r, apirefusal.V1, err)
+		wrote = apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err)
 	}), nil, slog.New(slog.DiscardHandler), nil).ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/r", nil))
 	return response, wrote
 }

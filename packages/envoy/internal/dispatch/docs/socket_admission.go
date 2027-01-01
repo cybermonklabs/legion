@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 )
@@ -298,7 +299,7 @@ func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room str
 }
 
 func refuseFailedRead(w http.ResponseWriter, r *http.Request, err error, message string, status int) {
-	if !apirefusal.WriteWaitRefusal(w, r, apirefusal.V1, err) {
+	if !apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
 		http.Error(w, message, status)
 	}
 }
@@ -317,11 +318,11 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 }
 
 func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
-	if apirefusal.WriteWaitRefusal(w, r, apirefusal.V1, err) {
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
 		return
 	}
 	if errors.Is(err, identity.ErrSignInUnavailable) {
-		identity.WriteError(w, r, apirefusal.V1, err)
+		identity.WriteError(w, r, refusalform.V1, err)
 		return
 	}
 	http.Error(w, "unauthorized", http.StatusUnauthorized)
