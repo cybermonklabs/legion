@@ -145,7 +145,7 @@ type KeyStatement struct {
 	shared  []bool
 	members []string
 	modes   []Mode
-	site    string
+	site    takeSite
 }
 
 // TryKeys is the statement that tries each of keys in mode, Exclusive or Shared, in the order given,
@@ -263,9 +263,7 @@ func newKeyStatement(row *Row, sql string, keys []TakeKey) KeyStatement {
 	for i, key := range keys {
 		s.inputs[i], s.members[i] = key.input, key.member
 	}
-	if recording() {
-		s.site = callSite()
-	}
+	s.site = siteOfTake()
 	return s
 }
 

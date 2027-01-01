@@ -68,6 +68,19 @@ func TestLegionSeedKeepsTheLastChangeThroughLateAndRepeatedRows(t *testing.T) {
 	}
 }
 
+func (s sizes) admissionPage() admissionPageCounts {
+	return admissionPageCounts{
+		Issues:       s.LegionPageIssues,
+		Observations: s.LegionPageIssues * observationsPerPageIssue,
+		Runs:         s.LegionPageIssues * runsPerLegionIssue,
+		PlanNodes:    plannedIssues(s.LegionPageIssues),
+	}
+}
+
+func plannedIssues(n int) int {
+	return n - n/3
+}
+
 // TestSeedWritesTheLegionHistoryAtProductionsShape holds the history the seed writes to its
 // shape: every table of it holds rows; the issues that carry
 // Legion phase work (legion.PhaseWorkOf, over every issue) are the worked issues, each with

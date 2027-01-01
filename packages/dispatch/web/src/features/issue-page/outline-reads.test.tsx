@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
+import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import {
@@ -13,7 +13,6 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
-import type { ArtifactBlock, IssueDetails, MessageRead, ReferenceTarget } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { buildDispatchReference } from "../refs/routes";

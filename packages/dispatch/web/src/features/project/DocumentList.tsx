@@ -1,4 +1,4 @@
-import { Button, CLEARANCE_FOR_28, Field, Input } from "@legion/design/ui";
+import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -51,7 +51,7 @@ function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className={`flex min-w-0 basis-full flex-col ${CLEARANCE_FOR_28}`}>
+      <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -183,6 +183,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
       </section>
       {documents.isRefetchError ? (
         <QueryError
+          error={documents.error}
           message={DOCUMENTS_NOT_LOADED}
           onRetry={() => documents.refetch()}
           retrying={documents.isFetching}

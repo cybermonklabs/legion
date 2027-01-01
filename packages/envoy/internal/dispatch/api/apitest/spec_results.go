@@ -158,6 +158,7 @@ type SpecGitHub struct {
 	TokenAnswer    http.HandlerFunc
 	TokenExpires   string
 	FilesStatus    int
+	FilesAnswer    http.HandlerFunc
 	WorkflowStatus int
 	Truncated      bool
 	Padding        int
@@ -204,6 +205,10 @@ func (g *SpecGitHub) Handler(t *testing.T) http.Handler {
 		g.Mu.Lock()
 		defer g.Mu.Unlock()
 		g.TreeReads++
+		if g.FilesAnswer != nil {
+			g.FilesAnswer(w, r)
+			return
+		}
 		if g.FilesStatus != 0 {
 			w.WriteHeader(g.FilesStatus)
 			fmt.Fprintf(w, `{"message":%q}`, "Server Error"+g.GithubWords)

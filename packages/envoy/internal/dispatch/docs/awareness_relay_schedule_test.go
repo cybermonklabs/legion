@@ -95,7 +95,7 @@ func (p *relayProcess) notifyPostgresAwareness(context.Context, string) error { 
 
 func (p *relayProcess) roomBusDown() bool { return false }
 
-func (p *relayProcess) roomsWithReaders() []string { return []string{scheduleRoom} }
+func (p *relayProcess) roomNames() []string { return []string{scheduleRoom} }
 
 func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 
@@ -118,6 +118,8 @@ func (p *relayProcess) log() *slog.Logger { return logTo(nil) }
 func (p *relayProcess) countAwarenessChange(string, uint64, awarenessChange) {}
 
 func (*relayProcess) dropRoomSync(string, int) {}
+
+func (*relayProcess) awaitRoomBusRenewal(context.Context) {}
 
 func (p *relayProcess) holds(client uint64) (awareness.ClientState, bool) {
 	state, held := p.aw.GetStates()[client]

@@ -264,7 +264,7 @@ func TestACloseReadsStoredPlanRefusalsBeforeOutsideState(t *testing.T) {
 			}
 			testserver.PublishRoleHolders(t, rig.Handler, issue, []issues.IssueRoleHolderForTest{{Role: "reviewer", Session: apitest.BrokerTestSession}})
 			result := apitest.RecordResultAsSession(t, rig.Handler, issue, apitest.BrokerTestSession,
-				apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), map[string]any{"role": "reviewer"}))
+				apitest.ResultBody("k1", "pass", fmt.Sprintf("%040d", matrixUnruledChecksStatusChange), nil))
 			if result.Role != "reviewer" || result.CheckArtifactID != verification {
 				t.Fatalf("the reviewer fixture recorded %+v, want the reviewer's result on Verification %s", result, verification)
 			}
@@ -750,10 +750,12 @@ var writeMatrixIssuesCases = []writeMatrixCase{
 		want: matrixIssuesWant(apitest.CallRefused("PARENT_TOO_DEEP"), nil)},
 	{tool: "dispatch_issue_update", state: "advances-two-without-a-revision",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, arguments: map[string]any{"advances": []any{writeMissingID, apitest.WriteCommentPrivate}},
-		want: matrixIssuesWant(apitest.CallRefused("ADVANCES_REVISION"), nil)},
+		want:       matrixIssuesWant(apitest.CallRefused("ADVANCES_REVISION"), nil),
+		restricted: new(apitest.CallAnswers(http.StatusOK, ""))},
 	{tool: "dispatch_issue_update", state: "advances-a-missing-priority",
 		targets: map[string]string{"issue": matrixIssue(matrixAssigned)}, arguments: map[string]any{"advances": []any{writeMissingID}},
-		want: matrixIssuesWant(apitest.CallRefused("ADVANCES_INPUT"), nil)},
+		want:       matrixIssuesWant(apitest.CallRefused("ADVANCES_INPUT"), nil),
+		restricted: new(apitest.CallAnswers(http.StatusOK, ""))},
 	{tool: "dispatch_issue_update", state: "closed-issue-renamed",
 		targets: map[string]string{"issue": matrixIssue(matrixClosed)}, arguments: map[string]any{"title": "Renamed while closed"},
 		want: matrixIssuesWant(apitest.CallRefused("ISSUE_CLOSED"), nil)},
