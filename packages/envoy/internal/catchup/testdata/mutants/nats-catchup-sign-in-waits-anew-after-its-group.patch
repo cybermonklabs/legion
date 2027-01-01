@@ -1,0 +1,16 @@
+# nats-catchup-sign-in-waits-anew-after-its-group: a sign-in has 7 seconds for its group and 7 more for its place, and not 7 from its arrival for both.
+# package: ./internal/catchup/
+# must fail: TestASignInWaitsSevenSecondsFromItsArrival
+--- a/packages/envoy/internal/catchup/list_turns.go
++++ b/packages/envoy/internal/catchup/list_turns.go
+@@ -129,7 +129,9 @@
+ 	if err := awaitGroup(waiting); err != nil {
+ 		return nil, err
+ 	}
+-	return s.signIns.take(waiting)
++	anew, stop := s.clock.WithTimeout(context.WithoutCancel(waiting), lists.SignInWait)
++	defer stop()
++	return s.signIns.take(anew)
+ }
+ 
+ func (s *Service) endOnce(ctx, waiting context.Context, session, list string, end func() (native.SessionListResult, error)) (native.SessionListResult, error) {

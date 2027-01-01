@@ -113,6 +113,7 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 	for answer := range answers {
 		t.Run("under "+answer, func(t *testing.T) {
 			r.empty(t, leasesStream, linksStream)
+			r.serve(t, roleservice.Groups{Small: roleservice.Group{Side: roleservice.SideService}, Rest: roleservice.Group{Side: roleservice.SideService}})
 			log, registry := new(logtest.Buffer), metrics.New()
 			signals := roleservice.NewSignals(registry)
 			engine := func() *roleservice.Engine {
@@ -149,8 +150,8 @@ func roleKeepsItsHolder(t *testing.T, r *rig, client *nats.Conn) {
 				t.Errorf("the log has a value: %s", text)
 			}
 			const replaced = "envoy_role_service_foreign_messages_total"
-			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 3\n") {
-				t.Errorf("the signal says %q, want the 3 replaced values", text)
+			if text := string(registry.Text(replaced)); !strings.Contains(text, replaced+" 1\n") {
+				t.Errorf("the signal says %q, want the lease alone replaced", text)
 			}
 		})
 	}
@@ -274,7 +275,6 @@ func (r *rig) stored(t *testing.T, stream string) map[string]uint64 {
 }
 
 func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
-	const unreadable = "envoy_role_service_unreadable_records_total"
 	spoiled := func(t *testing.T) { r.spoil(t, leasesStream, role, "an error") }
 	for name, over := range map[string][]func(t *testing.T){
 		"three spoiled values": {spoiled, spoiled, spoiled},
@@ -300,7 +300,7 @@ func nothingIsWritten(t *testing.T, r *rig, client *nats.Conn) {
 			if after := r.last(t, leasesStream); after != last {
 				t.Errorf("the claim wrote: the stream went from %d to %d", last, after)
 			}
-			if text := string(registry.Text(unreadable)); strings.Contains(text, unreadable+" 0\n") {
+			if text := string(registry.Text(unreadableRecords)); strings.Contains(text, unreadableRecords+" 0\n") {
 				t.Errorf("the signal says %q, want that it counted", text)
 			}
 		})
@@ -315,7 +315,7 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	for key, value := range want {
 		r.put(t, bus.RoleLeasesBucket, key, []byte(value))
 	}
-	seen := &rolestore.SeenLeases{}
+	seen := &rolestore.Seen{}
 	follow := func() roleservice.HeldLeases {
 		stores, end, err := rolestore.Open(testwait.Context(t), client, seen, nil, slog.New(slog.DiscardHandler))
 		if err != nil {
@@ -440,7 +440,7 @@ func readerWritesNothing(t *testing.T, r *rig) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hasVersion := func(value []byte) bool { return bytes.Contains(value, []byte(`"v":`)) }
+	hasVersion := func(e bus.LeaderEntry) bool { return bytes.Contains(e.Value, []byte(`"v":`)) }
 	got, newest, err := kv.LastGood(testwait.Context(t), bus.RoleGroupSmall, hasVersion)
 	if err != nil || !bytes.Equal(got.Value, good) || newest != last {
 		t.Errorf("the reader has %+v at %d (%v), want %q at %d", got, newest, err, good, last)

@@ -2852,7 +2852,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/embedqueue/window_upgrade_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/census_decisions_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/census_roles_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/outbox' is"}
-      - {linters: [depguard], path: "internal/dispatch/graphcensus/dangling_citations_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/asks' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docspeer' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/imported_ask_drives_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs/docstest' is"}
@@ -2929,7 +2928,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api/platform' is"}
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/auth' is"}
       - {linters: [depguard], path: "internal/dispatch/push/sender_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/peoplestore' is"}
-      - {linters: [depguard], path: "internal/dispatch/readiness/readiness_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/graphcensus' is"}
       - {linters: [depguard], path: "internal/dispatch/refs/excerpt_statement_plans_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/refs/statement_timing_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}
       - {linters: [depguard], path: "internal/dispatch/sessionanswers/answers_by_destination_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/benchtime' is"}

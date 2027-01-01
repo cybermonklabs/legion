@@ -107,6 +107,7 @@ go_library(
         "body_drain.go",
         "broadcast_repeat.go",
         "broadcasts.go",
+        "broker_exchanges.go",
         "broker_fixed_messages.go",
         "broker_token.go",
         "broker_token_approve.go",
@@ -216,6 +217,7 @@ go_library(
         "duplicates_force.go",
         "edit_read_back.go",
         "empty_document.go",
+        "envoy_sessions.go",
         "event_body.go",
         "event_horizon_helpers.go",
         "event_stream_relay.go",
@@ -427,6 +429,7 @@ go_library(
         "read_class_drive.go",
         "read_class_drive_rig.go",
         "read_class_drive_seed.go",
+        "read_deadline.go",
         "read_only_token.go",
         "read_round_trip_routes.go",
         "read_round_trip_seed.go",
@@ -705,6 +708,7 @@ go_library(
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",
         "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/horizontest",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
@@ -734,6 +738,7 @@ go_library(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/logform",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/upkeep",
@@ -758,6 +763,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
+        "//packages/envoy/presence",
         "//packages/envoy/relaywire",
         "//packages/envoy/roleresolution",
         "//packages/envoy/testcheckout",
@@ -787,11 +793,15 @@ go_test(
     timeout = "short",  # keep
     srcs = [
         "broker_token_test.go",
+        "default_logger_test.go",
         "references_access_scalars_test.go",
         "sight_calls_test.go",
     ],
     embed = [":apitest"],
-    deps = ["//packages/envoy/internal/testwait"],
+    deps = [
+        "//packages/envoy/internal/testcleanup",
+        "//packages/envoy/internal/testwait",
+    ],
 )
 
 # keep

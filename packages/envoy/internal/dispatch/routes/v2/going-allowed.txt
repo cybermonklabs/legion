@@ -169,6 +169,7 @@ GET /api/v2/access/projects/{key}/repositories
 GET /api/v2/agents/pods
 GET /api/v2/agents/states
 GET /api/v2/agents/{session_id}/artifacts
+GET /api/v2/agents/{session_id}/comments
 GET /api/v2/agents/{session_id}/messages
 GET /api/v2/agents/{session_id}/stream/history
 GET /api/v2/agents/{session_id}/unsubscribe-requests
@@ -341,6 +342,7 @@ POST /api/v1/asks/{id}/resolve
 POST /api/v1/broadcasts
 POST /api/v1/comments/{id}/accept
 POST /api/v1/comments/{id}/deliveries
+POST /api/v1/comments/{id}/direct-replies
 POST /api/v1/comments/{id}/reject
 POST /api/v1/comments/{id}/reopen
 POST /api/v1/comments/{id}/reply
@@ -401,6 +403,7 @@ POST /api/v1/results/{id}/retract
 POST /api/v1/search-records/{id}/opened-hits
 POST /api/v1/signins/{id}/revoke
 POST /api/v2/agents/{session_id}/artifacts
+POST /api/v2/agents/{session_id}/comments
 POST /api/v2/agents/{session_id}/interrupts
 POST /api/v2/agents/{session_id}/messages
 POST /api/v2/artifacts/{id}/approval-requests
@@ -415,6 +418,7 @@ POST /api/v2/asks/{id}/instructed-rewrites
 POST /api/v2/asks/{id}/rewrites
 POST /api/v2/broadcasts
 POST /api/v2/comments/{id}/deliveries
+POST /api/v2/comments/{id}/direct-replies
 POST /api/v2/comments/{id}/replies
 POST /api/v2/delivery-rank
 POST /api/v2/going-requests
@@ -495,6 +499,7 @@ PUT /api/v2/artifacts/{id}/decisions/{block_id}/state
 PUT /api/v2/asks/{id}/followers/{session_id}
 PUT /api/v2/asks/{id}/state
 PUT /api/v2/comments/{id}/body
+PUT /api/v2/comments/{id}/deliveries/{attempt}/state
 PUT /api/v2/comments/{id}/followers/{session_id}
 PUT /api/v2/comments/{id}/state
 PUT /api/v2/credential-requests/{id}/state

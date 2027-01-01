@@ -342,6 +342,81 @@ test("an approval card in the drawer offers neither Approve nor Request changes 
   }
 });
 
+test("an approval card in the drawer keeps its Answer and the focus on it while its own Approve lands and a read of its document says approved before the list read, then hands the focus to the next card's Select box", async () => {
+  const screenIs = installIntersectionObserver(() => ({}));
+  const user = userEvent.setup();
+  const row = approvalRow();
+  const next = issueAsk({
+    id: "ask-drawer-b",
+    issue: { assignee: "alice", key: "CORE-2", title: "Fix the other thing" },
+    issue_key: "CORE-2",
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+    question: "Which format?",
+  });
+  let served = [row, next];
+  let document: "approved" | "awaiting" = "awaiting";
+  const listRead = Promise.withResolvers<void>();
+  let heldReads = 0;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+    const listed = served;
+    if (document === "approved") {
+      heldReads += 1;
+      await listRead.promise;
+    }
+    return listed;
+  });
+  const getAsk = mockAskReads([row, next]);
+  const getArtifact = spyOn(api, "getArtifact").mockImplementation(async () => specAt(document));
+  const answerAsk = answerAskAnswers().mockImplementation(async () => {
+    served = [next];
+    document = "approved";
+    return {
+      ...row,
+      answer: { at: "2026-09-11T03:00:00Z", selected: ["Approve"], text: "", user: "alice" },
+      state: "answered",
+    };
+  });
+  const client = drawerClient();
+  const view = renderDrawer(client);
+  try {
+    await user.click(screen.getByRole("button", { name: "Open inbox" }));
+    const dialog = await screen.findByRole("dialog", { name: "Inbox" });
+    const card = await within(dialog).findByTestId(`ask-${row.id}`);
+    await user.click(await within(card).findByRole("radio", { name: "Approve" }));
+    const answer = within(card).getByRole("button", { name: "Answer" });
+    act(() => answer.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(heldReads).toBeGreaterThan(0));
+    const reads = getArtifact.mock.calls.length;
+    await act(() => client.invalidateQueries({ queryKey: ["artifact", "artifact-1"] }));
+    expect(getArtifact.mock.calls.length).toBeGreaterThan(reads);
+    await afterFrameAndTasks();
+    expect(within(dialog).getByTestId(`ask-${row.id}`)).toBe(card);
+    expect(within(card).getByRole("button", { name: "Answer" })).toHaveFocus();
+
+    listRead.resolve();
+    await waitFor(() =>
+      expect(within(dialog).queryByTestId(`ask-${row.id}`)).not.toBeInTheDocument()
+    );
+    await waitFor(() =>
+      expect(
+        within(within(dialog).getByTestId(`ask-${next.id}`)).getByRole("checkbox", {
+          name: "Select CORE-2: Which format?",
+        })
+      ).toHaveFocus()
+    );
+  } finally {
+    listRead.resolve();
+    view.unmount();
+    screenIs.restore();
+    answerAsk.mockRestore();
+    getArtifact.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
 test("an approval card in the drawer whose request is approved sends its box's words back as a question", async () => {
   const screenIs = installIntersectionObserver(() => ({}));
   const user = userEvent.setup();

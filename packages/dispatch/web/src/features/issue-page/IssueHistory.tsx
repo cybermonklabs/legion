@@ -37,7 +37,8 @@ import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../shell/roving";
-import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
+import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { overlaps } from "../shell/viewport-watch";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
@@ -125,12 +126,13 @@ export function IssueHistory({
   const log = useInfiniteQuery({
     initialPageParam: null as number | null,
     queryKey: historyLogKey(issueKey),
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api.getIssueEvents(
         issueKey,
         pageParam === null
           ? { exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE, order: "desc" }
-          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE }
+          : { before: pageParam, exclude_types: HISTORY_EXCLUDED_TYPES, limit: PAGE },
+        signal
       ),
     getNextPageParam: (page) => (page.length >= PAGE ? page.at(-1)?.seq : undefined),
     structuralSharing: (current, incoming) =>

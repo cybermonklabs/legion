@@ -41,22 +41,25 @@ func ledBy(t *testing.T, ahead time.Duration, leaders ...string) *Rig {
 }
 
 func TestNoPlayStartsWithoutItsLeads(t *testing.T) {
-	leads, err := ledBy(t, 0, "n2", "n2", "n2").Ready(t.Context(), "n2", time.Minute, nil)
+	leads, err := ledBy(t, 0, "n2", "n2", "n2").Ready(t.Context(), "n2", nil)
 	if err != nil || leads.Streams[rigStreams[2]] != (Lead{Leader: "n2", Since: time.Date(2026, 12, 30, 12, 0, 2, 0, time.UTC)}) || len(leads.Readers) != 3 {
 		t.Fatalf("a server that leads all three: %+v, %v; want its leads, their times and the log's consumer on each server", leads, err)
 	}
 	for i, stream := range rigStreams {
 		leaders := []string{"n2", "n2", "n2"}
 		leaders[i] = "n3"
-		if _, err := ledBy(t, 0, leaders...).Ready(t.Context(), "n2", time.Minute, nil); err == nil || !strings.Contains(err.Error(), "n3 leads "+stream+", not n2") {
+		if _, err := ledBy(t, 0, leaders...).Ready(t.Context(), "n2", nil); err == nil || !strings.Contains(err.Error(), "n3 leads "+stream+", not n2") {
 			t.Errorf("a play whose server lacks the lead of %s is let go: %v", stream, err)
 		}
 	}
-	if _, err := ledBy(t, 0, "n1", "n2", "n3").Ready(t.Context(), "", time.Minute, nil); err != nil {
+	if _, err := ledBy(t, 0, "n1", "n2", "n3").Ready(t.Context(), "", nil); err != nil {
 		t.Errorf("a play that wants no server to lead: %v", err)
 	}
-	if _, err := ledBy(t, 0, "", "n2", "n2").Ready(t.Context(), "n2", time.Minute, nil); err == nil || !strings.Contains(err.Error(), "nobody leads "+rigStreams[0]) {
+	if _, err := ledBy(t, 0, "", "n2", "n2").Ready(t.Context(), "n2", nil); err == nil || !strings.Contains(err.Error(), "nobody leads "+rigStreams[0]) {
 		t.Errorf("a stream without a leader: %v, want an error that says so", err)
+	}
+	if _, err := ledBy(t, 0, "n1", "", "n3").Ready(t.Context(), "", nil); err == nil || err.Error() != "nobody leads "+rigStreams[1] {
+		t.Errorf("a play that wants no server to lead, and has a stream that nobody leads, is let go: %v", err)
 	}
 }
 
@@ -95,26 +98,32 @@ func TestNoPlayStartsOnceAServerRestarted(t *testing.T) {
 	of := func(starts ...time.Time) *Rig {
 		var says []map[string]string
 		for _, at := range starts {
-			says = append(says, map[string]string{"/jsz": `{}`, "/varz": fmt.Sprintf(`{"start":%q}`, at.Format(time.RFC3339Nano))})
+			says = append(says, map[string]string{"/jsz": streamsLedBy("n1", "n1", "n1"), "/varz": fmt.Sprintf(`{"start":%q}`, at.Format(time.RFC3339Nano))})
 		}
 		return monitors(t, says...)
 	}
 	before := []time.Time{start, start, start}
-	if _, err := of(before...).Ready(t.Context(), "", 0, before); err != nil {
+	if _, err := of(before...).Ready(t.Context(), "", before); err != nil {
 		t.Errorf("no server restarted: %v", err)
 	}
-	if _, err := of(start, start, start.Add(time.Nanosecond)).Ready(t.Context(), "", 0, before); err == nil || !strings.Contains(err.Error(), "restarted since the run began: n3 at 2026-12-30T12:00:00.000000006Z") {
+	if _, err := of(start, start, start.Add(time.Nanosecond)).Ready(t.Context(), "", before); err == nil || !strings.Contains(err.Error(), "restarted since the run began: n3 at 2026-12-30T12:00:00.000000006Z") {
 		t.Errorf("a play whose third server restarted is let go: %v", err)
 	}
 }
 
 func TestNoPlayStartsWithClocksTooFarApart(t *testing.T) {
-	apart := ledBy(t, time.Second, "n2", "n2", "n2")
-	if _, err := apart.Ready(t.Context(), "n2", 900*time.Millisecond, nil); err == nil || !strings.Contains(err.Error(), "clocks can differ by 1") {
+	ahead := ledBy(t, time.Second, "n2", "n2", "n2")
+	if err := oneSet(ahead).RequireClocks(t.Context(), 900*time.Millisecond); err != nil {
+		t.Errorf("servers on this machine have its clock: %v", err)
+	}
+	ahead.Here, ahead.About = "this machine", []MemberAbout{{Machine: "another"}}
+	if err := oneSet(ahead).RequireClocks(t.Context(), 900*time.Millisecond); err == nil || !strings.Contains(err.Error(), "clocks can differ by 1") {
 		t.Errorf("a play with clocks a second apart is let go: %v", err)
 	}
-	if _, err := apart.Ready(t.Context(), "n2", 0, nil); err != nil {
-		t.Errorf("servers on this machine have its clock: %v", err)
+	near := ledBy(t, 0, "n2", "n2", "n2")
+	near.Here, near.About = ahead.Here, ahead.About
+	if err := (&Sets{Log: ahead, Mailboxes: near}).RequireClocks(t.Context(), 900*time.Millisecond); err == nil || !strings.Contains(err.Error(), "clocks can differ by 1") {
+		t.Errorf("a play whose log's servers have clocks a second ahead is let go: %v", err)
 	}
 }
 

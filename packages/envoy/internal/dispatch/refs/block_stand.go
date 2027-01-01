@@ -113,7 +113,7 @@ func OwedBlockIndexDebtsOver(markRule, retirements bool, form versions.Form) str
 		where ` + owed
 	if retirements {
 		debts += `
-		  and not ` + DocumentRetired("b.artifact_id")
+		  and ` + DocumentNotRetired("b.artifact_id")
 	}
 	return debts
 }

@@ -22,10 +22,6 @@
 ["TestAFarEndTheCallerMayNotSeeAnswersAsNoNode"]	300
 ["TestAFirstIndexingMarksNothingOutOfDate"]	300
 ["TestAForgedQuestionMapTagIsNotAnswered304"]	300
-["TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound"]	300
-["TestAHeadingKeepThatWaitsBehindTheStepsConversionOfItsSectionIsNotFound"]	300
-["TestAHeadingKeepThatWaitsBehindTheStepsRetirementIsNotFound"]	300
-["TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired"]	300
 ["TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes"]	300
 ["TestAHumanAddsAndRemovesAnyFollower"]	300
 ["TestAKeepIsTwoAppendsOnTheDecisionNodeThatDecisionKeepsProjects"]	300
@@ -224,7 +220,6 @@
 ["TestPlanReviewRefusesEveryDocumentThatIsNotAPlan"]	300
 ["TestPlanReviewTakesAPlanRowThatCarriesNoRole"]	300
 ["TestPresentAskReadsDoNotUseEventsAskState"]	300
-["TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories"]	300
 ["TestQuestionReferencesToABlockOfTheSameEditResolve"]	300
 ["TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument"]	300
 ["TestRepeatingABlockAskEditSucceeds"]	300

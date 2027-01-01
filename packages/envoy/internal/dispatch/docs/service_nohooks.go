@@ -151,8 +151,6 @@ func (*serviceSeams) runBeforeSettleVersionRender(string, *pmdoc.Node, bool) {}
 
 func (*serviceSeams) runAfterSettleVersionRead(string, bool) {}
 
-func (*serviceSeams) runAfterBlockIndexWrite(_ string, err error) error { return err }
-
 func (*serviceSeams) runAfterSettleCommitFailed(string, error) {}
 
 func (*serviceSeams) runAfterCreditUpdate(string, bool) {}

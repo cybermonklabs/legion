@@ -37,12 +37,11 @@ type cachedPerson struct {
 	pendingHoldSave bool
 }
 
-// personUse is what one reader takes from a person's answer: how long an answer is young, whether it
-// refuses the person what the reader asks for, and whether no loss of access can make it untrue.
+// personUse is what one reader takes from a person's answer: how long an answer is young and
+// whether it refuses the person what the reader asks for.
 type personUse struct {
-	keep      func(cachedPerson) time.Duration
-	refuses   func(cachedPerson) bool
-	lossproof bool
+	keep    func(cachedPerson) time.Duration
+	refuses func(cachedPerson) bool
 }
 
 type failedRead struct {
@@ -83,8 +82,7 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 			}
 			return c.personTTL()
 		},
-		refuses:   func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
-		lossproof: endedWithToken(ctx),
+		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
 	}, nil)
 	if err == nil && !knownKind(answer.kind) {
 		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
@@ -184,11 +182,8 @@ func (c *Client) person(ctx context.Context, person string, budget *personFlight
 }
 
 func (c *Client) personAnswer(ctx context.Context, person string, use personUse, budget *personFlightBudget) (cachedPerson, error) {
-	var basis basis
-	if !use.lossproof || accesscount.From(ctx) != nil {
-		ctx = Expect(ctx, person)
-		basis = c.basisOf(ctx, accesscount.Person(person))
-	}
+	ctx = Expect(ctx, person)
+	basis := c.basisOf(ctx, accesscount.Person(person))
 	if isAskedNow(ctx) {
 		if budget != nil && cachedOnly(ctx) {
 			c.mu.Lock()

@@ -3,12 +3,13 @@
 # must fail: TestAnAnswerThatIsNoneRefusesTheKeptRestrictedAndServesNobody
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -175,8 +175,5 @@
- 	default:
- 		kept = keptLabel(member.Kind)
+@@ -177,9 +177,6 @@
  	}
+ 	if kept == keptUnreadable {
+ 		cause = fmt.Errorf("%w: %w", ErrKeptUnread, cause)
+-	}
 -	if kept != keptRestricted && !Unanswered(cause) {
 -		return "", cause
--	}
+ 	}
  	if kept == keptFull && member.AsOf.IsZero() {
  		kept = keptUnreadable
