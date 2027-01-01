@@ -77,10 +77,6 @@ export function rowValue(row: Locator): Locator {
   return row.locator(":scope > dd");
 }
 
-export function showAllName(hidden: number, total: number, label: string): string {
-  return `+${hidden}, show all ${total} ${label}`;
-}
-
 export function footReferences(page: Page): Locator {
   return page.getByTestId("issue-foot-references");
 }

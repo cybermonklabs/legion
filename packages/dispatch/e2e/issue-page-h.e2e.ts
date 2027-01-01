@@ -23,8 +23,8 @@ import {
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
+import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { UPDATED_LABEL } from "../web/src/features/issue-page/sidebar/AboutGroup";
-import { PHONE_GROUP_MAX } from "../web/src/features/issue-page/sidebar/group-parts";
 import { PROPERTY_GROUPS } from "../web/src/features/issue-page/sidebar/property-folds";
 import {
   priorityTriggerName,
@@ -90,7 +90,6 @@ import {
   rowValue,
   seedDetailsIssue,
   seedLegionBlock,
-  showAllName,
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
@@ -413,7 +412,7 @@ test("every property with a value is visible in Details at every width @phone", 
       await gotoIssue(page, `/issues/${one}/conversation`);
       await openDetails(page);
       await expect(
-        propertyGroups(page).locator("section > h2"),
+        propertyGroups(page).locator("section[id^='issue-property-group-'] > h2"),
         `Details' groups are out of order at ${width} px`
       ).toHaveText(PROPERTY_GROUPS.map((group) => PROPERTY_GROUP_NAMES[group]));
       for (const group of PROPERTY_GROUPS) {
@@ -601,18 +600,10 @@ test("every property with a value is visible in Details at every width @phone", 
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
+    const oneLeft = showMoreName(ONE_PAST_PAGE - PAGE_SIZE);
     const blocking = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link");
-    await expect(blocking).toHaveCount(PHONE_GROUP_MAX);
-    await detailsRow(page, PROPERTY_LABELS.blocks)
-      .getByRole("button", {
-        exact: true,
-        name: showAllName(
-          ONE_PAST_PAGE - PHONE_GROUP_MAX,
-          ONE_PAST_PAGE,
-          PROPERTY_LABELS.blocks.toLowerCase()
-        ),
-      })
-      .click();
+    await expect(blocking).toHaveCount(PAGE_SIZE);
+    await detailsRow(page, PROPERTY_LABELS.blocks).getByRole("button", { name: oneLeft }).click();
     await expect(blocking).toHaveCount(ONE_PAST_PAGE);
     expect(
       await blocking.evaluateAll((links) =>
@@ -623,28 +614,30 @@ test("every property with a value is visible in Details at every width @phone", 
       "a key of Blocks is not bold"
     ).toEqual([]);
     for (const [index, key] of seeded.keys.blocks.entries()) {
+      const title = seeded.titles.blocks[index] ?? "";
       const link = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link", {
-        exact: true,
-        name: key,
+        name: new RegExp(`^${literally(key)} `, "u"),
       });
       await expect(link, `Blocks draws no ${key}`).toHaveCount(1);
+      await expect(link, `Blocks names ${key} without its title`).toHaveAccessibleName(
+        new RegExp(`^${literally(key)} .+ ${literally(title)}$`, "u")
+      );
       await expect(
-        link.locator("xpath=following-sibling::span[1]"),
+        link.locator("xpath=..").locator(":scope > span").last(),
         `Blocks draws ${key} without its title`
-      ).toHaveText(seeded.titles.blocks[index] ?? "");
+      ).toHaveText(title);
     }
-    const documents = (await openFilesList(page)).getByRole("link");
-    await expect(documents).toHaveCount(PHONE_GROUP_MAX);
-    await filesList(page)
-      .getByRole("button", {
-        exact: true,
-        name: showAllName(
-          ONE_PAST_PAGE - PHONE_GROUP_MAX,
-          ONE_PAST_PAGE,
-          PROPERTY_LABELS.files.toLowerCase()
-        ),
+    const showMoreFiles = (await openFilesList(page))
+      .locator("xpath=..")
+      .getByRole("button", { name: oneLeft });
+    await expect
+      .poll(() => showMoreFiles.evaluate((button) => (button as HTMLElement).innerText), {
+        message: "Files and documents' Show more is drawn without the space before its count",
       })
-      .click();
+      .toBe(oneLeft);
+    const documents = filesList(page).getByRole("link");
+    await expect(documents).toHaveCount(PAGE_SIZE);
+    await showMoreFiles.click();
     await expect(documents).toHaveCount(ONE_PAST_PAGE);
     const firstDocument = (await getIssue(one)).artifacts?.[0];
     expect(firstDocument, `${one} holds no document`).toBeDefined();
@@ -1481,7 +1474,7 @@ test("a pointer press of the blocked-by editor's Cancel, then of its Save, as Sa
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const rounds = [
-      { added: three, typed: three, waitsOn: 0, walksTo: "body", width: 1440 },
+      { added: three, typed: three, waitsOn: 0, walksTo: "main", width: 1440 },
       { added: one, typed: ` ${one}`, waitsOn: 1, walksTo: "Details", width: 390 },
     ];
     for (const { added, typed, waitsOn, walksTo, width } of rounds) {

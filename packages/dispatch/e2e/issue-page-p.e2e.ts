@@ -1,6 +1,10 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
+import {
+  dueDateControlName,
+  dueDateTextControlName,
+} from "../web/src/features/issue/DueDateControl";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
@@ -41,7 +45,7 @@ import {
   phase,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { liveUpdateTakesTheParentLink } from "./issue-page-h";
+import { detailsRow, liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { withIssuePage } from "./issue-page-option";
 import {
   actionsControl,
@@ -1158,7 +1162,7 @@ test("on a phone Open navigation is the shared quiet icon button, in the page's 
   });
 });
 
-test("the header's Details, the view row's Keys and Details' Add are shared buttons in the page's colours", async ({
+test("the header's Details and the view row's Keys are shared buttons in the page's colours, and an empty Due date is set from its own group", async ({
   browser,
 }) => {
   await phase(browser, seedHeader, async (page, seeded) => {
@@ -1175,13 +1179,22 @@ test("the header's Details, the view row's Keys and Details' Add are shared butt
         "Details open does not say it is expanded"
       ).toHaveAttribute("aria-expanded", "true");
       await expectQuietColours(detailsControl(page), colorScheme, "open");
-      for (const button of [
+      await expectThePagesColours(
         filterRow(page).getByRole("button", { exact: true, name: CONTROL_LABELS.keys }),
-        details(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add }),
-      ]) {
-        await expectThePagesColours(button, colorScheme);
-      }
+        colorScheme
+      );
     }
+    const dueDate = detailsRow(page, PROPERTY_LABELS.due_date);
+    await dueDate
+      .getByRole("button", {
+        exact: true,
+        name: dueDateTextControlName(seeded.key, { dueDate: null, words: { CONTROL_LABELS } }),
+      })
+      .click();
+    await expect(
+      dueDate.getByLabel(dueDateControlName(seeded.key), { exact: true }),
+      "the empty Due date's own control in Where it sits opens no box"
+    ).toBeFocused();
   });
 });
 

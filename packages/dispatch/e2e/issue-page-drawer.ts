@@ -51,12 +51,13 @@ export const FOLDS_KEY = `dispatch.issue.property-groups:${READER}`;
 export const ROWS = {
   addressOpens:
     "an address that asks for the drawer opens it over a stored shut choice and leaves that choice as it was",
-  foldTarget: "a target in a folded group unfolds the group first and then takes the focus",
+  foldTarget:
+    "a target in a folded group unfolds the group first and then does what it does in an open group",
   keptWidth:
     "a resized drawer keeps its width across a close, a reopen and a reload, and a double click resets it",
   reserved: "the docked drawer's room is kept before the drawer's code has loaded",
   audits:
-    "at 1024 px the drawer opened by its control passes the design audits with no sideways scroll",
+    "at 1024 px the drawer opened by its control scrolls nothing sideways, and by touch each control has a 44 px press area",
   blockers:
     "Blocked by and Blocks draw each issue as a link with its status, key, status word and whole title, and Blocked by keeps one editor control",
   blockersWrite:
@@ -68,7 +69,7 @@ export const ROWS = {
     "an open comment thread, its reply box and an unsent draft survive every open, close and resize of the drawer and every width change",
   escape:
     "Escape closes the head's Status and Priority lists and the drawer's Assignee list, gives the focus back to each opener and leaves the drawer open",
-  gated: "the Review group names each gated document and says the tree waits on its approval",
+  gated: "the Review group names each gated document",
   gets: "the first load with the drawer open by default from 1280 px reads each route the counted number of times",
   groups:
     "the drawer holds the six groups in order, docked beside the body from 1280 px, an overlay below and a sheet at 767 px and below",
@@ -84,13 +85,13 @@ export const ROWS = {
   review:
     "the Review group keeps Approve and Request changes in each approval state, and its chip names the state",
   route:
-    "Messages go to names the claim holder, and with no route and no claim says who gets a person's comment",
+    "Messages go to says that the claim holder gets its own copy, and with no route and no claim says who gets a person's comment",
   scroll: "after a scroll the drawer's last control stands above the page's floats",
   shiftM:
     "Shift+M is named once in the key list and toggles the drawer, with the focus on Close after a press opens it and back on the opener after Escape",
   stored:
     "from 1280 px the drawer is open on arrival, the reader's close holds across a reload and across issues, and 1279 px arrives shut without writing the choice",
-  tidy: "the drawer draws The row you are on once, no heading twice, no doubled rule and no empty band",
+  tidy: "the drawer draws The row you are on once and no heading twice",
   writes: "each drawer control writes and the server holds what it wrote",
   bodyEdges: "at 1280 px beside a 560 px drawer both edges of the body keep 24 px",
   heldWrite:
