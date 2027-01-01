@@ -7,10 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,21 +63,21 @@ func TestARunDispatchWritesIsNoCIEvidenceInTheRoutesAndTheSettler(t *testing.T) 
 			t.Errorf("%s: c1 (unit-tests) reads ci %+v with results %+v, want the pass of run 91", route.Name, c1.CI, c1.Results)
 		}
 		c2 := checks["c2"]
-		apitest.AssertCI(t, c2, "Legion merge order", model.CIStateNoResult, core.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c2", "Legion merge order", core.CiCaseAbsentForTest))
+		apitest.AssertCI(t, c2, "Legion merge order", model.CIStateNoResult, checkkit.CiCaseAbsentForTest, apitest.CiUnconcludedLineOf("c2", "Legion merge order", checkkit.CiCaseAbsentForTest))
 		if !strings.HasSuffix(c2.CI.Detail, "a run Dispatch writes proves no check.") {
 			t.Errorf("%s: c2's detail %q does not end saying a run Dispatch writes proves no check", route.Name, c2.CI.Detail)
 		}
 	}
-	answers, err := api.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
-		*core.NewCheckStateHeadForTest(core.CheckStateHeadFieldsForTest{Repo: "acme/widgets", Sha: apitest.HeadCommit, PullRequests: []core.CheckStatePullRequestForTest{*core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})},
+	answers, err := delivery.CheckStatesCIAtForTest(t.Context(), cievents.StoreReader{Queryer: database.Pool}, dispatch,
+		*checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: "acme/widgets", Sha: apitest.HeadCommit, PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 7})},
 			Checks: []displaymodel.CheckBlock{apitest.StateCheckBlock("k1", "unit-tests"), apitest.StateCheckBlock("k2", "Legion merge order")}}))
 	if err != nil {
 		t.Fatalf("the settler's read of #7: %v", err)
 	}
-	if ci := core.CheckStateCICiOfForTest(answers["k1"]); ci == nil || ci.State != model.CIStatePass {
+	if ci := checkkit.CheckStateCICiOfForTest(answers["k1"]); ci == nil || ci.State != model.CIStatePass {
 		t.Errorf("the settler reads unit-tests %+v, want its pass", ci)
 	}
-	if ci := core.CheckStateCICiOfForTest(answers["k2"]); ci == nil || ci.State != model.CIStateNoResult || ci.Case != core.CiCaseAbsentForTest {
+	if ci := checkkit.CheckStateCICiOfForTest(answers["k2"]); ci == nil || ci.State != model.CIStateNoResult || ci.Case != checkkit.CiCaseAbsentForTest {
 		t.Errorf("the settler reads Legion merge order %+v, want no result, absent", ci)
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of Dispatch's own runs")

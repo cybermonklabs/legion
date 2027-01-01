@@ -43,7 +43,7 @@ func silentKeptProcess(t *testing.T, st *store.Store) keptProcess {
 func keepProject(t *testing.T, st *store.Store, person, project, visibility string) {
 	t.Helper()
 	standing := store.ProjectStanding{Visibility: visibility, Visible: true, AskedAt: time.Now().Add(-time.Minute)}
-	if err := st.KeepProjectStanding(t.Context(), person, project, standing); err != nil {
+	if err := st.KeepProjectStanding(t.Context(), person, project, standing, nil); err != nil {
 		t.Fatalf("keep %q's answer for %s: %v", person, project, err)
 	}
 }

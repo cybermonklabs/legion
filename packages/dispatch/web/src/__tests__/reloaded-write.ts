@@ -21,10 +21,12 @@ export function keptWriteOf(key: string): Record<string, unknown> {
 }
 
 export async function keptBeforeReload({
+  about,
   label,
   request,
   subject,
 }: {
+  readonly about?: string;
   readonly label: string;
   readonly request: WriteRequest;
   readonly subject: string;
@@ -33,6 +35,7 @@ export async function keptBeforeReload({
   try {
     void writes
       .run({
+        about,
         detail: null,
         kind: plainWrite,
         label,
@@ -52,11 +55,12 @@ export async function keptBeforeReload({
 
 export function reloadWith(
   key: string,
-  kept: Record<string, unknown>
+  kept: Record<string, unknown>,
+  pressedAgo = KEPT_SEND_RESUME_MS + 1_000
 ): { readonly client: QueryClient; readonly writes: Writes } {
   window.sessionStorage.setItem(
     `dispatch.write:${key}`,
-    JSON.stringify({ ...kept, pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1_000 })
+    JSON.stringify({ ...kept, pressedAt: Date.now() - pressedAgo })
   );
   const client = signedInClient();
   const writes = writesOf(client);

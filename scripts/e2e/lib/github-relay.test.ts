@@ -112,8 +112,7 @@ test("the relay delivers a new failure after all earlier checks at the same head
       }
       if (pathname === `/repos/${repo}/commits/${pull.head.sha}/check-suites`)
         return Response.json({ check_suites: [] });
-      if (pathname === `/repos/${repo}/actions/runs`)
-        return Response.json({ workflow_runs: [] });
+      if (pathname === `/repos/${repo}/actions/runs`) return Response.json({ workflow_runs: [] });
       return new Response("unexpected GitHub read", { status: 404 });
     },
   });
@@ -231,8 +230,9 @@ test("the relay delivers the original suite and workflow completion after unchan
       ["workflow_run", workflow],
       ["check_run", check],
     ] as const) {
-      expect(received.filter((item) => item.event === event).map((item) => item.body))
-        .toEqual([expect.objectContaining({ action: "completed", repository, [event]: object })]);
+      expect(received.filter((item) => item.event === event).map((item) => item.body)).toEqual([
+        expect.objectContaining({ action: "completed", repository, [event]: object }),
+      ]);
     }
     expect(await Bun.file(log).text()).not.toContain('"error":');
   } finally {

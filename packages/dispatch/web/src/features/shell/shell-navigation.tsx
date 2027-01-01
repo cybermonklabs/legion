@@ -1,9 +1,11 @@
 import { IconButton, type IconButtonProps } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 
+export type OpenNavigation = (press: { readonly currentTarget: HTMLButtonElement }) => void;
+
 export interface ShellNavigation {
   readonly open: boolean;
-  readonly onOpen: () => void;
+  readonly onOpen: OpenNavigation;
   readonly hold: (button: HTMLButtonElement) => () => void;
 }
 

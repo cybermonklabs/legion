@@ -412,8 +412,8 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
       await settled("both representations and the receipt", arrived.promise);
       expect(delivered.map((item) => [item.topic, item.key, item.source])).toEqual([
         [expect.any(String), `github.${guid}`, guid],
-        [expect.any(String), `github-ci.${guid}`, guid],
         ["notifications.github.acme.widgets.ci.receipt", `ci-receipt.${guid}`, guid],
+        [expect.any(String), `github-ci.${guid}`, guid],
       ]);
       expect(failures).toEqual([]);
     } finally {

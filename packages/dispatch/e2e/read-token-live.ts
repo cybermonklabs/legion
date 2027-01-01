@@ -12,6 +12,7 @@ import {
   DISPATCH_READ_ONLY_TOKEN,
   IDEMPOTENCY_KEY_HEADER,
 } from "@legion/contracts";
+import { decodeSignInAuthority } from "@legion/contracts/envoy-native";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
 import { baseUrl, createIssue, createProject, listComments } from "./api";
@@ -308,15 +309,14 @@ async function introspects(
 ): Promise<void> {
   const accountToken = readFileSync(join(brokerDir, "account-token"), "utf8").trim();
   const sent = Date.now();
-  const answer = await brokerJson(
-    "POST /v1/oauth/introspect",
-    await fetch(`${brokerUrl}/v1/oauth/introspect`, {
-      body: new URLSearchParams({ token: traded.token.accessToken }),
-      headers: { Authorization: `Bearer ${accountToken}` },
-      method: "POST",
-      signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
-    })
-  );
+  const response = await fetch(`${brokerUrl}/v1/oauth/introspect`, {
+    body: new URLSearchParams({ token: traded.token.accessToken }),
+    headers: { Authorization: `Bearer ${accountToken}` },
+    method: "POST",
+    signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
+  });
+  const text = await response.clone().text();
+  const answer = await brokerJson("POST /v1/oauth/introspect", response);
   const received = Date.now() + 1;
   const validityAt = (now: number): number => {
     if (typeof answer.exp !== "number" || !Number.isInteger(answer.exp)) return 0;
@@ -354,6 +354,19 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
+  const authority = decodeSignInAuthority(text);
+  const projects = JSON.stringify(golden.projects ?? []);
+  const authorityMatches =
+    authority?.read_only === true && JSON.stringify(authority.projects) === projects;
+  report(
+    `POST /v1/oauth/introspect [${what}] authority`,
+    authorityMatches,
+    authority === undefined
+      ? "authority is missing or not in its form"
+      : `read_only=${String(authority.read_only)} projects=${JSON.stringify(authority.projects)}`,
+    `read_only=true projects=${projects}`
+  );
+  if (authorityMatches) want.authority = answer.authority;
   if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
     const made = answer.credential_created_at;
     const madeMatches =

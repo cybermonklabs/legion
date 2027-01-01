@@ -3,12 +3,17 @@ package kvwatch_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -23,7 +28,7 @@ func TestARereadThatMeetsItsConnectionClosedEndsTheWatcher(t *testing.T) {
 	timers := &pending{}
 	now := newClock()
 	w := kvwatch.New("test cache", handle.handle(), newSeen(), answeredRewatch(t), kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatch.WithStreamProbeInterval(0),
+		kvwatch.WithScanIdleAfterFunc(timers.idleFunc()), kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
 		kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -63,7 +68,7 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 	timers := &pending{}
 	handle := scripted(kv, nil, fails(errors.New("the watch was refused")))
 	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(timers.afterFunc()),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
+		kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(scheduledEvery), kvwatch.WithRereadBackoff(backoff))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -81,5 +86,59 @@ func TestABackoffWatchersFailedScheduledReadKeepsItsFollowingWatcher(t *testing.
 	})
 	if !w.Following() || w.Err() != nil {
 		t.Fatalf("after the scheduled read's setup failed: Following %v, Err %v; want following and no error", w.Following(), w.Err())
+	}
+}
+
+func TestARereadBackoffDoublesToItsCapAndStartsAgainOnceAReadCompletes(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	_, kv := bucket(t, uri)
+	if _, err := kv.Put("one", []byte("1")); err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	whole := func(ctx context.Context, kv jetstream.KeyValue) (jetstream.KeyWatcher, error) {
+		return kv.WatchAll(ctx)
+	}
+	handle := scripted(kv, stallsAfter(0), stallsAfter(0), stallsAfter(0), stallsAfter(0), whole, stallsAfter(0))
+	into := newSeen()
+	arm := &armed{}
+	now := newClock()
+	w := kvwatch.New("test cache", handle.handle(), into, kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
+		kvwatch.WithNow(now.Now), kvwatchtest.WithoutStreamProbe(),
+		kvwatch.WithRereadBackoff(kvwatch.Backoff{First: 3 * time.Second, Max: 12 * time.Second}))
+	t.Cleanup(w.Stop)
+	idles := func() int {
+		arm.mu.Lock()
+		defer arm.mu.Unlock()
+		return len(arm.idles)
+	}
+	timesOut := func(read, reread int) time.Duration {
+		t.Helper()
+		eventually(t, fmt.Sprintf("read %d's idle wait", read), func() bool { return idles() >= read })
+		eventually(t, fmt.Sprintf("re-read %d to be armed", reread), func() bool {
+			now.advance(kvwatch.BackoffScanIdleTimeout)
+			arm.fireIdle(t)
+			return arm.waits() == reread
+		})
+		return arm.asked()
+	}
+
+	w.Start()
+	var waits []time.Duration
+	for n := 1; n <= 4; n++ {
+		waits = append(waits, timesOut(n, n))
+		arm.fireIt(t)
+	}
+	eventually(t, "the fifth read's completion", w.Following)
+	if err := kvwatch.WatchOn(w, handle.handle()); err != nil {
+		t.Fatalf("the sixth read's watch: %v", err)
+	}
+	waits = append(waits, timesOut(6, 5))
+
+	if want := []time.Duration{3 * time.Second, 6 * time.Second, 12 * time.Second, 12 * time.Second, 3 * time.Second}; !slices.Equal(waits, want) {
+		t.Fatalf("the re-reads waited %v, want %v: doubling to the cap, and the first wait again after the read that completed", waits, want)
+	}
+	if got := handle.watches(); got != 6 {
+		t.Fatalf("the handle was watched %d times, want 6", got)
 	}
 }

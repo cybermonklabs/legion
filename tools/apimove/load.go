@@ -32,11 +32,47 @@ func (f *file) stem() string { return strings.TrimSuffix(f.name, "_test.go") }
 // pkg is one type-checked package: the library with its inside tests, or the outside tests.
 type pkg struct {
 	path  string
+	dir   string // absolute directory of the package, where known
 	types *types.Package
 	info  *types.Info
 	files []*file
 	decls []*decl // in file and source order
 	byPos []*decl
+	// leftOut names the files of the directory that the build tags leave out.
+	leftOut []string
+}
+
+// home is the label of the package that the move starts from: "api", or "core" for api/core.
+func (p *pkg) home() string {
+	if strings.HasSuffix(p.path, "/api/core") {
+		return "core"
+	}
+	return "api"
+}
+
+// apiPath is the import path of the api package that every label stands under.
+func (p *pkg) apiPath() string {
+	if p.home() == "core" {
+		return strings.TrimSuffix(p.path, "/core")
+	}
+	return p.path
+}
+
+// apiDir is the directory of the api package that every label stands under.
+func (p *pkg) apiDir() string {
+	if p.home() == "core" {
+		return filepath.Dir(p.dir)
+	}
+	return p.dir
+}
+
+// serverName is the name of the source package's server type. A method of that type moves without
+// the type: it becomes a method of its destination's own Server.
+func (p *pkg) serverName() string {
+	if p.home() == "core" {
+		return "Server"
+	}
+	return "server"
 }
 
 // loader reads one package directory of a checkout and type-checks it against the export data of
@@ -47,6 +83,10 @@ type loader struct {
 	path    string // import path
 	ctx     build.Context
 	exports map[string]string
+	// module says that exports holds every package of the module, so checkOutput can read them all.
+	module bool
+	// imports holds what each package that checkOutput read imports after the move.
+	imports map[string][]string
 }
 
 func newLoader(dir string, tags []string) (*loader, error) {

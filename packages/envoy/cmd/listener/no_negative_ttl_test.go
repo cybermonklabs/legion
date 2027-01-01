@@ -245,7 +245,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		notificationsTTLStored(t, client, "late-forward withdrawal", bus.KeptRoleSubject("ttl-withdrawn"), func(raw *nats.RawStreamMsg) bool {
 			var item contracts.Envelope
-			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix)
+			return json.Unmarshal(raw.Data, &item) == nil && item.EventID == withdrawn.EventID && strings.HasPrefix(item.DedupeKey, bus.WithdrawnCopyPrefix)
 		})
 		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
 		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
@@ -506,7 +506,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		gate := newStartingGate("webhooks", logger)
 		openWebhooks(gate, hooks, publisher, nil, ciStore, nil, func(ctx context.Context, topic string) (bool, error) {
 			return registry.CaughtUpInterest(ctx, topic, renamed.FormerTopic(topic))
-		}, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
+		}, nil, webhook.WithCICopies(true, func() int64 { return testCopyEpoch(t, client.JS()) }, func(context.Context) (int64, error) { return testCopyEpoch(t, client.JS()), nil }))
 		postHook := func(what string, request *http.Request) {
 			t.Helper()
 			recorder := httptest.NewRecorder()

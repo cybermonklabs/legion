@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -155,9 +156,14 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Logf("backend %d held its first lock and waited for its second; pg_cancel_backend sent, client context live", pid)
 			return err
 		}},
-		{name: "a try (TrySessionLock)", key: 41002, take: func(_ *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
-			_, err := TrySessionLock(ctx, conn.Conn(), `select try_lock_then_fail($1::pg_catalog.int8)`, key)
-			return err
+		{name: "a try (duty.CloseSession)", key: 41002, take: func(t *testing.T, ctx context.Context, conn *pgxpool.Conn, key int64) error {
+			t.Helper()
+			var locked bool
+			err := conn.QueryRow(ctx, `select try_lock_then_fail($1::pg_catalog.int8)`, key).Scan(&locked)
+			if err == nil {
+				t.Fatalf("the try answered %t, want its failure after it took the lock", locked)
+			}
+			return duty.CloseSession(conn.Conn(), err)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -168,18 +174,18 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Cleanup(conn.Release)
 			pid := conn.Conn().PgConn().PID()
 			err = row.take(t, ctx, conn, row.key)
-			var pgErr *pgconn.PgError
+			state := ReadSQLState(err)
 			if row.key == 41001 {
-				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
+				if !state.Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
 					t.Fatalf("the statement answered %v, want PostgreSQL SQLSTATE 57014 with the client context live", err)
 				}
 				if ctx.Err() != nil {
 					t.Fatalf("the client context ended: %v, want it live after PostgreSQL SQLSTATE 57014", ctx.Err())
 				}
-			} else if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || !strings.Contains(pgErr.Message, "failed after taking the lock") {
+			} else if !state.Is(pgerrcode.RaiseException) || !strings.Contains(state.PgError().Message, "failed after taking the lock") {
 				t.Fatalf("the statement answered %v, want the function's own failure", err)
 			}
-			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, ReadSQLState(err).PgError().Code)
+			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, state.PgError().Code)
 			conn.Release()
 			if idle := single.Stat().IdleConns(); idle != 0 {
 				t.Errorf("release retained failed backend %d idle in the pool (idle=%d), want immediate retirement", pid, idle)

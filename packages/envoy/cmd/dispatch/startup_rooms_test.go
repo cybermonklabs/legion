@@ -47,7 +47,7 @@ func TestTheRoomsCloseInThePrivateProjectsWindow(t *testing.T) {
 	release, ended := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	stuck := func(client string) func() {
-		return func() { closeNATSOnExit(fake, client, func() { <-release }) }
+		return func() { closeNATSOnExit(fake, natsExitClient{client, func() { <-release }}) }
 	}
 	go func() {
 		defer close(ended)
