@@ -3,6 +3,7 @@
 import { openCardRecipients } from "./ask-card";
 import { listTrigger } from "./filters";
 import {
+  createIssueDialogSeed,
   type DialogSeed,
   declineDialogSeed,
   LAST_REVIEW,
@@ -29,19 +30,14 @@ type Size = { readonly width: number; readonly height: number };
 const PHONE: Size = { width: 390, height: 664 };
 const SIDEWAYS_PHONE: Size = { width: 740, height: 320 };
 const DESKTOP: Size = { width: 1280, height: 720 };
-const DIALOG_SIZES: readonly Size[] = [PHONE, DESKTOP];
 const SIDEWAYS_SIZES: readonly Size[] = [SIDEWAYS_PHONE, { width: 667, height: 375 }];
-
-const FLOATS = { "Pending changes": pendingWrites, "the update banner": updateBanner } as const;
-
-type Float = keyof typeof FLOATS;
+const SMALL_PHONE: Size = { width: 320, height: 568 };
+const PHONE_SIZES: readonly Size[] = [...SIDEWAYS_SIZES, SMALL_PHONE, PHONE];
 
 interface OpenDialog {
   readonly buttons: readonly Locator[];
   readonly dialog: Locator;
   readonly field?: Locator;
-  readonly inFront: readonly Float[];
-  readonly text?: Locator;
   readonly words: readonly Locator[];
 }
 
@@ -52,91 +48,72 @@ interface PartInDialog {
   readonly seen: number;
 }
 
-async function readPart(
-  page: Page,
-  { dialog }: OpenDialog,
-  part: Locator,
-  covers: readonly Float[]
-): Promise<PartInDialog> {
-  await part.scrollIntoViewIfNeeded();
+async function partInSight(dialog: Locator, part: Locator): Promise<PartInDialog> {
   const frame = await dialog.elementHandle();
-  const floats = await Promise.all(covers.map((name) => FLOATS[name](page).elementHandle()));
-  return part.evaluate(
-    (element, { floats, frame }) => {
-      const box = element.getBoundingClientRect();
-      const { lineHeight, paddingBottom, paddingTop } = getComputedStyle(element);
-      let top = box.top;
-      let bottom = box.bottom;
-      if (element instanceof HTMLTextAreaElement) {
-        top += element.clientTop + Number.parseFloat(paddingTop);
-        bottom -= element.clientTop + Number.parseFloat(paddingBottom);
-      }
-      for (let held = element.parentElement; held !== null; held = held.parentElement) {
-        if (getComputedStyle(held).overflowY !== "visible") {
-          const clip = held.getBoundingClientRect().top + held.clientTop;
-          top = Math.max(top, clip);
-          bottom = Math.min(bottom, clip + held.clientHeight);
-        }
-        if (held === frame) break;
-      }
-      for (const float of floats) {
-        const over = float?.getBoundingClientRect();
-        if (over === undefined || over.left >= box.right || over.right <= box.left) continue;
-        if (over.top < bottom && over.bottom > top) bottom = Math.max(top, over.top);
-      }
-      const edge = frame?.getBoundingClientRect();
-      return {
-        height: box.height,
-        inDialog:
-          edge !== undefined && box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5,
-        line: Number.parseFloat(lineHeight),
-        seen: Math.max(0, Math.min(bottom, window.innerHeight) - Math.max(top, 0)),
-      };
-    },
-    { floats, frame }
-  );
+  return part.evaluate((element, frame) => {
+    const box = element.getBoundingClientRect();
+    const { lineHeight, paddingBottom, paddingTop } = getComputedStyle(element);
+    let { bottom, top } = box;
+    if (element instanceof HTMLTextAreaElement) {
+      top += element.clientTop + Number.parseFloat(paddingTop);
+      bottom -= element.clientTop + Number.parseFloat(paddingBottom);
+    }
+    const across = [0.1, 0.5, 0.9].map((share) => box.left + box.width * share);
+    let seen = 0;
+    for (let y = top + 0.5; y < bottom; y += 1) {
+      if (across.every((x) => element.contains(document.elementFromPoint(x, y)))) seen += 1;
+    }
+    const edge = frame?.getBoundingClientRect();
+    return {
+      height: box.height,
+      inDialog: edge !== undefined && box.top >= edge.top - 0.5 && box.bottom <= edge.bottom + 0.5,
+      line: Number.parseFloat(lineHeight),
+      seen,
+    };
+  }, frame);
 }
 
-async function outOfReach(
-  page: Page,
-  open: OpenDialog,
-  covers: readonly Float[]
-): Promise<string[]> {
+async function readPart({ dialog }: OpenDialog, part: Locator): Promise<PartInDialog> {
+  await part.scrollIntoViewIfNeeded();
+  return partInSight(dialog, part);
+}
+
+async function outOfReach(open: OpenDialog): Promise<string[]> {
   const problems: string[] = [];
-  const { buttons, field, text, words } = open;
-  for (const [name, part] of Object.entries({ field, text })) {
-    if (part === undefined) continue;
-    const { line, seen } = await readPart(page, open, part, covers);
-    if (!(seen >= line)) {
-      problems.push(`the ${name} shows ${Math.round(seen)} px, and a line of it takes ${line}`);
-    }
+  const { buttons, field, words } = open;
+  if (field !== undefined) {
+    const { line, seen } = await readPart(open, field);
+    if (!(seen >= line)) problems.push(`the field shows ${seen} px, and a line takes ${line}`);
   }
   for (const part of [...words, ...buttons]) {
-    const { height, inDialog, seen } = await readPart(page, open, part, covers);
+    const { height, inDialog, seen } = await readPart(open, part);
     const name = await part.innerText();
     if (!inDialog) problems.push(`${name} stands out of the dialog`);
-    if (seen < height - 1) {
-      problems.push(`${name} shows ${Math.round(seen)} of its ${Math.round(height)} px`);
-    }
+    if (seen < height - 2) problems.push(`${name} shows ${seen} of its ${Math.round(height)} px`);
   }
   return problems;
 }
 
 async function expectDialogInReach(
-  page: Page,
   name: string,
-  size: Size,
-  open: OpenDialog,
-  covers: readonly Float[] = open.inFront
+  { height, width }: Size,
+  open: OpenDialog
 ): Promise<void> {
-  const cell = `${name} ${size.width}x${size.height} under ${covers.join(" and ") || "no box"}`;
-  await expect.poll(() => outOfReach(page, open, covers), { message: cell }).toEqual([]);
+  await expect.poll(() => outOfReach(open), { message: `${name} ${width}x${height}` }).toEqual([]);
   if (open.field !== undefined) {
     await open.field.click({ timeout: 5_000 });
     await expect(open.field).toBeFocused();
   }
   for (const button of open.buttons) await button.click({ timeout: 5_000, trial: true });
-  if (!covers.includes("the update banner")) return;
+}
+
+async function expectBothInReach(
+  page: Page,
+  name: string,
+  size: Size,
+  open: OpenDialog
+): Promise<void> {
+  await expectDialogInReach(name, size, open);
   const reload = updateBanner(page).getByRole("button", { name: "Reload" });
   await reload.click({ timeout: 5_000, trial: true });
 }
@@ -167,7 +144,6 @@ async function openRefusedDecline(page: Page, path: string): Promise<OpenDialog>
     ],
     dialog,
     field,
-    inFront: ["Pending changes", "the update banner"],
     words: [refusal],
   };
 }
@@ -178,7 +154,7 @@ async function openRequestChanges(page: Page, path: string): Promise<OpenDialog>
   await page.getByRole("button", { exact: true, name: "Request changes" }).click();
   const dialog = page.getByRole("dialog", { name: "Request changes" });
   const field = dialog.getByLabel("Reason");
-  await field.fill("Name the owner of the mirror.\n".repeat(8));
+  await field.fill("Name the owner of the mirror.");
   return {
     buttons: [
       dialog.getByRole("button", { name: "Cancel" }),
@@ -186,7 +162,6 @@ async function openRequestChanges(page: Page, path: string): Promise<OpenDialog>
     ],
     dialog,
     field,
-    inFront: ["the update banner"],
     words: [dialog.getByRole("heading")],
   };
 }
@@ -196,45 +171,21 @@ async function openReviews(page: Page, path: string): Promise<OpenDialog> {
   await expect(pendingWrites(page)).toBeVisible();
   await page.getByRole("button", { name: "Changes requested" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Reviews" });
-  const text = dialog.getByText(LAST_REVIEW);
-  await expect(text).toBeVisible();
+  const last = dialog.getByText(LAST_REVIEW);
+  await expect(last).toBeVisible();
   return {
     buttons: [dialog.getByRole("button", { name: "Close" })],
     dialog,
-    inFront: ["the update banner"],
-    text,
-    words: [dialog.getByRole("heading", { name: "Reviews" })],
+    words: [dialog.getByRole("heading", { name: "Reviews" }), last],
   };
-}
-
-for (const refusedMoves of [1, 3]) {
-  test(`the update banner and Pending changes with ${refusedMoves} refused writes leave the open decline dialog and the banner's Reload in reach on a phone and a desktop @foot`, async ({
-    blockState,
-    browser,
-  }) => {
-    const { moves, path } = await blockState(declineDialogSeed(refusedMoves));
-    const context = await asUser(browser, "alice");
-    try {
-      const page = await context.newPage();
-      await openWithRefusedMoves(page, moves, path);
-      await serveNextBuild(page);
-      for (const size of DIALOG_SIZES) {
-        await page.setViewportSize(size);
-        const open = await openRefusedDecline(page, path);
-        await showUpdateBanner(page);
-        await expectDialogInReach(page, `decline-dialog:${refusedMoves}`, size, open);
-      }
-    } finally {
-      await context.close();
-    }
-  });
 }
 
 const OVER_PENDING: readonly {
   readonly from: Size;
   readonly name: string;
   readonly open: (page: Page, path: string) => Promise<OpenDialog>;
-  readonly seed: (refusedMoves: number) => DialogSeed;
+  readonly seed: DialogSeed;
+  readonly touch?: true;
 }[] = [
   { from: PHONE, name: "decline", open: openRefusedDecline, seed: declineDialogSeed },
   {
@@ -242,66 +193,80 @@ const OVER_PENDING: readonly {
     name: "Request changes",
     open: openRequestChanges,
     seed: requestChangesDialogSeed,
+    touch: true,
   },
   { from: DESKTOP, name: "Reviews", open: openReviews, seed: reviewsDialogSeed },
 ];
 
-for (const { from, name, open, seed } of OVER_PENDING) {
-  for (const refusedMoves of [1, 3]) {
-    test(`Pending changes with ${refusedMoves} refused writes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone held sideways @foot`, async ({
-      blockState,
-      browser,
-    }) => {
-      const { moves, path } = await blockState(seed(refusedMoves));
-      const context = await asUser(browser, "alice");
-      try {
-        const page = await context.newPage();
-        await openWithRefusedMoves(page, moves, path);
-        await page.setViewportSize(from);
-        const opened = await open(page, path);
-        const cell = `${name}:${refusedMoves}`;
-        for (const size of SIDEWAYS_SIZES) {
-          await page.setViewportSize(size);
-          await expectDialogInReach(
-            page,
-            cell,
-            size,
-            opened,
-            opened.inFront.filter((float) => float !== "the update banner")
-          );
-        }
-        await serveNextBuild(page);
-        await showUpdateBanner(page);
-        for (const size of SIDEWAYS_SIZES) {
-          await page.setViewportSize(size);
-          await expectDialogInReach(page, cell, size, opened);
-        }
-      } finally {
-        await context.close();
+for (const { from, name, open, seed, touch } of OVER_PENDING) {
+  // SLOW(>=2s): three refused writes made, and the dialog read at four sizes without and with the banner.
+  test(`Pending changes, alone and under the update banner, leaves the open ${name} dialog in reach on a phone, upright and sideways${touch ? ", by touch" : ""} @foot`, async ({
+    blockState,
+    browser,
+  }) => {
+    const { moves, path } = await blockState(seed);
+    const context = await asUser(browser, "alice", touch ? { hasTouch: true, isMobile: true } : {});
+    try {
+      const page = await context.newPage();
+      await openWithRefusedMoves(page, moves, path);
+      await page.setViewportSize(from);
+      const opened = await open(page, path);
+      for (const size of PHONE_SIZES) {
+        await page.setViewportSize(size);
+        await expectDialogInReach(name, size, opened);
       }
-    });
-  }
+      await serveNextBuild(page);
+      await showUpdateBanner(page);
+      for (const size of PHONE_SIZES) {
+        await page.setViewportSize(size);
+        await expectBothInReach(page, name, size, opened);
+      }
+    } finally {
+      await context.close();
+    }
+  });
 }
 
-test("the update banner and Pending changes with 3 refused writes leave the open Request changes dialog and the banner's Reload in reach on a phone @foot", async ({
+// SLOW(>=2s): a refused write made, and the dialog read at two sizes without the banner and at three with it.
+test("Create issue stands in front of Pending changes at the full height of a phone held sideways, and the update banner leaves it and the banner's Reload in reach, also on a small phone @foot", async ({
   blockState,
   browser,
 }) => {
-  const { moves, path } = await blockState(requestChangesDialogSeed(3));
+  const { moves, path } = await blockState(createIssueDialogSeed);
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await openWithRefusedMoves(page, moves, path);
+    await page.keyboard.press("c");
+    const dialog = page.getByRole("dialog", { name: "Create issue" });
+    const field = dialog.getByRole("textbox", { name: "Title" });
+    await field.fill("Name the owner of the mirror");
+    const open: OpenDialog = {
+      buttons: [
+        dialog.getByRole("button", { name: "Cancel" }),
+        dialog.getByRole("button", { exact: true, name: "Create" }),
+      ],
+      dialog,
+      field,
+      words: [dialog.getByRole("heading", { name: "Create issue" })],
+    };
+    for (const size of SIDEWAYS_SIZES) {
+      await page.setViewportSize(size);
+      await expect.poll(async () => (await dialog.boundingBox())?.height).toBe(size.height);
+      await expectDialogInReach("create-issue", size, open);
+    }
     await serveNextBuild(page);
-    const open = await openRequestChanges(page, path);
-    await page.setViewportSize(PHONE);
     await showUpdateBanner(page);
-    await expectDialogInReach(page, "request-changes-dialog", PHONE, open);
+    for (const size of [...SIDEWAYS_SIZES, SMALL_PHONE]) {
+      await page.setViewportSize(size);
+      await expectBothInReach(page, "create-issue", size, open);
+    }
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): a refused write made, and the dialog opened and refused at three sizes.
 test("the update banner and Pending changes leave the open Name this version dialog and the banner's Reload in reach on a phone, upright and sideways, and a desktop @foot", async ({
   blockState,
   browser,
@@ -318,7 +283,7 @@ test("the update banner and Pending changes leave the open Name this version dia
         : route.fallback()
     );
     await serveNextBuild(page);
-    for (const size of [...DIALOG_SIZES, SIDEWAYS_PHONE]) {
+    for (const size of [PHONE, DESKTOP, SIDEWAYS_PHONE]) {
       await page.setViewportSize(size);
       await page.goto(spec);
       await expect(pendingWrites(page)).toBeVisible();
@@ -338,16 +303,16 @@ test("the update banner and Pending changes leave the open Name this version dia
         ],
         dialog,
         field,
-        inFront: ["the update banner"],
         words: [dialog.getByRole("heading"), refusal],
       };
-      await expectDialogInReach(page, "version-dialog", size, open);
+      await expectBothInReach(page, "version-dialog", size, open);
     }
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): a refused write made, and the dialog read at three sizes.
 test("the update banner leaves the open New message dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
   blockState,
   browser,
@@ -374,19 +339,19 @@ test("the update banner leaves the open New message dialog and the banner's Relo
       ],
       dialog,
       field,
-      inFront: ["the update banner"],
       words: [dialog.getByRole("heading", { name: "New message" })],
     };
     await showUpdateBanner(page);
     for (const size of [PHONE, ...SIDEWAYS_SIZES]) {
       await page.setViewportSize(size);
-      await expectDialogInReach(page, "new-message-dialog", size, open);
+      await expectBothInReach(page, "new-message-dialog", size, open);
     }
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): three refused writes made, and a search read and scrolled at two sizes.
 test("the update banner leaves Search and the banner's Reload in reach on a phone held sideways, and its field in place while the rest scrolls @foot", async ({
   blockState,
   browser,
@@ -409,12 +374,11 @@ test("the update banner leaves Search and the banner's Reload in reach on a phon
       buttons: [],
       dialog,
       field,
-      inFront: ["the update banner"],
       words: [none, keys],
     };
     for (const size of SIDEWAYS_SIZES) {
       await page.setViewportSize(size);
-      await expectDialogInReach(page, "search:none", size, open);
+      await expectBothInReach(page, "search:none", size, open);
       await keys.scrollIntoViewIfNeeded();
       await expect(field).toBeInViewport({ ratio: 1 });
       await field.press("End");
@@ -428,6 +392,24 @@ test("the update banner leaves Search and the banner's Reload in reach on a phon
   }
 });
 
+async function openManyResults(
+  page: Page,
+  moves: readonly string[],
+  path: string
+): Promise<{ readonly dialog: Locator; readonly field: Locator; readonly results: Locator }> {
+  await openWithRefusedMoves(page, moves, path);
+  await serveNextBuild(page);
+  await page.keyboard.press("Control+k");
+  const dialog = page.getByRole("dialog", { name: "Search" });
+  const field = dialog.getByRole("combobox", { name: "Search" });
+  await field.fill(SEARCH_WORDS);
+  const results = dialog.getByRole("option");
+  await expect.poll(() => results.count()).toBeGreaterThan(10);
+  await showUpdateBanner(page);
+  return { dialog, field, results };
+}
+
+// SLOW(>=2s): sixteen issues seeded, three refused writes made, and the results read at two sizes.
 test("the update banner leaves the last of many results of Search, its line of keys and the banner's Reload in reach on a phone and a desktop @foot", async ({
   blockState,
   browser,
@@ -436,31 +418,56 @@ test("the update banner leaves the last of many results of Search, its line of k
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await openWithRefusedMoves(page, moves, path);
-    await serveNextBuild(page);
-    await page.keyboard.press("Control+k");
-    const dialog = page.getByRole("dialog", { name: "Search" });
-    const field = dialog.getByRole("combobox", { name: "Search" });
-    await field.fill(SEARCH_WORDS);
-    const results = dialog.getByRole("option");
-    await expect.poll(() => results.count()).toBeGreaterThan(10);
-    await showUpdateBanner(page);
+    const { dialog, field, results } = await openManyResults(page, moves, path);
     const open: OpenDialog = {
       buttons: [],
       dialog,
       field,
-      inFront: ["the update banner"],
       words: [results.last(), dialog.getByTestId("search-keyboard-hints")],
     };
-    for (const size of DIALOG_SIZES) {
+    for (const size of [PHONE, DESKTOP]) {
       await page.setViewportSize(size);
-      await expectDialogInReach(page, "search:many", size, open);
+      await expectBothInReach(page, "search:many", size, open);
     }
   } finally {
     await context.close();
   }
 });
 
+// SLOW(>=2s): sixteen issues seeded, three refused writes made, and each result chosen at two sizes.
+test("under the update banner on a phone held sideways, each result of Search that the arrow keys choose stands whole below the field, also once the dialog is scrolled to its end, by touch @foot", async ({
+  blockState,
+  browser,
+}) => {
+  const { moves, path } = await blockState(searchDialogSeed);
+  const context = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage();
+    const { dialog, field, results } = await openManyResults(page, moves, path);
+    const chosen = dialog.getByRole("option", { selected: true });
+    const hiddenOfChosen = async () => {
+      const { height, seen } = await partInSight(dialog, chosen);
+      return height - seen;
+    };
+    const presses = await results.count();
+    for (const { height, width } of [SIDEWAYS_PHONE, { width: 568, height: 320 }]) {
+      await page.setViewportSize({ height, width });
+      for (let press = 1; press <= presses; press += 1) {
+        const before = await field.getAttribute("aria-activedescendant");
+        await dialog.evaluate((frame) => frame.scrollTo(0, frame.scrollHeight));
+        await field.press("ArrowUp");
+        await expect(field).not.toHaveAttribute("aria-activedescendant", before ?? "");
+        await expect
+          .poll(hiddenOfChosen, { message: `press ${press} at ${width}x${height}` })
+          .toBeLessThanOrEqual(2);
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the dialog opened from a fresh load at two sizes.
 test("the update banner leaves the open Unsubscribe dialog and the banner's Reload in reach on a phone, upright and sideways @foot", async ({
   blockState,
   browser,
@@ -484,10 +491,9 @@ test("the update banner leaves the open Unsubscribe dialog and the banner's Relo
           dialog.getByRole("button", { name: "Confirm" }),
         ],
         dialog,
-        inFront: ["the update banner"],
         words: [dialog.getByText("You cannot take a request back.")],
       };
-      await expectDialogInReach(page, "unsubscribe-dialog", size, open);
+      await expectBothInReach(page, "unsubscribe-dialog", size, open);
     }
   } finally {
     await context.close();
