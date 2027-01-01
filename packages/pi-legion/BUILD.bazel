@@ -665,6 +665,18 @@ exports_files(
 )
 
 filegroup(
+    name = "owner_client",
+    srcs = [
+        "package.json",
+        "src/tools.ts",
+    ],
+    visibility = [
+        "//scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+filegroup(
     name = "changelog",
     srcs = [".changie.yaml"] + glob(
         [".changes/unreleased/**"],

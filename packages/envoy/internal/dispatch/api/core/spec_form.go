@@ -170,7 +170,7 @@ func (r specFormResult) unread() []specFormUnread {
 	return unread
 }
 
-func (r specFormResult) refusal(act specform.Act) *specFormRefusal {
+func (r specFormResult) Refusal(act specform.Act) *specFormRefusal {
 	findings := r.refusing()
 	if len(findings) == 0 {
 		return nil
@@ -268,7 +268,7 @@ func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string
 
 const askReaders = "some readers of this request"
 
-func (r *specFormRefusal) heldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
+func (r *specFormRefusal) HeldToAskReaders(ctx context.Context, q Queryer, askID string) (*specFormRefusal, error) {
 	facts, err := asks.FactsUnchecked(ctx, q, askID)
 	if err != nil {
 		return nil, fmt.Errorf("read the project of ask %s: %w", askID, err)
@@ -335,9 +335,6 @@ type TermsHold struct {
 // HoldTerms holds the terms until tx ends.
 func HoldTerms(tx pgx.Tx) TermsHold { return TermsHold{held: true, tx: tx} }
 
-// TermsUnheld reads the terms with no lock, so another approval can change them at once.
-func TermsUnheld() TermsHold { return TermsHold{} }
-
 func (f SpecForm) SpecFormOf(ctx context.Context, q Queryer, terms TermsHold, documents []model.AskApprovalDocument, act specform.Act) (specFormResult, error) {
 	var result specFormResult
 	if len(f.Roots) == 0 && act != ActRead {
@@ -389,7 +386,7 @@ func (f SpecForm) RefuseSpecForm(ctx context.Context, q Queryer, terms TermsHold
 	if err != nil {
 		return specFormResult{}, err
 	}
-	if refusal := result.refusal(act); refusal != nil {
+	if refusal := result.Refusal(act); refusal != nil {
 		held, err := refusal.heldTo(ctx, q)
 		if err != nil {
 			return specFormResult{}, err
