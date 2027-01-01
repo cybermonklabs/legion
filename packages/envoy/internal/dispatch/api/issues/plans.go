@@ -585,9 +585,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	// A plan write that removes a merger, cancels a task or re-adds one can end a merger's hold or
-	// release a kept result, so a failure that the merger held starts its fix here.
-	settled, err := s.SettleHeldCI(ctx, tx, write.issue, write.caller, write.author)
+	settled, err := s.SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
 	if err != nil {
 		return nil, nil, err
 	}

@@ -462,9 +462,7 @@ func (s *Server) openTask(w http.ResponseWriter, r *http.Request) {
 		if err != nil || !changed {
 			return opened, changed, err
 		}
-		// The open retires the task's launches and can release a kept result, so a failure that a
-		// merger held, or one at the head of that result, starts its fix here.
-		events, err := s.SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor)
+		events, err := s.SettleHeldCI(ctx, tx, workflow.Issue, writer.CallerProject, writer.Actor, slot.ID)
 		if err != nil {
 			return nil, false, err
 		}

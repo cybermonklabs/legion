@@ -108,28 +108,12 @@ func TaskWriteError(err error) error {
 	}
 }
 
-// ReleaseMergerCI settles the held CI of issue after a write retired the launch of the attempt run,
-// when run is a merger (SettleHeldCI). Only a generated merger or a merger that the import
-// converted holds work (workflowstore.MergedWork).
-func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run string, callerProject ProjectTie, actor model.Actor) ([]model.Event, error) {
-	var key, role string
-	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
-		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && role != "merger" {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return s.SettleHeldCI(ctx, tx, issue, callerProject, actor)
-}
-
 // SettleHeldCI settles the CI of the work that a write on issue can have released: a required
 // check that failed while a merger held the work, or at the head of a released task's kept result,
 // starts its fix (workflowstore.TaskWorkflow.SettleHeldCI). It reads the workflow as
 // callerProject's dependencies show it, and it returns the event, by actor, of each task whose fix
-// started.
-func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject ProjectTie, actor model.Actor) ([]model.Event, error) {
+// started, except announced: the task whose change the caller's write announces itself.
+func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, callerProject ProjectTie, actor model.Actor, announced string) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(TaskDependencyContext(ctx, callerProject), tx, issue)
 	if err != nil {
 		return nil, err
@@ -140,6 +124,9 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 	}
 	events := make([]model.Event, 0, len(tasks))
 	for _, task := range tasks {
+		if task == announced {
+			continue
+		}
 		event, err := s.AppendEvent(ctx, tx, model.WorkflowTaskChanged.New(IssueOwner(issue).Event(actor), actor, report.TaskChanged{Task: task}))
 		if err != nil {
 			return nil, err

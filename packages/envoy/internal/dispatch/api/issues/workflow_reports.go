@@ -551,14 +551,30 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 			return nil, err
 		}
 		if launch.Placement != nil {
-			events, err := s.ReleaseMergerCI(ctx, write.tx, write.Issue, write.Run, write.writer.CallerProject, write.writer.Actor)
-			write.events = append(write.events, events...)
+			merger, err := retiredMerger(ctx, write.tx, write.Issue, write.Run)
 			if err != nil {
 				return nil, err
+			}
+			if merger {
+				events, err := s.SettleHeldCI(ctx, write.tx, write.Issue, write.writer.CallerProject, write.writer.Actor, "")
+				if err != nil {
+					return nil, err
+				}
+				write.events = append(write.events, events...)
 			}
 		}
 	}
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
+}
+
+func retiredMerger(ctx context.Context, tx pgx.Tx, issue, run string) (bool, error) {
+	var key, role string
+	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
+		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && (workflowstore.GeneratedMerger(key) || role == "merger"), err
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
@@ -1019,8 +1035,6 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 		if err := taskReport.workflow.SettleProducerCI(ctx, write.tx, taskReport.attempt); err != nil {
 			return nil, core.TaskWriteError(err)
 		}
-		// A merger's report ends its hold on the work it merges (mergerHolds), so a failure that the
-		// merger held and did not return starts its fix here.
 		if taskReport.workflow.MergedWork(taskReport.attempt) != nil {
 			tasks, err := taskReport.workflow.SettleHeldCI(ctx, write.tx)
 			if err != nil {
