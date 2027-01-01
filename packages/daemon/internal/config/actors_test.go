@@ -13,6 +13,11 @@ const actorsBlock = `runtime:
     issue_template: legion-issue
     controller_template: legion-controller
     worker_stream_host: stream.demo.legion.internal
+    worker_stream_ca_file: /etc/legion/worker-stream-ca.pem
+    session_dsn_file: /var/run/legion/session-store/dsn
+    env:
+      PI_CONFIG_FILES: /etc/legion/operator.json
+      LEGION_MODEL_ROUTE: gateway
     actor_token_issuers:
       - url: https://issuer.staging.example
         ca_file: /etc/legion/issuer-ca.pem
@@ -68,6 +73,9 @@ func TestTheActorsBlockReadsEveryKey(t *testing.T) {
 		IssueTemplate:      "legion-issue",
 		ControllerTemplate: "legion-controller",
 		WorkerStreamHost:   "stream.demo.legion.internal",
+		WorkerStreamCAFile: "/etc/legion/worker-stream-ca.pem",
+		SessionDSNFile:     "/var/run/legion/session-store/dsn",
+		Env:                map[string]string{"PI_CONFIG_FILES": "/etc/legion/operator.json", "LEGION_MODEL_ROUTE": "gateway"},
 		ActorTokenIssuers: []ActorTokenIssuer{
 			{URL: "https://issuer.staging.example", CAFile: "/etc/legion/issuer-ca.pem"},
 			{URL: "https://issuer.prod.example"},
@@ -185,6 +193,14 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		{"a worker stream host in capitals", "stream.demo.legion.internal", "Stream.Demo.Legion.Internal", "which is not a DNS name"},
 		{"a worker stream host that is an address", "stream.demo.legion.internal", "10.0.0.7", "which is not a DNS name"},
 		{"no worker stream host", "    worker_stream_host: stream.demo.legion.internal\n", "", "worker_stream_host is required"},
+		{"no worker stream CA file", "    worker_stream_ca_file: /etc/legion/worker-stream-ca.pem\n", "", "runtime.actors.worker_stream_ca_file is required"},
+		{"a worker stream CA file that is relative", "/etc/legion/worker-stream-ca.pem", "worker-stream-ca.pem", "worker_stream_ca_file is \"worker-stream-ca.pem\", which is not a clean absolute path inside the actor"},
+		{"a worker stream CA file that is not clean", "/etc/legion/worker-stream-ca.pem", "/etc/legion/../legion/worker-stream-ca.pem", "which is not a clean absolute path inside the actor"},
+		{"no session DSN file", "    session_dsn_file: /var/run/legion/session-store/dsn\n", "", "runtime.actors.session_dsn_file is required"},
+		{"a session DSN file that is relative", "/var/run/legion/session-store/dsn", "session-store/dsn", "session_dsn_file is \"session-store/dsn\", which is not a clean absolute path inside the actor"},
+		{"an env that is no mapping", "    env:\n      PI_CONFIG_FILES: /etc/legion/operator.json\n      LEGION_MODEL_ROUTE: gateway\n", "    env: [PI_CONFIG_FILES]\n", "runtime.actors.env must be a mapping of variable to value"},
+		{"an env that sets a credential", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      GITHUB_TOKEN: ghp_x", "runtime.actors.env entry 3 sets a credential-shaped variable: an actor's roles sign in with its actor token"},
+		{"an env that names a variable twice", "      LEGION_MODEL_ROUTE: gateway", "      LEGION_MODEL_ROUTE: gateway\n      PI_CONFIG_FILES: /etc/other.json", "runtime.actors.env entry 3 names a variable an earlier entry names"},
 		{"no issuer", actorsIssuers, "", "runtime.actors.actor_token_issuers is required"},
 		{"an empty issuer list", actorsIssuers, "    actor_token_issuers: []\n", "actor_token_issuers names no issuer"},
 		{"an issuer with no url", "      - url: https://issuer.prod.example\n", "      - ca_file: /etc/ca.pem\n", "actor_token_issuers[1].url is required"},
@@ -218,6 +234,8 @@ func TestTheActorsBlockRefusesEachMalformedKey(t *testing.T) {
 		"an actors block not a mapping": {minimalFile + "runtime: {actors: [api_address]}\n", "runtime.actors must be a mapping"},
 		"an empty actors block":         {minimalFile + "runtime: {actors: {}}\n", "runtime.actors.api_address is required"},
 		"advertise_host under actors":   {actorsFile(t, "", "") + "advertise_host: stream.demo.legion.internal\n", "advertise_host is not used when runtime is actors"},
+		"a role's overlay that every role's env names": {actorsFile(t, "", "") + "role_config_files:\n  reviewer: [/etc/legion/operator.json]\n",
+			"is already every role's overlay (runtime.actors.env PI_CONFIG_FILES)"},
 	} {
 		if _, err := LoadForValidation(writeConfigFile(t, tc.body), noEnv); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: LoadForValidation = %v, want an error naming %q", name, err, tc.want)

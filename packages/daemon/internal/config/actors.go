@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,18 +39,25 @@ const (
 // the origin names no port; APIAudience, the audience of the Google ID token the daemon presents to
 // that API, is APIAddress where the block names none. IssueTemplate and ControllerTemplate name the
 // actor templates CI wrote. WorkerStreamHost is the DNS name of the project's worker stream, which
-// the egress gateway passes through. TokenRoutes are the HTTPS origins of the actor-token routes,
-// one for each audience, which the gateway inspects, and Egress names the other hosts an actor
-// reaches.
+// the egress gateway passes through. WorkerStreamCAFile and SessionDSNFile are paths inside an
+// actor, which its template provides: the CA bundle each role's worker shim trusts for the worker
+// stream, and the file of the session store's DSN, the actor database login. TokenRoutes are the
+// HTTPS origins of the actor-token routes, one for each audience, which the gateway inspects, and
+// Egress names the other hosts an actor reaches. Env is the operator's plain variables that every
+// role of an actor is told, the model route's PI_CONFIG_FILES among them, as runtime.kubernetes.pod.env
+// is a pod's.
 type Actors struct {
 	APIAddress         string
 	APIAudience        string
 	IssueTemplate      string
 	ControllerTemplate string
 	WorkerStreamHost   string
+	WorkerStreamCAFile string
+	SessionDSNFile     string
 	ActorTokenIssuers  []ActorTokenIssuer
 	TokenRoutes        ActorTokenRoutes
 	Egress             ActorEgress
+	Env                map[string]string
 }
 
 // LauncherAudience is the audience of the actor token a launcher says hello with: `https://` and
@@ -157,6 +165,25 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	}
 	if !dnsName(block.WorkerStreamHost) {
 		return nil, fmt.Errorf("%s is %q, which is not a DNS name in lowercase with no scheme, port or path: the launcher's audience is https:// and this name", key, block.WorkerStreamHost)
+	}
+	for _, file := range []struct {
+		name, why string
+		target    *string
+	}{
+		{"worker_stream_ca_file", "each role's worker shim trusts only this bundle for the worker stream", &block.WorkerStreamCAFile},
+		{"session_dsn_file", "each Oh My Pi and Claude Code start keeps its session in the session store this file names", &block.SessionDSNFile},
+	} {
+		key := actorsKey + "." + file.name
+		if *file.target, err = requiredString(fields[file.name], key, ": it is a path inside the actor, which its template provides, and "+file.why); err != nil {
+			return nil, err
+		}
+		if !filepath.IsAbs(*file.target) || filepath.Clean(*file.target) != *file.target {
+			return nil, fmt.Errorf("%s is %q, which is not a clean absolute path inside the actor", key, *file.target)
+		}
+	}
+	if block.Env, err = readOperatorEnv(fields["env"], actorsKey+".env",
+		"an actor's roles sign in with its actor token, and the block's env carries no credential"); err != nil {
+		return nil, err
 	}
 	if block.ActorTokenIssuers, err = readActorTokenIssuers(fields["actor_token_issuers"]); err != nil {
 		return nil, err
