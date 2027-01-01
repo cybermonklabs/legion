@@ -1674,7 +1674,7 @@ func (q *taskIssueQueue) childTodoSuperseded(ctx context.Context, snapshot dispa
 	}
 	for _, event := range later {
 		if notice := event.Notice; notice != nil {
-			if notice.Fact.By == heldBy {
+			if notice.Fact.By == heldBy || heldBy == "" && !verifiedClosed {
 				return true, nil
 			}
 			if verifiedClosed {
