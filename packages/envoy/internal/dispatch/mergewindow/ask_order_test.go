@@ -136,11 +136,12 @@ func TestAnAliasSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testi
 	}
 }
 
-// #33 shares #31's head, ranks above it, and conflicts with queued #20. The conflict holds #33
-// at any rank but supplies no verdict for #31 when #31's own comparisons through #30 are unanswered.
+// #33 shares #31's head, ranks above it, and conflicts with queued #20, which ranks above both. The
+// conflict holds #33 by #20's rank but supplies no verdict for #31 when #31's own comparisons
+// through #30 are unanswered.
 func TestAnAliasHoldSuppliesNoVerdictForASubjectWhoseComparisonIsUnanswered(t *testing.T) {
 	t.Parallel()
-	s := window(pull(20, issueAt("ACME", 5), queued),
+	s := window(pull(20, issueAt("ACME", 1), queued),
 		pull(30, issueAt("ACME", 10), layerOf(7, "main")),
 		pull(31, issueAt("ACME", 10), layerOf(7, "b30")),
 		pull(33, issueAt("ACME", 3), atHead(headOf(31))))
