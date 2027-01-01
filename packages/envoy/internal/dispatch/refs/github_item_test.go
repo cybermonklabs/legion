@@ -6,7 +6,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -72,7 +71,7 @@ func TestTheLinksOfAnItemAreFoundByItsAddress(t *testing.T) {
 	defer connection.Release()
 	for _, read := range []struct{ name, prepared, statement string }{
 		{"one item", "links_of_one", lookup},
-		{"an item of an outer row", "links_of_listed", `select ` + store.FoundSQL(GitHubItemLinkIssueKeysSQL("listed.repo", "listed.number")) + ` from unnest(array[$1::text], array[$2::bigint]) listed (repo, number)`},
+		{"an item of an outer row", "links_of_listed", `select exists (` + GitHubItemLinkIssueKeysSQL("listed.repo", "listed.number") + `) from unnest(array[$1::text], array[$2::bigint]) listed (repo, number)`},
 	} {
 		plan := explaintest.GenericPlan(t, t.Context(), connection.Conn(), read.prepared, read.statement,
 			[]string{"text", "bigint"}, []string{"'acme/a'", "7"})

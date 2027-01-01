@@ -18,7 +18,7 @@ func pullRequestItemDecisionQuery(observed, projects, everyProject, open, bound 
 				or (c.unread and not (` + everyProject + `))
 				or (m.observed and not (` + open + `) and (not c.own_claimed or c.words_unread))
 				or (m.observed and c.words_unread and not (` + everyProject + `) and ` + namedUnseen + `) as hidden,
-			not m.observed and not (` + everyProject + `) and (` + store.FoundSQL(refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number")) + ` or ` + namedUnseen + `) as unknown_kind,
+			not m.observed and not (` + everyProject + `) and (exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `) or ` + namedUnseen + `) as unknown_kind,
 			m.projects
 		from metadata m
 	)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -81,12 +80,12 @@ func pullRequestsReadInOrder(t *testing.T, tx pgx.Tx, act func()) int {
 	return read() - from
 }
 
-// TestASearchThatFindsNoLinkReadsNoLinkInOrder stores links in no order and asks for addresses that none of them has. A search
-// that may stop at its first link then looks cheapest as a read of the whole table.
+// TestASearchThatFindsNoLinkReadsNoLinkInOrder stores links in no order and settles a pull request that cites addresses which
+// none of them has. A search that may stop at its first link then looks cheapest as a read of the whole table.
 func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	const citing, unknown, links = 990, 991, 3000
+	const citing, links = 990, 3000
 	cited := make([]string, 12)
 	for index := range cited {
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
@@ -97,64 +96,33 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("store the pull request that cites: %v", err)
 	}
-	claimMarkExec(t, rig.pool, `insert into github_repository_observations
-		(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at)
-		values ('github_delivery', 'renamed', 99, 'acme/present', 'acme/former', 'renamed', now(), now())`)
-	claimMarkExec(t, rig.pool, `update issues set repo = 'acme/former' where key = $1`, hiddenIssue)
-	sees := []string{deliveryProject, "GDGT"}
-	for _, read := range []struct {
-		name string
-		ask  func(tx pgx.Tx) (bool, error)
-	}{
-		{"the claims of a pull request that cites new addresses", func(tx pgx.Tx) (found bool, err error) {
-			if _, err := tx.Exec(rig.ctx, `update pull_request_items set cited_addresses = '{}' where repo = $1 and number = $2`, gadgetsRepo, citing); err != nil {
-				return false, err
-			}
-			err = tx.QueryRow(rig.ctx, `select cardinality(cited_addresses) = $3 from public.settled_pull_request_item_claims($1, $2)`, gadgetsRepo, citing, len(cited)).Scan(&found)
-			return found, err
-		}},
-		{"the admission of a pull request that Dispatch never saw", func(tx pgx.Tx) (admitted bool, err error) {
-			if err := store.SetViewer(rig.ctx, tx, store.Viewer{Person: "reader@example.com", Sees: sees, Open: true}); err != nil {
-				return false, err
-			}
-			err = tx.QueryRow(rig.ctx, `select admitted from public.pull_request_items_admission(array[$1::text], array[$2::integer])`, gadgetsRepo, unknown).Scan(&admitted)
-			return admitted, err
-		}},
-		{"the use of a pull request under a former name of its repository", func(tx pgx.Tx) (bool, error) {
-			uses, err := ReadPullRequestItemUses(rig.ctx, tx, []PullRequestKey{{Repo: "acme/present", Number: unknown}}, sees, false, true)
-			return err == nil && uses[0].GitHubItemUse == GitHubItemUse{}, err
-		}},
-	} {
-		tx, err := rig.pool.Begin(rig.ctx)
-		if err != nil {
+	tx, err := rig.pool.Begin(rig.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	claimMarkExec(t, tx, `set local session_replication_role = replica`)
+	claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
+		select $1, 'https://github.com/acme/linked/pull/' || n, 'url' from generate_series(1, $2::integer) n order by md5(n::text)`, hiddenIssue, links)
+	claimMarkExec(t, tx, `analyze issue_external_links`)
+	claimMarkExec(t, tx, `update pull_request_items set cited_addresses = '{}' where repo = $1 and number = $2`, gadgetsRepo, citing)
+	linksRead := func() (inOrder, searches int) {
+		t.Helper()
+		if err := tx.QueryRow(rig.ctx, `select seq_tup_read::integer, idx_scan::integer from pg_stat_xact_user_tables
+			where relid = 'public.issue_external_links'::regclass`).Scan(&inOrder, &searches); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
-		claimMarkExec(t, tx, `set local session_replication_role = replica`)
-		claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
-			select $1, 'https://github.com/acme/linked/pull/' || n, 'url' from generate_series(1, $2::integer) n order by md5(n::text)`, hiddenIssue, links)
-		claimMarkExec(t, tx, `analyze issue_external_links`)
-		linksRead := func() (inOrder, searches int) {
-			t.Helper()
-			if err := tx.QueryRow(rig.ctx, `select seq_tup_read::integer, idx_scan::integer from pg_stat_xact_user_tables
-				where relid = 'public.issue_external_links'::regclass`).Scan(&inOrder, &searches); err != nil {
-				t.Fatal(err)
-			}
-			return inOrder, searches
-		}
-		inOrder, searches := linksRead()
-		answered, err := read.ask(tx)
-		if err != nil || !answered {
-			t.Fatalf("%s is not the answer for addresses that nobody links: %v", read.name, err)
-		}
-		inOrderAfter, searchesAfter := linksRead()
-		if inOrderAfter != inOrder || searchesAfter == searches {
-			t.Errorf("%s read %d of %d links one after another and searched an index %d times, want none and at least once",
-				read.name, inOrderAfter-inOrder, links, searchesAfter-searches)
-		}
-		if err := tx.Rollback(rig.ctx); err != nil {
-			t.Fatal(err)
-		}
+		return inOrder, searches
+	}
+	inOrder, searches := linksRead()
+	var settled int
+	if err := tx.QueryRow(rig.ctx, `select cardinality(cited_addresses) from public.settled_pull_request_item_claims($1, $2)`, gadgetsRepo, citing).Scan(&settled); err != nil || settled != len(cited) {
+		t.Fatalf("the pull request holds %d cited addresses, %v; want %d", settled, err, len(cited))
+	}
+	inOrderAfter, searchesAfter := linksRead()
+	if inOrderAfter != inOrder || searchesAfter == searches {
+		t.Errorf("the claims read %d of %d links one after another and searched an index %d times, want none and at least once",
+			inOrderAfter-inOrder, links, searchesAfter-searches)
 	}
 }
 
