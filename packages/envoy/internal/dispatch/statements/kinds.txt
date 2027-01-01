@@ -118,4 +118,5 @@ node/risk judgement | one way in which a plan can fail, with its first sign and 
 node/role actor | a name to which work and messages can be sent, whichever session has it at the time
 node/session actor | one agent at work, from its start to its end
 node/step event | one run of an agent on a step of a task, with its state and its report
+node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts
 node/supertag node | a type of node, which says what fields and what content its nodes have

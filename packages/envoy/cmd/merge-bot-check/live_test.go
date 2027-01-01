@@ -146,7 +146,7 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	defer server.Close()
 	record := filepath.Join(t.TempDir(), "live.json")
 	var stdout, stderr bytes.Buffer
-	if code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+	if code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
 		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
 	}
 	data, err := os.ReadFile(record)
@@ -170,6 +170,39 @@ func TestStagingLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 				t.Fatalf("record lost %s's invocation %d: %+v, want %+v", name, i, got.Invocations[i], want.Invocations[i])
 			}
 		}
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := run(t.Context(), []string{"staging", "--from-file", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("replay exit %d: %s", code, &stderr)
+	}
+}
+
+func TestStagingLiveRecordingKeepsTheSharedCacheSetting(t *testing.T) {
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	for _, cache := range fixture.Caches {
+		for _, invocation := range cache.Invocations {
+			delete(invocation.Options, "remote_cache")
+			delete(invocation.Options, "remote_upload_local_results")
+		}
+	}
+	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	defer server.Close()
+	record := filepath.Join(t.TempDir(), "live.json")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"staging", "--shared-cache", "none", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL, "--record", record}, &stdout, &stderr); code != 0 {
+		t.Fatalf("live exit %d: %s%s", code, &stdout, &stderr)
+	}
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var collected stagingRecord
+	if err := json.Unmarshal(data, &collected); err != nil {
+		t.Fatal(err)
+	}
+	if collected.SharedCache != "none" {
+		t.Fatalf("record names shared cache %q, want none", collected.SharedCache)
 	}
 	stdout.Reset()
 	stderr.Reset()
@@ -265,7 +298,7 @@ func TestStagingLiveArtifactArchives(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			var stdout, stderr bytes.Buffer
-			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.diagnostic) {
 				t.Errorf("exit %d, want %d with %q: %s", code, tc.code, tc.diagnostic, output)
 			}
@@ -687,7 +720,7 @@ func TestStagingLiveDefaultSHAUsesDispatchAssociation(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			code := run(ctx, []string{"staging", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			code := run(ctx, []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
 			if output := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(output, tc.message) {
 				t.Fatalf("default staging SHA exit=%d, want %d with %q: %s", code, tc.code, tc.message, output)
 			}
@@ -739,7 +772,7 @@ func TestStagingLiveSlowArtifactOutlastsTheRequestTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 	if output := stdout.String() + stderr.String(); code != 0 || !strings.Contains(output, "PASS: staging") {
 		t.Errorf("exit %d, want 0 with PASS: %s", code, output)
 	}
