@@ -625,11 +625,7 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		defer cancel()
 	}
 	owner.beforeDefiniteDialForTest(ctx)
-	nc, refused, err := owner.definiteConn(ctx)
-	if err != nil {
-		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
-	}
-	defer closeDefiniteWithin(ctx, owner, nc)
+	nc, refused := owner.Connection(), (<-chan error)(nil)
 	type answer struct {
 		value T
 		err   error
