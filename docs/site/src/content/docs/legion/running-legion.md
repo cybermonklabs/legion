@@ -2627,6 +2627,26 @@ Then list the project's Sandboxes in this cluster (`kubectl -n <namespace> get s
 A Sandbox that stands was started after the release finished: start the daemon again on this cluster's configuration, since a daemon process runs one release, and release the project again.
 Once that list finds no Sandbox of the project, no role of the project runs until the daemon starts on the other cluster's configuration.
 
+## Delete the actor of an issue whose work is saved
+
+When the tree's cleanup waits on the Agent Substrate actor that an issue's roles run in, and the issue's work is saved elsewhere, delete the actor and its volume:
+
+```sh
+legion actor delete --config legion.yaml --operator-token-file operator-token --issue WIDGETS-12 --rescued
+```
+
+`--rescued` is your word that nothing on the actor's volume is still needed.
+Without it, or without `--issue` or `--operator-token-file`, the command exits 2 and sends nothing.
+It also takes `--port`, and `--json`, which prints the daemon's answer as the daemon served it.
+On success it prints `actor of WIDGETS-12 deleted, with its volume`.
+
+The daemon deletes nothing and answers `409 ACTOR_HELD` while the actor holds a saved report with no final answer or a saved request that cannot be read, or when the daemon cannot read the list of the actor's saved reports, for example because the actor is not running.
+The answer names each report and request, or the reason.
+The daemon answers `404 NO_ACTOR` for an issue of another project than its own, and for an issue with no actor and no volume, as for a key typed wrong.
+If a delete stopped after the actor went and before its volume did, run the command again: it deletes the volume.
+A daemon whose runtime runs no actors answers `501 ACTOR_DELETE_UNSUPPORTED`.
+The command prints a refusal with its status and sentence, control characters escaped, and exits 1.
+
 ## Replay or discard a message the intake gave up
 
 The daemon gives up on a message whose handling keeps failing. Of an event of an issue that no
