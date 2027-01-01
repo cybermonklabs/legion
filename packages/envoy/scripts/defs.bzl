@@ -131,6 +131,7 @@ def dispatch_build_test(
         services = [],
         tags = [],
         tools = [],
+        apart = {},
         **kwargs):
     """A two-build scenario.
 
@@ -145,7 +146,8 @@ def dispatch_build_test(
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
         `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
-        run's own events. Exactly one of tag and test.
+        run's own events. Exactly one of tag and test. The check reads those events with jq, so
+        the target declares jq among its tools.
       deadline: seconds for service startup and the test run.
       data: files the tests read beyond the inner test's own data.
       case_caps: the Go case cap fragment for this scenario, if any.
@@ -156,8 +158,86 @@ def dispatch_build_test(
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags.
       tools: runtime tools that with-tools.sh readies before the runner.
+      apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
+        under this scenario, by the target's name: a dict of the test, the variables of builds
+        and declare it reads (reads), and the target's case_caps and tags. The target holds only
+        those variables, and takes every other argument from this scenario, less args,
+        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro fails
+        unless this scenario's -test.skip in args names the test, so that only the target runs it.
       **kwargs: passed to sh_test (timeout, size and env among them).
     """
+    _scenario(
+        name = name,
+        inner = inner,
+        builds = builds,
+        base = base,
+        tag = tag,
+        test = test,
+        deadline = deadline,
+        data = data,
+        declare = declare,
+        case_caps = case_caps,
+        args = args,
+        services = services,
+        tags = tags,
+        tools = tools,
+        **kwargs
+    )
+    if apart and tag == None:
+        fail("%s: only a scenario with a tag runs a test apart" % name)
+    skipped = _skipped(args)
+    for target, given in apart.items():
+        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
+        if unknown or "test" not in given or "reads" not in given:
+            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+        if given["test"] not in skipped:
+            fail("%s: %s runs %s apart, so this scenario skips it: name it in the -test.skip of args" % (name, target, given["test"]))
+        unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
+        if unread:
+            fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+        own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
+        _scenario(
+            name = target,
+            inner = inner,
+            builds = {variable: build for variable, build in builds.items() if variable in given["reads"]},
+            base = base,
+            test = given["test"],
+            deadline = deadline,
+            data = data,
+            declare = {variable: file for variable, file in declare.items() if variable in given["reads"]},
+            case_caps = given.get("case_caps"),
+            services = services,
+            tags = given.get("tags", []),
+            tools = tools,
+            env = {key: value for key, value in (kwargs.get("env") or {}).items() if key != "DISPATCH_TWOBUILD_DEDICATED_TESTS"},
+            **own
+        )
+
+def _skipped(args):
+    """The names of the `-test.skip ^(A|B)$` in args, as anchored writes it, or none."""
+    for index, arg in enumerate(args[:-1]):
+        pattern = args[index + 1]
+        if arg in ["-test.skip", "--test.skip"] and pattern.startswith("^(") and pattern.endswith(")$$"):
+            return pattern[len("^("):-len(")$$")].split("|")
+    return []
+
+def _scenario(
+        name,
+        inner,
+        builds = {},
+        base = None,
+        tag = None,
+        test = None,
+        deadline = None,
+        data = [],
+        declare = {},
+        case_caps = None,
+        args = [],
+        services = [],
+        tags = [],
+        tools = [],
+        **kwargs):
+    """One scenario target, as dispatch_build_test documents its arguments."""
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
@@ -186,7 +266,6 @@ def dispatch_build_test(
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER]
-    inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
@@ -194,6 +273,8 @@ def dispatch_build_test(
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
+        if "jq" not in tools:
+            tools = list(tools) + ["jq"]
     runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
