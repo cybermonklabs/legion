@@ -69,7 +69,7 @@ func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 		return false, nil
 	}
 	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
-	if err != nil || entry.Entry != 0 && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
+	if err != nil || entry.Entry != 0 && !lifted && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
 		return false, err
 	}
 	if !lifted {
