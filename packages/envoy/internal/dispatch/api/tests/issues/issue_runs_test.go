@@ -740,6 +740,12 @@ func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
 	}
 	then, unreported := runs(rig.Issue.Key, ""), cutNow()
 	endFirstLaunchNow(t, rig, continued)
+	for name, read := range reads {
+		if got := read(); got["ended_at"] == nil || got["result"] != "" || got["session"] != session {
+			t.Errorf("%s: with its launch over and no report the run has the end %v, the result %v and the session %v, want an end, no result and %s",
+				name, got["ended_at"], got["result"], got["session"], session)
+		}
+	}
 	between := cutNow()
 	failTheCheckAt(t, rig, apitest.SettlementRepo, apitest.TaskWorkflowHead)
 	reported := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "report the continued run", rig.Submit(t, id, launch["binding_id"].(string), worker,
