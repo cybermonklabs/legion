@@ -103,7 +103,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
-		*carried = carriedEntry{}
+		*carried = carriedEntry{} // An idle connection keeps the context of its last statement.
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))

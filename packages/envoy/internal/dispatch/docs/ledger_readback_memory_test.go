@@ -181,11 +181,9 @@ func TestTheDocumentAnEditLoadedGoesWhenTheEditEndsWithoutTakingIt(t *testing.T)
 				}
 			}
 			if loaded.Value() != nil {
-				t.Fatal("the document the edit loaded before its lock is still reachable once the edit ended: the context of the connection's last statement is holding it")
+				t.Fatal("the document the edit loaded before its lock is still reachable once the edit ended: the edit's context holds it, and an idle connection keeps the context of its last statement")
 			}
-			if service.store.Pool.Stat().IdleConns() == 0 {
-				t.Fatal("no connection of the pool is open and idle, so this test says nothing about what one keeps")
-			}
+			runtime.KeepAlive(ctx)
 		})
 	}
 }

@@ -618,6 +618,7 @@ func TestAClosedDocumentGoesWhileTheConnectionThatStoredItsLastEditStaysOpen(t *
 			}
 			closed := weak.Make(service.srv.GetDoc(room))
 			_, _ = writer.connection.Close(), reader.connection.Close()
+			waitFor(t, roomWait(t), "the last page's settlement to end", func() bool { return !settlementUnderway(service, room) })
 			closeDocumentRoom(t, service, room)
 
 			waitFor(t, 30*time.Second, "the closed document to be collected while the connection that stored its last edit stays open", func() bool {
@@ -628,8 +629,8 @@ func TestAClosedDocumentGoesWhileTheConnectionThatStoredItsLastEditStaysOpen(t *
 			if err != nil {
 				t.Fatalf("read the pool of the append connections: %v", err)
 			}
-			if appends.Stat().IdleConns() == 0 {
-				t.Fatal("no append connection is open and idle, so this test says nothing about what one keeps")
+			if stat := appends.Stat(); stat.TotalConns() == 0 || int64(stat.TotalConns()) != stat.NewConnsCount() {
+				t.Fatalf("%d of the %d append connections are still open, want each one: a closed one may have stored the edit, and then this test says nothing about what it keeps", stat.TotalConns(), stat.NewConnsCount())
 			}
 		})
 	}
