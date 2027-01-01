@@ -651,6 +651,53 @@ for (const row of [
   });
 }
 
+const HIDDEN_TAB_TIMER_MS = 60_000;
+
+// SLOW(>=2s): four clock steps of a minute, each followed by the server's echo
+test("a document in a hidden tab, whose timers run once a minute, stays on one connection and is live as the tab comes to the front", async ({
+  browser,
+}) => {
+  await createProject({ key: "HIDE", name: "Hidden tab" });
+  const issue = await createIssue({
+    project: "HIDE",
+    spec: "# Document behind another tab\n\nIt stays connected.\n",
+    title: "Hidden document connection",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.clock.install();
+    const sockets = countDocumentSockets(page, issue.primary_artifact_id);
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText("It stays connected.");
+    await expect(connectedDot(page)).toHaveText("connected");
+    await expect.poll(sockets).toBe(1);
+
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    for (let minute = 0; minute < 4; minute += 1) {
+      await page.clock.fastForward(HIDDEN_TAB_TIMER_MS);
+      await sleep(PROVIDER_ECHO_MS);
+    }
+    await expect(connectedDot(page)).toHaveText("connected");
+    expect(sockets(), "the hidden tab kept its connection").toBe(1);
+
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "visibilityState");
+      document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
+    });
+    await typeAtEnd(page, " Typed in front.");
+    await expect
+      .poll(async () => (await getArtifactText(issue.primary_artifact_id)).markdown)
+      .toContain("Typed in front.");
+    expect(sockets(), "the tab in front kept it too").toBe(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("document marks and table alignment use classes rather than inline styles", async ({
   browser,
 }) => {

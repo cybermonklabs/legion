@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -329,7 +330,7 @@ type Server struct {
 	// what the outer one decrypted, through innerLn.
 	outer   *http.Server
 	inner   *http.Server
-	innerLn *chanListener
+	innerLn *tunnelconn.Listener
 	// upstream carries every request to a bound host's service, and the Azure token exchange.
 	// Its TLSClientConfig trusts the host's roots as any client does, or Options.UpstreamRoots
 	// when a caller named roots of its own. forward carries every plain-HTTP request the proxy
@@ -451,7 +452,7 @@ func New(o Options) *Server {
 		dialAllow:      o.DialAllow,
 		keepValues:     o.KeepValues,
 		noKind:         o.NoKind,
-		innerLn:        newChanListener(),
+		innerLn:        tunnelconn.NewListener(),
 		grantReadBound: wire.ReleaseDeadline,
 		open:           map[io.Closer]struct{}{},
 	}
