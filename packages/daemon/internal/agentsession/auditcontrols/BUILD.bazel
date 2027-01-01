@@ -182,8 +182,17 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestStepReportComparesHarnessTime",
             "the report compared step time with tool with the target",
         ),
-        ("end-after-first-result", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "the turn ended before its last result"),
-        ("extra-model-call", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "a model call followed the turn's last result"),
+        ("end-after-first-result", _CORE, "sim", "TestEndsTurnAfterTheLastResult", "TestEndsTurnAfterTheLastResult/ending\tthe turn ended before its last result"),
+        (
+            "extra-model-call",
+            _CORE,
+            "sim",
+            "TestEndsTurnAfterTheLastResult",
+            [
+                "TestEndsTurnAfterTheLastResult/ending\ta model call followed the turn's last result",
+                "TestEndsTurnAfterTheLastResult/ordinary\ta model call followed the turn's last result",
+            ],
+        ),
         (
             "stop-lost-group-by-remembered-id",
             _HARNESS + "executor",
@@ -245,7 +254,11 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             _HARNESS + "driver",
             "driver_executor",
             "TestHungExecutorDoesNotBlockTheLoop",
-            "a hung executor blocked the session loop",
+            [
+                "TestHungExecutorDoesNotBlockTheLoop/renewal\ta hung executor blocked the session loop",
+                "TestHungExecutorDoesNotBlockTheLoop/afterFailedRun\ta hung executor blocked the session loop",
+                "TestHungExecutorDoesNotBlockTheLoop/resume\ta hung executor blocked the session loop",
+            ],
         ),
         (
             "allow-uid0-tool-user",
