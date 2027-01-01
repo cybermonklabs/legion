@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io/fs"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,12 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	blockRefProbeBefore      = "20261126050007_graph_edges_store_class_last"
-	blockRefProbeRestatement = "20261218043224_graph_edges_block_ref_probe_by_source"
-	newestRestatement        = "20261231202300_graph_edges_block_membership"
-	viewBefore               = "graph_edges_before"
-)
+const viewByTarget = "graph_edges_by_target"
 
 const (
 	probeIssueCiters    = 1700
@@ -39,7 +33,7 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	document := seedBlockRefProbe(t, ctx, database.Pool)
-	createViewBefore(t, ctx, database.Pool)
+	createViewProbingByTarget(t, ctx, database.Pool)
 	reader := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	for _, node := range []struct {
 		kind, id string
@@ -57,17 +51,17 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 		}
 		read := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
 		control := explaintest.Statement{SQL: explaintest.Spliced(t, read.SQL, explaintest.Part{
-			Name: "graph_edges as " + blockRefProbeBefore + " states it", Opens: "from graph_edges g ",
-			Closes: "where g.to_kind", Text: "from " + viewBefore + " g ",
+			Name: "graph_edges with a probe by the target", Opens: "from graph_edges g ",
+			Closes: "where g.to_kind", Text: "from " + viewByTarget + " g ",
 		}), Args: read.Args}
 
-		answered, answeredBefore := statementRows(t, ctx, database.Pool, read), statementRows(t, ctx, database.Pool, control)
+		answered, answeredByTarget := statementRows(t, ctx, database.Pool, read), statementRows(t, ctx, database.Pool, control)
 		if len(answered) != node.citers {
 			t.Errorf("the read into %s %s answers %d rows; the fixture's %d blocks mention it once each", node.kind, node.id, len(answered), node.citers)
 		}
-		if !slices.Equal(answered, answeredBefore) {
-			t.Errorf("the read into %s %s answers %d rows through graph_edges and %d through the view as %s states it",
-				node.kind, node.id, len(answered), len(answeredBefore), blockRefProbeBefore)
+		if !slices.Equal(answered, answeredByTarget) {
+			t.Errorf("the read into %s %s answers %d rows through graph_edges and %d through the view that probes by the target",
+				node.kind, node.id, len(answered), len(answeredByTarget))
 		}
 
 		var held float64
@@ -114,7 +108,7 @@ func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 		for _, mode := range explaintest.PlanCacheModes {
 			check(t, mode, explaintest.ExplainBuffered(t, ctx, database.Pool, read, mode, "json"))
 			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, control, mode, "json")
-			explaintest.RequireControlFails(t, "the read into "+node.kind+" "+node.id+" through the view as "+blockRefProbeBefore+" states it, under "+mode,
+			explaintest.RequireControlFails(t, "the read into "+node.kind+" "+node.id+" through the view that probes by the target, under "+mode,
 				"the control", "a probe by the tuple's source from one by its target", plan, func(tb testing.TB) { check(tb, mode, plan) })
 		}
 	}
@@ -182,60 +176,33 @@ func seedBlockRefProbe(t *testing.T, ctx context.Context, pool *store.Pool) stri
 	return document
 }
 
-func createViewBefore(t *testing.T, ctx context.Context, pool *store.Pool) {
+const graphEdgesView = "create or replace view graph_edges with (security_invoker = on) as "
+
+func graphEdgesDefinition(t *testing.T, ctx context.Context, pool *store.Pool) string {
 	t.Helper()
-	if _, err := pool.Exec(ctx, "create view "+viewBefore+" "+viewBeforeText(t)); err != nil {
-		t.Fatalf("create graph_edges as %s states it: %v", blockRefProbeBefore, err)
+	var definition string
+	if err := pool.QueryRow(ctx, `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
+		t.Fatalf("read the definition of graph_edges: %v", err)
 	}
+	return definition
 }
 
-const graphEdgesStatement = "create or replace view graph_edges "
-
-func viewText(t *testing.T, name string) string {
+func replacedOnce(t *testing.T, definition, old, replacement string) string {
 	t.Helper()
-	text, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".up.sql")
-	if err != nil {
-		t.Fatalf("read migration %s: %v", name, err)
+	if count := strings.Count(definition, old); count != 1 {
+		t.Fatalf("graph_edges holds %q %d times, not once:\n%s", old, count, definition)
 	}
-	_, view, found := strings.Cut(string(text), graphEdgesStatement)
-	if !found {
-		t.Fatalf("%s states no %q", name, graphEdgesStatement)
-	}
-	return view
+	return strings.Replace(definition, old, replacement, 1)
 }
 
-func viewBeforeText(t *testing.T) string {
+func createViewProbingByTarget(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	before := statementLines(viewText(t, blockRefProbeBefore))
-	after := statementLines(viewText(t, blockRefProbeRestatement))
-	start := 0
-	for start < len(before) && start < len(after) && before[start] == after[start] {
-		start++
+	const bySource = "(projected_1.node_kind = edge.from_kind) AND (projected_1.node_address = edge.from_id)"
+	byTarget := replacedOnce(t, graphEdgesDefinition(t, ctx, pool), bySource,
+		bySource+" AND (projected_1.kind = edge.stated) AND (projected_1.to_kind = edge.to_kind) AND (projected_1.to_id = edge.to_id)")
+	if _, err := pool.Exec(ctx, "create view "+viewByTarget+" with (security_invoker = on) as "+byTarget); err != nil {
+		t.Fatalf("create graph_edges with a probe by the target: %v", err)
 	}
-	end := 0
-	for end < len(before)-start && end < len(after)-start && before[len(before)-1-end] == after[len(after)-1-end] {
-		end++
-	}
-	probeBefore := strings.Join(before[start:len(before)-end], "\n")
-	probeAfter := strings.Join(after[start:len(after)-end], "\n")
-	if probeAfter == "" {
-		t.Fatalf("%s and %s state graph_edges alike, so neither has a probe of its own", blockRefProbeBefore, blockRefProbeRestatement)
-	}
-	newest := strings.Join(statementLines(viewText(t, newestRestatement)), "\n")
-	if count := strings.Count(newest, probeAfter); count != 1 {
-		t.Fatalf("%s holds %s's block_ref probe %d times, not once:\n%s", newestRestatement, blockRefProbeRestatement, count, probeAfter)
-	}
-	return strings.Replace(newest, probeAfter, probeBefore, 1)
-}
-
-func statementLines(view string) []string {
-	var lines []string
-	for _, line := range strings.Split(view, "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			lines = append(lines, line)
-		}
-	}
-	return lines
 }
 
 func statementRows(t *testing.T, ctx context.Context, pool *store.Pool, statement explaintest.Statement) []string {
@@ -260,9 +227,8 @@ func requireViewsAnswerAlike(t *testing.T, ctx context.Context, pool *store.Pool
 		}
 		return answered
 	}
-	migrated, before := rows("graph_edges"), rows(viewBefore)
-	if !slices.Equal(migrated, before) {
-		t.Errorf("graph_edges answers %d rows and the view as %s states it %d", len(migrated), blockRefProbeBefore, len(before))
+	bySource, byTarget := rows("graph_edges"), rows(viewByTarget)
+	if !slices.Equal(bySource, byTarget) {
+		t.Errorf("graph_edges answers %d rows and the view that probes by the target %d", len(bySource), len(byTarget))
 	}
-	t.Logf("graph_edges and the view as %s states it each answer the same %d rows", blockRefProbeBefore, len(migrated))
 }

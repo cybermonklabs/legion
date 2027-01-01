@@ -621,7 +621,7 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 	}
 }
 
-func TestADropStoresNothingWhenAnIssueChangedWhileItWaited(t *testing.T) {
+func TestADropReadsItsIssuesAgainWhenOneChangedWhileItWaited(t *testing.T) {
 	t.Parallel()
 	const number = 169
 	pool, ctx := deliveryTestPool(t)
@@ -640,15 +640,8 @@ func TestADropStoresNothingWhenAnIssueChangedWhileItWaited(t *testing.T) {
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release %s's owner lock: %v", from, err)
 	}
-	if err := testwait.Receive(t, "the drop to end", done); err == nil || !strings.Contains(err.Error(), headIssueChanged(parentRepo, number).Error()) {
-		t.Fatalf("the drop ended with %v, want %v", err, headIssueChanged(parentRepo, number))
-	}
-	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{forkRepo, parentRepo}) {
-		t.Errorf("the refused drop left the rows %v, want %s and %s", repos, forkRepo, parentRepo)
-	}
-
-	if err := moveForkHead(ctx, pool, number); err != nil {
-		t.Fatalf("drop the fork's row again: %v", err)
+	if err := testwait.Receive(t, "the drop to end", done); err != nil {
+		t.Fatalf("drop the fork's row: %v", err)
 	}
 	if repos := headRepos(t, ctx, pool, number); !slices.Equal(repos, []string{parentRepo}) {
 		t.Errorf("the head is stored under %v, want %s alone", repos, parentRepo)

@@ -2,8 +2,9 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
-// OwnerAttributesPullRequests only reads: it attributes a pull request over every link and issue, those hidden from the
-// caller too, and an answer built on it discloses none of the hidden ones.
+// OwnerAttributesPullRequests only reads: it attributes a pull request over every link and issue, and finds the issues
+// that a save locks and tells of its merge, those hidden from the caller too. An answer built on it discloses none of
+// the hidden ones.
 const OwnerAttributesPullRequests ownerrule.Rule = "attribute pull requests independently of the caller"
 
 // OwnerRefreshesLinkedPullRequests preserves merge-window refreshes for hidden repositories changed by an issue write.

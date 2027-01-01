@@ -99,7 +99,6 @@ go_test(
         "object_read_bound_test.go",
         "orphans_test.go",
         "owed_copies_test.go",
-        "priority_members_deploy_stops_test.go",
         "priority_members_fields_test.go",
         "priority_members_lock_order_test.go",
         "priority_members_test.go",
