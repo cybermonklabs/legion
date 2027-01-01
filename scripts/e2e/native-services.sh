@@ -273,7 +273,9 @@ pass
 
 begin listener
 start_listener listener
-"$work/bin/nativestores" -servers "$servers" -seed-file "$seed" private-projects 2>&1 | tee -a "$evidence/logs/nativestores.log" | sed 's/^/   /'
+private_projects=
+[[ ,${HOST_RECORDS_AGENT_PROJECTS:-}, != *,PRIV,* ]] || private_projects=PRIV
+"$work/bin/nativestores" -servers "$servers" -seed-file "$seed" -private "$private_projects" private-projects 2>&1 | tee -a "$evidence/logs/nativestores.log" | sed 's/^/   /'
 pass
 
 begin fan-out
