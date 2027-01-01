@@ -1475,8 +1475,8 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		}
 	}
 
-	exec(`create or replace function public.pull_request_repository_names(p_repo text) returns table (name text, present boolean)
-		language sql stable as $$ select p_repo, true $$`)
+	exec(`create or replace function public.pull_request_repository_names(p_repos text[]) returns table (asked text, name text, present boolean)
+		language sql stable as $$ select repo, repo, true from unnest(p_repos) repo $$`)
 	if _, shown := admitted([]string{"PUB"})[PullRequestKey{Repo: "acme/was", Number: 7}]; !shown {
 		t.Error("control: by the asked name alone the function still hides a pull request that a hidden issue links under another name")
 	}

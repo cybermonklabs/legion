@@ -27,7 +27,7 @@ const (
 	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
 
 	pullRequestIssuesSQL = `
-	with names as materialized (select name from public.pull_request_repository_names(lower($1)))
+	with names as materialized (select name from public.pull_request_repository_names(array[lower($1)]))
 	select number, coalesce(issue_key, ''), title, upper(head_ref) from pull_request_heads
 	where number = any($2::integer[]) and lower(repo) = any(array(select name from names))
 	union

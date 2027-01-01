@@ -179,7 +179,7 @@ func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
-const itemRepositoryNames = `names as materialized (select name from public.pull_request_repository_names($1::text))`
+const itemRepositoryNames = `names as materialized (select name from public.pull_request_repository_names(array[$1::text]))`
 
 const itemHeadRecords = `(
 			select repo, number, head_sha, head_ref, read_via from pull_request_item_heads

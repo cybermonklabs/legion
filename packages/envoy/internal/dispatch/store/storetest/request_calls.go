@@ -880,7 +880,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"pull_request_repository_names": {
 		Rows:  []string{catalogueRepositoryNames},
-		Calls: ownerCalls(`select * from public.pull_request_repository_names('acme/catalogue')`, `select * from public.pull_request_repository_names('acme/unseen')`),
+		Calls: ownerCalls(`select * from public.pull_request_repository_names(array['acme/catalogue', 'acme/unseen'])`),
 	},
 	"pull_request_items_admission": {
 		Rows:  cataloguePullRequests,

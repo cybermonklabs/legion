@@ -2,33 +2,44 @@
 -- request asks judges it under every stored name of the repository, as the server does.
 --
 -- No request may read github_repository_observations, so the names come from a function of the owner.
+--
+-- It finds them by an index. Its build holds back each write to github_repository_observations for a moment: the table
+-- has one row for each rename of a repository and for each name that a project uses.
 set local lock_timeout = '500ms';
+-- squawk-ignore require-concurrent-index-creation
+create index github_repository_observations_names on public.github_repository_observations
+    using gin ((array[lower(repository), lower(previous_repository), lower(queried_repository)])) with (fastupdate = off);
 
-create or replace function public.pull_request_repository_names(p_repo text)
-returns table (name text, present boolean)
+create or replace function public.pull_request_repository_names(p_repos text[])
+returns table (asked text, name text, present boolean)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
-with identities as materialized (select distinct on (named.name) named.name, o.repository_id
-	from public.github_repository_observations o
-	cross join lateral (values (lower(o.repository)), (lower(o.previous_repository)), (lower(o.queried_repository))) named(name)
-	where named.name <> ''
-	order by named.name, o.last_observed_at desc, o.repository_id desc
+with asked as materialized (
+	select a.repo, (select o.repository_id from public.github_repository_observations o
+		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[a.repo]
+		order by o.last_observed_at desc, o.repository_id desc limit 1) as repository_id
+	from (select distinct repo from unnest(p_repos) given(repo)) a
 )
-select p_repo, true
+select a.repo, a.repo, true from asked a
 union all
-select other.name, coalesce(other.name = (select lower(last.repository) from (select last.repository from (
+select a.repo, other.name, coalesce(other.name = (select lower(last.repository) from (select last.repository from (
 		select repository from public.github_repository_observations
-		where source = 'github_delivery' and repository_id = other.repository_id
+		where source = 'github_delivery' and repository_id = a.repository_id
 		order by observed_at desc, source_key desc limit 1
 	) last
 	where not exists (
 		select from public.github_repository_observations answered
-		where answered.source = 'repository_authority_rest' and answered.repository_id = other.repository_id and not exists (
+		where answered.source = 'repository_authority_rest' and answered.repository_id = a.repository_id and not exists (
 			select from public.github_repository_observations known
-			where known.source = 'github_delivery' and known.repository_id = other.repository_id
+			where known.source = 'github_delivery' and known.repository_id = a.repository_id
 				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))) last), true)
-from identities asked
-join identities other on other.repository_id = asked.repository_id and other.name <> asked.name
-where asked.name = p_repo
+from asked a cross join lateral (
+	select distinct lower(stored.name) as name from public.github_repository_observations o
+	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
+	where o.repository_id = a.repository_id and stored.name <> ''
+) other
+where other.name <> a.repo and a.repository_id = (select o.repository_id from public.github_repository_observations o
+		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[other.name]
+		order by o.last_observed_at desc, o.repository_id desc limit 1)
 $$;
 
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
@@ -39,17 +50,26 @@ with viewer as materialized (
 	select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
 	from (select public.dispatch_viewer_projects() as projects offset 0) seen
+), item_names as materialized (
+	select n.asked, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
+	from public.pull_request_repository_names(array(select distinct p.repo from (
+		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
+		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
+	) p)) n
 ), item_listed as materialized (
-	select case n.name when r.repo then r.repo else regexp_replace(n.name, '\.git$', '') end as repo, p.number, p.place, n.present
-	from (select distinct repo from (
+	select n.repo, p.number, p.place, n.present
+	from item_names n join (
 		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
 		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
-	) p) r
-	cross join lateral public.pull_request_repository_names(r.repo) n
-	join (
-		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
-		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
-	) p on p.repo = r.repo
+	) p on p.repo = n.asked
+	where n.present or (exists (select from public.pull_request_item_claim_marks m where m.repo = n.repo and m.number = p.number)
+			or (exists (select from public.pull_request_items i where i.repo = n.repo and i.number = p.number)
+				or exists (select from public.pull_request_heads h where regexp_replace(lower(h.repo), '\.git$', '') = n.repo and h.number = p.number)
+				or exists (select from public.delivery_pull_requests d where regexp_replace(lower(d.repo), '\.git$', '') = n.repo and d.number = p.number))
+			or exists (select distinct l.issue_key
+		from public.issue_external_links l
+		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
+			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(n.repo)::text || '.git/pull/' || (p.number)::text, case when right((n.repo)::text, 4) <> '.git' then (n.repo)::text || '/pull/' || (p.number)::text end, (n.repo)::text || '.git/issues/' || (p.number)::text, case when right((n.repo)::text, 4) <> '.git' then (n.repo)::text || '/issues/' || (p.number)::text end])))
 ), claims as materialized (
 	select p.repo, p.number, p.place, p.present, held.*
 	from item_listed p cross join lateral public.pull_request_item_current_claims(p.repo, p.number) held
@@ -109,5 +129,5 @@ select l.repo, l.number, not (u.hidden or u.unobserved_kind), u.target_project_k
 from item_uses u join unnest(p_repos, p_numbers) with ordinality l(repo, number, place) on l.place = u.place
 $$;
 
-revoke all on function public.pull_request_repository_names(text) from public, dispatch_app, dispatch_row_limited;
-grant execute on function public.pull_request_repository_names(text) to dispatch_app;
+revoke all on function public.pull_request_repository_names(text[]) from public, dispatch_app, dispatch_row_limited;
+grant execute on function public.pull_request_repository_names(text[]) to dispatch_app;

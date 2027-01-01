@@ -14,7 +14,7 @@ func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	rig := newItemProtectionRig(t)
 	for _, function := range []string{
 		"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])",
-		"public.pull_request_repository_names(text)",
+		"public.pull_request_repository_names(text[])",
 	} {
 		var stable, definer, pinned, request, other bool
 		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,

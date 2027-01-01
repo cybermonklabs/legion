@@ -38,11 +38,13 @@ func pullRequestItemDecisionQuery(observed string) string {
 func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) string {
 	return `viewer as materialized (
 	` + viewer + `
+), item_names as materialized (
+	select n.asked, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
+	from public.pull_request_repository_names(array(select distinct p.repo from ` + asked + `)) n
 ), item_listed as materialized (
-	select case n.name when r.repo then r.repo else regexp_replace(n.name, '\.git$', '') end as repo, p.number, p.place, n.present
-	from (select distinct repo from ` + asked + `) r
-	cross join lateral public.pull_request_repository_names(r.repo) n
-	join ` + asked + ` on p.repo = r.repo
+	select n.repo, p.number, p.place, n.present
+	from item_names n join ` + asked + ` on p.repo = n.asked
+	where n.present or ` + pullRequestItemStands("n.repo", "p.number") + `
 ), ` + relations + `claims as materialized (
 	select p.repo, p.number, p.place, p.present, held.*
 	from item_listed p cross join lateral ` + claims + ` held
@@ -75,10 +77,24 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 )`
 }
 
+func pullRequestItemStands(repo, number string) string {
+	return `(exists (select from public.pull_request_item_claim_marks m where m.repo = ` + repo + ` and m.number = ` + number + `)
+			or ` + pullRequestItemObserved(repo, number, "public.pull_request_heads", "public.delivery_pull_requests") + `
+			or exists (` + refs.GitHubItemLinkIssueKeysSQL(repo, number) + `))`
+}
+
 func pullRequestItemObserved(repo, number, heads, deliveries string) string {
 	return `(exists (select from public.pull_request_items i where i.repo = ` + repo + ` and i.number = ` + number + `)
 				or exists (select from ` + heads + ` h where regexp_replace(lower(h.repo), '\.git$', '') = ` + repo + ` and h.number = ` + number + `)
 				or exists (select from ` + deliveries + ` d where regexp_replace(lower(d.repo), '\.git$', '') = ` + repo + ` and d.number = ` + number + `))`
+}
+
+// repositoryIDNowSQL is the id of the repository that GitHub last gave name, an owner/name in lower case. A name can be used
+// again after a rename, so two names are one repository only where their ids are equal.
+func repositoryIDNowSQL(name string) string {
+	return `select o.repository_id from public.github_repository_observations o
+		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[` + name + `]
+		order by o.last_observed_at desc, o.repository_id desc limit 1`
 }
 
 func pullRequestItemAdmissionSQL() string {
@@ -104,17 +120,22 @@ begin
 	end if;
 end $$;
 
-create or replace function public.pull_request_repository_names(p_repo text)
-returns table (name text, present boolean)
+create or replace function public.pull_request_repository_names(p_repos text[])
+returns table (asked text, name text, present boolean)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
-with identities as materialized (` + github.RepositoryIdentitiesSQLForNobody + `
+with asked as materialized (
+	select a.repo, (` + repositoryIDNowSQL("a.repo") + `) as repository_id
+	from (select distinct repo from unnest(p_repos) given(repo)) a
 )
-select p_repo, true
+select a.repo, a.repo, true from asked a
 union all
-select other.name, coalesce(other.name = (select lower(last.repository) from (` + github.RepositoryNameNowSQLForNobody("other.repository_id") + `) last), true)
-from identities asked
-join identities other on other.repository_id = asked.repository_id and other.name <> asked.name
-where asked.name = p_repo
+select a.repo, other.name, coalesce(other.name = (select lower(last.repository) from (` + github.RepositoryNameNowSQLForNobody("a.repository_id") + `) last), true)
+from asked a cross join lateral (
+	select distinct lower(stored.name) as name from public.github_repository_observations o
+	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
+	where o.repository_id = a.repository_id and stored.name <> ''
+) other
+where other.name <> a.repo and a.repository_id = (` + repositoryIDNowSQL("other.name") + `)
 $$;
 
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
@@ -138,13 +159,13 @@ select a.admitted, a.target_project_keys from public.pull_request_items_admissio
 $$;
 revoke all on function
 	public.pull_request_repository_named_unseen(text, text[]),
-	public.pull_request_repository_names(text),
+	public.pull_request_repository_names(text[]),
 	public.pull_request_item_current_claims(text, integer),
 	public.pull_request_items_admission(text[], integer[]),
 	public.pull_request_item_admission(text, integer)
 from public, dispatch_app, dispatch_row_limited;
 grant execute on function
-	public.pull_request_repository_names(text),
+	public.pull_request_repository_names(text[]),
 	public.pull_request_items_admission(text[], integer[]),
 	public.pull_request_item_admission(text, integer)
 to dispatch_app;

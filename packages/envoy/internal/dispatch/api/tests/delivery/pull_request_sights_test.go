@@ -127,8 +127,8 @@ func TestAPullRequestIsJudgedUnderEveryNameOfItsRepository(t *testing.T) {
 		requireSightsIn(t, database, repository, "a viewer who sees both", insideVault, numbers, inside)
 	}
 
-	apitest.SeedExec(t, database, "the control", `create or replace function public.pull_request_repository_names(p_repo text)
-		returns table (name text, present boolean) language sql stable as $$ select p_repo, true $$`)
+	apitest.SeedExec(t, database, "the control", `create or replace function public.pull_request_repository_names(p_repos text[])
+		returns table (asked text, name text, present boolean) language sql stable as $$ select repo, repo, true from unnest(p_repos) repo $$`)
 	requireSightsIn(t, database, "acme/web", "a viewer outside VAULT, by the asked name alone", outsideVault, numbers,
 		map[int]core.PullRequestSight{headOfNew: {Hidden: true}, linkOfNew: {Hidden: true}})
 }

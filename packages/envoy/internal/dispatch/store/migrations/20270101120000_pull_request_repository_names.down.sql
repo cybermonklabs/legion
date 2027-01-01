@@ -47,5 +47,6 @@ with metadata as materialized (
 ) d
 $$;
 
-drop function public.pull_request_repository_names(text);
+drop function public.pull_request_repository_names(text[]);
+drop index public.github_repository_observations_names;
 delete from public.schema_migrations where version = 20270101120000;
