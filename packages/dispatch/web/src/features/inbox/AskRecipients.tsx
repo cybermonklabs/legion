@@ -6,7 +6,7 @@ import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { StripMeasure } from "../../components/strip-measure";
@@ -327,6 +327,7 @@ export function AskRecipients({
     );
   };
 
+  const reachCount = unknownRoute ? `${count}+` : String(count);
   const heading = counted ? reachLabel({ count, unknownRoute }) : "Recipients";
   return (
     <section
@@ -342,16 +343,17 @@ export function AskRecipients({
       }}
     >
       {disclosure ? (
-        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
+        // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron, folded to a people icon and the count below 768 px; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
         <button
           aria-expanded={opened}
-          className={`${dsGhostControl} -ml-2 ${textMutedOnSurface}`}
+          className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
           ref={reachesRef}
           type="button"
         >
-          <span className="grid tabular-nums *:col-start-1 *:row-start-1">
+          <PeopleIcon className="hidden max-md:block" />
+          <span className="grid tabular-nums *:col-start-1 *:row-start-1 max-md:sr-only">
             <span className="whitespace-nowrap">{heading}</span>
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
@@ -363,7 +365,14 @@ export function AskRecipients({
               }
             />
           </span>
-          <ChevronIcon expanded={opened} />
+          <span
+            aria-hidden="true"
+            className="hidden whitespace-nowrap tabular-nums before:content-[attr(data-reach-count)] max-md:inline"
+            data-reach-count={counted ? reachCount : ""}
+          />
+          <span className="contents max-md:hidden">
+            <ChevronIcon expanded={opened} />
+          </span>
         </button>
       ) : (
         <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>
