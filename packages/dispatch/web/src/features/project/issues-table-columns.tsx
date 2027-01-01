@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { ClaimChip } from "../../components/list/holder";
 import { LabelsGroup } from "../../components/list/labels";
-import { PriorityControl } from "../../components/list/priority";
+import { PriorityControl, type PrioritySourcePlace } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { issueIsUnread, UnreadDot } from "../../components/list/UnreadDot";
 import { rangeWords } from "../../components/RangeFilter";
@@ -77,7 +77,8 @@ const renderings = (
   userState: UserState | undefined,
   onMark: (key: string) => void,
   wrapTitles: boolean,
-  showTitleDetails: boolean
+  showTitleDetails: boolean,
+  prioritySource: PrioritySourcePlace
 ): Record<ColumnId, Partial<ColumnDef<Item>>> => ({
   select: {
     header: ({ table }) => (
@@ -117,6 +118,7 @@ const renderings = (
         disabled={row.original.issue.status === "done"}
         issueKey={row.original.issue.key}
         priority={issuePriority(row.original.issue)}
+        source={prioritySource}
       />
     ),
   },
@@ -134,22 +136,15 @@ const renderings = (
       Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
     cell: ({ row }) => {
       const key = row.original.issue.key;
-      const number = issueNumber(key);
       return (
-        <span className="flex flex-wrap items-center gap-1 font-semibold">
+        <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
           <Link
             aria-label={key}
-            className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            className={`${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
-            {issueProject(key)}
-            {number === "" ? null : (
-              <>
-                -<wbr />
-                {number}
-              </>
-            )}
+            {key}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />
@@ -455,15 +450,17 @@ export function useIssueTableColumns(
     priorityTitles,
     wrapTitles = false,
     showTitleDetails = true,
+    prioritySource = "row",
   }: {
     readonly cells?: Readonly<Partial<Record<ColumnId, ColumnDef<Item>["cell"]>>>;
     readonly priorityTitles?: ReadonlyMap<string, string>;
     readonly wrapTitles?: boolean;
     readonly showTitleDetails?: boolean;
+    readonly prioritySource?: PrioritySourcePlace;
   }
 ): ColumnDef<Item>[] {
   return useMemo<ColumnDef<Item>[]>(() => {
-    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails);
+    const rendering = renderings(userState, onMark, wrapTitles, showTitleDetails, prioritySource);
     const places = new Map([...(priorityTitles?.keys() ?? [])].map((id, at) => [id, at + 1]));
     const priorityOf: PriorityOf = (id) => ({
       place: places.get(id),
@@ -515,5 +512,15 @@ export function useIssueTableColumns(
     );
     const after = registered.findIndex(({ id }) => id === "closed") + 1;
     return [...registered.slice(0, after), ...listing, ...registered.slice(after)];
-  }, [userState, compact, onMark, layout, cells, priorityTitles, wrapTitles, showTitleDetails]);
+  }, [
+    userState,
+    compact,
+    onMark,
+    layout,
+    cells,
+    priorityTitles,
+    wrapTitles,
+    showTitleDetails,
+    prioritySource,
+  ]);
 }

@@ -36,7 +36,6 @@ const FITTED_AT_LEAST = 72;
 
 export interface ColumnFit {
   readonly most?: number;
-  readonly phoneOnly?: boolean;
 }
 
 export interface LayoutColumns extends StoredColumns {
@@ -185,16 +184,13 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
       yields = {},
     } = columns;
     const { fitted, headerFloors } = measured;
-    const fittedWide = Object.fromEntries(
-      Object.entries(fitted).filter(([id]) => fits[id]?.phoneOnly !== true)
-    );
     const heading = (id: string, divided?: string) =>
       (headerFloors[id] ?? 0) + (id === divided ? PINNED_DIVIDER : 0);
     const least = (id: string, divided?: string) =>
       Math.max(minimums[id] ?? 0, heading(id, divided));
     const widths: ColumnSizingState = Object.fromEntries(
       ids.flatMap((id): [string, number][] => {
-        const fit = fittedWide[id]?.width;
+        const fit = fitted[id]?.width;
         const width = sizing[id] ?? fit ?? sizes[id];
         return width === undefined ? [] : [[id, Math.max(minimums[id] ?? 0, fit ?? 0, width)]];
       })
@@ -236,20 +232,20 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
     const { flexible, phone, wide } = pins;
     const covered = (pinned: readonly string[]) =>
       pinned.reduce((sum, id) => sum + (widths[id] ?? 0), 0);
-    const divide = (pinned: readonly string[], values: Measured["fitted"]) => {
+    const divide = (pinned: readonly string[]) => {
       const last = pinned.filter((id) => visibility[id] !== false).at(-1);
       const width = last === undefined ? undefined : widths[last];
       if (last !== undefined && width !== undefined)
         widths[last] = Math.max(
           width,
           heading(last, last),
-          (values[last]?.width ?? 0) + PINNED_DIVIDER
+          (fitted[last]?.width ?? 0) + PINNED_DIVIDER
         );
       return last;
     };
     const flexibleWidth = widths[flexible];
     if (!desktop) {
-      const divided = divide(phone.columns, fitted);
+      const divided = divide(phone.columns);
       const room = Math.min(boxWidth * phone.share, Math.floor(boxWidth - boxEdge));
       const spare = room - covered(phone.columns.filter((id) => id !== flexible));
       if (flexibleWidth !== undefined)
@@ -270,7 +266,7 @@ export function useTableLayout(layoutKey: string, columns: LayoutColumns): Table
         flexibleWidth - Math.max(0, covered(pinned) - budget)
       );
     while (pinned.length > 1 && covered(pinned) > budget) pinned.pop();
-    fill(divide(pinned, fittedWide));
+    fill(divide(pinned));
     return { sizing: widths, pinned, compact: false };
   }, [boxEdge, boxWidth, columns, measured, sizing, visibility]);
 

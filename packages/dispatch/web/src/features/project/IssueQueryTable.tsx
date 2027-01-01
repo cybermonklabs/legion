@@ -43,6 +43,7 @@ const layoutSpec: LayoutColumns = {
   rowAttribute: ISSUE_ROW_ATTRIBUTE,
   sizes: { status: 100, key: 136, title: 360, priority: 109, asks: 104 },
   minimums: { status: 88, key: 96, title: 160, priority: 96, asks: 92 },
+  fits: { key: {} },
   pins: {
     wide: { columns: ["status", "key", "title"], share: 0.72 },
     phone: { columns: ["status", "title"], share: 0.85, widths: {}, flexibleMin: 160 },

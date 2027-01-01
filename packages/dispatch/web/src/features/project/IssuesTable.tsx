@@ -94,6 +94,7 @@ import {
   pageStartsIn,
   SERVER_ORDER,
   UNCLAIMED_FACET,
+  usesAgentNames,
   viewAnsweredByRead,
 } from "./issues-table-model";
 import {
@@ -168,12 +169,14 @@ const TABLES = {
       keymap: { ...ISSUE_TABLE_NAMES.keymap, select: undefined },
     },
     pager: { pageSizes: DONE_PAGE_SIZES, testId: ISSUE_TABLE_PAGER.testId },
+    prioritySource: "hover",
     stackColumns: undefined,
   },
   open: {
     cells: undefined,
     names: ISSUE_TABLE_NAMES,
     pager: ISSUE_TABLE_PAGER,
+    prioritySource: "row",
     stackColumns: STACKED_ON_A_PHONE,
   },
 } as const;
@@ -367,7 +370,12 @@ export function IssuesTable({
   });
   const { allItems, doneLoaded, everyIssue, issues, listingError, registry } = useIssueTableItems(
     listing,
-    { openRead: done.read ?? openRead, readsRegistry, wantsDone }
+    {
+      openRead: done.read ?? openRead,
+      readsNames: usesAgentNames(view, openFilter),
+      readsRegistry,
+      wantsDone,
+    }
   );
   const loading = issues.isPending || userState.isPending;
   const failed = !loading && ((issues.isError && issues.data === undefined) || userState.isError);
@@ -438,7 +446,12 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    {
+      cells: drawn.cells,
+      priorityTitles,
+      prioritySource: drawn.prioritySource,
+      wrapTitles: ownLayout?.wrapTitles,
+    }
   );
 
   const model = useDataTable<Item>({
@@ -708,12 +721,13 @@ export function IssuesTable({
   // which it keeps with no bar or a one-line one, so the box under the bar ends above it and its
   // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
   // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
-  // bar stands under the header, and the section keeps no room at its end. The box takes the
-  // window less that padding (`components/table-layout.ts`).
+  // bar stands under the header, and the section keeps no room at its end. Done selects no row, so
+  // it draws no bar and keeps no room for one. The box takes the window less that padding
+  // (`components/table-layout.ts`).
   return (
     <section
       aria-label={name}
-      className="space-y-3 sm:pb-[max(6rem,var(--selection-bar-top,0px))]"
+      className={`space-y-3 ${inDone ? "" : "sm:pb-[max(6rem,var(--selection-bar-top,0px))]"}`}
       {...TABLE_FRAME_MARK}
       {...ARM_ON_PRESS}
       onBlurCapture={notePriorityLeft}

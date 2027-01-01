@@ -51,6 +51,7 @@ Each concern goes through one module (paths under `web/src/`):
 - A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
   In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.
   In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows of the table's page, because the whole list has no facts and a project can have thousands of done issues.
+  For the same reason the table, in Done and in Open, reads the names of the agents that it draws, and of every issue's agent only while the view searches, filters, groups or orders by them.
   The page asks for the newer values of the route only while one build serves (`readDeployment`), its own or another, since a server of the build before refuses them; until then it lists the whole and leaves the facts empty.
   After a rollback the one build that serves can be such a server: its first refusal stands until a reload, because each further try would take the rows away while it waits.
   `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
