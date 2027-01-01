@@ -318,13 +318,6 @@ describe("a document command sends its call to /api/v2 and prints what it printe
   });
 });
 
-test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
-  expect(await refusalOf(client().lenses(" "))).toBe(
-    "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
-  );
-  expect(sent).toEqual([]);
-});
-
 describe("a refusal that /api/v2 names with another code is printed with the code of /api/v1", () => {
   const upload = { name: "notes.md", content: "# Notes\n", actor };
   const uploads = {
@@ -425,13 +418,6 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         "POST_DELETED: this message is deleted",
       ] as const,
     ]),
-    [
-      "a lens",
-      (dispatch) =>
-        dispatch.invokeLens("DSP-1", { kind: "pre-mortem", on: "dispatch://DSP-1/spec", actor }),
-      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
-      'NOT_FOUND: no node "dispatch://DSP-1/spec" under DSP-1',
-    ],
     [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),

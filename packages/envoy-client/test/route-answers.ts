@@ -15,6 +15,7 @@ interface OpenApiDocument {
             readonly parameters?: readonly { readonly in: string; readonly name: string }[];
             readonly responses: Readonly<Record<string, Schema>>;
             readonly requestBody?: Schema;
+            readonly "x-refusal-codes"?: Readonly<Record<string, unknown>>;
           }
         >
       >
@@ -268,19 +269,52 @@ export function leastAnswerFor(
   return { status: answer.status, body: instance(answer.schema, "least", 0, answer.held) };
 }
 
-export function answerErrors(route: string, status: number, body: unknown): string[] {
+function schemaErrors(route: string, part: string, media: string, value: unknown): string[] {
   const version = versionOf(route);
-  answerSchema(route, status);
   const { method, path } = operationOf(route);
-  const [pointer, type] = [path, mediaTypeOf(route, status)].map((segment) =>
+  const [pointer, type] = [path, media].map((segment) =>
     segment.replaceAll("~", "~0").replaceAll("/", "~1")
   );
   const validate = version.ajv.getSchema(
-    `${version.id}#/paths/${pointer}/${method}/responses/${status}/content/${type}/schema`
+    `${version.id}#/paths/${pointer}/${method}/${part}/content/${type}/schema`
   );
-  if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${status}`);
-  if (validate(body)) return [];
+  if (validate === undefined) throw new Error(`Ajv holds no schema of ${route} ${part}`);
+  if (validate(value)) return [];
   return (validate.errors ?? []).map((error) => `${error.instancePath || "/"} ${error.message}`);
+}
+
+export function answerErrors(route: string, status: number, body: unknown): string[] {
+  answerSchema(route, status);
+  return schemaErrors(route, `responses/${status}`, mediaTypeOf(route, status), body);
+}
+
+export function refusesWith(route: string, codes: readonly string[]): boolean {
+  const refusals = operationOf(route).operation["x-refusal-codes"] ?? {};
+  return codes.some((code) => code in refusals);
+}
+
+export function requestErrors(
+  route: string,
+  query: Iterable<string>,
+  body: unknown
+): readonly string[] {
+  const { parameters = [], requestBody } = operationOf(route).operation;
+  const named = parameters.filter((parameter) => parameter.in === "query").map(({ name }) => name);
+  const errors = [...query]
+    .filter((name) => !named.includes(name))
+    .map((name) => `query ${name} is not declared`);
+  if (requestBody === undefined) {
+    return body === undefined ? errors : [...errors, "the route takes no body"];
+  }
+  const schema = (requestBody.content as Record<string, { schema: Schema }>)["application/json"]
+    ?.schema;
+  if (schema === undefined) throw new Error(`${route} declares no JSON request body`);
+  const stray = undeclaredMember(schema, body, "", versionOf(route).document);
+  return [
+    ...errors,
+    ...(stray === undefined ? [] : [`body ${stray} is not declared`]),
+    ...schemaErrors(route, "requestBody", "application/json", body),
+  ];
 }
 
 function branchesOf(raw: Schema, held = document): Schema[] {

@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A session of package `nativeclient` takes in its own mail beside that of its roles, where `Config.Mail` asks for
+  it: direct messages and those of the topics that it follows. It gives each message to its host from the text that
+  comes live, or from a page where one is missing, and confirms how far all is handled. `Session.Change` follows a
+  topic or ends it, and `Session.MailStatus` says how the mail stands and by which way it arrives. The host stores
+  what a restart needs in one write (`SessionMailHost.Save`). `Session.Stop` ends the program in order and keeps the
+  topics, and `Session.End` ends the session for good. `End` now returns an error: `ErrNoEnd` where a stop came
+  before it. A session without `Config.Mail` gets no mail of its own. This is the first part of session mail:
+  replaced sessions, projects that are taken away and the move are not in it, so no program may use it yet.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: INFRA-9024
