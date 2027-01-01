@@ -324,7 +324,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	response := rig.Serve(request)
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
-		result.Code = apitest.DecodeBody[core.ErrorBodyForTest](t, response).Code
+		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
 		holdCallRefusal(t, request.Method+" "+pattern, response)
 	}
 	return result
