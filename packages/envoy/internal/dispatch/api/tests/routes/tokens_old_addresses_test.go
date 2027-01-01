@@ -54,7 +54,14 @@ type tokenAnswer struct {
 	body          string
 }
 
+const tokenAnswerReplayed = ", replayed"
+
 func (answer tokenAnswer) String() string { return answer.reply + "\n\t\t" + answer.fields }
+
+func (answer tokenAnswer) beforeItsKeyIsRead() tokenAnswer {
+	answer.reply = strings.Replace(strings.TrimSuffix(answer.reply, tokenAnswerReplayed), callerNamesKey, "", 1)
+	return answer
+}
 
 func (w tokenCallerWorld) ask(t *testing.T, kind capturedCaller, send callerSend, varies ...string) tokenAnswer {
 	t.Helper()
@@ -65,7 +72,7 @@ func (w tokenCallerWorld) ask(t *testing.T, kind capturedCaller, send callerSend
 		bytes.NewReader(response.Body.Bytes()), request.Header.Get(contracts.IdempotencyKeyHeader))
 	answer := tokenAnswer{status: response.Code, reply: reply.withCaller(), body: response.Body.String()}
 	if response.Header().Get(contracts.IdempotencyReplayedHeader) != "" {
-		answer.reply += ", replayed"
+		answer.reply += tokenAnswerReplayed
 	}
 	if response.Code < http.StatusBadRequest {
 		answer.fields = tokenFields(t, response.Body.Bytes(), varies)
@@ -137,7 +144,11 @@ func (w tokenCallerWorld) holdOldAddress(t *testing.T, method string, cases []to
 				statuses[answers[at][0].status]++
 			}
 			for round, when := range []string{"", ", sent once more"} {
-				if was, is := answers[0][round], answers[1][round]; was.String() != is.String() {
+				was, is := answers[0][round], answers[1][round]
+				if was.status == http.StatusNotFound {
+					was = was.beforeItsKeyIsRead()
+				}
+				if was.String() != is.String() {
 					t.Errorf("%s, as %s%s:\n\tthe old address answered %s\n\tthe final one answered %s", c.name, kind.id, when, was, is)
 				}
 			}
@@ -358,4 +369,39 @@ func TestATokensScopesChangeForEachCallerAsAtItsOldAddress(t *testing.T) {
 	apitest.RequireTaken(t, "narrow a token at the final address", narrowed, http.StatusOK)
 	apitest.WantAccess(t, "the narrowed token makes another", apitest.AgentRequest(t, w.handler, http.MethodPost, finalTokensAddress, map[string]any{"name": "more"}, token.Token),
 		http.StatusForbidden, apicode.OAuthScopeRequired)
+}
+
+func TestAPersonsRequestKeyTellsATokenNothingOfTheOthers(t *testing.T) {
+	t.Parallel()
+	w := newTokenCallerWorld(t)
+	both := []string{model.ScopePerson, model.ScopeApprove}
+	change := map[string]any{"scopes": []string{model.ScopePerson}}
+	hidden := w.mint(t, "alice", "lists another project", both, callerOtherProject)
+	narrow := w.mint(t, "alice", "lists one project", both, tokenCallerProject)
+	key := uuid.NewString()
+	apitest.RequireTaken(t, "the person changes the token under the key", apitest.KeyedRequest(t, w.handler, http.MethodPatch,
+		finalTokensAddress+"/"+hidden.ID, change, "alice", key), http.StatusOK)
+
+	repeat := func(id, key string) *httptest.ResponseRecorder {
+		request := apitest.NewAgentRequest(t, http.MethodPatch, finalTokensAddress+"/"+id, change, narrow.Token)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		w.handler.ServeHTTP(response, request)
+		return response
+	}
+	var answers []string
+	for _, row := range []struct{ name, id string }{
+		{"an id that is no token", uuid.NewString()},
+		{"a token out of its reach", hidden.ID},
+	} {
+		answer := repeat(row.id, key)
+		if answer.Code != http.StatusNotFound || answer.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+			t.Errorf("%s, under the person's key: %d %s, naming the key %q, want 404 and no key", row.name, answer.Code, answer.Body, answer.Header().Get(contracts.IdempotencyKeyHeader))
+		}
+		answers = append(answers, http.StatusText(answer.Code)+" "+strings.ReplaceAll(answer.Body.String(), row.id, "{id}"))
+	}
+	if answers[0] != answers[1] {
+		t.Errorf("the person's key tells an id that is no token from a token out of reach:\n\t%s\n\t%s", answers[0], answers[1])
+	}
+	apitest.RequireTaken(t, "the token changes one in its reach under a key of its own", repeat(narrow.ID, uuid.NewString()), http.StatusOK)
 }

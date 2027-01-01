@@ -24,6 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"approve scopes. " +
 			"404 AGENT_TOKEN_NOT_FOUND for an id that is no token of the caller's, another person's and one that GET leaves out of this request's list among them.",
 		Handler:                (&Server{Server: s}).updateAgentTokenV2,
+		AuthorizeRequestKey:    (&Server{Server: s}).authorizeAgentTokenKeyV2,
 		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredAgentTokenV2,
 		Resource:               "tokens", Kind: core.KindItemForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: updateAgentTokenScopesInput{}},
