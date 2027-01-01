@@ -223,7 +223,8 @@ func TestAContributorsTakeAndTheSourceTeamsOwnTakeOfOneTaskGrantOneTeam(t *testi
 			}
 			apitest.WantStatus(t, "the source team selects its plan", source.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), source.Daemon, map[string]any{
 				"source": "default", "generation": 1, "plan_attempt": plan.Attempt, "architect_session": "session-architect",
-				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, {"id": "unrelated", "role": "implementer"}},
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, {"id": "unrelated", "role": "implementer"},
+					apitest.GraphTester("check", "work", "unrelated")},
 			}), http.StatusOK)
 			before := linksUnder(t, source, parent, sibling)
 			contributor, contributes := testserver.ActiveTaskTeam(t, source.RouteTour)
