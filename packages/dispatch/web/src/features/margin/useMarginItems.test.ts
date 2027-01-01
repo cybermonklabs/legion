@@ -258,14 +258,17 @@ test("pinned lookup chunks 51 ids and combines results by sequence", async () =>
   expect(events.map(({ seq }) => seq)).toEqual(ids.map(Number));
 });
 
-test("a pin of an event its reader may no longer see finds no event", async () => {
+test("the pinned events' read keeps the marker of an event its reader may no longer see", async () => {
   const events = await fetchPinnedEvents(
     async () =>
       [event("1"), { ...event("2"), payload: {}, type: "event.withheld" }] as DispatchEvent[],
     "CORE-1",
     ["1", "2"]
   );
-  expect(events.map(({ seq }) => seq)).toEqual([1]);
+  expect(events.map(({ seq, type }) => [seq, type as string])).toEqual([
+    [1, event("1").type],
+    [2, "event.withheld"],
+  ]);
 });
 
 test("unanchored comments and their replies leave the margin; replies to anchored roots stay", () => {

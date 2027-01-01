@@ -39,7 +39,7 @@ var sizedKinds = []config.NATSServiceKind{
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
 	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -173,7 +173,7 @@ func sizedSubjects(t *testing.T) []answerSubject {
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		subjects = append(subjects, answerSubject{kind: "session", step: step}, answerSubject{kind: "clickhouse", step: step})
 		for _, kind := range sizedKinds {
-			if kind != config.NATSOperator {
+			if kind != config.NATSOperator && (kind != config.NATSSessionWatch || step != natslayout.StepNone) {
 				subjects = append(subjects, answerSubject{kind: string(kind), step: step})
 			}
 		}

@@ -197,12 +197,12 @@ func TestACancellationHeldBeforeItsCommitIsJudgedByTheChildAsItStandsThen(t *tes
 			}},
 		{name: "the old parent's architect is replaced", refusal: &apicode.CloseCallerForbidden,
 			change: func(t *testing.T, f heldCancellation) *httptest.ResponseRecorder {
-				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v1/issues/"+f.oldParent+"/role-holders",
+				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v2/issues/"+f.oldParent+"/role-holder-set",
 					map[string]any{"holders": []any{testserver.ArchitectOf("ses-replacement-architect")}})
 			}},
 		{name: "the child's architect starts again", refusal: &apicode.CloseRevisionStale, recorded: true,
 			change: func(t *testing.T, f heldCancellation) *httptest.ResponseRecorder {
-				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v1/issues/"+f.child+"/role-holders",
+				return f.daemon.send(t, rig.Handler, http.MethodPut, "/api/v2/issues/"+f.child+"/role-holder-set",
 					map[string]any{"holders": []any{testserver.ArchitectOf("ses-child-architect-again")}})
 			}},
 		{name: "control: nothing changes at the barrier"},
