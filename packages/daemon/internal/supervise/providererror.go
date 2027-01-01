@@ -3,6 +3,7 @@ package supervise
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
@@ -36,7 +37,55 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 	if err != nil || failed {
 		return err
 	}
+	m.spendShimCopy(r.DeliveryID, r.SendID)
 	return m.providerErrorClears(ctx, cause, false)
+}
+
+// spentSends names the sends of one delivery to one generation of the process whose turns ended in a provider
+// error: the result of the turn that ran each came back, so no turn of them starts again.
+type spentSends struct {
+	delivery   string
+	generation uint64
+	requests   []string
+}
+
+// spendShimCopy marks spent the send whose turn ended in a provider error, and forgets the copy of the news that
+// the shim holds for its delivery when the process holds no other send of the delivery that a turn may still run.
+// The send is the one the result names, or, where the result names none, the one send of the delivery to this
+// process that is not spent yet. With the copy forgotten, the send that the retry makes is the one prompt of the
+// delivery that the shim holds, as a first send is: a turn that starts after it takes the news that send carries,
+// also where the record moved between the two sends. Without this, the retry's news differs from the spent copy,
+// the copy counts as unknown, and the confirmation of the retry's turn credits none of the news that it told, so
+// the record owes the news again. Where another send of the delivery may still start a turn, the copy stays.
+func (m *Machine) spendShimCopy(delivery, send string) {
+	generation := m.claim.Generation
+	spent := m.shimSpent
+	if spent.delivery != delivery || spent.generation != generation {
+		spent = spentSends{delivery: delivery, generation: generation}
+	}
+	var live []string
+	for _, s := range m.issued {
+		if s.delivery == delivery && s.Generation == generation && !slices.Contains(spent.requests, s.Request) {
+			live = append(live, s.Request)
+		}
+	}
+	switch {
+	case send != "" && slices.Contains(live, send):
+	case send == "" && len(live) == 1:
+		send = live[0]
+	default:
+		return
+	}
+	live = slices.DeleteFunc(live, func(r string) bool { return r == send })
+	spent.requests = slices.DeleteFunc(append(spent.requests, send), func(r string) bool {
+		return !slices.ContainsFunc(m.issued, func(s issuedSend) bool {
+			return s.delivery == delivery && s.Generation == generation && s.Request == r
+		})
+	})
+	m.shimSpent = spent
+	if len(live) == 0 && m.shimCopy.id == delivery && m.shimCopy.generation == generation {
+		m.shimCopy = shimCopy{}
+	}
 }
 
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome, beforeClean bool, back askBack) error {

@@ -610,6 +610,7 @@ type Machine struct {
 	issued                []issuedSend
 	waitedOut             waitedOut
 	shimCopy              shimCopy
+	shimSpent             spentSends
 	sends                 []recordedSend
 	owedEvents            []owedEvent
 	ranTask               string

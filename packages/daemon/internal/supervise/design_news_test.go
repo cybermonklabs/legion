@@ -3,7 +3,9 @@ package supervise
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -426,6 +428,78 @@ func TestARestartCreditsTheNewsOfATaskNoPromptCarriedBefore(t *testing.T) {
 	stored, ok := h.store.delivery(testToken)
 	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
 		t.Fatalf("stored delivery after its first prompt's turn started = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
+	}
+}
+
+func TestTheRetryAfterAProviderErrorCreditsTheNewsItsOwnPromptCarried(t *testing.T) {
+	t.Parallel()
+	for _, tc := range newsCarryingStarts() {
+		t.Run(tc.name, func(t *testing.T) {
+			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+			h := newsHarness(t, answer)
+			h.reach(StateReady)
+			h.must(tc.start)
+			h.wantPrompts(1)
+			h.must(StreamTurnStart{Claim: testToken})
+			h.errorTurn(StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529})
+			if p := h.pending(); !p.ConfirmedAt.IsZero() || !h.armed(TimerPromptRetry) {
+				t.Fatalf("the task after the provider error = %+v (retry armed %t), want its confirmation taken back and the retry armed: the case's premise",
+					p, h.armed(TimerPromptRetry))
+			}
+
+			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
+			if err := h.fireNow(TimerPromptRetry); err != nil {
+				t.Fatal(err)
+			}
+			if sent := h.wantPrompts(2)[1]; sent.DeliveryID != tc.start.ID || !strings.HasSuffix(sent.Message, tc.movedTask) {
+				t.Fatalf("the retry sent %+v, want %s carrying the news as the record reads now, %q", sent, tc.start.ID, tc.movedTask)
+			}
+			h.must(StreamTurnStart{Claim: testToken})
+			stored, ok := h.store.delivery(testToken)
+			if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, []byte(tc.movedNews)) {
+				t.Fatalf("the retried task after its turn started = %+v (held %t), want it confirmed crediting the news its own prompt carried, %s",
+					stored, ok, tc.movedNews)
+			}
+		})
+	}
+}
+
+func TestTheRetryAfterAProviderErrorCreditsNoNewsWhileAnotherSendOfItsTaskMayRun(t *testing.T) {
+	t.Parallel()
+	for _, named := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the result names its send: %t", named), func(t *testing.T) {
+			tc := newsCarryingStarts()[0]
+			answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+			h := newsHarness(t, answer)
+			h.reach(StateReady)
+			h.must(tc.start)
+			first := h.wantPrompts(1)[0].SendID
+			h.advance(testRPC)
+			h.conn.SetStreaming(true)
+			answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
+			h.observe(runtime.Alive)
+			h.wantPrompts(2)
+			h.must(StreamTurnStart{Claim: testToken})
+			failed := StreamPromptResult{Error: "overloaded_error", HTTPStatus: 529}
+			if named {
+				failed.SendID = first
+			}
+			h.errorTurn(failed)
+			if !h.armed(TimerPromptRetry) {
+				t.Fatal("no retry is armed after the provider error: the case's premise")
+			}
+
+			answer.task, answer.news = queuedTask, []byte(queuedNews)
+			if err := h.fireNow(TimerPromptRetry); err != nil {
+				t.Fatal(err)
+			}
+			h.wantPrompts(3)
+			h.must(StreamTurnStart{Claim: testToken})
+			stored, ok := h.store.delivery(testToken)
+			if !ok || stored.ConfirmedAt.IsZero() || len(stored.Carried) != 0 {
+				t.Fatalf("the retried task after its turn started = %+v (held %t), want it confirmed crediting no news: the turn may run the second send", stored, ok)
+			}
+		})
 	}
 }
 
