@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/pflag"
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/launchreport"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -192,7 +193,7 @@ func newSlotRig(t *testing.T, wrapperBody string, fill bool) *slotRig {
 	if wrapperBody == "" {
 		wrapperBody = slotViaVariable + "=wrapper exec " + shellQuote(cli) + ` "$@"` + "\n"
 	}
-	if err := os.WriteFile(r.wrapper, []byte("#!/bin/sh\n"+wrapperBody), 0o755); err != nil {
+	if err := testexec.WriteFile(r.wrapper, []byte("#!/bin/sh\n"+wrapperBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	r.token = filepath.Join(r.dir, "boot-token")

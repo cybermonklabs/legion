@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -19,7 +20,7 @@ func TestReportingStartSeparatesPreparation(t *testing.T) {
 	dir := t.TempDir()
 	agentFlag, setupFlag := filepath.Join(dir, "agent"), filepath.Join(dir, "setup")
 	entry := filepath.Join(dir, "omp")
-	if err := os.WriteFile(entry, []byte("#!/bin/sh\nprintf 'agent\\n' >\"$1\"\n"), 0o700); err != nil {
+	if err := testexec.WriteFile(entry, []byte("#!/bin/sh\nprintf 'agent\\n' >\"$1\"\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	agent := []string{entry, agentFlag, "--", "--resume=as-data"}

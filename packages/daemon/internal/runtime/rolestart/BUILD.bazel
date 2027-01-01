@@ -39,5 +39,6 @@ go_test(
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/testexec",
     ],
 )

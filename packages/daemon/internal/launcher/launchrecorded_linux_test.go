@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/launchreport"
 	"github.com/sjawhar/legion/daemon/internal/sessionproxy"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -43,7 +44,7 @@ func newRecordedHelper(t *testing.T, behavior string) recordedHelperFixture {
 	script := "#!/bin/sh\nrec=" + h.record + "\n" +
 		"echo $$ > \"$rec/pid\"\nprintf '%s\\n' \"$@\" > \"$rec/args\"\nenv > \"$rec/env\"\n" +
 		"ls -l /proc/$$/fd > \"$rec/fds\"\n: > \"$rec/ran\"\n" + behavior + "\n"
-	if err := os.WriteFile(h.path, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(h.path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return h
