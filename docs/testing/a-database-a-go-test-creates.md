@@ -192,7 +192,8 @@ Each test that asks for one of them must call `t.Parallel` first.
 A test that asks for one before it is made waits in `slotwait.ForSlot`, so the case cap charges the wait to no case; the clone and the rest of the test stay its own.
 Each of them must be made within `storetest.BesideTemplateLimit` (2 minutes) of its start, and before the binary's waits give up.
 One that could not be made, or was not made in time, fails each test that asks for it with its key and its time, and the binary exits 1 with the same line, though every test passed.
-The search tests' `TestMain` makes the search-at-a-cut corpus and the hidden-rows templates this way (`besideTemplates` in `eager_templates_test.go`).
+The search tests' `TestMain` makes the templates of the hidden rows and of the search results this way (`besideTemplates` in `eager_templates_test.go`).
+`storetest.RunFromBeside` makes `OpenFrom` templates by the same rules: the tests of `internal/dispatch/docs` make a database at an older migration this way (`storetest.Through`).
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.
