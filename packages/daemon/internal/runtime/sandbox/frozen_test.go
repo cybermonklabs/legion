@@ -681,17 +681,27 @@ func TestAControllerDeleteKeepsAnAnsweringPodWithUnsentReports(t *testing.T) {
 	spec := workerSpec(t)
 	loc := g.spawn(spec).Sandbox
 	g.answers(loc.Name)
-	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 2})
+	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
 
-	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "retire its node"); pod != "" || err == nil || !strings.Contains(err.Error(), "2 unsent reports") {
-		t.Fatalf("the delete of an answering pod with two reports = %q, %v; want a refusal naming the two reports", pod, err)
+	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "retire its node"); pod != "" || err == nil || !strings.Contains(err.Error(), "1 unsent report") {
+		t.Fatalf("the delete of an answering pod with one report = %q, %v; want a refusal naming the report count", pod, err)
+	}
+	dropLauncher(t, g, spec.Claim)
+	g.eventually("the launcher's connection to be gone", func() bool {
+		_, connected := g.r.launchers.State(spec.Claim, loc.PodUID)
+		return !connected
+	})
+	unknown := "it is not known if the pod " + loc.PodUID + " holds unsent reports"
+	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "retire its node"); pod != "" || err == nil || !strings.Contains(err.Error(), unknown) {
+		t.Fatalf("the delete after the launcher's link dropped = %q, %v; want a refusal saying its reports are unknown", pod, err)
 	}
 	if mode := g.sandbox(loc.Name).mode(); mode != modeRunning {
 		t.Fatalf("the refused delete left the Sandbox %s, want Running", mode)
 	}
+	g.reportLauncher(spec.Claim, shimwire.LauncherState{UnsentReports: 1})
 	g.freeze(loc.Name, loc.PodUID)
 	if pod, err := g.r.DeleteIssuePod(g.ctx, spec.Issue, "the node stopped answering"); pod != loc.Name || err != nil {
-		t.Fatalf("the delete of a frozen pod with two reports = %q, %v; want %s", pod, err, loc.Name)
+		t.Fatalf("the delete of a frozen pod with one report = %q, %v; want %s", pod, err, loc.Name)
 	}
 }
 
