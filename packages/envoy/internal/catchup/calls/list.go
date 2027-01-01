@@ -148,7 +148,7 @@ func (c *listCall) decide(ctx context.Context, at lists.State, came stay, stated
 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
 	var verdicts []mailrules.TopicVerdict
 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
-		private := c.settings.Private.List(ctx, c.conns, c.store)
+		private := c.settings.Private.List(ctx, c.conns)
 		verdicts = topics.Judge(at.Session, c.caller.Scope, c.settings.MayFollow, private, named)
 	}
 	return mailrules.ChangeList(mailrules.ListFacts{
