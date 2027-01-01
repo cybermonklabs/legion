@@ -136,6 +136,11 @@ func NewRouteTourTimed(t *testing.T, register RegisterServer, gates *GateReads) 
 
 func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer) *RouteTour {
 	t.Helper()
+	return newRouteTourOnStore(t, register, queryTracer, nil)
+}
+
+func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.QueryTracer, database *store.Store) *RouteTour {
+	t.Helper()
 	fakeURL, listener := NewFakeListener(t, nil, nil)
 	moveRegistrations := &sync.Map{}
 	listenerURL := TourDeliveryListener(t, fakeURL, moveRegistrations)
@@ -167,6 +172,8 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	requests := apitest.NewRouteRequests()
 	eventStore := NewSightEventStore(t)
 	handler, database, _, served := NewRegisteredTestServer(t, TestServerOptions{
+		Store:                    database,
+		DocsTestOptions:          apitest.DocsTestOptions{LeavesOwedSettlements: database != nil},
 		Register:                 register,
 		TestHooks:                apitest.RouteTourTestHooks,
 		EnvoyURL:                 listenerURL,
@@ -198,15 +205,15 @@ func newRouteTourOn(t *testing.T, register RegisterServer, queryTracer pgx.Query
 	tour := &RouteTour{
 		Handler: handler, Database: database, Served: served, Routes: tourRouteIndex(served),
 		Listener: listener, MoveRegistrations: moveRegistrations, Github: github, Secrets: secrets, BrokerTokens: brokerTokens,
-		ServiceTokens:  serviceTokens,
-		AgentStream:    agentStream,
-		PersonToken:    PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson),
-		ScopelessToken: PersonalTokenOwnedBy(t, database, "alice"),
-		RewriteModel:   stand,
-		Statements:     statements,
-		RouteRequests:  requests,
-		EventStore:     eventStore,
+		ServiceTokens: serviceTokens,
+		AgentStream:   agentStream,
+		RewriteModel:  stand,
+		Statements:    statements,
+		RouteRequests: requests,
+		EventStore:    eventStore,
 	}
+	tour.PersonToken = PersonalTokenOwnedBy(t, database, "alice", model.ScopePerson)
+	tour.ScopelessToken = PersonalTokenOwnedBy(t, database, "alice")
 	if _, err := database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, "alice", apitest.RunLeft(t).Seconds()); err != nil {
 		t.Fatalf("set the last use of the tour's personal tokens: %v", err)
 	}

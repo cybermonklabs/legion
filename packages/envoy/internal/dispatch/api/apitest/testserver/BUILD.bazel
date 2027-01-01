@@ -417,6 +417,7 @@ go_library(
         "workflow_run_report.go",
         "workflow_standing_release.go",
         "workflow_task_dependents.go",
+        "workflow_task_fixture.go",
         "workflow_task_forward_delivery.go",
         "workflow_task_lifecycle.go",
         "workflow_task_review_regressions.go",
