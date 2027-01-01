@@ -401,6 +401,8 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 	return res
 }
 
+func transportErrorText(err error) string { return err.Error() }
+
 func isAttachment(disposition string) bool {
 	kind, _, _ := strings.Cut(disposition, ";")
 	return strings.EqualFold(strings.TrimSpace(kind), "attachment")

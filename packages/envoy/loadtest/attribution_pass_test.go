@@ -204,6 +204,39 @@ func TestTheRunStagesAsItsWindowOpens(t *testing.T) {
 	}
 }
 
+// The staging names no repository, neither in the line that it is done nor in an error: it gives
+// their number, and the place of the one it failed at.
+func TestTheStagingNamesNoRepository(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct{ before, want string }{
+		"staged":              {"", " in 2 repositories at the window's start"},
+		"no number to go on":  {"alter table delivery_pull_requests rename to delivery_pull_requests_gone", "read the last pull request number of repository 1 of 2: "},
+		"a row it cannot add": {"alter table delivery_pull_requests add constraint none_staged check (author <> 'loadgen')", "stage 60 stored pull requests of repository 1 of 2: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			ctx := t.Context()
+			writeAttributionFixture(t, ctx, database.Pool)
+			if row.before != "" {
+				if _, err := database.Pool.Exec(ctx, row.before); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var logged strings.Builder
+			st := &step{cfg: runConfig{attributionStage: 120, attributionRepos: []string{"plover-works/ledger", "plover-works/teams"}, ep: endpoints{pg: database.Pool.Config().ConnString()}},
+				lg: newLogger("attribution-test", &logged), winStart: databaseNow(t, ctx, database.Pool)}
+			st.stageAttributionAtWindow(ctx)
+			if got := logged.String(); !strings.Contains(got, row.want) || strings.Contains(got, "plover") {
+				t.Errorf("the staging logged %q, want %q and no repository", got, row.want)
+			}
+		})
+	}
+	if _, err := parseAttributionRepos("acme/widgets,plover"); err == nil || !strings.Contains(err.Error(), "entry 2") || strings.Contains(err.Error(), "plover") {
+		t.Errorf("-attribution-repos with a second entry without an owner answered %v, want the entry's number alone", err)
+	}
+}
+
 func attributionLineFixture(t *testing.T) string {
 	t.Helper()
 	dir := judgeInputFixture(t)

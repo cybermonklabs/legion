@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -867,5 +869,22 @@ func TestTheHeadSeedAcceptsOlderSchemas(t *testing.T) {
 				t.Errorf("a second seed wrote %d heads (%v), want none", again.Written, err)
 			}
 		})
+	}
+}
+
+// pr-heads names a wrong entry of -seed-repos by its place, not by its text.
+func TestTheHeadSeedRefusesAWrongRepositoryByItsPlace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	pg, record := filepath.Join(dir, "pg-url"), filepath.Join(dir, copyRecordFile)
+	if err := os.WriteFile(pg, []byte("postgres://127.0.0.1:1/none"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeIndentedJSON(record, copyRecord{Schema: copySchema, Multiple: 2, ProjectSpans: []copyProjectSpan{{Project: "ROW", Issues: 2}}}); err != nil {
+		t.Fatal(err)
+	}
+	err := runPRHeads([]string{"-pg-file", pg, "-copy", record, "-out", filepath.Join(dir, "seeded-heads.json"), "-seed-repos", "acme/widgets,plover"})
+	if err == nil || !strings.Contains(err.Error(), "-seed-repos: entry 2 is not owner/name") || strings.Contains(err.Error(), "plover") {
+		t.Errorf("-seed-repos with a second entry without an owner answered %v, want the entry's number alone", err)
 	}
 }
