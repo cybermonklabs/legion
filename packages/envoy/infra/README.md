@@ -194,6 +194,14 @@ Use different identities for the listener and the resend command.
 Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
 Send one-hour failure warnings and failed-queue notices to destinations that do not page.
 
+Cloud Run and Fargate receivers load signing secrets at startup.
+Update the stored secret and roll out receivers with the new value in the same change window as the sender.
+Deploy a new Cloud Run revision or force a new Amazon Elastic Container Service (ECS) deployment.
+Receivers still using the old secret return HTTP 401 for deliveries signed with the new value.
+The intake refusal alarms exclude those responses.
+Redeliver affected deliveries after the rollout. GitHub requires a redelivery request.
+The Dispatch webhook redelivery sweep can request redelivery of HTTP 401 failures on its configured GitHub App hook.
+
 For the listener, set `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` from `listenerCi`, `listenerOther` and `failedWrite`.
 For `envoy-infra intake resend`, set `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` and `ENVOY_INTAKE_FAILED` from `resendCi`, `resendOther` and `failedRead`.
 The outputs use topic addresses for writes and subscription addresses for reads on Google.
@@ -217,7 +225,10 @@ Set `ENVOY_INTAKE_PUBSUB_REGION` to the Google region the listener uses for both
 Both work subscriptions enable exactly-once delivery, and all listener replicas use the same locational endpoint for pulls, lease changes and acknowledgments.
 
 For a receiver you run on GKE, set `kubernetesReceiver.member` to its workload identity principal and `kubernetesReceiver.container` to its container name in the listener's cluster and namespace.
-Set `listenerMember` to the listener's GKE service account principal and use the same principal form for every GKE account in the component's workload identity pool, either service account UID or namespace and service account name.
+Set `listenerMember` to the listener's GKE service account principal. Use the service account UID form for GKE accounts.
+Use the same principal form for the receiver, listener and resend accounts that are GKE accounts in the component's workload identity pool.
+The namespace-and-name form gives the same queue access to a service account with that namespace and name in any cluster of the project.
+Cloud Run receiver mode refuses the namespace-and-name form.
 Use unique receiver and listener container names in that namespace so Cloud Logging selects their records.
 Pass an explicit Google provider.
 Omit `receiverImage`, `receiverServiceAccount`, `githubSecret` and `slackSecret` from the component inputs.
