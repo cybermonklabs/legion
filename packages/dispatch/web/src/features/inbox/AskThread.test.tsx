@@ -60,7 +60,7 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";

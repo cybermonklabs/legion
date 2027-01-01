@@ -21,7 +21,7 @@ import type { AskRead, InboxRow } from "../../api/types";
 import { resetFormRefusals } from "../doc/form-refusals";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { AskCard } from "./AskCard";
 import { answerAskInput } from "./answer-ask";
 import { answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";

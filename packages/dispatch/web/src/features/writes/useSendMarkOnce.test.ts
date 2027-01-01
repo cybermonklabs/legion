@@ -7,7 +7,7 @@ import { onFakeClock } from "../../__tests__/fake-clock";
 import { answerSends } from "../../__tests__/send-answers";
 import { ApiError, NetworkError, type WriteRequest } from "../../api/client";
 import { useSendMarkOnce } from "./useSendMarkOnce";
-import { writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
 
 interface Props {
   readonly key: string | undefined;

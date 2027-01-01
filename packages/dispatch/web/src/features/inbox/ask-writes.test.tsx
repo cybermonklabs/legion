@@ -12,7 +12,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Ask } from "../../api/types";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { answerAskInput } from "./answer-ask";
 import { answerFailure } from "./answer-failure";
 import type { AskPress } from "./ask-writes";
