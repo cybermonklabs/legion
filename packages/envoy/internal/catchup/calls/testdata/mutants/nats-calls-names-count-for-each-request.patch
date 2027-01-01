@@ -3,16 +3,13 @@
 # must fail: TestTheNewestNamesCountOverAllRequests
 --- a/packages/envoy/internal/catchup/calls/list.go
 +++ b/packages/envoy/internal/catchup/calls/list.go
-@@ -224,8 +224,10 @@
- 		if c.request.Start && (c.request.Replaces != nil || decision.NewSession) {
- 			record.StatedRecordsID = at.RecordAt.StoreID
+@@ -226,9 +226,6 @@
  		}
--		if len(c.names) != 0 {
--			record.Unfinished = unfinished(at.Session, record.Unfinished, c.names, replaced)
-+		for _, name := range c.names {
-+			if !slices.Contains(record.Unfinished, name) {
-+				record.Unfinished = append(record.Unfinished, name)
-+			}
+ 		if len(c.names) != 0 {
+ 			forms.PutUnfinished(record, c.names)
+-			if left := unfinished(at.Session, record.Unfinished, c.names, replaced); len(left) != len(record.Unfinished) {
+-				record.Unfinished, record.Leaving = left, nil
+-			}
  		}
  		return nil
  	}
