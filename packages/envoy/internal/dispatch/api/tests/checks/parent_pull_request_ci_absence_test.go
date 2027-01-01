@@ -27,7 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -184,7 +184,7 @@ func newParentAbsenceListenerRig(t *testing.T, checks string, parentInstalled bo
 	options.StagedCI, options.CiRecords = true, records
 	route, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	return &parentAbsenceRig{
-		parentMatrixRig: &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: apiMoveDelivery.NewGateReader(deps, nil)},
+		parentMatrixRig: &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: apidelivery.NewGateReader(deps, nil)},
 		records:         records,
 	}
 }

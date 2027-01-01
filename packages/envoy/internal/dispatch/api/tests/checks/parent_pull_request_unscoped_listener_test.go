@@ -36,7 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -53,7 +53,7 @@ var unscopedListenerChecks = apitest.CheckStatesBlock("un", apitest.CiCheckOrdin
 
 var (
 	unscopedListenerCIPass   = stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
-	unscopedListenerCIFail   = stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
+	unscopedListenerCIFail   = stateAt{state: "no", reason: "fail", ciCase: apidelivery.CiCaseFailureForTest}
 	unscopedListenerFallback = stateAt{state: "yes", roles: []string{"tester"}}
 )
 

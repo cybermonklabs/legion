@@ -357,7 +357,7 @@ func TestOwnRepositoryCIAbsenceStandsAtAReplacedHead(t *testing.T) {
 	if standing.Answer != model.PassStandsYes || !slices.Contains(standing.Results, id) {
 		t.Errorf("standing at the replaced head: %+v, want yes on result %s", standing, id)
 	}
-	gate, err := apiMoveDelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70)
+	gate, err := apidelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, "main", 70)
 	wantKeys := []string{cirecord.RevisionKey("acme", "widgets", "70", apitest.HeadCommit)}
 	if err != nil || gate.StaleHead == nil || gate.StaleHead.Stored != apitest.NewHeadCommit ||
 		gate.StaleHead.Asked != apitest.HeadCommit || !slices.Equal(gate.RecordKeys, wantKeys) {

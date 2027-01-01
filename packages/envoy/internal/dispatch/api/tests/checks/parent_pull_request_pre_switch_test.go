@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -97,7 +97,7 @@ func newPreSwitchParentRig(t *testing.T, verification string, installed bool, ru
 	options.GithubAPIBase = counter.URL()
 	options.StagedCI, options.CiRecords = true, rig.Listener.Reader
 	route, _, deps, served := testserver.NewRegisteredTestServer(t, options)
-	return &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: apiMoveDelivery.NewGateReader(deps, nil)}, counter
+	return &parentMatrixRig{CheckStatesRig: rig, route: route, served: served, gate: apidelivery.NewGateReader(deps, nil)}, counter
 }
 
 // preSwitchRouteRead is one read of the results route of r's issue: each check's answer at the
@@ -142,7 +142,7 @@ func githubRequestsTo(requests []githubtest.Request, path string) int {
 
 var (
 	preSwitchPass = stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
-	preSwitchFail = stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
+	preSwitchFail = stateAt{state: "no", reason: "fail", ciCase: apidelivery.CiCaseFailureForTest}
 )
 
 func preSwitchStateOf(conclusion string) stateAt {

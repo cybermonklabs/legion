@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -69,15 +69,15 @@ func TestAnIncompleteParentListenerRecordAsksAWholeReadOfTheParentsPullRequest(t
 			check := apitest.StateCheckBlock("k3", apitest.CheckStatesJob)
 			check.CIRepo = row.scope
 			pull := checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, RowRepo: matrixParent})
-			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
+			_, _, whole, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
 				Repo: matrixFork, Sha: apitest.EachHeadH1, Checks: []displaymodel.CheckBlock{check},
 				PullRequests: []checkkit.CheckStatePullRequestForTest{*pull},
 			})
 			if err != nil {
 				t.Fatalf("the settler's read at %.7s: %v", apitest.EachHeadH1, err)
 			}
-			asks := apiMoveDelivery.CiWholeReadsAskForTest(&whole)
-			if want := *apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: matrixParent, Number: 70}); !slices.Contains(asks, want) {
+			asks := apidelivery.CiWholeReadsAskForTest(&whole)
+			if want := *apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: matrixParent, Number: 70}); !slices.Contains(asks, want) {
 				t.Errorf("the settler's read asks whole reads of %+v, want %+v among them", asks, want)
 			}
 		})
@@ -117,15 +117,15 @@ func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t
 			pull := checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{
 				Number: 70, RowRepo: matrixParent, WholeRead: apitest.EachHeadH1, OrdinaryRepo: matrixParent,
 			})
-			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
+			_, _, whole, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
 				Repo: matrixFork, Sha: apitest.EachHeadH1, Checks: []displaymodel.CheckBlock{parentScoped, forkScoped},
 				PullRequests: []checkkit.CheckStatePullRequestForTest{*pull},
 			})
 			if err != nil {
 				t.Fatalf("the second settle's read at %.7s: %v", apitest.EachHeadH1, err)
 			}
-			row70 := *apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: matrixParent, Number: 70})
-			cleared := apiMoveDelivery.CiWholeReadsClearsForTest(&whole, row70)
+			row70 := *apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: matrixParent, Number: 70})
+			cleared := apidelivery.CiWholeReadsClearsForTest(&whole, row70)
 			if cleared != row.cleared {
 				t.Errorf("the second settle clears the standing request of %+v: %v, want %v (whole reads %+v)", row70, cleared, row.cleared, whole)
 			}

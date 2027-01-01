@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
@@ -152,7 +152,7 @@ func TestAnOrdinaryPassTheWriterRecordsAtALinkedInstalledParentsHeadStandsAtEver
 			}
 			r.Owe(t, r.Issue)
 			testserver.SettleOwed(t, r.CheckStatesRig)
-			gate, err := apiMoveDelivery.NewGateReader(*api.ServerDepsForTest(r.Served), nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, linkedPassParent, "main", 70)
+			gate, err := apidelivery.NewGateReader(*api.ServerDepsForTest(r.Served), nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, linkedPassParent, "main", 70)
 			if err != nil || !gate.Read {
 				t.Fatalf("the gate's read of %s#70 at %.7s: %+v, %v; want read results", linkedPassParent, apitest.EachHeadH1, gate, err)
 			}

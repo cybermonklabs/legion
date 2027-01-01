@@ -1752,7 +1752,7 @@ func TestTheSettlerReadsTheCIOfPullRequestsTheCheckAppliesTo(t *testing.T) {
 		want        stateAt
 	}{
 		{"unqualified branch", ` branches="legion/work"`, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}},
-		{"no branch restriction", "", stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}},
+		{"no branch restriction", "", stateAt{state: "no", reason: "fail", ciCase: apidelivery.CiCaseFailureForTest}},
 	} {
 		t.Run(scope.name, func(t *testing.T) {
 			t.Parallel()
@@ -1962,11 +1962,11 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 		name:  "an overflowed record shared by a current and former head",
 		prs:   []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5}), *checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 5, RowRepo: "upstream/widgets", IsFormer: true})},
 		write: func(sha string) { r.Overflow(owner, repo, 5, sha) },
-		want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[apiMoveDelivery.CheckStatePRRowForTest]apiMoveDelivery.PrExpiryForTest {
+		want:  map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest {
 			expires := r.ExpiresAt(owner, repo, 5, sha)
-			return map[apiMoveDelivery.CheckStatePRRowForTest]apiMoveDelivery.PrExpiryForTest{
-				*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Number: 5}):                           *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
-				*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: "upstream/widgets", Number: 5}): *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
+			return map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest{
+				*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Number: 5}):                           *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
+				*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: "upstream/widgets", Number: 5}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
 			}
 		},
 	}
@@ -4515,7 +4515,7 @@ func TestScopedCIRecordsKeepTheirOwnPullRequestExpiries(t *testing.T) {
 		{Number: number, Checks: []string{forkCheck.BlockID}},
 		{Repository: parent, Number: number, Checks: []string{parentCheck.BlockID}},
 	}
-	answers, expiry, _, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+	answers, expiry, _, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4525,11 +4525,11 @@ func TestScopedCIRecordsKeepTheirOwnPullRequestExpiries(t *testing.T) {
 			t.Errorf("%s is %+v, want a proved CI pass", check.BlockID, got)
 		}
 	}
-	want := map[apiMoveDelivery.CheckStatePRRowForTest]apiMoveDelivery.PrExpiryForTest{
-		*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Number: number}):               *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: forkExpiry, Latest: forkExpiry}),
-		*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: parent, Number: number}): *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: parentExpiry, Latest: parentExpiry, IsFormer: true}),
+	want := map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest{
+		*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Number: number}):               *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: forkExpiry, Latest: forkExpiry}),
+		*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: parent, Number: number}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: parentExpiry, Latest: parentExpiry, IsFormer: true}),
 	}
-	if got := apiMoveDelivery.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
+	if got := apidelivery.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
 		t.Errorf("explicitly scoped rows have expiry %+v, want each row's own record expiry %+v", got, want)
 	}
 }
@@ -4557,15 +4557,15 @@ func TestAReadErrorKeepsExpiryForEveryRowOfTheSameListenerKey(t *testing.T) {
 		{Repository: "parent-b/widgets", Number: 5, Checks: []string{"k3"}},
 		{Repository: "parent-c/widgets", Number: 5, Checks: []string{"k4"}},
 	}
-	_, expiry, _, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
-	if err == nil || apiMoveDelivery.CiReadSettlesForTest(err) {
+	_, expiry, _, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), r.Reader, head)
+	if err == nil || apidelivery.CiReadSettlesForTest(err) {
 		t.Fatalf("the read of #3 returned %v, want a hard read error", err)
 	}
-	want := map[apiMoveDelivery.CheckStatePRRowForTest]apiMoveDelivery.PrExpiryForTest{
-		*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: "parent-b/widgets", Number: 5}): *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
-		*apiMoveDelivery.NewCheckStatePRRowForTest(apiMoveDelivery.CheckStatePRRowFieldsForTest{Repo: "parent-c/widgets", Number: 5}): *apiMoveDelivery.NewPrExpiryForTest(apiMoveDelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
+	want := map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest{
+		*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: "parent-b/widgets", Number: 5}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires, IsFormer: true}),
+		*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: "parent-c/widgets", Number: 5}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: expires, Latest: expires}),
 	}
-	if got := apiMoveDelivery.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
+	if got := apidelivery.CiExpiryByPRForTest(&expiry); !sameExpiry(got, want) {
 		t.Errorf("the read's expiry is %+v, want the shared #5 record's expiry for both rows %+v", got, want)
 	}
 }

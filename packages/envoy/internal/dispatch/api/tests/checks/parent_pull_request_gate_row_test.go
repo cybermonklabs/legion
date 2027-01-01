@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -157,7 +157,7 @@ func TestTheGateLogsTheRepositoryOfEachListenerRecord(t *testing.T) {
 	logs := &logtest.Buffer{}
 	deps := *api.ServerDepsForTest(r.served)
 	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	got, err := apiMoveDelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
+	got, err := apidelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +200,7 @@ func TestTheGateKeepsALegacyListenerAliasSeparateFromTheRepositoryRecord(t *test
 	aggregate.SettledHash = aggregate.Hash()
 	r.records.set(aggregate)
 
-	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apiMoveDelivery.NewCIGateForTest(matrixParent, 70), nil)
+	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apidelivery.NewCIGateForTest(matrixParent, 70), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +238,7 @@ func TestTheGateKeepsAMergedListenerRecordHistoricalWhenAnotherRepositoryUsesIts
 	merged.SettledHash = merged.Hash()
 	r.records.set(merged)
 
-	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apiMoveDelivery.NewCIGateForTest(matrixParent, 70), nil)
+	_, reader, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, apidelivery.NewCIGateForTest(matrixParent, 70), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +260,7 @@ func TestTheGateNamesTheSelectedListenerRecordInFallbackDetail(t *testing.T) {
 	logs := &logtest.Buffer{}
 	deps := *api.ServerDepsForTest(r.served)
 	deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
-	got, err := apiMoveDelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
+	got, err := apidelivery.NewGateReader(deps, nil).ResultsAt(t.Context(), r.Issue, apitest.EachHeadH1, matrixParent, "main", 70)
 	wantKeys := []string{cirecord.RevisionKey("acme-upstream", "widgets", "70", apitest.EachHeadH1)}
 	if err != nil || !slices.Equal(got.RecordUndecided, []string{"fallback"}) || !slices.Equal(got.RecordKeys, wantKeys) {
 		t.Fatalf("the parent's gate answers %+v (%v), want a gap in the record %v", got, err, wantKeys)

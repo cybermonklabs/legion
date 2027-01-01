@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -115,7 +115,7 @@ func TestCoveredRepositoriesListAParentRowsFork(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the covered repositories: status=%d body=%s", response.Code, response.Body.String())
 		}
-		repos := apitest.DecodeBody[core.PageForTest[apiMoveDelivery.CoveredRepositoryForTest]](t, response).Items
+		repos := apitest.DecodeBody[core.PageForTest[apidelivery.CoveredRepositoryForTest]](t, response).Items
 		names := make([]string, len(repos))
 		for index, repo := range repos {
 			names[index] = repo.Repo
