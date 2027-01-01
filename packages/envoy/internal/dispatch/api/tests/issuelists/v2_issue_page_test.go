@@ -495,7 +495,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 			name := cmp.Or(names[statement.Sql], "a text the /api/v2 builder does not write")
 			sent = append(sent, name)
 			switch {
-			case strings.HasSuffix(strings.TrimSuffix(name, "_behind"), "_keys"):
+			case strings.Contains(name, "_keys"):
 				keys = append(keys, statement)
 			case strings.HasSuffix(name, "_count"):
 				counts = append(counts, statement)

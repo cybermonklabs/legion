@@ -7,12 +7,13 @@ import (
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Caller: core.CallerRule{Kind: core.CallerFollowerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Caller: routing.Caller{Kind: routing.CallerFollower}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Leave the comment thread a comment is in, so a person's later replies there no longer reach the " +
 			"session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, " +
 			"the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins " +
@@ -25,10 +26,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"of a project the caller cannot read, unless its token is held to that project; 409 ASK_THREAD for a comment in " +
 			"an ask's thread: unfollow the ask; 409 THREAD_ROOTLESS for a thread that reaches no first comment.",
 		Handler:  (&server{Server: s}).unfollowCommentThreadV2,
-		Resource: "followers", Kind: core.KindItemForAPI, Key: "{session_id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Resource: "followers", Kind: routing.KindItem, Key: "{session_id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusNoContent},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathComment, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowOfAnotherSessionRefusal,

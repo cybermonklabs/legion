@@ -230,6 +230,18 @@ func admittedShapesOf(t *testing.T, builds []admittedBuild) []admittedShape {
 	return shapes
 }
 
+func requireAdmittedShape(t *testing.T, build admittedBuild) admittedShape {
+	t.Helper()
+	markdown, units, err := heaviestAdmitted(build)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if units != build.units {
+		t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
+	}
+	return admittedShape{name: build.name, markdown: markdown}
+}
+
 func heaviestAdmittedShapes(t *testing.T) []admittedShape {
 	t.Helper()
 	return admittedShapesOf(t, heaviestAdmittedBuilds())
