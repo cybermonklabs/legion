@@ -184,7 +184,7 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 		opts.Rescue = f.reads.operators.rescue
 	}
 	if f.reads.workers != nil {
-		opts.StopProof = f.reads.workers.proof
+		_ = f.reads.workers.proof
 	}
 	return opts
 }
