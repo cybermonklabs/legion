@@ -121,7 +121,7 @@ for (const driver of ["claude-backend-tmux", "multi-task-release", "single-node-
     const startup = path.join(dir, "startup.sh");
     const startupCommand =
       driver === "single-node-acceptance"
-        ? 'app_credential_unsets "$implement_app_secret" "$review_app_secret"'
+        ? 'app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}'
         : "unset DISPATCH_TOKEN";
     writeFileSync(
       path.join(state, "dispatch"),

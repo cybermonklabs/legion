@@ -37,7 +37,7 @@ work=${shellQuote(path.join(dir, "work"))} evidence=$work/evidence source_root=$
 pg_container=pg-test rig_postgres_id=cid rig_postgres_creating= listener_container=listener-test
 compose_project=legion-sna-test envoy_compose_file=$work/compose.yml
 envoy_compose_started= envoy_compose_answered= dispatch_identity_listener_env=(ENVOY_OIDC_ISSUER=x)
-port_nats= port_listener= review_app_id=1 run_word=test nats_host=127.0.0.2
+port_nats= port_listener= verdict_app_id=1 run_word=test nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
 note() { :; }
 sleep() { :; }
