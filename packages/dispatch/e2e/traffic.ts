@@ -202,6 +202,7 @@ export function watchApiRequests(page: Page): ApiRequests {
     requests,
     reset: () => {
       requests.length = 0;
+      inFlight.restartQuiet();
     },
     started: inFlight.started,
     total: () => requests.length,

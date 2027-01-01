@@ -4,7 +4,8 @@ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../shell/userPreference";
 import { NAV_ROWS } from "./nav-look";
 
-const asStored = (text: string | null) => text;
+const asStored = (text: string | null) => text ?? "";
+const toStore = (text: string) => text;
 
 export interface SectionRead {
   isPending: boolean;
@@ -32,8 +33,8 @@ export function NavSection({
   region?: RefObject<HTMLElement | null>;
   next?: RefObject<HTMLElement | null>;
 }) {
-  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, String);
-  const [unstored, setUnstored] = useState<{ closed: boolean; over: string | null }>();
+  const [stored, store] = useUserPreference(`sidebar.fold.${name}`, asStored, toStore);
+  const [unstored, setUnstored] = useState<{ closed: boolean; over: string }>();
   if (unstored !== undefined && (empty || unstored.over !== stored)) setUnstored(undefined);
   const closed = unstored?.closed ?? stored === "true";
   const local = useRef<HTMLElement>(null);

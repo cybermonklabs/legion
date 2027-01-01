@@ -37,9 +37,9 @@ export function buttonLook(
   fill: boolean = false,
   size?: "compact"
 ): string {
+  if (variant === "plain") return `${BASE} whitespace-nowrap text-sm ${BARE} text-text`;
   const [sides, letters] = size === "compact" ? ["px-2", "text-xs"] : ["px-3", "text-sm"];
   const words = `${BASE} whitespace-nowrap ${letters}`;
-  if (variant === "plain") return `${words} ${BARE} text-text`;
   const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} ${sides}`;
   return `${words} ${face} justify-center border ${VARIANT[variant]}`;
 }
