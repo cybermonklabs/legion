@@ -13,7 +13,6 @@ export function projectedToken(path: string, variable: string): TokenSource {
       } catch (error) {
         throw new Error(`read ${named}: ${fileReadReason(error)}`, fileReadCause(error));
       }
-      signal?.throwIfAborted();
       const token = contents.trim();
       if (token === "") throw new Error(`${named} is empty`);
       return { token, tokenType: SUBJECT_TOKEN_TYPE_KUBERNETES };

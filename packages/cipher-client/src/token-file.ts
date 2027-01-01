@@ -57,7 +57,6 @@ export class TokenFileClient {
       signal?.throwIfAborted();
       throw this.#readError(error);
     }
-    signal?.throwIfAborted();
     return this.#parse(text);
   }
 
