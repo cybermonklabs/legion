@@ -283,17 +283,20 @@ func TestRevisionlessSandboxTaskRecoversItsNoticeAfterCheckoutMismatch(t *testin
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
-	server := &retainedCheckoutRetirementDispatch{repairDispatch: f.client, launch: started, refusal: refusal}
+	conflict := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+	refusal := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "ordinary retirement refused"}
+	server := &retainedCheckoutRetirementDispatch{
+		repairDispatch: f.client, launch: started, refusal: conflict, ordinaryRefusal: refusal,
+	}
 	f.w.dispatch = server
 	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); !errors.Is(err, refusal) {
-		t.Fatalf("an older Dispatch must return its original retirement refusal: %v", err)
+		t.Fatalf("Dispatch must return its ordinary retirement refusal: %v", err)
 	}
 	ended, queued := f.latest(), f.persisted()
 	if ended.TaskLaunch != started.TaskLaunch || ended.TaskLaunchProof != started.TaskLaunchProof ||
 		ended.ProcessGeneration != 0 || !reflect.DeepEqual(ended.ProcessLocator, started.ProcessLocator) ||
 		ended.EndedAt == nil || endNotice(queued) != f.notice || queued.Budgets.LaunchFailures != live.Budgets.LaunchFailures+1 ||
-		queued.Budgets.Deaths != live.Budgets.Deaths || f.spawns() != spawns+1 || server.calls != 1 ||
+		queued.Budgets.Deaths != live.Budgets.Deaths || f.spawns() != spawns+1 || server.calls != 1 || server.ordinaryCalls != 1 ||
 		!slices.Equal(f.client.retired, []uint64{1, 2}) {
 		t.Fatalf("old Dispatch changed the retained custody or charged an extra retry: end=%+v budget=%+v notice=%q",
 			ended, queued.Budgets, endNotice(queued))
@@ -304,7 +307,7 @@ func TestRevisionlessSandboxTaskRecoversItsNoticeAfterCheckoutMismatch(t *testin
 	next, current := f.latest(), f.persisted()
 	if next.Launch != 4 || next.TeamRun != started.TeamRun || next.Claim != started.Claim ||
 		next.RecoveryNotice != f.notice || next.ProcessGeneration != started.ProcessGeneration+1 ||
-		f.client.confirms[4] != 2 || f.spawns() != spawns+2 || server.calls != 2 ||
+		f.client.confirms[4] != 2 || f.spawns() != spawns+2 || server.calls != 2 || server.ordinaryCalls != 1 ||
 		!slices.Equal(f.client.retired, []uint64{1, 2, 3}) || endNotice(current) != f.notice || current.Budgets != queued.Budgets {
 		t.Fatalf("the accepted typed retirement did not reopen the same task: next=%+v confirmations=%d spawns=%d budget=%+v notice=%q",
 			next, f.client.confirms[4], f.spawns()-spawns, current.Budgets, endNotice(current))
@@ -325,9 +328,11 @@ func endNotice(c supervise.Claim) string {
 
 type retainedCheckoutRetirementDispatch struct {
 	*repairDispatch
-	launch  store.SavedTaskLaunch
-	refusal error
-	calls   int
+	launch          store.SavedTaskLaunch
+	refusal         error
+	ordinaryRefusal error
+	calls           int
+	ordinaryCalls   int
 }
 
 func (d *retainedCheckoutRetirementDispatch) EndTaskCheckoutMismatch(ctx context.Context, key claim.TaskLaunch, proof claim.TaskLaunchProof) (report.Retirement, error) {
@@ -341,6 +346,17 @@ func (d *retainedCheckoutRetirementDispatch) EndTaskCheckoutMismatch(ctx context
 		return report.Retirement{}, d.refusal
 	}
 	return d.repairDispatch.EndTaskCheckoutMismatch(ctx, key, proof)
+}
+
+func (d *retainedCheckoutRetirementDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if issue != d.launch.Issue || attempt != d.launch.Attempt || number != d.launch.Launch {
+		return d.repairDispatch.RetireReportLaunch(ctx, issue, attempt, number)
+	}
+	d.ordinaryCalls++
+	if d.refusal == nil || d.calls != 1 {
+		return report.Retirement{}, errors.New("ordinary retirement did not follow the checkout conflict")
+	}
+	return report.Retirement{}, d.ordinaryRefusal
 }
 
 func (d *repairDispatch) EndTaskCheckoutMismatch(ctx context.Context, key claim.TaskLaunch, proof claim.TaskLaunchProof) (report.Retirement, error) {
