@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The command bar names the place of a quote in a document as Dispatch finds it: in the text, not in
+  the Markdown. Before, words that also stood in a link's address, or words split by bold or another
+  mark, gave a suggestion or an edit a wrong place, or no place where the words stand twice, and
+  Dispatch refused it.
+time: 2027-01-01T05:55:16Z
+custom:
+    Issue: INFRA-1588

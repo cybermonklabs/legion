@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
@@ -753,19 +754,46 @@ func (f *filler) suggest(doc document, places []place, summary, called string) e
 }
 
 func occurrence(markdown string, b block) (int, bool) {
-	index, count := 0, 0
-	for from := 0; b.words != "" && from < len(markdown); {
-		at := strings.Index(markdown[from:], b.words)
-		if at < 0 {
-			break
-		}
-		if from+at < b.at {
-			index++
-		}
-		count++
-		from += at + 1
+	if b.words == "" {
+		return 0, false
 	}
-	return index, count > 1
+	parsed, err := pmdoc.Parse(markdown)
+	if err != nil {
+		return 0, false
+	}
+	doc, err := pmdoc.ValidateDocument(parsed, "count a quote's places")
+	if err != nil {
+		return 0, false
+	}
+	rendered, offsets, err := doc.RenderWithBlockOffsets()
+	if err != nil || rendered != markdown {
+		return 0, false
+	}
+	var holder *pmdoc.BlockOffset
+	for index, offset := range offsets {
+		if offset.From <= b.at && b.at < offset.To && (holder == nil || offset.To-offset.From < holder.To-holder.From) {
+			holder = &offsets[index]
+		}
+	}
+	if holder == nil {
+		return 0, false
+	}
+	span, err := doc.BlockRange(holder.ID)
+	if err != nil {
+		return 0, false
+	}
+	finder := doc.QuoteFinder()
+	places, err := finder.NearestFirst(b.words, span.From)
+	if err != nil {
+		return 0, false
+	}
+	for _, place := range places {
+		if span.From <= place.From && place.To <= span.To {
+			index, count, found := finder.OccurrenceOf(b.words, place)
+			return index, found && count > 1
+		}
+	}
+	return 0, false
 }
 
 func (b block) wordsOf(markdown string) string {

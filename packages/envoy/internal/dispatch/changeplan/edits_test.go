@@ -326,6 +326,29 @@ func TestAQuoteThatStandsTwiceInTheDocumentNamesWhichOne(t *testing.T) {
 	}
 }
 
+func TestAQuoteCountsItsPlacesInTheTextAsTheServerFindsIt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		first, last, titles, with, occurrence string
+	}{
+		"bold words in the first place": {"Fast **to** read.", "Fast to read.", scanWritten, "Fast to read and to scan.", `"occurrence":1,`},
+		"the words in a link's address": {"[Board](https://example.com/Fast) rules.", "Fast",
+			`{"blocks":{"4":"Fast to scan."},"summary":"Says the board is also fast to scan."}`, "Fast to scan.", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documentedAs("# Board columns\n\n"+tc.first+"\n\n## Goals\n\n"+tc.last+"\n", specEntry), "")
+			source.choices["edit:block"], source.choices["edit:how"], source.choices["edit:where"] = "block:3", "change", none
+			source.titles = tc.titles
+			want := `POST DEMO-7/comments {"anchor":{"artifact":"a-spec",` + tc.occurrence + `"quote":` + quotedJSON(tc.last) + `},"body":"Says the board is also fast to scan.",` +
+				`"suggestion":{"replace_with":` + quotedJSON(tc.with) + `}}`
+			if _, got := plannedListed(t, source, Request{Words: "under Goals, suggest it is fast to read and to scan", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, []string{want}) {
+				t.Fatalf("plan = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 func TestAPlaceTheDocumentDoesNotHaveIsSaidInTheQuestion(t *testing.T) {
 	t.Parallel()
 	missing := hearing(documented(specEntry), "")
