@@ -651,7 +651,7 @@ if [ -z "$key_file" ] && [ "$model_route" = key-file ]; then
   key_file_var=LEGION_E2E_ANTHROPIC_KEY_FILE
   key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
   [ -n "$key_file" ] ||
-    fail "LEGION_E2E_CLAUDE_KEY_FILE and LEGION_E2E_ANTHROPIC_KEY_FILE are both unset: under LEGION_E2E_MODEL_ROUTE=key-file one file holding the Anthropic API key serves the Claude Code implementer and the Oh My Pi agents"
+    fail "LEGION_E2E_CLAUDE_KEY_FILE and LEGION_E2E_ANTHROPIC_KEY_FILE are both unset: under LEGION_E2E_MODEL_ROUTE=key-file one file holding the Anthropic API key serves the Claude Code implementer and the Oh My Pi agents; make it with mktemp -p /dev/shm (0600 already, and in memory alone)"
 fi
 [ -n "$key_file" ] ||
   fail "LEGION_E2E_CLAUDE_KEY_FILE is unset: name a file holding the Anthropic API key the Claude Code implementer reaches its model with"
