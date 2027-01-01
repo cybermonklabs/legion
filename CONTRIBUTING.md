@@ -310,7 +310,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
   The check reports how many passing tests used that template.
   For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Without PostgreSQL that run refuses each new index whose check needs the previous release's catalog (a non-unique B-tree or other non-hash index without a predicate or expression key); add `--static` to list those as left to the replay instead.
   Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
+
+- A pull request runs the same check before it merges, in the `Daemon rollback` workflow (`.github/workflows/daemon-rollback.yaml`), and the required `ci` job fails unless each job its merge needs passed.
+  For new migrations, `static check` compares the merge with the newest published release it contains, without PostgreSQL, and leaves each index check that needs the previous release's catalog to `replay from the published release`, which runs the release's replay.
+  The same merges run `replay of this merge's tests`, which takes the merge as the release before and one fixture migration that changes nothing a test reads as the next release, as the next release's check will.
+  A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
+  A change to test-database template setup with no migration change runs none of them.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.
