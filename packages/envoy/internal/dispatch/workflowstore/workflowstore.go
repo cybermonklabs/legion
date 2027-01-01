@@ -91,7 +91,7 @@ const (
 // NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
 // write here, since the Legion daemon makes each one through the steps and plans routes. The event
 // of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
-// inside the write's own transaction (api/steps.go, commitRecordWrite). `events.id` is a
+// inside the write's own transaction (api/issues/steps.go, commitRecordWrite). `events.id` is a
 // bigserial, so no event ever carries 0.
 const NoEvent int64 = 0
 
@@ -167,7 +167,6 @@ const (
 	AttributeVersion             = "version"
 	AttributeTasks               = "tasks"
 	AttributePlanGroup           = "plan_group"
-	AttributeProductionCheckRole = "production_check_role"
 	attributePlanTextEditReceipt = "text_edit_receipt"
 )
 
@@ -182,7 +181,8 @@ func RecordFields(set []string) []string {
 
 // The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
 // the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
-// tasks.
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
@@ -227,7 +227,6 @@ var (
 // person, with the session it acted through, for an acceptance the assignee recorded
 // (PutOwnAcceptance).
 // MadeAt is the first write's time (workflow_nodes.made_at); a retry does not move it.
-// The counted IssuesSteps read leaves MadeAt zero.
 type Step struct {
 	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
 	StartCommit, EndCommit, FixCheck                                                                     string
@@ -324,7 +323,6 @@ type Plan struct {
 	ID, Issue, Project, Source string
 	Group                      string
 	Generation                 int64
-	ProductionCheckRole        string
 	Document                   *PlanDocument
 	TextEditBaseVersion        *int
 	Tasks                      []PlanTask
@@ -344,16 +342,17 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 // CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
 	Project, Source     *string
 	Generation          *int64
-	ProductionCheckRole *string
 	Document            PlanDocument
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
 	CancelAll           bool
+	PassesOverOwner     bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it

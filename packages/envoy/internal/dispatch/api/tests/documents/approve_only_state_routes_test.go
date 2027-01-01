@@ -8,11 +8,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -41,7 +42,7 @@ func TestAnApproveOnlyTokenKeepsADecisionOnBothVersions(t *testing.T) {
 			":::decision{#keep-v2}\nKeep the v2 decision, for the second reason.\n:::\n",
 	})
 	apitest.RequireAgentWrite(t, "the agent's decisions", uploaded, http.StatusCreated)
-	decisions := apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, uploaded).Artifact
+	decisions := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, uploaded).Artifact
 	for _, version := range []struct {
 		testserver.ApproveOnlyVersion
 		block string

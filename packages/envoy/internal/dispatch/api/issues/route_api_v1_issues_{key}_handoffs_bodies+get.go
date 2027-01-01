@@ -20,10 +20,10 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"would pass the limit is left for a later request.",
 		contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).getHandoffBodies(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).getHandoffBodies(arg0, arg1)
 	},
-	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/handoffs/bodies"),
+	Successor: core.SuccessorIs(http.MethodGet, "/issues/{key}/handoffs/bodies?ids={ids}"),
 
 	Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 	Shape: core.RouteShape{

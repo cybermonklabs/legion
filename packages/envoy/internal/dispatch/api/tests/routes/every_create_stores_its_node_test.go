@@ -77,7 +77,7 @@ func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass f
 	}
 	asks := settledAskBlocks(t, rig, blocks)
 
-	incomplete, err := graphcensus.ProjectComplete(context.Background(), rig.Database.Pool)
+	incomplete, err := graphcensus.ProjectIncomplete(context.Background(), rig.Database.Pool, nil)
 	if err != nil {
 		t.Fatalf("read the rows whose node names no project: %v", err)
 	}
@@ -323,7 +323,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/asks/{id}/answer":                                        noObject,
 	"POST /api/v1/asks/{id}/resolve":                                       noObject,
 	"POST /api/v1/asks/{id}/decline":                                       noObject,
-	"POST /api/v1/asks/{id}/rewrites":                                      noObject,
 	"POST /api/v1/asks/{id}/instructed-rewrites":                           noObject,
 	"POST /api/v1/comments/{id}/resolve":                                   noObject,
 	"POST /api/v1/comments/{id}/reopen":                                    noObject,
@@ -349,7 +348,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
 	"POST /api/v1/agents/{session_id}/interrupts":                          noObject,
 	"POST /api/v1/artifacts/{id}/restores":                                 noObject,
-	"POST /api/v1/issues/{key}/status-writes":                              noObject,
 	"POST /api/v1/search-records/{id}/opened-hits":                         noObject,
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,

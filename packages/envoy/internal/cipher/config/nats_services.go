@@ -51,18 +51,21 @@ const (
 	NATSAuditDrillControl NATSServiceKind = natsgrant.KindAuditDrillControl
 	NATSConnectionCut     NATSServiceKind = natsgrant.KindConnectionCut
 	NATSSessionMove       NATSServiceKind = natsgrant.KindSessionMove
+	NATSFanout            NATSServiceKind = natsgrant.KindFanout
+	NATSFanoutAnswer      NATSServiceKind = natsgrant.KindFanoutAnswer
+	NATSSessionWatch      NATSServiceKind = natsgrant.KindSessionWatch
 )
 
 var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSDispatch: true, NATSDispatchListener: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
-	NATSCatchupStore: false, NATSCatchupAnswer: false,
+	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
 	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
 	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
-	NATSBrokerWake: false,
+	NATSBrokerWake: false, NATSSessionWatch: false,
 }
 
 func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsServiceMachines)) }
@@ -70,7 +73,7 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
 	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
-		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut:
+		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
 		return true
 	default:
 		return false
@@ -78,7 +81,11 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 }
 
 func onlyOne(kind NATSServiceKind) bool {
-	return kind == NATSOperator || kind == NATSProbe || kind == NATSProofFrontier || kind == NATSConsumerDrill
+	switch kind {
+	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
+		return true
+	}
+	return false
 }
 
 type NATSService struct {
@@ -106,6 +113,10 @@ func (s NATSService) User() string {
 		return natscred.CatchupStoreUser
 	case NATSCatchupAnswer:
 		return natscred.CatchupAnswerUser
+	case NATSFanout:
+		return natscred.FanoutUser
+	case NATSFanoutAnswer:
+		return natscred.FanoutAnswerUser
 	case NATSCaptureRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut:
 		return string(s.Kind)
 	case NATSRoleService:
@@ -178,7 +189,25 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 		kinds[entry.Kind] = text
 		services = append(services, entry)
 	}
+	if err := oneFanoutAccount(services); err != nil {
+		return nil, err
+	}
 	return services, nil
+}
+
+func oneFanoutAccount(services []NATSService) error {
+	at := func(kind NATSServiceKind) int {
+		return slices.IndexFunc(services, func(entry NATSService) bool { return entry.Kind == kind })
+	}
+	store, answer := at(NATSFanout), at(NATSFanoutAnswer)
+	if store < 0 || answer < 0 {
+		return nil
+	}
+	a, b := services[store], services[answer]
+	if a.Account == b.Account && slices.Equal(slices.Sorted(slices.Values(a.Issuers)), slices.Sorted(slices.Values(b.Issuers))) {
+		return nil
+	}
+	return fmt.Errorf("%s names one account or its issuers in %q and others in %q; fan-out signs in as both with its own account, so name the same in both", NATSServicesVariable, a.Text, b.Text)
 }
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
@@ -265,6 +294,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the login that ends connections to its exchange projects, which its grant cannot be held to: it lists every connection of the hub, so write *", NATSServicesVariable, text)
 		case NATSSessionMove:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the move tool to its exchange projects, which its entry cannot be held to: a session's mail path belongs to no project, so write *", NATSServicesVariable, text)
+		case NATSFanout, NATSFanoutAnswer:
+			return NATSService{}, fmt.Errorf("%s entry %q scopes fan-out to exchange projects; it serves every project's sessions, so write *", NATSServicesVariable, text)
+		case NATSSessionWatch:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the session watch to its exchange projects, which its grant cannot be held to: its durable reads the shared wake subject, which carries every project's wakes, and it reads which projects are private, so write *", NATSServicesVariable, text)
 		case NATSOperator, NATSProbe:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the %s to its exchange projects, which its grant cannot be held to: it reaches no project's messages and no project scope can hold a stream create, so write *", NATSServicesVariable, text, entry.Kind)
 		}

@@ -3,6 +3,7 @@ import {
   infiniteQueryOptions,
   type QueryKey,
   replaceEqualDeep,
+  type UseQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
@@ -10,7 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api } from "../../api/client";
+import { api, isMissingOrForbidden } from "../../api/client";
 import {
   handoffQuery,
   handoffsQuery,
@@ -19,15 +20,24 @@ import {
   userStateQuery,
 } from "../../api/queries";
 import { pageRetry } from "../../api/query-client";
-import type { HandoffSummary, InboxRow, MyReplyRow } from "../../api/types";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
+import type {
+  AskRead,
+  CommentRead,
+  Handoff,
+  InboxRow,
+  MessageRead,
+  MyReplyRow,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isClosedComment } from "../conversation/conversation-model";
 import { dashboardRepliesQuery, isDaemon } from "../dashboard/unread-replies";
 import { type InboxListRow, rowLastActivityAt } from "../inbox/list-row";
 import { stateForIssue } from "../issue/pins";
-import { askQuery, commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
-import { type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../refs/reference-target";
+import { type HandoffHead, type HandoffRow, handoffPosition, placeHandoffs } from "./handoff-rows";
 import {
   askReadRow,
   comparePositions,
@@ -147,6 +157,7 @@ export interface IssueThreadList {
   readonly loadingMore: boolean;
   readonly moreFailed: boolean;
   readonly more: (() => Promise<unknown>) | undefined;
+  readonly handoffsWaiting: boolean;
   readonly pending: boolean;
   readonly refreshFailed: boolean;
   readonly retry: () => Promise<unknown>;
@@ -363,6 +374,7 @@ export function useIssueThreads(
     readState === undefined ? undefined : stateForIssue(readState, key).last_read_seq;
   const handoffsLost = section === "agents" && lostRead(handoffs);
   const handoffsWaiting = section === "agents" && unanswered(handoffs);
+  const handoffsFirstRead = handoffsWaiting && !handoffs.isFetched;
   const streams = streamed?.streams;
   const merged = useMemo(():
     | {
@@ -374,7 +386,7 @@ export function useIssueThreads(
     if (section === "waiting") {
       return waiting === undefined ? undefined : { next: [], rows: waiting, unreached: 0 };
     }
-    if (streams === undefined || handoffsWaiting) return undefined;
+    if (streams === undefined || handoffsFirstRead) return undefined;
     const unread = new Map((markRows ?? []).map((row) => [row.thread_id, row]));
     const threads = mergeIssueThreads(issue, streams, unread);
     const marked = issueEventMarks(streams, eventPage, lastRead, viewer);
@@ -406,7 +418,7 @@ export function useIssueThreads(
     askRows,
     eventPage,
     handoffRows,
-    handoffsWaiting,
+    handoffsFirstRead,
     issue,
     lastRead,
     markRows,
@@ -461,7 +473,13 @@ export function useIssueThreads(
   const view = `${key} ${section} ${mine ?? ""}`;
   const busy = loadingMore || moreFailed || reads.some((read) => read.isFetching);
   const holding = useRefill(view, reach, busy, fetchNext);
-  const steady = useSteadyEntries(merged?.rows, holding, view, open);
+  const steady = useSteadyEntries(
+    merged?.rows,
+    holding,
+    view,
+    open,
+    handoffsWaiting || handoffsLost
+  );
   const paged = usePagedEntries(view, steady, merged !== undefined, next.length > 0, {
     busy,
     failed: moreFailed,
@@ -481,6 +499,7 @@ export function useIssueThreads(
       (olderUnread || drawnLeft > 0) && (!paged.wanting || moreFailed) ? paged.showMore : undefined,
     partFailed: !failed && lost > 0,
     refreshFailed: !failed && lost === 0 && stale,
+    handoffsWaiting,
     pending: merged === undefined && !failed,
     retry: () =>
       Promise.all(
@@ -615,7 +634,8 @@ function useSteadyEntries(
   rows: readonly IssueThreadsEntry[] | undefined,
   holding: boolean,
   view: string,
-  open: string | undefined
+  open: string | undefined,
+  handoffsUnread: boolean
 ): readonly IssueThreadsEntry[] {
   const held = useRef(new Map<string, IssueThreadsEntry>());
   const drawn = useRef<{ readonly entries: readonly IssueThreadsEntry[]; readonly view: string }>({
@@ -638,13 +658,14 @@ function useSteadyEntries(
     for (const entry of was) {
       const id = `${entry.row.kind} ${entryRecord(entry)}`;
       if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
+      if (handoffsUnread && isHandoffEntry(entry)) continue;
       kept.set(id, entry);
       steady.push(entry);
     }
     held.current = kept;
     drawn.current = { entries: steady, view };
     return steady;
-  }, [holding, open, rows, view]);
+  }, [handoffsUnread, holding, open, rows, view]);
 }
 
 function useSteadyClosed(
@@ -694,7 +715,7 @@ function useRefill(
       reached.current = { at: reach, view };
       return;
     }
-    if (pushedPast(held) && !busy) fetchNext();
+    if (pushedPast(held) && !busy) readingAs(backgroundRead(), fetchNext);
   });
   return pushedPast(reached.current?.view === view ? reached.current : undefined);
 }
@@ -712,28 +733,25 @@ function newestAt(turns: readonly { readonly created_at: string }[]): string | u
 export type IssueThreadOpening =
   | { readonly kind: "elsewhere"; readonly issueKey: string; readonly thread: string }
   | { readonly kind: "failed" }
-  | { readonly kind: "handoff"; readonly handoff: HandoffSummary }
+  | { readonly kind: "handoff"; readonly handoff: HandoffHead }
   | { readonly kind: "held"; readonly thread: string }
   | { readonly kind: "missing" }
   | { readonly kind: "opening" }
-  | { readonly kind: "row"; readonly row: MyReplyRow };
-
-function notFound(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 403 || error.status === 404);
-}
+  | { readonly facts: InboxListRow; readonly kind: "row"; readonly row: MyReplyRow };
 
 function placed(
   issue: IssueOfThreads,
   found: { readonly id: string; readonly issueKey: string | null; readonly thread: string },
-  row: () => MyReplyRow
+  row: () => MyReplyRow,
+  facts?: InboxListRow
 ): IssueThreadOpening {
   if (found.issueKey === null) return { kind: "missing" };
   if (found.issueKey !== issue.key) {
     return { issueKey: found.issueKey, kind: "elsewhere", thread: found.thread };
   }
-  return found.thread === found.id
-    ? { kind: "row", row: row() }
-    : { kind: "held", thread: found.thread };
+  if (found.thread !== found.id) return { kind: "held", thread: found.thread };
+  const opened = row();
+  return { facts: facts ?? { kind: "thread", thread: opened }, kind: "row", row: opened };
 }
 
 export function useIssueThread(
@@ -742,7 +760,7 @@ export function useIssueThread(
   listed: IssueThreadsEntry | undefined
 ): IssueThreadOpening | undefined {
   const look = id !== undefined && listed === undefined;
-  const [ask, comment, message, handoff] = useQueries({
+  const reads = useQueries({
     queries: [
       { ...askQuery(id), enabled: look, retry: false },
       { ...commentQuery(id), enabled: look, retry: false },
@@ -750,11 +768,36 @@ export function useIssueThread(
       { ...handoffQuery(id ?? ""), enabled: look, retry: false },
     ],
   });
+  const opening = threadOpening(issue, id, listed, reads);
+  const [shown, setShown] = useState<HandoffHead | undefined>(undefined);
+  const holds = opening?.kind === "opening" && shown?.id === id && !reads[3].isError;
+  const kept = opening?.kind === "handoff" ? opening.handoff : holds ? shown : undefined;
+  if (kept?.id !== shown?.id) setShown(kept === undefined ? undefined : unsigned(kept));
+  return holds && shown !== undefined ? { handoff: shown, kind: "handoff" } : opening;
+}
+
+function unsigned({ created_at, id, issue_key, phase, version }: HandoffHead): HandoffHead {
+  return { created_at, id, issue_key, phase, version };
+}
+
+type ThreadReads = readonly [
+  UseQueryResult<AskRead>,
+  UseQueryResult<CommentRead>,
+  UseQueryResult<MessageRead>,
+  UseQueryResult<Handoff>,
+];
+
+function threadOpening(
+  issue: IssueOfThreads,
+  id: string | undefined,
+  listed: IssueThreadsEntry | undefined,
+  [ask, comment, message, handoff]: ThreadReads
+): IssueThreadOpening | undefined {
   if (id === undefined) return undefined;
   if (listed !== undefined) {
     return isHandoffEntry(listed)
       ? { handoff: listed.row.handoff, kind: "handoff" }
-      : { kind: "row", row: listed.thread };
+      : { facts: listed.facts ?? listed.row, kind: "row", row: listed.thread };
   }
   if (handoff.data !== undefined) {
     return handoff.data.issue_key === issue.key
@@ -795,18 +838,17 @@ export function useIssueThread(
   }
   if (ask.data !== undefined) {
     const { ask: root, ...thread } = ask.data;
-    return placed(issue, { id, issueKey: root.issue_key, thread: root.id }, () =>
-      issueThreadRow(issue, {
-        kind: "ask",
-        row: {
-          ...root,
-          last_activity_at: newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at,
-          thread,
-        },
-      })
+    const at = newestAt([root, ...(thread.replies ?? [])]) ?? root.created_at;
+    return placed(
+      issue,
+      { id, issueKey: root.issue_key, thread: root.id },
+      () => issueThreadRow(issue, { kind: "ask", row: { ...root, last_activity_at: at, thread } }),
+      { ask: askReadRow(issue, ask.data, at), kind: "ask" }
     );
   }
   const reads = [ask, comment, message, handoff];
   if (reads.some((read) => !read.isError)) return { kind: "opening" };
-  return reads.every((read) => notFound(read.error)) ? { kind: "missing" } : { kind: "failed" };
+  return reads.every((read) => isMissingOrForbidden(read.error))
+    ? { kind: "missing" }
+    : { kind: "failed" };
 }

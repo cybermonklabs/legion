@@ -122,6 +122,6 @@
 ["TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest"]	300
 ["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]	300
 ["TestTheV2ChainReadKeepsTheReadersVisibility"]	300
-["TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes"]	300
+["TestTheV2LensKindsReadAnswersTheStoresCatalogue"]	300
 ["TestTheWholeChainReadSendsAFixedNumberOfStatements"]	300
 ["TestVersionChangesRefuseByteEndpointsAfterConversion"]	300

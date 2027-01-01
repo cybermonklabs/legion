@@ -121,12 +121,20 @@ These pages describe the parts of the test:
 
 - [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from go test's JSON output.
 
+- [`daemon-dispatch-skew-pack-module-files.sh`](daemon-dispatch-skew-pack-module-files.md), which takes the module files of a pack's commit, from which the test's repository rule makes the Go modules that the commit pins.
+
+- [`daemon-dispatch-skew-go-failures.sh`](daemon-dispatch-skew-go-failures.md), which writes each arm's record of failed tests, builds and packages.
+
 ## Output and exit status
 
 While the tests run, the script prints go test's result lines, the package's own output and the whole output of each failed test.
 Then it prints a `RESULT <name> FAIL|SKIP|MISSING pass=<p>/<count> fail=<f> skip=<s>` line for each test that did not pass every run, a `SUMMARY` line, and a last line `SKEW PASS` or `SKEW FAIL`.
 A failed or skipped test prevents a passing run.
 So do a test that ran fewer times than `--count`, a nonzero go test exit, and a run in which no test reported a result (`SUMMARY UNKNOWN`).
+In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
+In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
+The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
+`//scripts:daemon_dispatch_skew_test` runs it with a fake go that adds `go.work.sum` to the Dispatch worktree, once hidden by `status.showUntrackedFiles=no` and once by `.git/info/exclude`.
 A group run also fails any enumerated member that never reported a result.
 A local `--run` regex has no expected-name list, so it cannot detect a wholly absent test when other matching tests report results.
 A Job enumerates top-level names even for `--run` and uses `daemon-go-job.sh`'s verdict, including its missing-test and skip rules.
@@ -134,7 +142,7 @@ Skipped or CI-only/not-run Job tests also prevent `SKEW PASS`.
 If there is no ordinary failure, `daemon-go-job.sh` returns 4 for skips or not-run tests, and the skew script maps 4 to exit status 3.
 A failed or missing test or a nonzero Go exit makes the Job return 1, even when other tests skip or do not run; the skew script also exits 1.
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
-It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure or the Job returns a skip verdict.
+It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
 An `--out` that `find` cannot list is UNKNOWN and exits 3, as does a scratch directory whose real path cannot be resolved, which the script then removes by the path that `mktemp` gave.
 At exit, also after a failure or a signal, it removes the container by its name, then both worktrees by their exact paths.
 A removal that fails, and a worktree registry that git cannot read at exit, which is UNKNOWN, make a run that had not failed exit 3;

@@ -66,6 +66,9 @@ func (s *Server) WriteStatusChangeRefusal(w http.ResponseWriter, r *http.Request
 	if changed == nil {
 		changed = []core.StatusChangeEntry{}
 	}
+	if refused := core.FenceRefusal(r.Context()); refused != nil {
+		err = refused
+	}
 	var conflict *core.ParentStatusConflict
 	if errors.As(err, &conflict) {
 		core.WriteBody(w, r, apicode.ParentStatusConflict, 0, func(name string) any {

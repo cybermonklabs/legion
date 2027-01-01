@@ -48,7 +48,6 @@ readonly seeded_kinds='["best-practice","boring-solution","botec","conway","firs
 readonly lens_kind=dispatch://lens_kind/pre-mortem
 
 work_dir
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 keys=()
 cleanup() {
@@ -69,8 +68,8 @@ trap 'exit 143' TERM
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H "@$work/auth" "${data[@]}" \
-    "$base$2" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H @- "${data[@]}" \
+    "$base$2" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
@@ -217,9 +216,9 @@ would_write() {
 }
 
 
-send GET /api/v1/schema/blocks
+send GET /api/v2/lens-kinds
 want_status 200 "$driver" "read the catalogue"
-held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
+held="$(jq -cS --argjson want "$seeded_kinds" '[.items[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
   "$work/body")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
 [[ "$held" == "$seeded_kinds" ]] ||
   fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"

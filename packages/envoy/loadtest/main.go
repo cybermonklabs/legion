@@ -106,8 +106,7 @@ func init() {
 			name:     "accesslog",
 			synopsis: "[flags]",
 			description: "each route's offered and completed counts, p50, p95 and p99 of its lines' judged\n" +
-				"time (first_byte_ms where present, else elapsed_ms, with GET /api/v1/projects/{key}/artifacts\n" +
-				"always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
+				"time (first_byte_ms where present, else elapsed_ms), the count of 1 s or more and the 5xx\n" +
 				"count (status 500 or more, or aborted=true) from Dispatch's\n" +
 				"access log, or under -issue-list or a mix of its forms the issue list's report;\n" +
 				"-judge holds each to the read limits and exits 1 on a route that fails",
@@ -138,6 +137,15 @@ func init() {
 			run:    runContinuationCost,
 		},
 		{
+			name:     "ask-comparison",
+			synopsis: askComparisonSynopsis,
+			description: "what comparing a new question with the answered ones costs: block asks questions of\n" +
+				"one Dispatch on loopback at a steady rate, comparing each first at the head, and\n" +
+				"writes their times; report puts the blocks of each build together and judges them",
+			detail: askComparisonHelp,
+			run:    runAskComparisonCommand,
+		},
+		{
 			name:        "refs-shape",
 			synopsis:    "[flags]",
 			description: "check the references answers of the LGA issues against production's shape",
@@ -146,7 +154,7 @@ func init() {
 		{
 			name:        "refs-fetch",
 			synopsis:    "[flags]",
-			description: "write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)",
+			description: "write a TSV of each page of every seeded issue's references (status, ETag, sha256, bytes)",
 			run:         runRefsFetch,
 		},
 		{
@@ -158,7 +166,7 @@ func init() {
 		},
 		{
 			name: "read-limits-verdict",
-			synopsis: "-summary FILE -latency FILE -mix FILE -readers FILE -routes-v1 FILE -routes-v2 FILE " +
+			synopsis: "-summary FILE -latency FILE -mix FILE -readers FILE -routes-v2 FILE " +
 				"[-subscribers judged|reported]",
 			description: "check delivered request counts and server latency against the read limits",
 			detail:      readLimitsVerdictHelp,
@@ -221,7 +229,7 @@ func init() {
 		},
 		{
 			name:     "stub-embed",
-			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw " + stubEmbedDrawEachCall + "]]",
+			synopsis: "-key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-query-delays <file> [-query-delay-draw " + stubEmbedDrawEachCall + "] [-delay-documents]]",
 			description: "serve Azure's embeddings route over https with a certificate it generates\n" +
 				"(-cert-out, for Dispatch's SSL_CERT_FILE): deterministic 1536-float vectors,\n" +
 				"so a deployment with no Azure still embeds what the seed writes",
@@ -253,6 +261,15 @@ func init() {
 				"D[0:8] mod n. In by-text-second-apart the second call takes time D[8:16] mod n. Each eight bytes\n" +
 				"are one big-endian integer. For the text abc and 7 times, these are times 2 and 0.",
 			run: runStubEmbed,
+		},
+		{
+			name:     "stub-model",
+			synopsis: "-key-file <path> -verdicts <file> [-listen 127.0.0.1:8444]",
+			description: "serve Anthropic's messages route over http for the model that compares a new\n" +
+				"question with the answered ones: a list of verdicts, each after its own time",
+			detail: "Point DISPATCH_ASK_COMPARE_MODEL_ENDPOINT at it. GET /verdicts counts the calls, and those\n" +
+				"whose verdict named a question.",
+			run: runStubModel,
 		},
 		{
 			name:     "oidc-mint",

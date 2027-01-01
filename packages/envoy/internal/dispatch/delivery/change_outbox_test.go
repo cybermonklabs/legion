@@ -31,8 +31,8 @@ const (
 const (
 	drainStatement    = "select delivery_changes_drain("
 	runJobsWrite      = "insert into delivery_run_jobs ("
-	deployedMark      = "update delivery_pull_requests set deployed_event_at"
-	pullRequestWrite  = "insert into delivery_pull_requests ("
+	deployedMark      = "update delivery_pull_requests pr set deployed_event_at"
+	pullRequestLock   = "select from delivery_pull_requests where lower(repo) = lower($1) and number = $2"
 	runInsert         = "insert into delivery_runs ("
 	sessionsRead      = "select distinct unnest(sessions) from delivery_pull_requests"
 	sessionGroupsLock = "hashtext('delivery-session-groups')"
@@ -568,9 +568,12 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 	t.Parallel()
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
+	settings := seedDeliverySettings(t, ctx, pool)
 	seedDeployedIssues(t, ctx, pool)
 	merged := time.Date(2026, 9, 4, 12, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, pool, "acme/widgets", 21, merged, deployedIssue)
+	seedDeployRun(t, ctx, pool, 901, merged.Add(30*time.Minute), merged.Add(time.Hour), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, pool, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 	shipped := shippedPullRequest{Repo: "acme/widgets", Number: 21, IssueKey: deployedIssue, RunID: 901, CompletedAt: merged.Add(time.Hour)}
 	issue := deployedIssue
@@ -580,7 +583,7 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
 
-	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestWrite)
+	deployedWrite, retitleWrite := storetest.NewRunningStatements(deployedMark), storetest.NewRunningStatements(pullRequestLock)
 	deployedPool, retitlePool := storetest.Traced(t, pool, deployedWrite, nil), storetest.Traced(t, pool, retitleWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
 	var wrote bool
@@ -740,9 +743,11 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 	run := goTimed(func() error {
 		return UpsertRun(ctx, runPool, changeTestRun(812, DeliveryRunKindDeploy, started, started))
 	})
+	var created SessionGroup
 	second := goTimed(func() error {
 		return pgx.BeginFunc(ctx, secondPool, func(tx pgx.Tx) error {
-			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
+			var err error
+			created, err = CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
 			return err
 		})
 	})
@@ -769,16 +774,12 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		return
 	}
 	held := updateAnswer.at.Sub(released)
-	groups, err := ListSessionGroups(ctx, pool)
+	edited, err := getSessionGroup(ctx, pool, crew.ID)
 	if err != nil {
-		t.Fatalf("read the groups: %v", err)
+		t.Fatalf("read the updated group: %v", err)
 	}
-	stored := map[string][]string{}
-	for _, group := range groups {
-		stored[group.Name] = group.Sessions
-	}
-	if !slices.Equal(stored[names[0]], []string{"outbox-s2"}) || !slices.Equal(stored[names[1]], []string{"outbox-s3"}) {
-		t.Errorf("the groups hold %v; want %s holding outbox-s2 and %s holding outbox-s3", stored, names[0], names[1])
+	if !slices.Equal(edited.Sessions, []string{"outbox-s2"}) || !slices.Equal(created.Sessions, []string{"outbox-s3"}) {
+		t.Errorf("%s holds %v and %s holds %v; want outbox-s2 and outbox-s3", names[0], edited.Sessions, names[1], created.Sessions)
 	}
 	t.Logf("the group's update waited for the change log's lock holding the session groups' lock and no group row; it held the lock at most %s, the run write and the second create behind it", held.Round(time.Microsecond))
 }

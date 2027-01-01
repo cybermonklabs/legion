@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +16,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -249,9 +254,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 					}
 					var got []string
 					for _, item := range items {
-						if item.SessionID != public || slices.Contains(want, public) {
-							got = append(got, item.SessionID)
-						}
+						got = append(got, item.SessionID)
 					}
 					slices.Sort(got)
 					if !slices.Equal(got, want) {
@@ -297,7 +300,7 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 			t.Fatalf("GET %s as %s: %d %s", target, who, response.Code, response.Body.String())
 		}
 		var got []string
-		for _, row := range apitest.DecodeBody[[]core.SubscriberForTest](t, response) {
+		for _, row := range apitest.DecodeBody[[]conversationkit.SubscriberForTest](t, response) {
 			got = append(got, row.Title)
 		}
 		if !slices.Equal(got, want) {
@@ -311,9 +314,64 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 		return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, target, token, nil)
 	}
 	check(t, "the limited member while a project is private", atSignIn(), ofLimited)
-	check(t, "their token while a project is private", withToken(), "")
+	check(t, "their token while a project is private", withToken())
 	f.HiddenNoLonger(t)
 	check(t, "their token while nothing is private", withToken(), ofLimited)
+}
+
+type slowPodReader struct {
+	apitest.FakePodReader
+	clock *clocktest.Fake
+	waits int
+}
+
+func (s *slowPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
+	s.wait()
+	return s.FakePodReader.Bindings(ctx)
+}
+
+func (s *slowPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
+	s.wait()
+	return s.FakePodReader.Read(ctx, sessions)
+}
+
+func (s *slowPodReader) wait() {
+	s.waits++
+	s.clock.Advance(apitest.AlmostDeclaredFor(podview.SeriesTimeout))
+}
+
+func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
+	t.Parallel()
+	const own = "fresh-pod-session"
+	listener := agentPodTestServer(t, `[{"session_id":"`+own+`","host":"wrong-pod","machine_label":"control-devpods","topics":["notifications.dispatch.issue.>"]}]`)
+	reader := &slowPodReader{clock: clocktest.New(time.Now())}
+	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	daemon := testserver.NewBrokerCaller(t)
+	daemonToken := "steps-daemon-" + daemon.Jkt
+	f.Rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightSeen))
+	apitest.WantStatus(t, "record a run of "+own, f.Rig.Serve(daemon.Presenting(t, http.MethodPut, "/api/v1/issues/"+f.Seen.Issue+"/steps/"+uuid.NewString(), daemonToken,
+		apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf(apitest.SightSeen)), map[string]any{"session": own, "started_at": apitest.StepStart}))), http.StatusOK)
+	apitest.SeedExec(t, f.Rig.Database, "leave the session no project evidence", `delete from session_projects where session_id = $1`, own)
+	for _, row := range []struct {
+		target string
+		waits  int
+	}{
+		{"/api/v2/agents", 1},
+		{"/api/v2/agents/states?id=" + own, 1},
+		{"/api/v2/issues/" + f.Seen.Issue + "/subscribers", 1},
+		{"/api/v1/issues/" + f.Seen.Issue + "/steps", 1},
+		{"/api/v2/agents/pods?id=" + own, 2},
+	} {
+		reader.waits = 0
+		response := apitest.ReadOnClock(f.Rig.Handler, reader.clock, apitest.NewDispatchRequest(t, http.MethodGet, row.target, nil, apitest.SightControl))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), own) {
+			t.Errorf("GET %s, each of whose waits on the pod view takes all of its own bound, answered %d %s, want 200 with %s", row.target, response.Code, response.Body.String(), own)
+		}
+		if reader.waits != row.waits {
+			t.Errorf("GET %s waited on the pod view %d times, want %d", row.target, reader.waits, row.waits)
+		}
+	}
 }
 
 func TestAgentPodsRefusesWithoutLeakingTheUpstreamBody(t *testing.T) {
@@ -633,7 +691,7 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			world := testserver.NewDriveRig(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			target := prefix + "/agents/pods?id=" + apitest.DriveSession
 			reader := world.BrokerSend("a read-only token", world.ReadOnly)
 			writer := world.BrokerSend("a writing token", world.Writer)
@@ -655,6 +713,26 @@ func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 			authorized := world.Rig.Serve(writer.Request(t, target))
 			if authorized.Code != http.StatusOK || demand() != 1 {
 				t.Errorf("authorized GET = %d %s; want one demand record", authorized.Code, authorized.Body.String())
+			}
+		})
+	}
+}
+
+func TestAgentPodsRecordsDemandAsTheOwnerOnARequestPool(t *testing.T) {
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		t.Run(prefix, func(t *testing.T) {
+			world := testserver.NewDriveRig(t)
+			served := world.Rig.Served
+			api.ServerDepsForTest(served).PodView = testserver.AgentPodDemandReader(t, storetest.Request(t, world.Raw).Pool)
+			handler := testserver.RoutesUnderViewer(t, served, served, "GET "+prefix+"/agents/pods")
+			answer := httptest.NewRecorder()
+			handler.ServeHTTP(answer, world.BrokerSend("a writing token", world.Writer).Request(t, prefix+"/agents/pods?id="+apitest.DriveSession))
+			apitest.RequireTaken(t, "read the session's pod", answer, http.StatusOK)
+			if rows := apitest.DecodeBody[core.PageForTest[legion.AgentPodRowForTest]](t, answer).Items; len(rows) != 1 || rows[0].SessionID != apitest.DriveSession {
+				t.Errorf("the pods read answers %+v, want the named session's pod alone", rows)
+			}
+			if asked := apitest.CountRows(t, world.Raw, `select count(*) from podview_metric_cache where session_id = $1`, apitest.DriveSession); asked != 1 {
+				t.Errorf("the pods read left %d demand records, want 1", asked)
 			}
 		})
 	}

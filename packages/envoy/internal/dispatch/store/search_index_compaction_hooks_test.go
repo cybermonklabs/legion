@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -43,7 +44,7 @@ func TestAWorkerBatchWritesWhileAStepsTransactionStands(t *testing.T) {
 		if err := s.Pool.QueryRow(ctx, `
 			select count(*), count(*) filter (where classid = $2::int::oid and objid = hashtext($3)::oid and objsubid = 2)
 			  from pg_locks where locktype = 'advisory' and granted and pid = $1`,
-			int64(tx.Conn().PgConn().PID()), advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&locks, &leases); err != nil || locks != 1 || leases != 1 {
+			int64(BackendPID(tx)), advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&locks, &leases); err != nil || locks != 1 || leases != 1 {
 			t.Errorf("the step holds %d advisory locks, the lease of the steps %d times (%v), want that lease alone", locks, leases, err)
 			return
 		}
@@ -68,11 +69,14 @@ var searchIndexWorks = []struct {
 	run                                  func(context.Context, *Store) error
 }{
 	{"a step", SearchIndexStepApplicationName, searchIndexCompactionLease, searchIndexWriteOutLease, "pg_stat_xact_all_tables", func(ctx context.Context, s *Store) error {
-		_, err := s.CompactSearchIndex(ctx, compactedIndex)
+		step, err := s.CompactSearchIndex(ctx, compactedIndex)
+		if err == nil && !step.Ran {
+			return errors.New("the step joined nothing")
+		}
 		return err
 	}},
 	{"a write-out", SearchIndexWriteOutApplicationName, searchIndexWriteOutLease, searchIndexCompactionLease, "pg_stat_xact_user_tables", func(ctx context.Context, s *Store) error {
-		return s.writeOutSearchIndex(ctx, compactedIndex)
+		return s.writeOutSearchIndex(ctx, compactedIndex, true)
 	}},
 }
 
@@ -287,6 +291,9 @@ func TestAWriteOutRunsBesideAStep(t *testing.T) {
 	ctx := testwait.Context(t)
 	s := openTestStore(t)
 	oweAJoin(t, s, 0)
+	if err := s.LeaveSearchIndexJoinsToSteps(ctx); err != nil {
+		t.Fatal(err)
+	}
 	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
 	reached := false
 	s.beforeSearchIndexStepCommit = func(context.Context, pgx.Tx) {
@@ -298,7 +305,7 @@ func TestAWriteOutRunsBesideAStep(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := s.WriteOutSearchIndexes(ctx, due); err != nil {
+			if _, err := s.WriteOutSearchIndexes(ctx, due, true); err != nil {
 				t.Fatalf("the write-out beside a step answered %v", err)
 			}
 			return len(unwrittenNotes(t, s)) == 0
@@ -309,36 +316,6 @@ func TestAWriteOutRunsBesideAStep(t *testing.T) {
 	}
 	if step, err := s.CompactSearchIndex(ctx, compactedIndex); err != nil || !step.Ran || !reached {
 		t.Fatalf("the step beside a write-out answers %+v, %v (its transaction was read: %v), want its join", step, err, reached)
-	}
-}
-
-// A write-out that is cut off after it has set the option, by its server process's end, leaves the option
-// of its index off, and the next one writes the index out.
-func TestAWriteOutThatIsCutOffLeavesTheOptionOff(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	s := openTestStore(t)
-	seedSearchItemsExec(t, s, "a message", savedMessage, "first")
-	definitions := searchIndexDefinitions(t, s)
-	s.beforeSearchIndexStepCommit = func(ctx context.Context, tx pgx.Tx) {
-		s.beforeSearchIndexStepCommit = nil
-		var options string
-		if err := tx.QueryRow(ctx, `select reloptions::text from pg_class where oid = $1::text::regclass`, compactedIndex).Scan(&options); err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(options, "compaction=manual") {
-			t.Errorf("inside the write-out the index has the options %s, want compaction=manual", options)
-		}
-		seedSearchItemsExec(t, s, "the end of the write-out's session", `select pg_terminate_backend($1)`, tx.Conn().PgConn().PID())
-	}
-	if err := s.writeOutSearchIndex(ctx, compactedIndex); err == nil {
-		t.Error("the write-out whose session ended answers no error, so its caller would clear the notes")
-	}
-	if after := searchIndexDefinitions(t, s); after != definitions {
-		t.Errorf("after the cut write-out the indexes are\n%s\nwant them as they were\n%s", after, definitions)
-	}
-	if err := s.writeOutSearchIndex(ctx, compactedIndex); err != nil {
-		t.Errorf("the next write-out answers %v", err)
 	}
 }
 

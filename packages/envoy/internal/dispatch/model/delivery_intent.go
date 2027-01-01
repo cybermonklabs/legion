@@ -34,6 +34,9 @@ import (
 // first try and no send. The listener's take-over window counts from it, since an intent held behind
 // an earlier event of its owner is tried long after its creation.
 //
+// LastError is the text of the relay's last failed try, nil while none failed. In a role's intent that
+// was tried, nil means that a send began and nothing was recorded after it (rolesend.EarlierCause).
+//
 // PastBound is no column of delivery_intents: the outbox reads it from the database's clock when it
 // selects an intent, and the relay sets it where it cannot decode the intent's post, attempt or event
 // IntentMaxRetryAge after its commit. The relay decides expiry from the first-try time that its claim
@@ -225,6 +228,8 @@ type Fence struct {
 	Hold        func(ctx context.Context, tx pgx.Tx) error
 	OnDelivered func(destination string)
 	Deadline    func() time.Time
+	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
+	OnAcknowledged func(roundTrip time.Duration)
 }
 
 // ErrFencePassed is what a relay answers whose fence's Deadline passed before its send left. It sent
@@ -243,6 +248,13 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 func (f Fence) Delivered(destination string) {
 	if f.OnDelivered != nil {
 		f.OnDelivered(destination)
+	}
+}
+
+// Acknowledged calls f.OnAcknowledged, where it is set.
+func (f Fence) Acknowledged(roundTrip time.Duration) {
+	if f.OnAcknowledged != nil {
+		f.OnAcknowledged(roundTrip)
 	}
 }
 

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When the daemon refuses to start a task that another issue's team took, before any process starts, the architect of the team that took the task now hears which task failed and why. Examples are a role that neither the plan nor the repository defines, and a model that the launcher does not list. Before, the launch stopped and nobody was told.
+time: 2027-01-01T10:45:35Z
+custom:
+  Issue: INFRA-3570

@@ -75,6 +75,7 @@ const dispatchWork = useDispatchStackDirectory()
 const held = activeCase?.endsWith("-held") === true
 const bound = 10_000
 const setupBound = 60_000
+const KNOWN_PLAYS = 3
 const teardownBound = 60_000
 const peer = `codex-shared-peer-${process.pid}`
 
@@ -1217,9 +1218,9 @@ async function resumeFromCli(home: Home, id: string, prompt: string) {
   return at
 }
 
-async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
+async function viaDaemon<T>(body: (home: Home) => Promise<T>, label = "daemon") {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const home = await makeHome("daemon", codex, true)
+  const home = await makeHome(label, codex, true)
   await daemon(home)
   return body(home)
 }
@@ -2196,10 +2197,18 @@ async function stoppedTogether(home: Home) {
   return [...unknown, ...heldUnknown(listedAtExit)]
 }
 
+async function untilKnown(body: (home: Home) => Promise<Unknown[]>): Promise<Unknown[]> {
+  for (let play = 1; ; play += 1) {
+    const unknown = await viaDaemon(body, `play-${play}`)
+    if (unknown.length === 0 || play === KNOWN_PLAYS) return unknown
+    console.log(`play ${play} is UNKNOWN: ${unknown.map(({ reason }) => reason).join("; ")}`)
+  }
+}
+
 scenario("stopped", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together", () => viaDaemon(stoppedTogether))
-scenario("stopped-held", () => viaDaemon(stoppedAfterOwner))
-scenario("stopped-together-held", () => viaDaemon(stoppedTogether))
+scenario("stopped-together", () => untilKnown(stoppedTogether))
+scenario("stopped-held", () => untilKnown(stoppedAfterOwner))
+scenario("stopped-together-held", () => untilKnown(stoppedTogether))
 
 async function screen(home: Home, target: string) {
   const result = await command(

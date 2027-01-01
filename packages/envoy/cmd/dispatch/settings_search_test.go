@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -108,6 +109,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED": value}, `DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED="`+value+`" (expected one or kinds)`)
 		}
 	},
+	"DISPATCH_SEARCH_INDEX_JOINS": func(t *testing.T) {
+		for value, steps := range map[string]bool{"": false, "writes": false, "steps": true} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}); boot.SearchIndexJoinsInSteps != steps {
+				t.Errorf("DISPATCH_SEARCH_INDEX_JOINS=%q: SearchIndexJoinsInSteps = %v, want %v", value, boot.SearchIndexJoinsInSteps, steps)
+			}
+		}
+		for _, value := range []string{"Steps", " steps", "on", "manual", "1"} {
+			refusedWith(t, map[string]string{"DISPATCH_SEARCH_INDEX_JOINS": value}, `DISPATCH_SEARCH_INDEX_JOINS="`+value+`" (expected writes or steps)`)
+		}
+	},
 })
 
 // The boot refuses DISPATCH_SEARCH_HEDGE_AFTER beside DISPATCH_MEANING_VECTOR_ARMS=on, naming both
@@ -132,10 +143,10 @@ func TestTheBootRefusesTheHedgeBesideTheVectorArms(t *testing.T) {
 func TestTheBootHoldsTheMeaningSlotsToTheSharedPool(t *testing.T) {
 	t.Parallel()
 	const slots, pool, roles = "DISPATCH_MEANING_SLOTS", "DISPATCH_POOL_SIZE_SHARED", "DISPATCH_ROLES"
-	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / core.MeaningSlotConnections
+	fits := (defaultSharedPoolSize - store.IndexBuildConnections) / searchkit.MeaningSlotConnections
 	over := strconv.Itoa(fits + 1)
-	enough := (fits+1)*core.MeaningSlotConnections + store.IndexBuildConnections
-	defaults := core.DefaultMeaningSlots*core.MeaningSlotConnections + store.IndexBuildConnections
+	enough := (fits+1)*searchkit.MeaningSlotConnections + store.IndexBuildConnections
+	defaults := core.DefaultMeaningSlots*searchkit.MeaningSlotConnections + store.IndexBuildConnections
 	for _, row := range []struct {
 		name            string
 		env             map[string]string

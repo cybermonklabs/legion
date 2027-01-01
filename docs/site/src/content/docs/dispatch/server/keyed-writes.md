@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 
@@ -18,26 +18,38 @@ See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
 While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
 A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+So does a write of marks for each item and each reply of an agent that it names and, from an agent or a personal token, for an agent that it marks.
+A repeated write of marks is asked all that a first one is asked about what it names, whether its kept answer is a success or a refusal.
+The one exception is a repeat of `DELETE /api/v2/artifacts/{id}`: whoever removed the document gets the `204` again, also after they lost its project, or `409 KEY_COMMITTED` after a lost answer.
+That is the person at their own sign-in, or the agent or personal token that removed it; everybody else gets `404`, as for a document that never was.
+After a lost answer Dispatch no longer knows which personal token removed it, so that token gets `404` too.
 A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
 An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+One's own marks must pass the rule above first, whoever repeats them.
 The same holds for a stored refusal of a write whose path names no item.
 Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
 Dispatch knows the first sender by its session or by its personal token.
 A repeated mark of a question answers `404` once its sender no longer sees the question.
 The repeat of a stopped command run reads the run anew.
+The repeat of a started command run answers `404 GOING_RUN_NOT_FOUND` once its sender may no longer read the run, as a read of it does.
 The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
 It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
 Any other kept refusal of a write whose path names an item comes back whole only to a caller who sees every project.
 Anyone else gets its status and its code, and in place of the reason the advice to send the request under a new key.
-The kept refusal of a result, a carry or a dry run of one gives them its status with the code `ANSWER_NOT_KEPT`, because its own code alone can tell that a hidden parent has such a check.
+The kept refusal of a result or a carry, and the kept answer of each dry run of one, gives them its status with the code `ANSWER_NOT_KEPT`, because it can tell that a hidden parent has such a check.
 A kept `404` keeps its words for everybody.
 A kept refusal of a change of an issue leaves out the hidden issues that it lists, and its whole reason where it names one outside a list.
 A limited member never sees every project, so these rules hold for them while no project is private too.
 A repeat of a result answers `ANSWER_NOT_KEPT` too once its sender no longer sees the issue whose check it is, such as the parent.
 
-A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
+A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED`, `KEY_IN_FLIGHT` or `ANCHOR_MISSING` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
+Nor is a 4xx of the graph writes: `POST /api/v1/issues/{key}/lenses` and `POST /api/v2/issues/{key}/lenses`, under `/api/v1/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings`, `nodes/{id}/pointers`, `nodes/{id}/state`, `nodes/{id}/settle` and `artifacts/{slug}/premortem-convert`, and under `/api/v2/issues/{key}` the `POST`s of `risks`, `constraints`, `nodes/{id}/findings` and `nodes/{id}/pointers` and the `PUT` of `nodes/{id}/state`.
+A repeat of such a refusal runs again as its own caller and gets what a fresh request gets, and its answer still names the key.
+A 4xx that an earlier build stored under the key of one of these writes, for a request to the same method and path that committed nothing and holds no recovery point, is dropped when a repeat next finds it, so that repeat answers as for a key that holds nothing: it runs again, or, where its body arrived while the first request still ran, it is asked to send the request again.
+A 4xx stored under the key for another method or path stays, and the repeat answers `422 KEY_REUSED`.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
-A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A repeat of a failed sync of a project's architecture sources whose answer is not stored, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
+A sync that names a source the project does not have keeps its `404 SOURCE_NOT_FOUND`, as any other write keeps a 4xx.
 One 5xx answer is stored all the same: `503 CHECK_STATES_UNSETTLED`, a `test` handoff's verdict that its wait ran out, from a release whose `test` handoff waits for its issue's check states.
 A repeat under that key receives the refusal again and never writes the handoff after a later settle.
 
@@ -62,7 +74,7 @@ Dispatch stores who sent the first request only with its answer, so after a lost
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
 
-`POST /api/v1/issues/{key}/status-change` keeps a recovery point too.
+A status change with `include_children` or `unlink_children` keeps a recovery point too, on `PATCH /api/v2/issues/{key}` and on `POST /api/v1/issues/{key}/status-change`.
 A repeat of a finished call answers its `200` from what its steps stored, each issue as its step's write answered it.
 A repeat that takes the key of a call that stopped runs only the steps that the point does not hold.
 
@@ -78,7 +90,9 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
-A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
+A replay of a stored issue create asks again whether the caller still sees the issue's project, and answers 404 `NOT_FOUND` where it does not, for the same reason.
+It does not ask whether the caller may still create issues there, such as where the `issue-create` scope of its credential is bound to another project.
+Where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential that holds neither the `person` nor the `issue-create` scope gets 403 `ISSUE_CREATE_SCOPE_REQUIRED` before Dispatch looks its key up.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.
@@ -110,6 +124,7 @@ The drain does not wrap the outer service-token refusal.
 A client that sends `Expect: 100-continue` can wait for permission before sending its body, so an early answer must leave a body unread that no layer has begun to read.
 
 `403 ISSUE_CREATE_SCOPE_REQUIRED` is not stored because it writes nothing and the missing issue-create grant can change while the key is retained.
+A 4xx of the graph writes is not stored because it can name a node of the graph that another sender of the key may not read, such as a lens that one broker session of a job keeps for its author, and because each of them commits its write only with its success, so a refusal wrote nothing.
 Keep `Dispatch-Token-Expires` out of a stored answer: a repeat can come from another of the person's credentials, and its answer must name the expiry of the personal token that sent it.
 
 To retry a stored `503 CHECK_STATES_UNSETTLED` verdict during the key's retention window (`IdempotencyKeyTTL`), use a new key: replaying the verdict must not write the handoff after its check states settle.
@@ -118,6 +133,7 @@ A document that is no longer a project's owns no receipt, so the settle of an ow
 
 Do not remove the `Idempotency-Key` echo from a judged answer: the agents' client needs the exact key to settle an uncertain write's success or final refusal.
 The `403 THREAD_FORBIDDEN` of a comment with no issue and no document names no key and is not stored, so that the client does not take it as final: a later build can still run the write under the same key.
+The `410` and the `404` of an address that no route serves name no key either: nothing looked the key up, and an earlier attempt may have reached a build that still had the route.
 
 `PUT /api/v2/issues/{key}/state` refuses a `reason` longer than an event carries whole instead of cutting it, as a message's body is cut in its event: a reader can fetch a whole message by its id, but the event's `reason` names no message to fetch.
 Where the write moves another issue too, that issue's event names in `cause` the issue that the reason was given on, and a reader who may not see that issue gets neither.
@@ -134,7 +150,7 @@ An id used again after that starts a new invocation, which cannot reach the step
 A refused step names every other step of its invocation that was answered with success, computations included, and every step that may have landed.
 Each has the state that the read gives it.
 The list is never cut.
-They are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
+The steps are in `invocation_steps` where the refusal is a problem (`application/problem+json`), and in `steps` otherwise.
 Where the caller's credential ended after Dispatch admitted the request, the refusal is the one that the credential's next request gets, and it names no earlier steps.
 A new sign-in or token of the same person can read them with `GET /api/v2/me/invocations/{id}`.
 A key keeps at most 1 MiB of a refusal, its steps included, so that a repeat names the same steps as the first refusal.

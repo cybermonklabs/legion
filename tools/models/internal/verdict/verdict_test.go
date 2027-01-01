@@ -89,9 +89,14 @@ func TestQuintTestReadsATypeScriptFailureAtVerbosity2(t *testing.T) {
 	if passing.Status != Pass {
 		t.Fatalf("%+v, want %s", passing, Pass)
 	}
+}
+
+func TestQuintTestRejectsPassingSummaryAfterNonzeroExit(t *testing.T) {
 	truncated := strings.Replace(typescriptFailureAtVerbosity2, "\n  1 failed\n", "\n", 1)
-	if control := QuintTest(checker.Output{Text: truncated, Code: 1}); control.Status != Pass {
-		t.Fatalf("%+v, want %s", control, Pass)
+	out := checker.Output{Text: truncated, Stderr: "evaluator exited with an error\n", Code: 1}
+	got := QuintTest(out)
+	if got.Status != NoResult || !strings.Contains(got.Detail, "status 1") || got.Trace != out.Text+out.Stderr {
+		t.Fatalf("passing summary and exit 1 gave %+v, want NORESULT with exit status and trace", got)
 	}
 }
 

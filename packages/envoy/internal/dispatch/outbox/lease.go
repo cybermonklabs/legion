@@ -151,6 +151,7 @@ type Outbox struct {
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
 	unsent     *oldestUnsent
+	backlog    *backlog
 	// keptDeliveriesPrunedAt is when the expiry pass last pruned kept_delivery_expiries
 	// (pruneKeptDeliveryExpiries), zero before its first prune. Only the goroutine that runs the
 	// pass reads and writes it.
@@ -184,6 +185,7 @@ func New(deps Deps) *Outbox {
 		standbyWake: make(chan struct{}, 1),
 		clock:       clock.Real(),
 		unsent:      newOldestUnsent(clock.Real()),
+		backlog:     newBacklog(clock.Real()),
 	}
 	if deps.Clock != nil {
 		o.clock = deps.Clock
@@ -200,6 +202,7 @@ func New(deps Deps) *Outbox {
 				}
 				return o.unsent.value()
 			})
+		o.backlog.register(deps.Metrics, o.Publishing)
 	}
 	return o
 }
@@ -245,12 +248,10 @@ func (o *Outbox) OneAtATime() bool {
 // own NATS connection changing; a standby probing a connection that does not answer probes it
 // again holdRetry later. The events the holder writes and publishes never wake a standby, so a
 // standby sends no statement per event. A holder scans on each of its own wakes (wake) until the
-// hold is lost, NATS is lost (natsLost) or ctx ends: every insert of events (a LISTEN on
-// events.EventsChannel, whose every new connection signals too, to catch up what it missed, and
-// Deps.Events, which needs no notification), this
-// process's own commits (the events broker, which still reaches the outbox while the LISTEN
-// connection redials), the NATS connection changing (the prompt resend of the events a lost
-// connection released), and the holder's one retry timer, armed to the earliest back-off due
+// hold is lost, NATS is lost (natsLost) or ctx ends: every commit of an event (Deps.Events, or
+// without it the notification of events.EventsChannel and, for this process's own commits, the
+// events broker), each new LISTEN connection, the NATS connection changing (the prompt resend of
+// the events a lost connection released), and the holder's one retry timer, armed to the earliest back-off due
 // (nextRetry), which the intent pass beside it is no part of (nextIntentPass). Nothing scans on
 // a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
@@ -286,8 +287,11 @@ func (o *Outbox) Run(ctx context.Context) {
 		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
 	}
 	wg.Go(func() { o.listen(ctx) })
-	wg.Go(func() { o.wakeOnCommits(ctx) })
-	wg.Go(func() { o.wakeOnLog(ctx) })
+	if o.deps.Events != nil {
+		wg.Go(func() { o.wakeOnLog(ctx) })
+	} else {
+		wg.Go(func() { o.wakeOnCommits(ctx) })
+	}
 	if o.deps.Publisher != nil {
 		changed := o.deps.Publisher.ConnectionChanged()
 		wg.Go(func() { o.wakeOnConnectionChange(ctx, changed) })
@@ -330,15 +334,20 @@ func (o *Outbox) signalStandby() {
 	}
 }
 
-// listen holds the outbox's LISTEN connection until ctx ends: an insert of events by any process
-// wakes the holder, an insert of delivery intents its intent pass, and the release of the
-// publisher hold the standby. Every new connection wakes all three, since a notification sent
-// while it had none is not reported.
+// listen holds the outbox's LISTEN connection until ctx ends: an insert of delivery intents by any
+// process wakes the holder's intent pass, and the release of the publisher hold the standby. An
+// insert of events wakes the holder only without Deps.Events, since a commit would otherwise wake it
+// twice. Every new connection wakes all three, since a notification sent while it had none is not
+// reported.
 func (o *Outbox) listen(ctx context.Context) {
+	channels := []string{intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel}
+	if o.deps.Events == nil {
+		channels = append(channels, events.EventsChannel)
+	}
 	listener := &pglisten.Listener{
 		Owner:    "dispatch",
 		Dial:     o.deps.Listen,
-		Channels: []string{events.EventsChannel, intentsChannel, "dispatch_rank_orders", duty.HoldReleasedChannel},
+		Channels: channels,
 		OnConnected: func() {
 			o.signal()
 			o.signalRankOrders()
@@ -686,9 +695,13 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 	defer expiries.Stop()
 	var reader sync.WaitGroup
 	defer reader.Wait()
-	reads, endReads := context.WithCancel(poolguard.ForConcurrentWorker(ctx))
+	reads, endReads := context.WithCancel(ctx)
 	defer endReads()
-	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
+	unsentReads := cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)
+	reader.Go(func() { o.unsent.readEvery(poolguard.ForConcurrentWorker(reads), unsentReads) })
+	if o.deps.Metrics != nil {
+		reader.Go(func() { o.backlog.readEvery(poolguard.ForConcurrentWorker(reads), o.deps) })
+	}
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -925,11 +938,10 @@ func (o *Outbox) nextRetry(ctx context.Context, again bool) (time.Duration, bool
 	}
 	var micros *int64
 	if err := o.deps.Store.Pool.QueryRow(ctx, `
-		select (extract(epoch from min(next_attempt_at) - now()) * 1000000)::bigint
-		from events
-		where published_at is null
-		  and next_attempt_at is not null
-		  and (payload ->> 'pending') is distinct from 'true'
+		select (extract(epoch from (
+			select next_attempt_at from event_delivery_outstanding
+			where next_attempt_at is not null order by next_attempt_at, id limit 1
+		) - now()) * 1000000)::bigint
 	`).Scan(&micros); err != nil {
 		if ctx.Err() == nil {
 			slog.Error("dispatch outbox: read the next retry", "instance", o.instance, "error", err)

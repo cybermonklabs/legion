@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +24,19 @@ func clearBuiltFirstTries(ctx context.Context, q *Pool) error {
 		return fmt.Errorf("clear the first tries of built indexes: %w", err)
 	}
 	return nil
+}
+
+// SettleFirstTries deletes each version-0 row of index_build_declarations, a search or
+// meaning-vector build's first try, whose index is built, so a later drop starts a new first try.
+// While meaning graphs wait and none of them has such a row, it writes one for their queue, on the
+// table meaning_vectors with an index name that no index has, and deletes it once that no longer
+// holds. The rows of built indexes and of the graphs are each settled even where the other fails. It
+// changes no migration's declaration, and does nothing where the table does not stand.
+func (s *Store) SettleFirstTries(ctx context.Context) error {
+	if stands, err := runnerTableStands(ctx, s.Pool, declarationsTable); err != nil || !stands {
+		return err
+	}
+	return errors.Join(clearBuiltFirstTries(ctx, s.Pool), s.settleMeaningGraphFirstTries(ctx))
 }
 
 func (s *Store) searchFirstTries(ctx context.Context, indexes []SearchIndex) error {
@@ -73,7 +88,7 @@ func searchBuildNames(ctx context.Context, q Queryer, indexes []SearchIndex) ([]
 // (searchIndexNext) that no definition change needs any longer, and of bm25 indexes when this process
 // ranks with the built-in read and the database does not hold pg_textsearch, so a
 // newer process that ranks with BM25 keeps its rows. A worker calls it at start even when it needs
-// no build pass.
+// no build pass, and as its build task ends.
 func (s *Store) ClearSearchIndexFirstTries(ctx context.Context) error {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {
@@ -150,14 +165,42 @@ func (s *Store) settleMeaningGraphFirstTries(ctx context.Context) error {
 	return nil
 }
 
-func recordMeaningGraphFirstTry(ctx context.Context, tx pgx.Tx, project, partition, graph string) (recorded bool, err error) {
+const meaningGraphFirstTryWait = time.Second
+
+var errFirstTryNoConnection = errors.New("no connection of the shared pool came for the first try of a meaning graph")
+
+func (s *Store) recordMeaningGraphFirstTry(ctx context.Context, project, partition, graph string) (recorded bool, err error) {
+	var opened bool
+	err = s.Pool.InBackground(ctx, BackgroundStep{
+		Name: "meaning-graph-first-try", Subject: graph, GiveWay: meaningVectorGiveWay, Wait: meaningGraphFirstTryWait,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			opened = true
+			if project == "" {
+				return nil
+			}
+			return LockOwner(ctx, tx, ProjectOwner(project))
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			recorded, err = recordMeaningGraphFirstTryInTx(ctx, tx, project, partition, graph)
+			return err
+		},
+	})
+	switch {
+	case errors.Is(err, ErrStepWaited) && !opened:
+		return false, errFirstTryNoConnection
+	case errors.Is(err, ErrStepWaited):
+		return false, errMeaningVectorProjectBusy
+	case ReadSQLState(err).Is(pgerrcode.LockNotAvailable):
+		return false, errMeaningVectorPartitionsBusy
+	}
+	return recorded, err
+}
+
+func recordMeaningGraphFirstTryInTx(ctx context.Context, tx pgx.Tx, project, partition, graph string) (recorded bool, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
 		return false, err
 	}
 	if project != "" {
-		if err := LockOwner(ctx, tx, ProjectOwner(project)); err != nil {
-			return false, err
-		}
 		part, err := readMeaningVectorPartition(ctx, tx, project)
 		if err != nil || part.hidden || !part.attached {
 			return false, err

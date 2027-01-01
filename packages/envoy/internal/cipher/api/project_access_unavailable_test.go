@@ -78,10 +78,10 @@ func TestAnUnansweredProjectNamesNoProjectToTheSession(t *testing.T) {
 		if status != http.StatusServiceUnavailable || answer.Code != "PROJECT_ACCESS_UNAVAILABLE" {
 			t.Fatalf("%s while Dispatch is down = %d %s; want 503 PROJECT_ACCESS_UNAVAILABLE", c.what, status, body)
 		}
-		if strings.Contains(answer.Error, c.project) || strings.Contains(answer.Error, "/api/v1/access") {
+		if strings.Contains(answer.Error, c.project) || strings.Contains(answer.Error, "/api/v2/access") {
 			t.Errorf("%s while Dispatch is down tells the session %q, which names its project or Dispatch's route; want one fixed sentence", c.what, answer.Error)
 		}
-		if want := "/api/v1/projects/" + c.project + "/membership 503"; !strings.Contains(logged.String(), want) {
+		if want := "/api/v2/projects/" + c.project + "/membership 503"; !strings.Contains(logged.String(), want) {
 			t.Errorf("the broker's log does not carry Dispatch's answer for %s (%q):\n%s", c.what, want, logged)
 		}
 		sentences = append(sentences, answer.Error)

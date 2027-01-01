@@ -225,6 +225,18 @@ type WhoamiAnswer struct {
 	Project        *string  `json:"project"`
 	Scopes         []string `json:"scopes"`
 	ProjectScope   *string  `json:"project_scope"`
+	ProjectLost    *bool    `json:"project_lost"`
+	SignInRequired *bool    `json:"sign_in_required"`
+}
+
+type MeAnswer struct {
+	Kind           string   `json:"kind"`
+	Person         *string  `json:"person"`
+	Service        *string  `json:"service"`
+	Session        *string  `json:"session"`
+	Project        *string  `json:"project"`
+	Scopes         []string `json:"scopes"`
+	ProjectScope   *string  `json:"project_scope"`
 	SignInRequired *bool    `json:"sign_in_required"`
 }
 

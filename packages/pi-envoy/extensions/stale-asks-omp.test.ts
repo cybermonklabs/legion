@@ -14,7 +14,6 @@ import {
   HOUR,
   isReminder,
   OPENED_MS,
-  onActions,
   QUESTION,
   reminderOf,
   skipped,
@@ -72,10 +71,9 @@ export default function yieldTool(pi) {
     session.state.asOf = T;
 
     await session.prompt("Yield now.");
+    await until("the turn-start read to reach the stand-in", () => session.stepOf(1).start[0]);
     const yielded = session.stepOf(1);
-    const passes = (await readFile(stopPasses, "utf8")).split("\n").filter(Boolean).length;
-    expect([0, 1]).toContain(passes);
-    if (onActions) expect(passes).toBe(1);
+    expect(await readFile(stopPasses, "utf8")).toBe("");
     expect(yielded.start).toHaveLength(1);
     expect(yielded.stop).toEqual([]);
     expect(yielded.turns.map(isReminder)).toEqual([false]);
@@ -85,6 +83,7 @@ export default function yieldTool(pi) {
     const settledStep = session.stepOf(2);
     expect(settledStep.stop).toHaveLength(1);
     expect(reminderOf(settledStep.turns)).toContain(`1d 1h · question`);
+    expect(await readFile(stopPasses, "utf8")).toContain("pass\n");
 
     await session.end();
     expect((await stamps(session.sessions)).map(({ data }) => data)).toEqual([

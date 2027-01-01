@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func CreateProjectDocument(t *testing.T, handler http.Handler, project, name, content string) model.Artifact {
+func CreateProjectDocument(t testing.TB, handler http.Handler, project, name, content string) model.Artifact {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/"+project+"/artifacts", map[string]string{
 		"name": name, "content": content,
