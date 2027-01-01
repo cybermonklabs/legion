@@ -74,6 +74,12 @@ func TestTheKeyOfAPanesAgentReachesItsMachine(t *testing.T) {
 	if got := m.ProcessKey(); got != key {
 		t.Errorf("the machine knows its process by the key %q, want %q, which the launcher told", got, key)
 	}
+	if got := sup.KeyHolders(key); !slices.Equal(got, []claim.Token{token}) {
+		t.Errorf("the supervisor finds the claims %v by that key, want %s", got, token)
+	}
+	if got := sup.KeyHolders(strings.Repeat("x", 43)); len(got) != 0 {
+		t.Errorf("the supervisor finds the claims %v by a key that no launcher told, want none", got)
+	}
 }
 
 func wantMachineState(t *testing.T, sup *supervisor, m *supervise.Machine, want supervise.ClaimState, why string) {
