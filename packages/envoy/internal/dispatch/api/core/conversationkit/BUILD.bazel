@@ -17,7 +17,6 @@ go_library(
         "bridge_inbox_testhooks.go",
         "bridge_legion_testhooks.go",
         "bridge_rest_testhooks.go",
-        "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
         "broadcasts.go",
         "comment_actions.go",
