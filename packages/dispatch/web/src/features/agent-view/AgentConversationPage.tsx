@@ -23,7 +23,13 @@ import {
 } from "react";
 import { Link } from "react-router-dom";
 
-import { ApiError, agentMessageRequest, apiErrorMessage, interruptRequest } from "../../api/client";
+import {
+  AGENT_RUNNING_UNKNOWN,
+  ApiError,
+  agentMessageRequest,
+  apiErrorMessage,
+  interruptRequest,
+} from "../../api/client";
 import { agentMessagesQuery, whoAmIQuery } from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import type { Message } from "../../api/types";
@@ -60,7 +66,7 @@ import {
 import { useSessionSendLandings } from "../conversation/held-sends";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
-import { useAgentStates } from "../refs/agent-registry";
+import { type AgentState, useAgentStates } from "../refs/agent-registry";
 import { sessionMachineAndHost } from "../refs/session-machine";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
@@ -212,10 +218,22 @@ export function AgentConversationPage({
   paneControls?: ReactNode;
   sessionId: string;
 }): ReactNode {
-  const { agents, current, isPending, refilling } = useAgentStates({ sessions: [sessionId] });
+  const { absenceUnknown, agents, current, isPending, refilling, state } = useAgentStates({
+    sessions: [sessionId],
+  });
   const agent = agents.find((candidate) => candidate.session_id === sessionId);
   const [seenListed, setSeenListed] = useState<string | null>(null);
   if (agent !== undefined && seenListed !== sessionId) setSeenListed(sessionId);
+  const agentState = state(sessionId);
+  const [answered, setAnswered] = useState<{
+    readonly session: string;
+    readonly state: AgentState;
+  } | null>(null);
+  const lastAnswered = answered?.session === sessionId ? answered.state : undefined;
+  if (current && lastAnswered !== agentState) {
+    setAnswered({ session: sessionId, state: agentState });
+  }
+  const standingState = current ? agentState : (lastAnswered ?? agentState);
   const label = useAgentText(sessionId).sessionText(sessionId, undefined);
   const pinned = usePinnedAgents().includes(sessionId);
   const writePin = useAgentPinWrite();
@@ -289,9 +307,9 @@ export function AgentConversationPage({
         : turn?.reason;
   }
   const listFact: ListFact | undefined =
-    agent?.state === "unresponsive"
+    standingState === "unresponsive"
       ? "unresponsive"
-      : agent === undefined && seenListed === sessionId
+      : standingState === "not-running" && seenListed === sessionId
         ? "gone"
         : undefined;
   const shown = livePresence(status, listFact);
@@ -513,10 +531,7 @@ export function AgentConversationPage({
           </span>
         )}
         {agent === undefined ? null : (
-          <AgentUnresponsiveNote
-            lastSeen={agent.last_seen ?? undefined}
-            state={agent.state === "unresponsive" ? "unresponsive" : "running"}
-          />
+          <AgentUnresponsiveNote lastSeen={agent.last_seen ?? undefined} state={standingState} />
         )}
         <PinButton
           label={pinned ? `Unpin ${label}` : `Pin ${label}`}
@@ -607,7 +622,7 @@ export function AgentConversationPage({
           sendDisabled={switchPending}
           sessionId={sessionId}
           sessionHeld={current ? agent?.held_messages : undefined}
-          sessionListed={current ? agent !== undefined : undefined}
+          sessionListed={absenceUnknown === false ? agent !== undefined : undefined}
           stop={{
             control:
               stopTurn === null
@@ -663,7 +678,12 @@ export function AgentConversationPage({
               </SelectPopup>
             </Select>
             {}
-            {agent === undefined && current ? (
+            {agent === undefined && absenceUnknown === true ? (
+              <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-running-unknown">
+                {AGENT_RUNNING_UNKNOWN}
+              </span>
+            ) : null}
+            {agentState === "not-running" ? (
               <span className={`min-w-0 ${textMutedOnCanvas}`} data-testid="agent-not-listed">
                 Not in the live session list — it may have ended.
               </span>

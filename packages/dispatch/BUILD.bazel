@@ -1531,6 +1531,20 @@ _BROWSER_GROUPS = [
     for spec in sorted(BROWSER_SPLIT_SPECS)
     if spec in _ALL_BROWSER_SPECS
     for index, number in enumerate(BROWSER_SPLIT_SPECS[spec]["shards"])
+] + [
+    {
+        "id": "record_9001",
+        "mode": "real",
+        "number": 9001,
+        "seconds": 35,
+        "specs": [
+            "e2e/inbox-drawer.stub.e2e.ts",
+            "e2e/inbox-search.stub.e2e.ts",
+            "e2e/inbox-threads.stub.e2e.ts",
+            "e2e/keyboard.stub.e2e.ts",
+        ],
+        "split": None,
+    },
 ]
 
 _BROWSER_GROUPS_RUN = [group for group in _BROWSER_GROUPS if group["specs"]]

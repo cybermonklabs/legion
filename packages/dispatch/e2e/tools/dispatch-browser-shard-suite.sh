@@ -232,6 +232,11 @@ for project in ${projects//$'\n'/ }; do
 done
 [ "${#stack_projects[@]}" -gt 0 ] || { echo "::error::the full lane names no $stack project" >&2; exit 1; }
 projects=${stack_projects[*]}
+if [ "$shard" = 9001 ]; then
+  projects=--project=stub
+  export DISPATCH_E2E_STUB_RECORD=1 DISPATCH_E2E_STUB_RECORDINGS="$RUNNER_TEMP/fresh"
+  mkdir -p "$DISPATCH_E2E_STUB_RECORDINGS"
+fi
 workers=${DISPATCH_E2E_CPU_BUDGET:-}
 [[ $workers =~ ^[1-9][0-9]*$ ]] || {
   echo "::error::DISPATCH_E2E_CPU_BUDGET must give the target's CPU reservation, its worker count, not '$workers'" >&2
@@ -347,4 +352,7 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$work/playwright-log.
 title="$leg"
 "$scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title" ||
   { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
+if [ "$shard" = 9001 ]; then
+  tar -C "$RUNNER_TEMP/fresh" -cf - . | gzip -9 | base64 -w 2000 | sed 's/^/CAPTURE:/'
+fi
 exit "$status"

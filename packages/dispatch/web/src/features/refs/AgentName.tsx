@@ -4,7 +4,8 @@ import { PersonAvatar, type PersonAvatarProps } from "@legion/design/forms";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
-import { inlineWarningText, pageStateText } from "../../theme/classes";
+import { inlineWarningText, pageStateText, textMutedOnCanvas } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { askResolutionBadge } from "./actor";
 import { type AgentState, useAgentTitles, useRegistryTitles } from "./agent-registry";
 import {
@@ -54,13 +55,24 @@ export function AgentUnresponsiveNote({
   state: AgentState;
 }): ReactNode {
   const tooltips = useTooltips();
+  const seen = lastSeen === undefined ? undefined : new Date(lastSeen).toISOString();
+  const fit = `${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} text-xs`;
+  if (state === "unknown" && seen !== undefined) {
+    return (
+      <span
+        className={`${fit} ${tooltips ? textMutedOnCanvas : pageQuietText}`}
+        data-testid="agent-last-seen"
+      >
+        last seen <Timestamp at={seen} form="short" />
+      </span>
+    );
+  }
   if (state !== "unresponsive") {
     return null;
   }
-  const seen = lastSeen === undefined ? undefined : new Date(lastSeen).toISOString();
   return (
     <span
-      className={`${className === undefined ? "" : `${className} `}${tooltips ? "shrink-0" : "min-w-0 max-w-full"} text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
+      className={`${fit} ${tooltips ? inlineWarningText : pageStateText.waiting}`}
       data-testid="agent-unresponsive"
       title={
         tooltips

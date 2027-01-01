@@ -1,6 +1,6 @@
 import type { AgentStateRow } from "../../../web/src/api/types";
-import { type Endpoint, getEndpoint, UnmodelledQuery } from "../endpoint";
-import type { AgentSession } from "../world";
+import { type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
+import type { AgentSession, World } from "../world";
 
 const PAGE_LIMIT = 100;
 
@@ -11,16 +11,30 @@ function namedAgents(ids: readonly string[], roles: readonly string[]): void {
   }
 }
 
-function pageOf<Row>(items: readonly Row[]) {
-  return { items: items.slice(0, PAGE_LIMIT), limit: PAGE_LIMIT, offset: 0, total: items.length };
+function pageOf<Row>(items: readonly Row[], limit = PAGE_LIMIT) {
+  return { items: items.slice(0, limit), limit, offset: 0, total: items.length };
+}
+
+function absenceOf(world: World): { absence_unknown?: true } {
+  return world.absenceUnknown ? { absence_unknown: true } : {};
+}
+
+function newestSeenFirst(world: World): AgentSession[] {
+  return [...world.agentSessions].sort(
+    (left, right) =>
+      right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id)
+  );
 }
 
 export const agentEndpoints: readonly Endpoint[] = [
-  getEndpoint("/api/v1/agents", (world) =>
-    [...world.agentSessions].sort(
-      (left, right) =>
-        right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id)
-    )
+  getEndpoint("/api/v1/agents", newestSeenFirst),
+  getEndpoint(
+    "/api/v2/agents",
+    (world, ask) => ({
+      ...pageOf(newestSeenFirst(world), Number(singleQuery(ask, "limit") ?? PAGE_LIMIT)),
+      ...absenceOf(world),
+    }),
+    ["limit"]
   ),
   getEndpoint("/api/v1/me/asks/by-session", (world) => ({ sessions: [...world.asksBySession] })),
   getEndpoint(
@@ -68,7 +82,7 @@ export const agentStates = getEndpoint(
       )
       .sort((left, right) => left.session_id.localeCompare(right.session_id))
       .map(stateOf);
-    return pageOf(items);
+    return { ...pageOf(items), ...absenceOf(world) };
   },
   ["id", "role"]
 );

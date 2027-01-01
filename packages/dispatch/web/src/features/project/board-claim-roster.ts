@@ -15,6 +15,7 @@ export function useBoardClaimRoster(project: string, enabled: boolean) {
   const signature = useMemo(() => {
     if (!enabled || roster.isPending) return undefined;
     if (roster.isError) return roster.refilling ? "refilling" : "unreachable";
+    if (roster.absenceUnknown === undefined) return undefined;
     const blocked: string[] = [];
     const now = Date.now();
     for (const agent of roster.agents) {
@@ -27,8 +28,15 @@ export function useBoardClaimRoster(project: string, enabled: boolean) {
         continue;
       blocked.push(agent.session_id);
     }
-    return JSON.stringify(blocked.sort());
-  }, [enabled, roster.agents, roster.isError, roster.isPending, roster.refilling]);
+    return JSON.stringify([roster.absenceUnknown, blocked.sort()]);
+  }, [
+    enabled,
+    roster.absenceUnknown,
+    roster.agents,
+    roster.isError,
+    roster.isPending,
+    roster.refilling,
+  ]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `dataUpdatedAt` is the trigger: each answer of the roster reads the takeable board again where it fell back, also when the signature stays
   useEffect(() => {
     if (!enabled || signature === undefined) {

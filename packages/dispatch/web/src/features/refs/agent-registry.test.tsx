@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Agent, AgentStateRow } from "@legion/contracts";
+import type { Agent } from "@legion/contracts";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
@@ -8,7 +8,13 @@ import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
+import {
+  type AgentStatesRead,
+  ApiError,
+  api,
+  createApiClient,
+  NetworkError,
+} from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { capabilitiesForTarget } from "../conversation/delivery";
@@ -864,7 +870,7 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(text("a")).toBe("s-1:unknown:-");
     expect(text("failure")).toBe("refilling");
-    const held = Promise.withResolvers<AgentStateRow[]>();
+    const held = Promise.withResolvers<AgentStatesRead>();
     view.states.mockImplementation(() => held.promise);
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(text("a")).toBe("s-1:unknown:-");
@@ -893,7 +899,7 @@ test("a chunk's read fails: that chunk's states are unknown, and its failure is 
 test("a chunk read that fails after a newer read answered its sessions leaves them in the newer answer's state", async () => {
   const listed = [session("s-1"), session("s-2"), session("s-3")];
   const view = page(() => listed);
-  const held = Promise.withResolvers<AgentStateRow[]>();
+  const held = Promise.withResolvers<AgentStatesRead>();
   view.states.mockImplementationOnce(() => held.promise);
   try {
     await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
@@ -922,7 +928,7 @@ test("a chunk read that answers after a newer read answered its sessions leaves 
   const before = [session("s-1"), session("s-2"), session("s-3")];
   let listed = before;
   const view = page(() => listed);
-  const held = Promise.withResolvers<AgentStateRow[]>();
+  const held = Promise.withResolvers<AgentStatesRead>();
   view.states.mockImplementationOnce(() => held.promise);
   try {
     await view.show(<Reader name="a" sessions={["s-1", "s-2"]} />);
@@ -971,10 +977,44 @@ test("a live row's lastSeen is undefined from a chunk and the row's last_seen fr
   }
 });
 
+test("while an absence cannot be known, a live agent stays running and an old and a missing one are unknown, from a chunk and from the full list", async () => {
+  const seen = NOW - 24 * 60_000;
+  const listed = [session("s-live"), session("s-old", { last_seen: seen, state: "unresponsive" })];
+  const sessions = ["s-live", "s-old", "s-missing"];
+  let absenceUnknown = true;
+  const view = page(
+    () => listed,
+    () => absenceUnknown
+  );
+  const flip = async (unknown: boolean) => {
+    absenceUnknown = unknown;
+    await tick(AGENT_REGISTRY_POLL_MS);
+  };
+  try {
+    await view.show(<Reader name="a" sessions={sessions} />);
+    expect(text("a")).toBe(`s-live:running:- s-old:unknown:${seen} s-missing:unknown:-`);
+    await flip(false);
+    expect(text("a")).toBe(`s-live:running:- s-old:unresponsive:${seen} s-missing:not-running:-`);
+    await flip(true);
+    await view.show(
+      <>
+        <Reader name="a" sessions={sessions} />
+        <FullReader />
+      </>
+    );
+    const live = `s-live:running:${NOW - 3 * 60_000}`;
+    expect(text("a")).toBe(`${live} s-old:unknown:${seen} s-missing:unknown:-`);
+    await flip(false);
+    expect(text("a")).toBe(`${live} s-old:unresponsive:${seen} s-missing:not-running:-`);
+  } finally {
+    view.end();
+  }
+});
+
 test("a press awaits unread parties, and leaves none of its names polling after the answer", async () => {
   const listed = [session("pressed", { roles: ["reviewer"] }), session("drawn")];
   const view = page(() => listed);
-  const answer = Promise.withResolvers<AgentStateRow[]>();
+  const answer = Promise.withResolvers<AgentStatesRead>();
   view.states.mockReturnValueOnce(answer.promise);
   try {
     let answered = false;

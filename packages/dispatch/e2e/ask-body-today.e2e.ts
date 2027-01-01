@@ -1421,6 +1421,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/me/agents/state`,
     `${api}/projects`,
     `/api/v2/issues/${data.key}/subscribers`,
+    "/api/v2/agents",
     "/api/v2/me/inbox",
     "/api/v2/priorities",
   ]);
