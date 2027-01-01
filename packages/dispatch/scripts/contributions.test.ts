@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   statSync,
@@ -19,6 +20,8 @@ import {
   renderContributions,
   renderIndex,
 } from "../web/scripts/contributions/render";
+
+const RENDER = join(import.meta.dir, "..", "web", "scripts", "contributions", "render.ts");
 
 const made: string[] = [];
 
@@ -133,6 +136,34 @@ describe("a kind found by a suffix", () => {
       "web/src/features/two/two.scope.ts: no label",
     ]);
   });
+
+  test("reads the last property of a name, and fails when a spread or a computed name may set one after it", async () => {
+    const read = tree({
+      "web/src/features/a/a.scope.ts":
+        'export const contribution = { ...base, id: "a", label: "First", label: "A", order: 1 };\n',
+      "web/src/features/d/d.scope.ts":
+        'export const contribution = { id: "d", label: "D", ["label"]: "E", [`order`]: 3 };\n',
+    });
+    const { found } = await renderIndex({ kinds: [scope], packageDir: read });
+    expect(found[0]?.contributions.map((c) => c.fields)).toEqual([
+      { id: "a", label: "A", order: 1 },
+      { id: "d", label: "E", order: 3 },
+    ]);
+    const unread = tree({
+      "web/src/features/b/b.scope.ts":
+        'export const contribution = { id: "b", label: "B", ...other };\n',
+      "web/src/features/c/c.scope.ts":
+        'export const contribution = { id: "c", label: "C", [key]: "x" };\n',
+    });
+    expect(await errorsOf(renderContributions({ kinds: [scope], packageDir: unread }))).toEqual(
+      ["b", "c"].flatMap((file) =>
+        ["id", "label", "order"].map(
+          (field) =>
+            `web/src/features/${file}/${file}.scope.ts: ${field} may come from a spread or a computed name, which the script cannot read`
+        )
+      )
+    );
+  });
 });
 
 describe("a kind found by a call", () => {
@@ -177,17 +208,44 @@ describe("writing the modules", () => {
     expect(readFileSync(path, "utf8")).toContain('["b"]');
   });
 
-  test("parallel runs leave one whole file", async () => {
+  test("four processes that render at once each exit 0, and a reader sees no file or the whole file", async () => {
+    const entries = Array.from({ length: 2000 }, (_, at) => `{ id: "s${at}", label: "S${at}" }`);
     const root = tree({
-      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+      "web/src/features/a/a.scope.ts": `export const contributions = [\n${entries.join(",\n")},\n];\n`,
     });
-    await Promise.all(
-      Array.from({ length: 8 }, () => renderContributions({ kinds: [scope], packageDir: root }))
+    const runner = join(root, "render-once.ts");
+    writeFileSync(
+      runner,
+      `import { renderContributions } from ${JSON.stringify(RENDER)};\n` +
+        `const kind = { fields: { id: "required", label: "required" }, find: { roots: ["web/src/features"], suffix: ".scope.ts" }, name: "scope", ` +
+        `render: (found) => [{ body: "export const SCOPES = " + JSON.stringify(found.map((c) => c.fields.id)) + ";\\n", imports: [], module: "web/src/ids.generated.ts" }] };\n` +
+        `await renderContributions({ kinds: [kind], packageDir: ${JSON.stringify(root)} });\n`
     );
     const { modules } = await renderIndex({ kinds: [scope], packageDir: root });
-    expect(readFileSync(join(root, "web/src/ids.generated.ts"), "utf8")).toBe(
-      modules.get("web/src/ids.generated.ts") as string
+    const whole = modules.get("web/src/ids.generated.ts") as string;
+    const path = join(root, "web/src/ids.generated.ts");
+    const runs = Array.from({ length: 4 }, () =>
+      Bun.spawn([process.execPath, runner], { stderr: "pipe", stdout: "pipe" })
     );
+    const exits = Promise.all(runs.map((run) => run.exited));
+    let done = false;
+    void exits.then(() => {
+      done = true;
+    });
+    const partial: number[] = [];
+    while (!done) {
+      try {
+        const text = readFileSync(path, "utf8");
+        if (text !== whole) partial.push(text.length);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      await Bun.sleep(0);
+    }
+    expect(await exits).toEqual([0, 0, 0, 0]);
+    expect(partial).toEqual([]);
+    expect(readFileSync(path, "utf8")).toBe(whole);
+    expect(readdirSync(dirname(path)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
   });
 
   test("writes under another directory when given one, as Bazel's action does", async () => {

@@ -55,7 +55,20 @@ function literalValue(ts: TS, node: TypeScript.Expression): LiteralValue | undef
 function propertyName(ts: TS, name: TypeScript.PropertyName): string | undefined {
   if (ts.isIdentifier(name) || ts.isStringLiteral(name) || ts.isNumericLiteral(name))
     return name.text;
+  if (
+    ts.isComputedPropertyName(name) &&
+    (ts.isStringLiteralLike(name.expression) || ts.isNumericLiteral(name.expression))
+  ) {
+    return name.expression.text;
+  }
   return undefined;
+}
+
+function lastIndexOf<T>(items: readonly T[], keep: (item: T) => boolean): number {
+  for (let at = items.length - 1; at >= 0; at -= 1) {
+    if (keep(items[at] as T)) return at;
+  }
+  return -1;
 }
 
 function readFields(
@@ -66,15 +79,30 @@ function readFields(
   errors: string[]
 ): Record<string, LiteralValue> {
   const fields: Record<string, LiteralValue> = {};
-  const spread = object.properties.some((property) => ts.isSpreadAssignment(property));
+  const properties = object.properties;
+  // A spread, or a computed name the script cannot read, may set any field.
+  const lastUnread = lastIndexOf(
+    properties,
+    (property) =>
+      ts.isSpreadAssignment(property) ||
+      (property.name !== undefined && propertyName(ts, property.name) === undefined)
+  );
   for (const [field, need] of Object.entries(kind.fields ?? {})) {
-    const property = object.properties.find(
+    // The object takes the last property of a name, and a spread after that property sets each
+    // name that the spread object has.
+    const at = lastIndexOf(
+      properties,
       (candidate) => candidate.name !== undefined && propertyName(ts, candidate.name) === field
     );
+    if (at < lastUnread) {
+      errors.push(
+        `${where}: ${field} may come from a spread or a computed name, which the script cannot read`
+      );
+      continue;
+    }
+    const property = properties[at];
     if (property === undefined) {
-      if (spread)
-        errors.push(`${where}: ${field} may come from a spread, which the script cannot read`);
-      else if (need === "required") errors.push(`${where}: no ${field}`);
+      if (need === "required") errors.push(`${where}: no ${field}`);
       continue;
     }
     const value = ts.isPropertyAssignment(property)

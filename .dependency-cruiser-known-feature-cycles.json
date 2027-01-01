@@ -86,12 +86,6 @@
   {
     "rule": "feature-cycle",
     "from": "agents",
-    "to": "delivery",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "agents",
     "to": "doc",
     "owner": "INFRA-7732"
   },
@@ -530,18 +524,6 @@
   {
     "rule": "feature-cycle",
     "from": "decision-card",
-    "to": "writes",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "delivery",
-    "to": "conversation",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "delivery",
     "to": "writes",
     "owner": "INFRA-7732"
   },
@@ -1491,12 +1473,6 @@
     "rule": "feature-cycle",
     "from": "settings",
     "to": "credentials",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "settings",
-    "to": "delivery",
     "owner": "INFRA-7732"
   },
   {

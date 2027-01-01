@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,8 +27,6 @@ type countedRead struct {
 	deletes int64
 }
 
-// readWithCount reads the document's text as dispatch doc-read does: its token and its count of
-// deletes, which the command line prints as `Delete count:`.
 func readWithCount(t *testing.T, handler http.Handler, document string) countedRead {
 	t.Helper()
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
@@ -52,8 +51,6 @@ func blockTokenOf(t *testing.T, handler http.Handler, document, block string) st
 	return ""
 }
 
-// sessionEdit sends one edit batch as the command line does: a session's write naming its guard
-// and the count of deletes it was made at.
 func sessionEdit(t *testing.T, handler http.Handler, document string, op map[string]string, precondition map[string]any, deletes int64) *httptest.ResponseRecorder {
 	t.Helper()
 	return sessionEditAt(t, handler, "/api/v1/artifacts/"+document+"/edits", op, precondition, deletes)
@@ -82,8 +79,6 @@ func requireEditStored(t *testing.T, what string, response *httptest.ResponseRec
 	}
 }
 
-// requireRefusedUnwritten fails the test unless the edit wrote nothing and was refused with status
-// and code, and returns the words the refusal reads.
 func requireRefusedUnwritten(t *testing.T, what string, database *store.Store, document string, status int, code string, send func() *httptest.ResponseRecorder) string {
 	t.Helper()
 	updates, versions, _ := apitest.DocumentMutationCounts(t, database, document)
@@ -103,8 +98,6 @@ func askBlock(id, question string) string {
 	return ":::ask{#" + id + " urgency=\"med\" multiple=\"false\" state=\"open\"}\n" + question + "\n:::\n"
 }
 
-// writeAskBlocks writes markdown, which holds decision blocks, at the end of a new issue's spec as
-// a session does, settles the spec, and waits until the ask of each block in questions is indexed.
 func writeAskBlocks(t *testing.T, handler http.Handler, deps core.Deps, title, markdown string, questions map[string]string) (issueKey, spec string) {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", title, "Context\n")
@@ -123,8 +116,6 @@ func writeAskBlocks(t *testing.T, handler http.Handler, deps core.Deps, title, m
 	return issue.Key, issue.PrimaryArtifactID
 }
 
-// seedResolvedAsks writes two decision blocks into a new issue's spec, a1 and a2, and closes their
-// asks as a session does with dispatch resolve-ask: a1 retracted and a2 resolved.
 func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec string) {
 	t.Helper()
 	questions := map[string]string{"a1": "Which one?", "a2": "Which other?"}
@@ -145,9 +136,6 @@ func seedResolvedAsks(t *testing.T, handler http.Handler, deps core.Deps) (spec 
 	return spec
 }
 
-// historyText reads document's text with its blocks, which a read builds from the document's
-// stored history (a room loaded from Postgres when none is open), not from a saved version, and
-// fails the test unless the read answers 200.
 func historyText(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
 	response := apitest.TextRead(t, handler, "/api/v1/artifacts/"+document+"/text?blocks=true", true)
@@ -159,9 +147,6 @@ func historyText(t *testing.T, handler http.Handler, document string) string {
 	}](t, response).Markdown
 }
 
-// requireNamesBothCounts fails the test unless words, the refusal of a write naming a count of
-// deletes above the document's, name the count sent and the document's, say that no read gives
-// such a count, and do not say the document was deleted since the read.
 func requireNamesBothCounts(t *testing.T, what string, words string, sent, document int64) {
 	t.Helper()
 	if words == docs.DocumentDeletedSinceReadMessage {
@@ -265,8 +250,6 @@ type countCaller struct {
 	capable     bool
 }
 
-// countCallers are the callers of a content write: a page that names the document-delete
-// capability, the command line (a request that names no page build), and a page of an earlier build.
 var countCallers = []countCaller{
 	{name: "a page with the capability", build: apitest.CurrentPageBuild, capable: true},
 	{name: "a caller that names no build"},
@@ -275,7 +258,7 @@ var countCallers = []countCaller{
 
 type countRoute struct {
 	name, method, path, document string
-	operation                    string // the /api/v2 operation, "" at /api/v1
+	operation                    string
 	rebuild                      bool
 	body                         func(words string) map[string]any
 }
@@ -300,9 +283,12 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 	insert := func(words string) map[string]any {
 		return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": words + "."}}}
 	}
-	upload := func(name, prefix string) func(string) map[string]any {
+	upload := func(document model.Artifact, prefix string) func(string) map[string]any {
 		return func(words string) map[string]any {
-			return map[string]any{"name": name, "content": prefix + " " + words + ".\n"}
+			return map[string]any{
+				"name": document.Name, "content": prefix + " " + words + ".\n",
+				"precondition": apitest.UploadBase(t, handler, document.ID),
+			}
 		}
 	}
 	rebuild := func(words string) map[string]any { return map[string]any{"markdown": "Notes. " + words + ".\n"} }
@@ -312,10 +298,10 @@ func TestEveryContentWriteRefusesACountNoReadPrinted(t *testing.T) {
 		{name: "an edit batch at /api/v2", method: http.MethodPost, document: spec, operation: "/api/v2/artifacts/{id}/edits", path: "/api/v2/artifacts/" + spec + "/edits", body: insert},
 		{name: "an edit batch by an issue document's slug", method: http.MethodPost, document: notes.ID, path: "/api/v1/issues/" + issueKey + "/artifacts/" + notes.Slug + "/edits", body: insert},
 		{name: "an edit batch by a project document's slug", method: http.MethodPost, document: project.ID, path: "/api/v1/projects/TEST/artifacts/" + project.Slug + "/edits", body: insert},
-		{name: "an upload over an issue document at /api/v1", method: http.MethodPost, document: notes.ID, path: "/api/v1/issues/" + issueKey + "/artifacts", body: upload("notes.md", "Notes.")},
-		{name: "an upload over an issue document at /api/v2", method: http.MethodPost, document: notes.ID, operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + issueKey + "/artifacts", body: upload("notes.md", "Notes.")},
-		{name: "an upload over a project document at /api/v1", method: http.MethodPost, document: project.ID, path: "/api/v1/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
-		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload("project-notes.md", "Project notes.")},
+		{name: "an upload over an issue document at /api/v1", method: http.MethodPost, document: notes.ID, path: "/api/v1/issues/" + issueKey + "/artifacts", body: upload(notes, "Notes.")},
+		{name: "an upload over an issue document at /api/v2", method: http.MethodPost, document: notes.ID, operation: "/api/v2/issues/{key}/artifacts", path: "/api/v2/issues/" + issueKey + "/artifacts", body: upload(notes, "Notes.")},
+		{name: "an upload over a project document at /api/v1", method: http.MethodPost, document: project.ID, path: "/api/v1/projects/TEST/artifacts", body: upload(project, "Project notes.")},
+		{name: "an upload over a project document at /api/v2", method: http.MethodPost, document: project.ID, operation: "/api/v2/projects/{key}/artifacts", path: "/api/v2/projects/TEST/artifacts", body: upload(project, "Project notes.")},
 		{name: "a rebuild from markdown at /api/v1", method: http.MethodPost, document: notes.ID, rebuild: true, path: "/api/v1/artifacts/" + notes.ID + "/rebuild", body: rebuild},
 		{name: "a rebuild from markdown at /api/v2", method: http.MethodPost, document: notes.ID, rebuild: true, operation: "/api/v2/artifacts/{id}/rebuilds", path: "/api/v2/artifacts/" + notes.ID + "/rebuilds", body: rebuild},
 		{name: "a decision block's reword at /api/v1", method: http.MethodPatch, document: spec, path: "/api/v1/asks/" + askID, body: reword},

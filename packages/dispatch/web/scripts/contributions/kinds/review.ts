@@ -47,6 +47,7 @@ export const kind: ContributionKind = {
   fields: { kind: "required", layers: "optional", name: "required", pattern: "required" },
   idField: "name",
   order: (contribution) => routeOf(stringField(contribution, "pattern")),
+  reads: ["web/src/route-data.ts"],
   refuseImport: ({ resolved, specifier, typeOnly }) =>
     resolved === KIT || (specifier === "@playwright/test" && typeOnly)
       ? undefined
@@ -93,12 +94,17 @@ export const kind: ContributionKind = {
       const name = alias.get(contribution.file);
       return contribution.index === undefined ? `  ${name},` : `  ${name}[${contribution.index}],`;
     });
+    const names = contributions.map((contribution) =>
+      JSON.stringify(stringField(contribution, "name"))
+    );
     return [
       {
         body:
           "export const reviewContributions: readonly ReviewRoute[] = [\n" +
           entries.map((entry) => `${entry}\n`).join("") +
-          "];\n",
+          "];\n\n" +
+          "// Each entry's name, so that a reader that names an entry fails the typecheck once it is renamed.\n" +
+          `export type ReviewName =${names.length === 0 ? " never" : names.map((name) => `\n  | ${name}`).join("")};\n`,
         imports: [
           `import type { ReviewRoute } from "${importPath(MODULE, KIT)}";`,
           ...files.map(

@@ -69,6 +69,11 @@ export interface ContributionKind {
   readonly render?: (contributions: readonly Contribution[]) => readonly GeneratedPart[];
   /** The lines the kind adds to `--print-sets`. */
   readonly sets?: (contributions: readonly Contribution[]) => Promise<readonly string[]>;
+  /**
+   * The files beside its contributions that the kind reads, such as a module it imports, as paths
+   * from packages/dispatch. The dev server renders again when one changes.
+   */
+  readonly reads?: readonly string[];
 }
 
 /** The import path from one module to another, both as paths from packages/dispatch. */

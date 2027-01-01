@@ -160,9 +160,12 @@ function checkUnique(
     for (const contribution of contributions) {
       const value = contribution.fields[field];
       if (field === idField && typeof value !== "string") {
-        errors.push(
-          `${describe(contribution)}: its ${kind.name} id, ${field}, is not a string literal`
-        );
+        // A field of `fields` that the script could not read already has its error.
+        if (value !== undefined || kind.fields?.[field] === undefined) {
+          errors.push(
+            `${describe(contribution)}: its ${kind.name} id, ${field}, is not a string literal`
+          );
+        }
         continue;
       }
       const values = Array.isArray(value) ? value : value === undefined ? [] : [value];

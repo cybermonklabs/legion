@@ -7,6 +7,8 @@
 // and the generated modules come from the build's own action (:contributions_generated in
 // packages/dispatch/BUILD.bazel). render.ts is loaded only here, so such a copy needs this file alone.
 
+export {};
+
 if (process.env.TEST_SRCDIR === undefined) {
   const { renderContributions } = await import("./render");
   await renderContributions();
