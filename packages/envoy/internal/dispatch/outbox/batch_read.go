@@ -38,6 +38,7 @@ type pendingEvent struct {
 	asksUnfollow   bool
 	reachesNobody  bool
 	anyPrivate     bool
+	private        bool
 	somebodyMisses bool
 }
 
@@ -54,6 +55,9 @@ type recordIssue struct {
 }
 
 const recordLanePrefix = "record-event:"
+
+// batchProjectSQL is the project of an event of readBatchSQL (pendingEvent.project).
+const batchProjectSQL = `coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)`
 
 const controllerFeedOwnerPrefix = "controller-feed:"
 const controllerFeedSQL = `type = '` + model.ControllerFeedEventType + `'`
@@ -132,7 +136,7 @@ var readBatchSQL = `
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.PrivateProjectSQL(batchProjectSQL) + `, ` + access.SomebodyMissesSQL(batchProjectSQL) + `
 	from ranked r
 	cross join lateral (select * from events where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -220,6 +224,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.marked,
 			&recorded,
 			&item.anyPrivate,
+			&item.private,
 			&item.somebodyMisses,
 		); err != nil {
 			item.failure = fmt.Errorf("read event: %w", err)

@@ -26,6 +26,7 @@ type standInSessions struct {
 	read    func() (listenerwire.SendsResolveAnswer, error)
 	roles   listenerwire.SessionsRolesAnswer
 	reads   int
+	asked   listenerwire.SendsResolveReadRequest
 	// resolve answers each of the requests, which resolved keeps.
 	resolve  func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 	resolved []listenerwire.SendsResolveRequest
@@ -39,8 +40,8 @@ func (s *standInSessions) Unfollow(context.Context, string, []string, listenerwi
 	return nil, s.err
 }
 
-func (s *standInSessions) Read(context.Context, listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
-	s.reads++
+func (s *standInSessions) Read(_ context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	s.reads, s.asked = s.reads+1, request
 	if s.read != nil {
 		return s.read()
 	}
@@ -248,6 +249,41 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				if err != nil || len(listed) > 1 || state != row.listed {
 					t.Errorf("%s = %+v (%v), want the state %q (empty for none)", name, listed, err, row.listed)
 				}
+			}
+		})
+	}
+}
+
+func TestPrivateCopyRefusalIsTheEndpointsWord(t *testing.T) {
+	t.Parallel()
+	outage := &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: errors.New("no answer")}
+	found := func(session, state string) listenerwire.SendsResolveAnswer {
+		return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{SessionID: session, State: state}}
+	}
+	for name, row := range map[string]struct {
+		answer listenerwire.SendsResolveAnswer
+		err    error
+		want   string
+		fails  bool
+	}{
+		"its token holds the project":     {answer: found("s1", listenerwire.ResolvedLive)},
+		"it does not answer":              {answer: found("s1", listenerwire.ResolvedUnresponsive)},
+		"it is stopped":                   {answer: found("s1", listenerwire.ResolvedStopped)},
+		"it is gone":                      {answer: found("s1", listenerwire.ResolvedGone), want: "gone"},
+		"nobody knows it":                 {answer: found("s1", listenerwire.ResolvedUnknown), want: "unknown"},
+		"its token lacks the project":     {answer: listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeOutsideProjects}, want: "outside_projects"},
+		"the answer is another session's": {answer: found("s2", listenerwire.ResolvedLive), fails: true},
+		"nothing answers":                 {err: outage, fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sessions := &standInSessions{read: func() (listenerwire.SendsResolveAnswer, error) { return row.answer, row.err }}
+			refusal, err := PrivateCopyRefusal(t.Context(), sessions, "s1", "SECRET")
+			if refusal != row.want || (err != nil) != row.fails || row.err != nil && !errors.Is(err, row.err) {
+				t.Errorf("PrivateCopyRefusal answered %q and %v, want %q, and an error: %t", refusal, err, row.want, row.fails)
+			}
+			if asked := sessions.asked; asked.ReadOnly != listenerwire.ResolveReadSend || asked.SessionID != "s1" || asked.Project == nil || *asked.Project != "SECRET" {
+				t.Errorf("the endpoint was asked %+v, want the word send, the session and the project", asked)
 			}
 		})
 	}
