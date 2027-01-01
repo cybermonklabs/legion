@@ -355,6 +355,7 @@ tool_harness_test(
     data = [
         ".github/scripts/ci-merge.py",
         ".github/scripts/ci-merge-checkout.sh",
+        ".github/scripts/inventory-priority.sh",
         ".github/workflows/ci.yaml",
         "REPO.bazel",
         "//bazel/sh:test-lib.sh",
