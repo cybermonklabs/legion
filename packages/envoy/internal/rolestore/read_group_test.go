@@ -446,16 +446,24 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 	}
 
-	t.Run("with a lower number over a higher one in the only store that has records", func(t *testing.T) {
-		const key = bus.RoleGroupRest
-		s := newReaderScene(t, r)
-		s.writes(firstBucket, key, onService(8))
-		s.writes(firstBucket, key, onListener(7))
-		s.spoil(t, groupsStream, key, "an error")
-		if got, err := s.reader.ReadGroup(testwait.Context(t), key); err == nil || got.Side != "" || got.Stop != roles.StopUnread || got.Remembered != 8 {
-			t.Errorf("the reader finds %+v (%v), want nobody, since it has read number 8", got, err)
-		}
-	})
+	for over, c := range map[string]struct {
+		value string
+		stop  roles.GroupStop
+	}{
+		"a lower number":              {text(t, bus.RoleGroupRest, onListener(7)), roles.StopUnread},
+		"a record of a later release": {laterRelease, roles.StopNewer},
+	} {
+		t.Run("with "+over+" and a spoiled value over number 8, and an empty second store", func(t *testing.T) {
+			const key = bus.RoleGroupRest
+			s := newReaderScene(t, r)
+			s.writes(firstBucket, key, onService(8))
+			s.put(t, firstBucket, key, []byte(c.value))
+			s.spoil(t, groupsStream, key, "an error")
+			if got, err := s.reader.ReadGroup(testwait.Context(t), key); (err != nil) != (c.stop == roles.StopUnread) || got.Side != "" || got.Stop != c.stop || got.Remembered != 8 {
+				t.Errorf("the reader finds %+v (%v), want nobody because of %q, and that number 8 was read", got, err, c.stop)
+			}
+		})
+	}
 
 	for name, in := range map[string]string{"": firstBucket, ", and somebody still installs the first store": copyBucket} {
 		t.Run("while another call has read a record and its store has not said that it counts"+name, func(t *testing.T) {

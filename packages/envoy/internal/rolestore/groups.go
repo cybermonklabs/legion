@@ -237,29 +237,22 @@ func (s *groupStore) record(ctx context.Context, bucket *Bucket, key string) (st
 		})
 		return last, err
 	})
-	var stored storedGroup
-	if last.Kind == bus.LeaderPut {
-		stored.Said, stored.covered = roles.GroupGood, newest != last.Revision
-		if stored.Group, stored.why = roles.DecodeGroup(key, last.Value); stored.why != nil {
-			stored.Said = roles.GroupNewer
-		}
-	} else if newest > 0 {
-		stored.Said, stored.why = roles.GroupSpoiled, bus.ErrNoGoodValue
+	stored := storedGroup{GroupAnswer: roles.GroupAnswer{Group: read}}
+	group, undecoded := roles.DecodeGroup(key, last.Value)
+	switch {
+	case err != nil && newer || err == nil && errors.Is(undecoded, roles.ErrNewerGroup):
+		stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
+	case errors.Is(err, bus.ErrNoGoodValue) || err == nil && read.Number == 0 && newest > 0:
+		stored.Said, stored.why = roles.GroupSpoiled, cmp.Or(err, bus.ErrNoGoodValue)
+	case err != nil:
+		stored.Said, stored.why = roles.GroupUnread, err
+	case group.Number < read.Number:
+		stored.Said, stored.why = roles.GroupUnread, errHigherNumber
+	case last.Kind == bus.LeaderPut:
+		stored.Said, stored.Group, stored.covered = roles.GroupGood, group, newest != last.Revision
 	}
-	if err == nil && stored.Said != roles.GroupNewer && read.Number > stored.Group.Number {
-		err = errHigherNumber
-	}
-	if err != nil {
-		stored.Said, stored.why, stored.Group = roles.GroupUnread, err, read
-		if errors.Is(err, bus.ErrNoGoodValue) {
-			stored.Said = roles.GroupSpoiled
-		}
-		if newer {
-			stored.Said, stored.why = roles.GroupNewer, roles.ErrNewerGroup
-		}
-		if !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) && !errors.Is(err, errHigherNumber) {
-			return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
-		}
+	if err != nil && !errors.Is(err, bus.ErrUnreadableSubject) && !errors.Is(err, bus.ErrNoGoodValue) {
+		return stored, fmt.Errorf("read %s of bucket %s: %w", key, s.name, err)
 	}
 	if stored.why != nil {
 		bucket.signals.UnreadableRecord()
