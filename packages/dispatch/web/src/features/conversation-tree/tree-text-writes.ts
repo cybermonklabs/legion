@@ -64,7 +64,7 @@ function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | un
 }
 
 export const treeTextWrite = defineWriteKind<string>({
-  adopts: (kept) => {
+  adopts: (kept): KeptWrite | undefined => {
     const edit = earlierEdit(kept);
     if (edit === undefined || kept.issue == null) return undefined;
     if (keepEarlierEdit(kept.login, kept.issue, edit) !== "none") {

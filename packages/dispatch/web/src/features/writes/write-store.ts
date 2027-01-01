@@ -207,9 +207,9 @@ export interface WriteKind<D, K = D> {
 }
 
 // biome-ignore lint/suspicious/noExplicitAny: each write's record is read only by its own kind.
-type AnyKind = WriteKind<any, any>;
+export type AnyWriteKind = WriteKind<any, any>;
 
-const kinds = new Map<string, AnyKind>();
+const kinds = new Map<string, AnyWriteKind>();
 
 export function defineWriteKind<D, K = D>(kind: WriteKind<D, K>): WriteKind<D, K> {
   kinds.set(kind.name, kind);
@@ -1013,7 +1013,7 @@ export class Writes {
     void this.#files.keepOnly(login);
   }
 
-  #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
+  #resume(kept: KeptWrite, kind: AnyWriteKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
     if (kind.resume !== undefined) attempt = kind.resume(detail, request);

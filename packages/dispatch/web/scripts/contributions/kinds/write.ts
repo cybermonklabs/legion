@@ -3,10 +3,14 @@
 // web/src/writes.generated.ts, which imports each kind's module and exports WRITE_KINDS. app.tsx
 // imports it before any page's code, so each kind is registered with the write store before a
 // reload's kept writes resume, on any page. A `defineWriteKind` call anywhere else fails the run.
+// WRITE_KINDS has the declared type AnyWriteKind: the type of a kind's record may be a name that
+// its module does not export, which a declaration of the inferred type could not name.
 
 import { type Contribution, type ContributionKind, importPath, stringField } from "../kind";
 
 const MODULE = "web/src/writes.generated.ts";
+
+const STORE = "web/src/features/writes/write-store";
 
 function aliases(contributions: readonly Contribution[]): Map<Contribution, string> {
   const names = new Map<Contribution, string>();
@@ -36,15 +40,18 @@ export const kind: ContributionKind = {
     return [
       {
         body:
-          "export const WRITE_KINDS = [\n" +
+          "export const WRITE_KINDS: readonly AnyWriteKind[] = [\n" +
           contributions.map((contribution) => `  ${alias.get(contribution)},\n`).join("") +
-          "] as const;\n",
-        imports: contributions.map((contribution) => {
-          const name = alias.get(contribution);
-          const imported =
-            name === contribution.exportName ? name : `${contribution.exportName} as ${name}`;
-          return `import { ${imported} } from "${importPath(MODULE, contribution.file)}";`;
-        }),
+          "];\n",
+        imports: [
+          `import type { AnyWriteKind } from "${importPath(MODULE, STORE)}";`,
+          ...contributions.map((contribution) => {
+            const name = alias.get(contribution);
+            const imported =
+              name === contribution.exportName ? name : `${contribution.exportName} as ${name}`;
+            return `import { ${imported} } from "${importPath(MODULE, contribution.file)}";`;
+          }),
+        ],
         module: MODULE,
       },
     ];

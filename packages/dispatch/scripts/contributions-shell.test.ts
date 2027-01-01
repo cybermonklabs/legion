@@ -147,9 +147,10 @@ describe("the write-kind kind", () => {
         'export const pinWrite = defineWriteKind({ name: "unpin", run: send });\n',
     });
     expect(await moduleOf(writeKind, root, "web/src/writes.generated.ts")).toEndWith(
-      'import { pinWrite } from "./features/a/a-writes";\n' +
+      'import type { AnyWriteKind } from "./features/writes/write-store";\n' +
+        'import { pinWrite } from "./features/a/a-writes";\n' +
         'import { pinWrite as pinWrite2 } from "./features/b/b-writes";\n\n' +
-        "export const WRITE_KINDS = [\n  pinWrite,\n  pinWrite2,\n] as const;\n"
+        "export const WRITE_KINDS: readonly AnyWriteKind[] = [\n  pinWrite,\n  pinWrite2,\n];\n"
     );
   });
 
