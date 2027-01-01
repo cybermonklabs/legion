@@ -20,6 +20,10 @@ func (s *Server) JudgeIDPrefixes(ctx context.Context, q core.Queryer, caller cor
 	return requestkit.LayerJudgement{Undecided: !readable}, nil
 }
 
+func (s *Server) JudgeFullMembersOnly(_ context.Context, _ core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.LayerJudgement{Refusal: apiaccess.FullMembersOnlyRefusal(*step.Route, caller.Viewer)}, nil
+}
+
 func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
 	route := *step.Route
 	if !apiaccess.SightHoldsNoRow(route.Sight) {
