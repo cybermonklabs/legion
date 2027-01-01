@@ -104,7 +104,6 @@ func (s *server) claimGrant(w http.ResponseWriter, r *http.Request, req GrantReq
 	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }
 
-// mintFor gives the grant of a claim that proved itself, unless its process is out of date or its work ended.
 func (s *server) mintFor(w http.ResponseWriter, r *http.Request, machine *supervise.Machine, c supervise.Claim) (credential.Grant, bool) {
 	if s.refuseIfStaleClaimFailure(w, r, c) {
 		return credential.Grant{}, false

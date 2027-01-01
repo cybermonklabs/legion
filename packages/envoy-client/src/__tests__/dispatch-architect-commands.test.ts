@@ -33,7 +33,6 @@ interface PublicKey {
   readonly y?: string | undefined;
 }
 
-/** The thumbprint of a key as RFC 7638 computes it. */
 function thumbprint({ crv, kty, x, y }: PublicKey): string {
   return createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
 }
@@ -295,7 +294,6 @@ describe("the architect's commands at the Legion daemon", () => {
       { code: "USE_DPOP_NONCE", error: "sign the request again" },
       { status: 401, headers: { "DPoP-Nonce": nonce } }
     );
-  /** Closes ACME-1 at a daemon that gives `answers` in turn. Time passes while the command sleeps, and by what an answer takes. */
   async function close(answers: readonly ((takes: (ms: number) => void) => Response)[]) {
     let at = 0;
     let err = "";

@@ -11,7 +11,6 @@ import (
 
 // RequestProof is what the proof of one HTTP request says, once its signature holds.
 type RequestProof struct {
-	// Thumbprint names the key that signed the proof.
 	Thumbprint string
 	ID         string
 	Nonce      string
@@ -37,7 +36,6 @@ func ReadRequestProof(proof, method, target string) (RequestProof, error) {
 	return RequestProof{Thumbprint: parsed.Thumbprint, ID: parsed.ID, Nonce: parsed.Nonce, IssuedAt: parsed.IssuedAt}, nil
 }
 
-// sameTarget reports whether two URLs name one HTTP resource. A client may write the scheme's own port or leave it out.
 func sameTarget(signed, target string) bool {
 	a, aErr := url.Parse(signed)
 	b, bErr := url.Parse(target)

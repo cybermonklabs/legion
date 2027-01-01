@@ -99,7 +99,6 @@ type Options struct {
 	Record               record.Store
 	Dispatch             dispatch.Client
 	TakeTask             TaskTaker
-	// DaemonURL is the address at which agents reach this server. A proof that an agent signs names it.
 	DaemonURL            string
 	ClaimReady           func(c supervise.Claim)
 	ClaimRegistered      func(c supervise.Claim)

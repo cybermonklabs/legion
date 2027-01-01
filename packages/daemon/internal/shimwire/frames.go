@@ -414,9 +414,7 @@ type LauncherChild struct {
 	PID          int                `json:"pid"`
 	Agent        *LauncherAgent     `json:"agent,omitempty"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
-	// ProcessKey is the thumbprint of the key that the launcher of a pane made for this run. In a pod
-	// AgentSecrets carries the thumbprint.
-	ProcessKey string `json:"processKey,omitempty"`
+	ProcessKey   string             `json:"processKey,omitempty"`
 }
 
 type LauncherExit struct {

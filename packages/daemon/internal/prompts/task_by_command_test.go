@@ -23,7 +23,6 @@ var legionToolWords = []string{
 // pluginsName is a skill or a helper under the name of a plugin that an agent by command does not load.
 var pluginsName = regexp.MustCompile("(legion|superpowers|compound-engineering):[a-z<]")
 
-// rolesByCommand are the roles that work on an issue's tasks and get them with a command.
 var rolesByCommand = []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
 
 func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) {
@@ -105,7 +104,6 @@ func TestTheTextOfAPlansRoleByCommandNamesNoLegionOperation(t *testing.T) {
 	}
 	for typ, title := range map[plan.Type]string{plan.TypePlanning: "# Planner", plan.TypeImplementation: "# Implementer",
 		plan.TypeTesting: "# Tester", plan.TypeReview: "# Reviewer",
-		// A designer has no text of its own beside the plan's.
 		plan.TypeDesign: ""} {
 		parts, err := composer.ComposeStep(typ, own)
 		if err != nil {

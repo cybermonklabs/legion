@@ -1065,7 +1065,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	}
 	hello, _ := ev.(StreamHello)
 	if hello.AgentSecrets != nil && m.claim.Locator != nil {
-		// The daemon knows a request of the agent by this key, also where no broker takes the key.
 		m.pinHelloKey(m.claim.Locator.Incarnation, hello.AgentSecrets.Thumbprint)
 	}
 	if hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
