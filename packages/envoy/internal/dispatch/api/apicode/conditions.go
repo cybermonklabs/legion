@@ -56,9 +56,14 @@ var (
 	//carry:part legion_conditions.go
 	//carry:part architecture_conditions.go
 	//carry:part search_conditions.go
-	// SourceMapMissing is the {file} of GET /api/v2/source-maps/{file} that names no source map
-	// a build stored: a name that is no chunk's map (`<chunk>.js.map`), or one no build stored.
-	SourceMapMissing = shared("source map missing", SourceMapNotFound)
+	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
+	// build stored: a name that no chunk can have, or one whose map no build stored.
+	SourceMapMissing = Condition{"source map missing"}
+	// SourceMapNameHoldsNUL is a name in GET /assets/{chunk}.js.map that holds U+0000.
+	SourceMapNameHoldsNUL = Condition{"source map name holds a nul character"}
+	// SourceMapNameNotUTF8 is a name in GET /assets/{chunk}.js.map that holds a byte that is not
+	// UTF-8, answered INVALID_UTF8.
+	SourceMapNameNotUTF8 = Condition{"source map name not utf-8"}
 	//carry:part agents_conditions.go
 )
 
@@ -85,8 +90,8 @@ var (
 // The conditions of the revision a write is made over.
 var (
 	// RevisionMissing is a write that takes effect only over the state its caller read, sent without
-	// the revision of that state: an If-Match left out, empty or `*`, or an answer to an ask with no
-	// expected_edited_at.
+	// the revision of that state: an If-Match left out, empty or `*`, an answer to an ask with no
+	// expected_edited_at, or an upload with no precondition that replaces a document Dispatch can read.
 	RevisionMissing = shared("revision missing", PreconditionRequired)
 	// RevisionMoved is such a write with a revision that what it changes no longer stands at, or a
 	// revision of what does not exist yet.
@@ -257,7 +262,7 @@ var (
 	// refills it.
 	EnvoyListRefilling = Condition{"envoy listener refilling"}
 	//carry:part documents_conditions.go
-	// SourceMapReadsAtCapacity is a source map read (GET /api/v2/source-maps/{file}) that took none
+	// SourceMapReadsAtCapacity is a source map read (GET /assets/{chunk}.js.map) that took none
 	// of the slots of the reads one process runs at once within its wait, or whose read of the
 	// store, in a slot, did not end within its bound while its caller still waited.
 	SourceMapReadsAtCapacity = Condition{"source map reads at capacity"}

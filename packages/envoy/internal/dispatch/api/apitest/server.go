@@ -334,6 +334,14 @@ func AwaitResponse(t *testing.T, responses <-chan *httptest.ResponseRecorder) *h
 	return testwait.Receive(t, "the concurrent request's answer", responses)
 }
 
+// PreconditionRequiredStatus is the status of PRECONDITION_REQUIRED at the address at, or under the version of the API that at names.
+func PreconditionRequiredStatus(at string) int {
+	if strings.Contains(at, "v1") {
+		return http.StatusBadRequest
+	}
+	return http.StatusPreconditionRequired
+}
+
 func DispatchRequest(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -418,7 +426,8 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 			  and a.attname <> all($1::text[])) end
 		from pg_tables t
 		where t.schemaname = 'public'
-		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up')
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
 	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)

@@ -745,3 +745,88 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 		t.Fatalf("messages = %+v, %v; want exactly one marked message", bodies, err)
 	}
 }
+
+type unlistedUploadTransport struct {
+	base      http.RoundTripper
+	loseReply bool
+	keys      []string
+}
+
+func (p *unlistedUploadTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Path, "/artifacts") {
+		return p.base.RoundTrip(req)
+	}
+	if req.Method == http.MethodGet {
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(dispatchtest.RawPage([]byte("[]")))), Request: req}, nil
+	}
+	p.keys = append(p.keys, req.Header.Get(dispatch.IdempotencyKeyHeader))
+	response, err := p.base.RoundTrip(req)
+	if err != nil || !p.loseReply {
+		return response, err
+	}
+	p.loseReply = false
+	_, _ = io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	return nil, errors.New("test dropped the reply to the upload")
+}
+
+func TestAnUploadTheListDoesNotShowNeverReplacesADocument(t *testing.T) {
+	t.Parallel()
+	base, token := startScratchDispatch(t)
+	issue := createScratchDispatchIssue(t, base)
+	direct := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		document  string
+		row       int64
+		loseReply bool
+		others    bool
+		uploads   int
+		refusal   string
+	}{
+		{name: "its own document, whose reply was lost", document: "own-list", row: 42, loseReply: true, uploads: 2},
+		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 428 and code PRECONDITION_REQUIRED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.others {
+				dispatchCall(t, base, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": tc.document, "content": "Another writer's list."}, nil)
+			}
+			now := time.Now().UTC()
+			row := record.OutboxRow{ID: tc.row, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
+			payload := record.MessagePost{Body: "The full list is a document of this issue.", Artifact: &record.MessageArtifact{Name: tc.document, Content: "A full list."}}
+			transport := &unlistedUploadTransport{base: signedScratchDaemonTransport(t, "LEGION", nil), loseReply: tc.loseReply}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if tc.loseReply {
+				if err := runner.message(ctx, row, payload); err == nil || permanentRefusal(row, err) {
+					t.Fatalf("the run whose upload lost its reply = %v, want a failure the row runs again on", err)
+				}
+			}
+			if err := runner.message(ctx, row, payload); err != nil {
+				t.Fatalf("message: %v, want the comment posted", err)
+			}
+
+			documents, err := direct.Artifacts(ctx, issue)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := slices.DeleteFunc(documents, func(document dispatch.Artifact) bool { return document.Slug != tc.document })
+			if len(held) != 1 || held[0].LatestVersion != 1 {
+				t.Errorf("the issue holds %+v as %s, want one document at version 1", held, tc.document)
+			}
+			bodies, err := direct.NoticeBodiesSince(ctx, issue, now.Add(-time.Second))
+			bodies = slices.DeleteFunc(bodies, func(body dispatch.NoticeBody) bool {
+				return !strings.Contains(body.Body, record.MessageMarker(tc.row))
+			})
+			if err != nil || len(bodies) != 1 {
+				t.Fatalf("the row's comments = %+v, %v; want one", bodies, err)
+			}
+			if said := strings.Contains(bodies[0].Body, "Dispatch refused"); said != (tc.refusal != "") || !strings.Contains(bodies[0].Body, tc.refusal) {
+				t.Errorf("the comment reads %q, want it to state the refusal %q", bodies[0].Body, tc.refusal)
+			}
+			if want := slices.Repeat([]string{fmt.Sprintf("legion-LEGION-outbox-%d-document", tc.row)}, tc.uploads); !slices.Equal(transport.keys, want) {
+				t.Errorf("uploads were sent under the keys %q, want %q", transport.keys, want)
+			}
+		})
+	}
+}
