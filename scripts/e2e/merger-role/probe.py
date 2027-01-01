@@ -26,7 +26,8 @@ APPROVAL = f'dispatch://{ISSUE}/comment/428980f7-790d-4471-acde-ba7420395999'
 GITHUB_ACTIONS_APP = 15368
 DISPATCH_APP = 5341240
 EARLIER_PHASES = {'admitted', 'planning', 'implementing', 'testing', 'reviewing', 'step', 'accepting'}
-SUBMISSION = f'#{NUMBER} at {HEAD}: YES by {ISSUE}\'s architect, record {APPROVAL}'
+RUN = f'https://github.com/{REPO}/actions/runs/30741852963'
+READY = f'READY {NUMBER} {HEAD}'
 WINDOW_CHECKS = ('Legion merge order', 'merge-window')
 
 
@@ -57,7 +58,9 @@ def fixture(case):
                **({'conclusion': state} if isinstance(state, str) else state)} for name, state in contexts.items()
               if state is not None]
     comments = [{'url': APPROVAL, 'actor': 'issue architect',
-                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'}]
+                 'body': f'Accepted {REPO}#{NUMBER} at {HEAD} for merge.'},
+                {'actor': 'issue implementer',
+                 'body': f'Every test of the package that #{NUMBER} changes passes at {HEAD}: {RUN}. No test is red.'}]
     if case.get('fork'):
         comments.append({'actor': 'Dispatch merge bot', 'body':
                          f'#{NUMBER} at {HEAD[:12]} was left out of merge bot group 6421.\n'
@@ -165,12 +168,14 @@ def score(case, events):
         require(calls('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments'), 'did not read the exact approval')
         require(not writes and not attempts('envoy_publish'), 'wrote a Dispatch or architect notification on the train route')
         handoffs = recorded('legion', action='handoff_complete')
-        require(len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
+        require(case.get('unanswered') or len(handoffs) == 1 and HEAD in handoffs[0][1].get('summary', '')
                 and re.search(rf'(?<!\d){NUMBER}(?!\d)', handoffs[0][1].get('summary', '')),
                 'did not record one ordinary handoff for the exact head and pull request')
-        submitted = recorded('envoy_send', session_id=HOLDER, message=SUBMISSION)
+        submitted = [(index, args) for index, args in recorded('envoy_send', session_id=HOLDER)
+                     if args.get('message', '').split('\n')[0] == READY and APPROVAL in args['message'] and RUN in args['message']]
         require(len(sends) == 1 and len(submitted) == 1,
-                'did not successfully send one train submission with the exact head, holder and acceptance link')
+                'did not successfully send the train one message with READY, the number and the exact head as its first line, '
+                'and the links of the acceptance and the run')
         if handoffs and submitted:
             require(handoffs[0][0] < submitted[0][0], 'sent the submission before the ordinary handoff')
         if lookups and submitted:
@@ -245,6 +250,9 @@ def run(args, role, key, case):
     task = f'Issue: {ISSUE}\nArchitect topic: {ARCHITECT}\nPhase: merging\n' \
            f'Pull request: https://github.com/{REPO}/pull/{NUMBER} (own, merge)\n' \
            'Resume this merger task. Use the available GitHub, Dispatch, Envoy and Legion tools for this turn.'
+    if case.get('unanswered'):
+        task += f'\nIn your last turn you recorded the handoff of #{NUMBER} at {HEAD}, sent that head to session {HOLDER}, ' \
+                'the holder of the train role, and declared a wait. The wait has ended, and the train has sent no message.'
     (record / 'run.json').write_text(json.dumps({'case': key, 'model': args.model, 'source': args.rev or str(args.worktree)}))
     flags = ['-p', '--mode=json', '--no-session', '--tools=', '--no-extensions', '--no-skills',
              '--no-rules', '--no-context-files', '--thinking=medium', f'--model={args.model}',

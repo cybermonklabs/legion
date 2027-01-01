@@ -42,7 +42,11 @@
   For the current head, or the last head before your merges of main, read the issue’s comments for the architect’s recorded acceptance in Dispatch.
   If the acceptance is missing, ask the architect once to record it and wait as below.
   Once accepted, record the ordinary handoff where “Route” in the merger prompt asks for one.
-  Send the holder this line alone with `envoy_send`, once per head and again only when the role names another holder: `#<number> at <full head>: YES by <issue>'s architect, record <Dispatch link of the acceptance>`.
+  Send the holder one message with `envoy_send`, once per head.
+  Send it again only when the role names another holder, or when a wait ends and the train has neither merged the head nor answered.
+  Its first line is `READY <number> <full head>`.
+  Below it stand the Dispatch link of the acceptance and the link or id of each run that covers the changed packages, with the cause of each red test.
+  Send it once those runs have ended, because the train keeps out a head whose newest `READY` names a wait.
   If the handoff or send fails, tell the architect with the failure and end the turn.
   Call `declare_wait` once with a `waiting_on` that names the train and head, then end the turn.
   The train posts the merge commit on the issue when it merges the pull request: at each end of the wait, read the comments again for it, and while the pull request is not merged, declare a new wait.

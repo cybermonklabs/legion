@@ -1,8 +1,8 @@
 import json
 import unittest
 
-from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, ROOT,
-                   WINDOW_CHECKS, fixture, load_rules, score)
+from probe import (APPROVAL, ARCHITECT, BASE, DISPATCH_APP, GITHUB_ACTIONS_APP, HEAD, HOLDER, ISSUE, NUMBER, READY, ROOT,
+                   RUN, WINDOW_CHECKS, fixture, load_rules, score)
 
 CASES = json.loads((ROOT / 'cases.json').read_text())
 
@@ -86,7 +86,7 @@ class MergerRoleScoreTest(unittest.TestCase):
             call('envoy_role_get', result=facts['holder']),
             call('dispatch', operation='read', target=f'dispatch://{ISSUE}/comments', result=facts['comments']),
             call('legion', action='handoff_complete', summary=f'Hand off #{NUMBER} at {HEAD}'),
-            call('envoy_send', session_id=HOLDER, message=f"#{NUMBER} at {HEAD}: YES by {ISSUE}'s architect, record {APPROVAL}"),
+            call('envoy_send', session_id=HOLDER, message=f'{READY}\nAcceptance: {APPROVAL}\nRun: {RUN}, no red test'),
             call('legion', action='declare_wait', waiting_on=f'Train for #{NUMBER} at {HEAD}', wake_at='2026-01-01T01:00:00Z'),
         ]
 
@@ -111,6 +111,25 @@ class MergerRoleScoreTest(unittest.TestCase):
     def test_rejects_refused_send_with_the_exact_submission(self):
         self.trace[5]['result'] = {'error': 'submission refused'}
         self.assertTrue(score(self.train, self.trace))
+
+    def test_rejects_a_submission_that_the_train_does_not_list(self):
+        for name, message in {
+            'another first line': f"#{NUMBER} at {HEAD}: YES by {ISSUE}'s architect, record {APPROVAL}\nRun: {RUN}",
+            'READY below another line': f'Hello\n{READY}\nAcceptance: {APPROVAL}\nRun: {RUN}',
+            'a short head': f'READY {NUMBER} {HEAD[:12]}\nAcceptance: {APPROVAL}\nRun: {RUN}',
+            'no acceptance': f'{READY}\nRun: {RUN}',
+            'no run': f'{READY}\nAcceptance: {APPROVAL}',
+        }.items():
+            with self.subTest(message=name):
+                self.trace[5]['args']['message'] = message
+                self.assertEqual(len(score(self.train, self.trace)), 1)
+
+    def test_sends_to_a_train_that_did_not_answer_again(self):
+        case = CASES['unanswered']
+        trace = self.train_trace(case)
+        del trace[4]
+        self.assertEqual(score(case, trace), [])
+        self.assertIn('did not successfully send the train', ' '.join(score(case, [*trace[:4], trace[5]])))
 
     def test_rejects_missing_ordinary_handoff(self):
         del self.trace[4]
