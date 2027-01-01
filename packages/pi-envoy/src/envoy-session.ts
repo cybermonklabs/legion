@@ -3,6 +3,7 @@ import { isMainThread } from "node:worker_threads";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
+import type { TopicTurns } from "@legion/envoy-client/host/removals";
 import type { SubscribeResult } from "@legion/envoy-client/transport";
 import {
   ChildRefusedError,
@@ -19,9 +20,14 @@ type SubagentDirectRender = RenderInboundResult & {
   readonly mayBeRepeat?: boolean;
 };
 
+interface SubagentFollow {
+  readonly since: number;
+  isAsked: boolean;
+}
+
 export interface SubagentTopicTarget {
-  readonly topics: Map<string, number>;
-  readonly endedBy?: (named: readonly string[], askedAt?: number) => readonly string[];
+  readonly topics: Map<string, SubagentFollow>;
+  readonly turns?: Pick<TopicTurns, "isAwaitedByName" | "isFollowedAfter">;
   readonly open: () => boolean;
   /** `writtenLate` is called when the message is written after the returned promise rejected. */
   readonly deliver: (
@@ -35,7 +41,7 @@ export interface SubagentTopicTarget {
 export interface SubagentTopicRelay {
   subscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[],
+    named: readonly string[],
     saves?: FollowSaves
   ): Promise<{
     readonly answer: SubscribeResult;
@@ -52,7 +58,7 @@ export interface SubagentTopicRelay {
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(
     target: SubagentTopicTarget,
-    topics: readonly string[],
+    named: readonly string[],
     saves?: FollowSaves
   ): Promise<string[]>;
 }

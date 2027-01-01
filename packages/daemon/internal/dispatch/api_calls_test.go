@@ -95,6 +95,13 @@ var documentedCalls = map[string]documentedCall{
 		},
 		routes: []string{"GET /api/v2/issues/{key}/artifacts"},
 	},
+	"IssuePullRequests": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.IssuePullRequests(ctx, callIssue))
+		},
+		refusals: []string{dispatch.IssueNotFound},
+		routes:   []string{"GET /api/v2/issues/{key}/pull-requests"},
+	},
 	"Ask": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.Ask(ctx, callUUID))
@@ -809,6 +816,7 @@ var ownStructs = map[string][]string{
 		"dispatch.CloseRecord",
 		"dispatch.CloseRequest",
 		"dispatch.CloseState",
+		"dispatch.IssuePullRequest",
 		"dispatch.OutsideTaskGrant",
 		"dispatch.PreparedPull",
 		"dispatch.PreparedPullAnswer",
@@ -824,6 +832,7 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskWorkflowImport",
 		"dispatch.TaskWorkflowImportReceipt",
 		"dispatch.WorkflowNotice",
+		"dispatch.issuePullRequestPage",
 		"dispatch.outageAnswer",
 		"dispatch.outageBody",
 		"dispatch.projectResponse",

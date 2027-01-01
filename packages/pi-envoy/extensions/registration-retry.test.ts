@@ -1920,6 +1920,7 @@ describe("envoy OMP extension", () => {
             expect({
               added: answered.details.added,
               error: typeof answered.details.registration_error,
+              saved: answered.details.saved,
               remembered,
               followed: (await session.followed()).includes(FIRST),
               registeredOnReturn: onReturn.length > 0,
@@ -1927,6 +1928,7 @@ describe("envoy OMP extension", () => {
             }).toEqual({
               added: [FIRST],
               error: "string",
+              saved: undefined,
               remembered: true,
               followed: true,
               registeredOnReturn: true,

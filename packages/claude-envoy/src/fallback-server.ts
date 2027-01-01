@@ -1,6 +1,6 @@
 import {
   legacyAgentSubject,
-  normalizeSubscriptionTopic,
+  ROLE_TOPIC_PREFIX,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { z } from "zod"
@@ -10,7 +10,7 @@ import {
   subscribeAnswer,
   unsubscribeAnswer,
 } from "../../envoy-client/src/host/follow-answers"
-import { FollowedTopics } from "../../envoy-client/src/host/followed-topics"
+import { FollowedTopics, noLongerFollowed } from "../../envoy-client/src/host/followed-topics"
 import type {
   InboundConnection,
   InboundSubscription,
@@ -369,7 +369,7 @@ export function mcpResult(value: unknown): {
 export interface TopicTracker {
   readonly epoch: string
   readonly followed: FollowedTopics
-  inTurn<Answer>(change: () => Promise<Answer>): Promise<Answer>
+  inOrder<T>(change: () => Promise<T>): Promise<T>
 }
 
 export function createTopicTracker(): TopicTracker {
@@ -377,10 +377,10 @@ export function createTopicTracker(): TopicTracker {
   return {
     epoch: crypto.randomUUID(),
     followed: new FollowedTopics(),
-    inTurn(change) {
-      const answer = changes.then(change)
-      changes = answer.catch(() => undefined)
-      return answer
+    inOrder(change) {
+      const changed = changes.then(change)
+      changes = changed.catch(() => undefined)
+      return changed
     },
   }
 }
@@ -445,16 +445,9 @@ export async function executeFallbackTool(
     }
     case EnvoyToolOperation.subscribe: {
       const args = parseArguments(spec, input)
-      return await topicTracker.inTurn(async () => {
-        const { named, refusals } = refusingEmptyTopics(args.topics)
-        const requested = expandSubscriptionTopics(named)
-        const followedBefore = new Set(
-          requested.filter((topic) => topic === inbox || followed.has(topic)),
-        )
-        const fresh = requested.filter((topic) => !followedBefore.has(topic))
-        const askedBefore = new Set(followed.asked())
-        for (const topic of fresh) followed.add(topic)
-        followed.ask(named)
+      const { named, refusals } = refusingEmptyTopics(args.topics)
+      return await topicTracker.inOrder(async () => {
+        const { requested, followedBefore, fresh } = followed.follow(named, inbox)
         try {
           const answer = await client.subscribe({
             sessionID: identity.id,
@@ -468,37 +461,32 @@ export async function executeFallbackTool(
             plugin: { name: "envoy-fallback", version: "1.0.0" },
             transcriptSources: UNKNOWN_TRANSCRIPT_SOURCES,
           })
+          followed.ask(named)
           const warnings = [...refusals, ...warningsForNamedTopics(answer, named)]
           return subscribeAnswer({ requested, followedBefore, warnings })
         } catch (error) {
           for (const topic of fresh) followed.delete(topic)
-          for (const topic of named.map(normalizeSubscriptionTopic)) {
-            if (!askedBefore.has(topic)) followed.unask(topic)
-          }
           throw error
         }
       })
     }
     case EnvoyToolOperation.unsubscribe: {
       const args = parseArguments(spec, input)
-      return await topicTracker.inTurn(async () => {
-        const askedBefore = followed.asked()
+      return await topicTracker.inOrder(async () => {
         const named = args.topics === undefined ? undefined : followed.endedBy(args.topics)
-        const removed = (named ?? [...followed]).filter((topic) => followed.delete(topic))
-        if (removed.length > 0) {
-          try {
-            await client.unsubscribe({
-              sessionID: identity.id,
-              topics: removed,
-              exactTopics: true,
-            })
-          } catch (error) {
-            for (const topic of removed) followed.add(topic)
-            followed.ask(askedBefore)
-            throw error
-          }
+        const ending = (named ?? [...followed]).filter((topic) => followed.has(topic))
+        const isForRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX)
+        const followedForRole = ending.filter(isForRole)
+        const ended = new Set(ending.filter((topic) => !isForRole(topic)))
+        const topics = noLongerFollowed(
+          expandSubscriptionTopics([...ended]),
+          (form) => form === inbox || (followed.has(form) && !ended.has(form)),
+        )
+        if (topics.length > 0) {
+          await client.unsubscribe({ sessionID: identity.id, topics, exactTopics: true })
         }
-        return unsubscribeAnswer({ named, removed, inbox })
+        const removed = [...ended].filter((topic) => followed.delete(topic))
+        return unsubscribeAnswer({ named, removed, inbox, followedForRole })
       })
     }
     case EnvoyToolOperation.listInterests: {

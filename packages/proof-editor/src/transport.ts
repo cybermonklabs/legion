@@ -173,9 +173,14 @@ export function createDocumentConnection({
   };
   const replaceAfter = (socket: WebSocket, ms: number) => {
     clearFocusTimer();
+    const unsent = socket.bufferedAmount;
     const replace = () => {
       focusTimer = undefined;
       if (destroyed || !websocket.shouldConnect || websocket.webSocket !== socket) {
+        return;
+      }
+      if (socket.bufferedAmount < unsent) {
+        replaceAfter(socket, ms);
         return;
       }
       if (silent?.opened === false) {

@@ -16,7 +16,6 @@ import {
 } from "./delivery";
 import { subscriptionRemoval } from "./dispatch-subscribe";
 import { messageFor } from "./errors";
-import type { FollowedTopics } from "./host/followed-topics";
 import { rememberedTopics } from "./stream-topics";
 
 export const DELIVERY_LEDGER_TTL_MS = DELIVERY_DUPLICATE_WINDOW_MS;
@@ -433,7 +432,7 @@ export function envoyNoticeText(fields: Readonly<Record<string, string>>): strin
 export interface ReplayedRemovalHost {
   readonly sessionID: string;
   readonly relay: RelayFollowClock | undefined;
-  readonly followed: Pick<FollowedTopics, "endedBy">;
+  endedBy(named: readonly string[]): readonly string[];
   close(topic: string): boolean;
   unregister(topics: readonly string[]): Promise<void> | void;
   followedChanged(closed: readonly string[]): Promise<unknown>;
@@ -449,7 +448,7 @@ export async function closeReplayedRemoval(
 ): Promise<readonly string[]> {
   const { topics = [], askedAt = frame.storedAtMs } =
     subscriptionRemoval(frame.data, host.sessionID) ?? {};
-  const closed = host.followed
+  const closed = host
     .endedBy(topics)
     .filter((topic) => host.relay?.followedBefore(topic, askedAt) !== false && host.close(topic));
   if (closed.length === 0) return closed;

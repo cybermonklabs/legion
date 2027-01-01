@@ -206,7 +206,7 @@ func TestACanceledLostCommitAnswerStillReloadsTheDurableDocument(t *testing.T) {
 // is stored, so the room stands for the editor who stays, and the next version holds the words once
 // with their author.
 //
-// Control: store.Commit that answers the error, and the room fails.
+// Control: a Commit of the pool's transaction that answers the error, and the room fails.
 func TestAnErrorAfterAnEditsStoredCommitKeepsTheRoom(t *testing.T) {
 	t.Parallel()
 	for name, code := range map[string]string{"a cancel": pgerrcode.QueryCanceled, "want of memory": pgerrcode.OutOfMemory} {

@@ -33,7 +33,7 @@ describe("a stored subscription removal", () => {
       removalHost: {
         sessionID: "ses-1",
         relay: { followedBefore: (topic: string) => followed[topic] === true },
-        followed: open,
+        endedBy: (named: readonly string[]) => open.endedBy(named),
         close: (topic: string) => open.delete(topic),
         unregister: async (topics: readonly string[]) => {
           calls.push(`unregister ${topics.join(" ")}`);
