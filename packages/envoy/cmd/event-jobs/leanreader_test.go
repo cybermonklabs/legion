@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,6 +38,8 @@ type readerAnswer struct {
 	Errors                int                 `json:"errors"`
 	Declarations          []readerDeclaration `json:"declarations"`
 	CustomCommandTheorems []string            `json:"custom_command_theorems"`
+	ImportMillis          int64               `json:"import_ms"`
+	ElabMillis            int64               `json:"elab_ms"`
 }
 
 type readerOptions struct {
@@ -171,43 +175,65 @@ func assertLeanOracleAnswer(t *testing.T, got readerAnswer, want leanOracleCase)
 	}
 }
 
-func TestLeanReaderToolchainImport(t *testing.T) {
-	r24 := readerToolchain(t, "LEAN_READER_R24")
-	r26 := readerToolchain(t, "LEAN_READER_R26")
-	project := stageLeanFixture(t, "ImportedSorryAxTerm")
+// r26HelpersOlean is ImportedSorryAxTerm's Helpers.olean, built by r26 in a build action
+// (BUILD.bazel's leanreader_r26_helpers_olean). Each toolchain import test reads one Lean
+// toolchain: a test that also read the other one, or built the import with it, read two
+// toolchains from a cold page cache within one deadline and ran out of time.
+const r26HelpersOlean = "leanreader/r26/Helpers.olean"
+
+var r26ImportAnswer = leanOracleCase{Declarations: []leanOracleDeclaration{{Name: "t", Kind: "theorem", Const: "thm", Count: new(uint32(1))}}}
+
+// stageR26Import stages ImportedSorryAxTerm pinned to r26, with its r26-built Helpers.olean where
+// Lake puts it, and returns the project and that directory.
+func stageR26Import(t *testing.T) (project, leanPath string) {
+	t.Helper()
+	olean, err := os.ReadFile(r26HelpersOlean)
+	if errors.Is(err, fs.ErrNotExist) && os.Getenv("TEST_SRCDIR") == "" {
+		t.Skipf("run the Bazel target, which builds %s with r26", r26HelpersOlean)
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	project = stageLeanFixture(t, "ImportedSorryAxTerm")
 	const r26Pin = "theorem-labs/lean4:v4.36-r26-507b0038b9\n"
 	if err := os.WriteFile(filepath.Join(project, "lean-toolchain"), []byte(r26Pin), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	leanPath := filepath.Join(project, ".lake", "build", "lib", "lean")
+	leanPath = filepath.Join(project, ".lake", "build", "lib", "lean")
 	if err := os.MkdirAll(leanPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	build := fixtureLeanCommand(t, r26, project, r26, "-o", filepath.Join(leanPath, "Helpers.olean"), "Helpers.lean")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("compile the r26 import: %v\n%s", err, output)
+	if err := os.WriteFile(filepath.Join(leanPath, "Helpers.olean"), olean, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	want := leanOracleCase{Declarations: []leanOracleDeclaration{{Name: "t", Kind: "theorem", Const: "thm", Count: new(uint32(1))}}}
-	t.Run("MatchingToolchain", func(t *testing.T) {
-		assertLeanOracleAnswer(t, runLeanReader(t, r26, project, readerWitness), want)
-	})
-	t.Run("DifferentToolchain", func(t *testing.T) {
-		cmd := fixtureLeanCommand(t, r24, project, r24, readerWitness)
-		cmd.Env = append(cmd.Env, "LEAN_PATH="+leanPath)
-		output, err := cmd.CombinedOutput()
-		got := runLeanReader(t, r24, project, readerWitness)
-		if err != nil {
-			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("incompatible header")) {
-				t.Fatalf("r24 compiler did not report a toolchain mismatch: %v\n%s", err, output)
-			}
-			if got.HeaderErrors == 0 {
-				t.Errorf("r24 reader accepted an import that the r24 compiler refused: %s", output)
-			}
-			return
+	return project, leanPath
+}
+
+func TestLeanReaderToolchainImportMatching(t *testing.T) {
+	r26 := readerToolchain(t, "LEAN_READER_R26")
+	project, _ := stageR26Import(t)
+	assertLeanOracleAnswer(t, runLeanReader(t, r26, project, readerWitness), r26ImportAnswer)
+}
+
+func TestLeanReaderToolchainImportDifferent(t *testing.T) {
+	r24 := readerToolchain(t, "LEAN_READER_R24")
+	project, leanPath := stageR26Import(t)
+	cmd := fixtureLeanCommand(t, r24, project, r24, readerWitness)
+	cmd.Env = append(cmd.Env, "LEAN_PATH="+leanPath)
+	start := time.Now()
+	output, err := cmd.CombinedOutput()
+	t.Logf("r24 compiler: %.2f s", time.Since(start).Seconds())
+	got := runLeanReader(t, r24, project, readerWitness)
+	if err != nil {
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != 1 || !bytes.Contains(output, []byte("incompatible header")) {
+			t.Fatalf("r24 compiler did not report a toolchain mismatch: %v\n%s", err, output)
 		}
-		t.Log("The r24 compiler accepted this r26-built import.")
-		assertLeanOracleAnswer(t, got, want)
-	})
+		if got.HeaderErrors == 0 {
+			t.Errorf("r24 reader accepted an import that the r24 compiler refused: %s", output)
+		}
+		return
+	}
+	t.Log("The r24 compiler accepted this r26-built import.")
+	assertLeanOracleAnswer(t, got, r26ImportAnswer)
 }
 
 func readerToolchain(t *testing.T, variable string) string {
@@ -304,14 +330,19 @@ func runLeanReader(t *testing.T, toolchain, project, file string) readerAnswer {
 	}
 	optionsCmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "options", project, file)
 	var options readerOptions
+	optionsStart := time.Now()
 	readFixtureJSON(t, optionsCmd, &options)
+	optionsTook := time.Since(optionsStart)
 	if options.File != file || options.Module == "" || len(options.Options) == 0 || options.Options[0] != '{' || options.LeanPath == nil {
 		t.Fatalf("invalid reader options for %s: %+v", file, options)
 	}
 	cmd := fixtureLeanCommand(t, toolchain, project, toolchain, "--run", source, "read", file, options.Module, string(options.Options))
 	cmd.Env = append(cmd.Env, "LEAN_PATH="+strings.Join(options.LeanPath, string(os.PathListSeparator)))
 	var answer readerAnswer
+	readStart := time.Now()
 	readFixtureJSON(t, cmd, &answer)
+	t.Logf("reader with %s: options %.2f s, read %.2f s (import %d ms, elaboration %d ms)", filepath.Base(filepath.Dir(filepath.Dir(toolchain))),
+		optionsTook.Seconds(), time.Since(readStart).Seconds(), answer.ImportMillis, answer.ElabMillis)
 	module := strings.ReplaceAll(strings.TrimSuffix(file, ".lean"), "/", ".")
 	if answer.Version != 1 || answer.File != file || answer.Module != module || answer.HeaderErrors < 0 || answer.Errors < 0 || answer.Declarations == nil || answer.CustomCommandTheorems == nil {
 		t.Fatalf("invalid reader answer for %s: %+v", file, answer)
@@ -342,9 +373,14 @@ func readFixtureJSON(t *testing.T, cmd *exec.Cmd, result any) {
 	t.Helper()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	start := time.Now()
 	output, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("%v: %v\n%s\n%s", cmd.Args, err, output, &stderr)
+		cut := ""
+		if deadline, bounded := t.Deadline(); bounded && !time.Now().Before(deadline.Add(-testwait.CleanupShare())) {
+			cut = ", at the Lean deadline (the test binary's deadline less testwait.CleanupShare)"
+		}
+		t.Fatalf("%v: %v after %.2f s%s\n%s\n%s", cmd.Args, err, time.Since(start).Seconds(), cut, output, &stderr)
 	}
 	if err := json.Unmarshal(output, result); err != nil {
 		t.Fatalf("%v: invalid JSON: %v\n%s\n%s", cmd.Args, err, output, &stderr)
