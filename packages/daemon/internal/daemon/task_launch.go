@@ -1994,7 +1994,6 @@ func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, s
 }
 
 func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string, started, closed time.Time) (bool, error) {
-	labeled := false
 	for after := int64(0); ; {
 		page, err := w.dispatch.EventsPage(ctx, issue, after)
 		if err != nil {
@@ -2005,10 +2004,9 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 				Type      string    `json:"type"`
 				CreatedAt time.Time `json:"created_at"`
 				Payload   struct {
-					Status  string   `json:"status"`
-					Labels  []string `json:"labels"`
-					Changed []string `json:"changed"`
-					Parent  any      `json:"parent"`
+					Status            string   `json:"status"`
+					Changed           []string `json:"changed"`
+					LegionLabelChange string   `json:"legion_label_change"`
 				} `json:"payload"`
 			}
 			if err := json.Unmarshal(raw, &event); err != nil {
@@ -2019,10 +2017,8 @@ func (w *workflowRuntime) issueStoppedBetween(ctx context.Context, issue string,
 			}
 			stop := event.Type == intake.StopReachedEventType || event.Type == "issue.closed"
 			if intake.IsIssueEvent(event.Type) {
-				now := dispatch.CarriesLegionLabel(event.Payload.Labels)
-				stop = stop || labeled && !now && event.Payload.Parent == nil ||
+				stop = stop || event.Payload.LegionLabelChange == "removed" ||
 					slices.Contains(event.Payload.Changed, "status") && intake.TaskIssueParked(event.Payload.Status)
-				labeled = now
 			}
 			if stop && event.CreatedAt.After(started) {
 				return true, nil
