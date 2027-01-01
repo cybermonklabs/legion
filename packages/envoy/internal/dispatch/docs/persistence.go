@@ -281,7 +281,9 @@ func (p *PgVersioned) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string
 }
 
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
-	if _, err := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction).Exec(ctx, tx); err != nil {
+	lock := store.AdvisoryLock{Key: `hashtext($1)`, Arg: room}
+	take := advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction)
+	if err := store.LockAdvisoryTake(ctx, tx, lock, take); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
 	}
 	return nil

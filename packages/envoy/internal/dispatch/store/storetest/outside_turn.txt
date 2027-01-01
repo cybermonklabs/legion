@@ -85,8 +85,6 @@ internal/dispatch/docs.(*Service).readEventsAfterCursor
 internal/dispatch/docs.(*Service).recordReconciledExcerpts
 internal/dispatch/docs.(*Service).repairWindowOwner
 internal/dispatch/docs.(*Service).windowItem
-internal/dispatch/docs.(*roomLockWaits).tryUnderLock
-internal/dispatch/docs.(*settlement).run
 internal/dispatch/graphcensus.StateOrphanedGone
 internal/dispatch/graphcensus.StateStaleLensesGone
 internal/dispatch/graphcensus.markStaleBatch

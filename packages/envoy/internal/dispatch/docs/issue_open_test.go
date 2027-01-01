@@ -2852,6 +2852,9 @@ func TestAnIssueWakeLetsARunningSettlementFinishBeforeItClosesTheRoom(t *testing
 			<-release
 		}
 	}
+	waits := make(chan struct{})
+	reached := sync.OnceFunc(func() { close(waits) })
+	service.awaitingSettlement = func(string) { reached() }
 	writeIssueClosed(t, database, "DOC-1", true)
 	service.SettleNow(artifactID)
 	testwait.Receive(t, "the settlement to hold the document", parked)
@@ -2866,17 +2869,11 @@ func TestAnIssueWakeLetsARunningSettlementFinishBeforeItClosesTheRoom(t *testing
 		case <-alice.Ended:
 			left = true
 			return true
+		case <-waits:
+			return true
 		default:
+			return false
 		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from pg_locks
-			where locktype = 'advisory' and not granted
-				and database = (select oid from pg_database where datname = current_database())
-		`).Scan(&waiting); err != nil {
-			t.Fatalf("count the waiters on the document's lock: %v", err)
-		}
-		return waiting > 0
 	})
 	if left || service.srv.GetDoc(artifactID) == nil {
 		t.Fatal("the wake closed the room while a settlement was writing into it")
@@ -3030,13 +3027,21 @@ func TestAnIssueWakeThatWaitsForASettlementLeavesTheReplacementOpen(t *testing.T
 	if instance == nil || state == nil {
 		t.Fatal("the browser loaded no room")
 	}
+	settles := &settlement{over: make(chan struct{})}
 	state.settling++
+	state.settlementRunning = settles
 	service.unlockState(artifactID, state)
-	testcleanup.Add(t, func() {
+	settled := sync.OnceFunc(func() {
 		state.mu.Lock()
 		state.settling--
+		state.settlementRunning = nil
 		service.unlockState(artifactID, state)
+		close(settles.over)
 	})
+	testcleanup.Add(t, settled)
+	waits := make(chan struct{})
+	reached := sync.OnceFunc(func() { close(waits) })
+	service.awaitingSettlement = func(string) { reached() }
 	holder, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the settlement's transaction: %v", err)
@@ -3046,9 +3051,14 @@ func TestAnIssueWakeThatWaitsForASettlementLeavesTheReplacementOpen(t *testing.T
 		t.Fatalf("hold the document as a settlement does: %v", err)
 	}
 	handled := closeIssueOnItsOwnGoroutine(t, service, "DOC-1")
-	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Receive(t, "the wake to wait for the settlement", waits)
+	awaitNotifiedClose(t, handled)
+	open := requireRoomCounters(t, service, artifactID).RoomCloses
 	service.refuseClosedIssueAppend(artifactID, instance, time.Now())
-	waitForRefusedAppendClose(t, service)
+	testwait.Until(t, "the close that the refused append started to be counted", func() (uint64, bool) {
+		closes := requireRoomCounters(t, service, artifactID).RoomCloses
+		return uint64(closes), closes > open
+	})
 	requireEnds(t, alice, "the refused append closed the original room")
 	bob := connectWithScope(t, server.URL, artifactID, "bob", "readonly", "Room cap probe.\n")
 	replacement := service.srv.GetDoc(artifactID)
@@ -3059,7 +3069,8 @@ func TestAnIssueWakeThatWaitsForASettlementLeavesTheReplacementOpen(t *testing.T
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("end the settlement's transaction: %v", err)
 	}
-	awaitNotifiedClose(t, handled)
+	settled()
+	waitForRefusedAppendClose(t, service)
 	if service.srv.GetDoc(artifactID) != replacement {
 		t.Fatal("the wake closed a room that loaded while it waited for a settlement")
 	}

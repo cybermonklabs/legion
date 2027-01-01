@@ -502,7 +502,7 @@ func TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAw
 			return
 		}
 		started.Store(true)
-		go func() { settled <- r.service.settleOwedNow(waits, r.room, lateUnloadSettleDeadline) }()
+		go func() { settled <- r.service.settleOwedNow(waits, r.room, &settlementWait{left: lateUnloadSettleWait}) }()
 		select {
 		case <-locked:
 		case <-waiting:
@@ -655,7 +655,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 		t.Fatal("no room of the document is resident once the departing browser's socket has ended, want the one the late settlement loaded: its armed retry holds the room's record")
 	}
 
-	if err := r.service.settleOwedNow(testwait.Context(t), r.room, lateUnloadSettleDeadline); err != nil {
+	if err := r.service.settleOwedNow(testwait.Context(t), r.room, &settlementWait{left: lateUnloadSettleWait}); err != nil {
 		t.Fatalf("the synchronous settlement that takes the retry over: %v", err)
 	}
 	if got := versionWrites.Load(); got != 2 {
@@ -665,7 +665,7 @@ func TestARoomALateSettlementLoadedIsRetiredAsTheSynchronousSettlementThatTakesI
 	r.requireNothingCounted("once the synchronous settlement that took the retry over has ended")
 }
 
-var lateUnloadSettleDeadline = time.Date(2100, time.January, 1, 0, 0, 0, 0, time.UTC)
+const lateUnloadSettleWait = 24 * time.Hour
 
 func TestUnloadsOfTwoRoomsInEitherOrderLeaveNoResidentBytes(t *testing.T) {
 	t.Parallel()

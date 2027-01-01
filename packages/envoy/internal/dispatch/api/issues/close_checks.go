@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const closeBasisPreviewText = " A status change to done may carry external_links, repo or parent only with dry_run: true. " +
@@ -38,9 +39,10 @@ func (run *StatusChangeRun) settleClosingChecks(ctx context.Context, steps []cor
 	if err != nil {
 		return err
 	}
+	pass := store.WithBackgroundPass(run.Outliving)
 	for _, step := range steps {
 		if run.CloseReads[step.Key] != nil {
-			if err := s.SettleIssueBeforeClose(run.Outliving, step.Key); err != nil {
+			if err := s.SettleIssueBeforeClose(pass, step.Key); err != nil {
 				return err
 			}
 		}

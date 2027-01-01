@@ -190,7 +190,10 @@ func TestASettlementThatStoresItsStampAloneNeverWaitsForTheCloseOfItsRemovedDocu
 			go func() { deleted <- deleteDocument(ctx, service.store, issueKey, id) }()
 			waitForOwnerLockWaiters(t, service, 1)
 			go func() { closed <- service.CloseDeletedRoom(ctx, id) }()
-			waitForOwnerLockWaiters(t, service, 2)
+			testwait.Until(t, "the removed document's close to wait in memory for its turn", func() (int, bool) {
+				waiting := service.store.Pool.WritersInMemoryForTest()
+				return waiting, waiting == 1
+			})
 		})
 	}
 	settleCurrentGeneration(t, service, id)
@@ -372,7 +375,7 @@ func TestAnInstallDuringTheItemCountHasTheItemsCountedAgain(t *testing.T) {
 			array.Insert(transaction, 0, []any{1})
 		}
 		return nil
-	}, nil); err != nil || runs != 3 || array.Len() != 1 {
+	}, nil, nil); err != nil || runs != 3 || array.Len() != 1 {
 		t.Errorf("a write whose first count an install overtook answered %v after %d runs with %d items, want it stored with 1 item after two counts and the write", err, runs, array.Len())
 	}
 }

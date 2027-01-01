@@ -190,6 +190,9 @@ A try, or a statement that embeds a take, sent on its own is timed by the client
 A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A select that embeds a try of `backlink-counts-ask` for each of its rows (`TryBacklinkCountsMarkedAsks`, `TryBacklinkCountsAsksToFill`) times, holds and records the key of each ask it answers.
 Such a select holds only the keys of the rows it answers when it applies its try after its other conditions.
+The locks of the dependency graph that a write takes while it waits for its turn (`store.LockDependencyGraph`, `store.LockDependencyTrees`), and `document-room` and `project-copies` where it takes them there (`store.LockAdvisoryTake`), go through statements of the store's queue, and the registry notes each grant (`Granted`).
+Its wait runs from the write's first ask for that lock, its waits in memory included, to the grant.
+A write that gives its locks back to wait for another one takes them again later, and each grant counts.
 The try is then the only condition of an outer select over a subquery that holds the other conditions, and a `limit` or an `offset 0` in the subquery keeps Postgres from pulling the subquery up or moving the try down into it.
 
 pgx sends a batch as one pipeline, and Postgres sends its answers only at the batch's end, so no client clock can time one statement of a batch.

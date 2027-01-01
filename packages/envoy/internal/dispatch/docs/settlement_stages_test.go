@@ -22,8 +22,11 @@ func stageSettlement(t *testing.T, service *Service, artifactID string) *settlem
 	state.mu.Lock()
 	generation := state.roomGeneration
 	state.mu.Unlock()
+	parent := context.Background()
+	_, limit := service.limitSettlement(parent)
+	testcleanup.Add(t, limit.close)
 	return &settlement{settledRoom: settledRoom{
-		service: service, room: artifactID, state: state, generation: generation, parent: context.Background(),
+		service: service, room: artifactID, state: state, generation: generation, parent: parent, limit: limit,
 	}}
 }
 
@@ -184,7 +187,7 @@ func uploadCommittedNotPublished(t *testing.T, service *Service, artifactID, mar
 func commitTheStampAlone(t *testing.T, service *Service, artifactID string, moved func()) {
 	t.Helper()
 	settle := stageSettlement(t, service, artifactID)
-	step, outcome := settle.take(false)
+	step, outcome := settle.take(settle.parent, false)
 	requireStageGoesOn(t, "take", step, outcome)
 	ctx := openStageTransaction(t, settle)
 	settle.ledger.openQueue(settle.tx)

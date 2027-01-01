@@ -417,7 +417,7 @@ func settleWhileTheCopyLockIsBusy(t *testing.T, service *Service, artifactID str
 		settleNow(service, artifactID)
 		settled <- nil
 	}()
-	waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+	waitForLockWait(t, ctx, service.store, settlementCopyLockWait, settled)
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatalf("release DOC's copy lock: %v", err)
 	}
@@ -448,6 +448,7 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newOnePlaceService(t)
+			service.settlementLimits.giveWay = time.Millisecond
 			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# First")}
 			seedServiceText(t, service, d.artifactID, row.markdown+asking)
@@ -479,6 +480,7 @@ func TestACommentOnADecidedOptionThatComesBackKeepsItsRow(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			service := newTestServiceOn(t, storetest.Open(t))
+			service.settlementLimits.giveWay = time.Millisecond
 			createDocument(t, service.store, "# The issue of the comments")
 			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
 			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
