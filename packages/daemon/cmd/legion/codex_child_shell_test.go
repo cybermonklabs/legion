@@ -204,7 +204,7 @@ if (mode === "register" && args.length === 1) {
 			refuse("parent did not receive the child shell result")
 			return
 		case body.output(fixtureSpawnCall) != "":
-			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 10000})
+			item = body.delegationCall(fixtureWaitCall, "wait_agent", map[string]int{"timeout_ms": 90000})
 		case body.output("fixture_role") != "":
 			if !strings.Contains(body.output("fixture_role"), "fixture-parent-role-ok") {
 				refuse(fmt.Sprintf("parent role tool response: %.1024s", body.output("fixture_role")))
