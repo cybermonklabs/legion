@@ -17,7 +17,7 @@ import (
 type timelineTaskSigns struct {
 	LargePullRequest  *core.LargePullSign `json:"large_pull_request"`
 	SlowFirstRunHours *float64            `json:"slow_first_run_hours"`
-	SentBack          *int                `json:"sent_back" required:"true" description:"Number of failed tests or reviews that sent this task back. A report without named failures counts for each task it checked. A separate check task keeps the run on its own row. Null means the count was not read, as on a child task."`
+	SentBack          *int                `json:"sent_back" required:"true" description:"Number of failed tests or reviews that sent this task back. A native check counts against its recorded failure targets. A positional check counts against its own task. A separate check task keeps the run on its own row. Null means the count was not read, as on a child task."`
 }
 
 type timelineOwnTaskSigns struct {

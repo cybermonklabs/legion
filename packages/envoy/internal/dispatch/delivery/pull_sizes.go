@@ -49,6 +49,28 @@ func pullSizeOfWebhook(envelope *contracts.Envelope, fields map[string]string) [
 	return []int{*pr.Additions, *pr.Deletions, *pr.ChangedFiles}
 }
 
+const owedPullFileCounts = "dispatch_open_pull_file_counts"
+
+func owedPullSizePayload(envelope *contracts.Envelope) string {
+	if envelope.GithubEvent != "pull_request" || envelope.GithubBody == "" {
+		return envelope.Payload
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(envelope.Payload), &fields); err != nil {
+		return envelope.Payload
+	}
+	counts := pullSizeOfWebhook(envelope, flatPayload(fields))
+	if counts == nil {
+		return envelope.Payload
+	}
+	fields[owedPullFileCounts] = json.RawMessage(fmt.Sprintf("[%d,%d,%d]", counts[0], counts[1], counts[2]))
+	payload, err := json.Marshal(fields)
+	if err != nil {
+		return envelope.Payload
+	}
+	return string(payload)
+}
+
 const pullSizeEligible = `p.merged_at is not null and p.created_at is not null and not p.partial
 	and p.additions::bigint + p.deletions > 0`
 

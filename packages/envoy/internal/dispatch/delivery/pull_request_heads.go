@@ -1310,6 +1310,24 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	if err != nil {
 		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
 	}
+	if !applied && head.FromEvent && len(counts) != 0 && head.fileCountsReadAt != nil &&
+		head.PullRepositoryID > 0 && head.PullRequestID > 0 {
+		err := db.QueryRow(ctx, `
+			update pull_request_heads
+			set file_counts = $7, file_counts_head_sha = $3, file_counts_base_ref = $4, file_counts_read_at = $8
+			where repo = $1 and number = $2 and state = 'open'
+			  and head_sha = $3 and base_ref = $4
+			  and pull_repository_id = $5 and pull_request_id = $6
+			  and event_at > $9
+			  and (file_counts is null or (file_counts_head_sha, file_counts_base_ref) is distinct from ($3, $4)
+			       or file_counts_read_at is null or file_counts_read_at <= $8)
+			returning true`,
+			head.Repo, head.Number, head.HeadSHA, head.BaseRef, head.PullRepositoryID, head.PullRequestID,
+			counts, head.fileCountsReadAt, head.EventAt).Scan(new(bool))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, false, nil, fmt.Errorf("store the size of the unchanged head of %s#%d: %w", head.Repo, head.Number, err)
+		}
+	}
 	return applied, marked, issue, nil
 }
 
@@ -2781,9 +2799,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 	if ownPull {
 		verifiedRepository = headRepositoryOf(payload, repoFull)
 		author = payload.User.Login
-		if payload.fileCountsReadAt != nil && payload.State == "open" {
-			fileCounts = []int{payload.Additions, payload.Deletions, payload.ChangedFiles}
-		}
+		fileCounts = payload.openFileCounts()
 	}
 	return PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,

@@ -90,6 +90,13 @@ type pullRequestPayload struct {
 	fileCountsReadAt      *time.Time
 }
 
+func (p pullRequestPayload) openFileCounts() []int {
+	if p.fileCountsReadAt == nil || p.State != "open" || p.Merged {
+		return nil
+	}
+	return []int{p.Additions, p.Deletions, p.ChangedFiles}
+}
+
 func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
 	type pullResponse pullRequestPayload
 	var response struct {

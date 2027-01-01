@@ -676,29 +676,72 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 		apitest.TaskSlotIn(t, after, "right").Attempt != inputs["right"] {
 		t.Fatalf("the left check's failure did not return only the left input %s: %+v", inputs["left"], after.Tasks)
 	}
-	request := apitest.DispatchRequest(t, f.Handler, http.MethodGet,
-		"/api/v2/issues/"+f.Issue.Key+"?exclude=artifacts&include=timeline", nil, "alice")
-	response := apitest.WantStatus(t, "read the returned tasks on the timeline", request, http.StatusOK)
-	type taskCount struct {
-		Key      string `json:"key"`
-		SentBack *int   `json:"sent_back"`
+	var returned []string
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select failed::text[] from workflow_task_failure_rounds
+		where issue_key = $1 and reports = array[$2::uuid]`, f.Issue.Key, receipt.ID).Scan(&returned); err != nil {
+		t.Fatalf("read the failure round for the tester receipt: %v", err)
 	}
-	var issue struct {
-		Timeline struct {
-			Tasks []taskCount `json:"tasks"`
-		} `json:"timeline"`
+	if !slices.Equal(returned, []string{inputs["left"]}) {
+		t.Fatalf("failure round targets = %v, want only left (%s)", returned, inputs["left"])
 	}
-	if err := json.Unmarshal(response.Body.Bytes(), &issue); err != nil {
-		t.Fatal(err)
+	t.Log("the recorded failure round targets only the left input")
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select failed_attempts::text[] from workflow_run_reports
+		where issue_key = $1 and id = $2::uuid`, f.Issue.Key, receipt.ID).Scan(&returned); err != nil {
+		t.Fatalf("read the tester receipt's stored targets: %v", err)
 	}
-	for task, count := range map[string]int{"left": 1, "right": 0, "test": 0} {
-		i := slices.IndexFunc(issue.Timeline.Tasks, func(row taskCount) bool { return row.Key == task })
-		if i < 0 {
-			t.Errorf("timeline omits task %q", task)
-		} else if got := issue.Timeline.Tasks[i].SentBack; got == nil || *got != count {
-			t.Errorf("%s: sent_back = %v, want %d", task, got, count)
+	if !slices.Equal(returned, []string{inputs["left"]}) {
+		t.Fatalf("tester receipt targets = %v, want only left (%s)", returned, inputs["left"])
+	}
+	requireTimelineCounts := func(t *testing.T) {
+		t.Helper()
+		request := apitest.DispatchRequest(t, f.Handler, http.MethodGet,
+			"/api/v2/issues/"+f.Issue.Key+"?exclude=artifacts&include=timeline", nil, "alice")
+		response := apitest.WantStatus(t, "read the returned tasks on the timeline", request, http.StatusOK)
+		type taskCount struct {
+			Key      string `json:"key"`
+			SentBack *int   `json:"sent_back"`
+		}
+		var issue struct {
+			Timeline struct {
+				Tasks []taskCount `json:"tasks"`
+			} `json:"timeline"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &issue); err != nil {
+			t.Fatal(err)
+		}
+		for task, count := range map[string]int{"left": 1, "right": 0, "test": 0} {
+			i := slices.IndexFunc(issue.Timeline.Tasks, func(row taskCount) bool { return row.Key == task })
+			if i < 0 {
+				t.Errorf("timeline omits task %q", task)
+			} else if got := issue.Timeline.Tasks[i].SentBack; got == nil {
+				t.Errorf("%s: sent_back is missing, want %d", task, count)
+			} else if *got != count {
+				t.Errorf("%s: sent_back = %d, want %d", task, *got, count)
+			}
 		}
 	}
+	other := apitest.TaskAttemptIn(t, after, inputs["right"]).Report.ID
+	updateOne := func(t *testing.T, statement string, args ...any) {
+		t.Helper()
+		updated, err := f.Database.Pool.Exec(t.Context(), statement, args...)
+		if err != nil || updated.RowsAffected() != 1 {
+			t.Fatalf("update affected %d rows, want one: %v", updated.RowsAffected(), err)
+		}
+	}
+	t.Run("the receipt targets work even when its failure round joins another receipt", func(t *testing.T) {
+		updateOne(t, `update workflow_task_failure_rounds set reports = array_append(reports, $3::uuid)
+			where issue_key = $1 and reports = array[$2::uuid]`, f.Issue.Key, receipt.ID, other)
+		requireTimelineCounts(t)
+	})
+	t.Run("an older receipt uses its single-report failure round", func(t *testing.T) {
+		updateOne(t, `update workflow_task_failure_rounds set reports = array[$2::uuid]
+			where issue_key = $1 and reports = array[$2::uuid, $3::uuid]`, f.Issue.Key, receipt.ID, other)
+		updateOne(t, `update workflow_run_reports set failed_attempts = null
+			where issue_key = $1 and id = $2::uuid`, f.Issue.Key, receipt.ID)
+		requireTimelineCounts(t)
+	})
 }
 
 // R24: inputs that share one pull request share its checks, so a failed check there fails each of

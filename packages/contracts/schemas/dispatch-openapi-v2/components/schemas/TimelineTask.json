@@ -77,7 +77,7 @@
       "type": "array"
     },
     "sent_back": {
-      "description": "Number of failed tests or reviews that sent this task back. A report without named failures counts for each task it checked. A separate check task keeps the run on its own row. Null means the count was not read, as on a child task.",
+      "description": "Number of failed tests or reviews that sent this task back. A native check counts against its recorded failure targets. A positional check counts against its own task. A separate check task keeps the run on its own row. Null means the count was not read, as on a child task.",
       "type": [
         "null",
         "integer"

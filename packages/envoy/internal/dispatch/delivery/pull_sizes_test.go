@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -111,6 +112,43 @@ func TestPullSizeHistoryStopsAtRateLimit(t *testing.T) {
 	var tried int
 	if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where size_read_tried_at is not null`).Scan(&tried); err != nil || tried != 0 {
 		t.Errorf("rate-limited pass deferred %d pull requests, want 0: %v", tried, err)
+	}
+}
+
+func TestPullSizeHistoryKeepsCountsFromTheLastGraphQLPoint(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+		(repo, number, title, url, author, created_at, merged_at, additions, deletions)
+		select 'acme/widgets', n, '', '', '', now() - interval '1 day', now(), 1, 1
+		from generate_series(1,51) n`); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var requests atomic.Int32
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10))
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{
+			"p51": map[string]any{"number": 51, "state": "MERGED", "changedFiles": 7},
+		}}})
+	})
+	r := NewReconcile(pool, fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool))), nil, NewAttributor())
+	if err := r.reconcilePullSizes(ctx); err == nil {
+		t.Fatal("the pass did not report the exhausted rate limit")
+	} else if _, limited := githubapp.AsRateLimit(err); !limited {
+		t.Fatalf("the pass returned %v, want a rate limit", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("the pass sent %d queries after reaching the limit on the first", got)
+	}
+	var filled []int
+	var deferred int
+	if err := pool.QueryRow(ctx, `select array_agg(number) filter (where changed_files = 7),
+		count(*) filter (where size_read_tried_at is not null) from delivery_pull_requests`).
+		Scan(&filled, &deferred); err != nil || !slices.Equal(filled, []int{51}) || deferred != 0 {
+		t.Fatalf("the last point filled %v and deferred %d, want [51] and 0: %v", filled, deferred, err)
 	}
 }
 
@@ -226,13 +264,22 @@ func TestOpenPullSizeUsesTheWebhookForItsHeadAndBase(t *testing.T) {
 		action, revision, bodyBase string
 		files                      int
 		want                       []int64
+		replay                     bool
+		newerHead                  string
+		newerCounts                []int
 	}{
-		{"opened", "a", "main", 3, []int64{13, 2, 3}},
-		{"synchronize", "b", "main", 7, []int64{13, 2, 7}},
-		{"synchronize", "c", "old-base", 99, nil},
+		{"opened", "a", "main", 3, []int64{13, 2, 3}, false, "", nil},
+		{"synchronize", "b", "main", 7, []int64{13, 2, 7}, false, "", nil},
+		{"synchronize", "c", "old-base", 99, nil, false, "", nil},
+		{"synchronize", "d", "main", 11, []int64{13, 2, 11}, true, "", nil},
+		{"synchronize", "e", "main", 17, []int64{13, 2, 17}, true, "e", nil},
+		{"synchronize", "f", "main", 19, []int64{31, 9, 21}, true, "f", []int{31, 9, 21}},
+		{"synchronize", "8", "main", 23, nil, true, "9", nil},
 	} {
 		head := strings.Repeat(event.revision, 40)
-		updated := now.Add(time.Duration(i) * time.Second).Format(time.RFC3339)
+		at := now.Add(time.Duration(i) * time.Second)
+		updated := at.Format(time.RFC3339)
+		wantHead, wantEventAt := head, at
 		body := windowPullRequestBody(event.action, number, head, updated, event.files, 13, 2)
 		body["pull_request"].(map[string]any)["base"].(map[string]any)["ref"] = event.bodyBase
 		envelope := windowBodyEnvelope(t, "size-"+event.revision, "pr.42", "pull_request", body)
@@ -245,15 +292,38 @@ func TestOpenPullSizeUsesTheWebhookForItsHeadAndBase(t *testing.T) {
 			t.Fatal(err)
 		}
 		envelope.Payload = string(payload)
-		if _, failures := in.route(ctx, nil, envelope); len(failures) != 0 {
+		if event.replay {
+			kept, err := in.keepPart(ctx, envelope.Topic, envelope, partFailure{partPullRequest, errors.New("retry the head write")})
+			if err != nil || !kept {
+				t.Fatalf("keep the webhook for replay: %t, %v", kept, err)
+			}
+			if event.newerHead != "" {
+				wantHead, wantEventAt = strings.Repeat(event.newerHead, 40), at.Add(500*time.Millisecond)
+				ids := envelopePullIdentity(fields)
+				newer := PullRequestHead{Repo: repo, Number: number, State: "open", BaseRef: "main",
+					HeadSHA: wantHead, EventAt: &wantEventAt, FromEvent: true,
+					PullRepositoryID: ids.repositoryID, PullRequestID: ids.pullID,
+					fileCounts: event.newerCounts, fileCountsReadAt: &wantEventAt}
+				written, err := upsertPullRequestHead(ctx, pool, nil, newer)
+				if err != nil || !written.applied {
+					t.Fatalf("write the newer observation for %s: applied=%t, %v", event.revision, written.applied, err)
+				}
+			}
+			r := NewReconcile(pool, nil, nil, NewAttributor())
+			if _, err := r.replayOwedDeliveries(ctx, nil, []string{"pr"}, time.Now().Add(time.Minute), false, nil); err != nil {
+				t.Fatalf("replay the kept webhook: %v", err)
+			}
+		} else if _, failures := in.route(ctx, nil, envelope); len(failures) != 0 {
 			t.Fatalf("%s wrote with failures: %v", event.action, failures)
 		}
 		var storedHead string
 		var counts []int64
-		err = pool.QueryRow(ctx, `select head_sha, file_counts from pull_request_heads where repo = $1 and number = $2`, repo, number).
-			Scan(&storedHead, &counts)
-		if err != nil || storedHead != head || !slices.Equal(counts, event.want) {
-			t.Fatalf("%s stored head %q and counts %v, want %q and %v: %v", event.action, storedHead, counts, head, event.want, err)
+		var storedEventAt time.Time
+		err = pool.QueryRow(ctx, `select head_sha, event_at, file_counts from pull_request_heads where repo = $1 and number = $2`, repo, number).
+			Scan(&storedHead, &storedEventAt, &counts)
+		if err != nil || storedHead != wantHead || !storedEventAt.Equal(wantEventAt) || !slices.Equal(counts, event.want) {
+			t.Fatalf("%s stored head %q at %v and counts %v, want %q at %v and %v: %v",
+				envelope.SourceEventID, storedHead, storedEventAt, counts, wantHead, wantEventAt, event.want, err)
 		}
 	}
 }

@@ -451,13 +451,10 @@ func readSignScale(t testing.TB, q *store.Pool) (*explaintest.RecordedTx, []core
 func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 	q := seedSignScale(t)
 	seedSignGuardUnrelatedHistory(t, q)
-	// Every done issue in this fixture yields at least one task. The ordered
-	// walk may look ahead one issue while sorting within the last issue.
 	const issueProbes = min(finishedWindowIssues, finishedWindowTasks+1)
 	const runsPerIssue = 2
 	const candidateRuns = issueProbes * runsPerIssue
 	const selectedRuns = finishedWindowTasks * runsPerIssue
-	// A selected native attempt can bring one linked check into the projection.
 	const projectedNativeRuns = 2 * finishedWindowTasks
 	historyBounds := map[string]float64{
 		"issues":                 issueProbes,
@@ -479,8 +476,6 @@ func TestIssueTaskSignsHistoryReadsAreBounded(t *testing.T) {
 		})
 	}
 
-	// Later work reaches its check after four hours. The full project still has
-	// a majority of three-hour runs, so a project-wide sample would flag 3.5h.
 	signExec(t, q, `update events e set created_at = e.created_at + interval '2 hours'
 		from issues i, workflow_run_reports r, workflow_task_attempts a
 		where i.project_key = 'COST' and i.number > 1750 and r.issue_key = i.key and r.run_id = a.id
