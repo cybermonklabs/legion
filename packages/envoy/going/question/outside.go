@@ -471,7 +471,7 @@ func (a *answer) searchWordsOffered() []searchWords {
 }
 
 func (a *answer) webFirst() bool {
-	if a.namesDispatch(a.request.Words) || a.namesDispatch(a.chosenSearchWords()) {
+	if !a.projectsWhole() || a.namesDispatch(a.request.Words) || a.namesDispatch(a.chosenSearchWords()) {
 		a.webHeld = true
 		return false
 	}
@@ -483,6 +483,9 @@ func (a *answer) namesDispatch(text string) bool {
 }
 
 func (a *answer) bringsIn(words string) bool {
+	if (a.projectsRead.unread || len(a.projectsRead.steps) > 0) && !a.projectsWhole() {
+		return true
+	}
 	for _, key := range issueKey.FindAllString(words, -1) {
 		if !wholeWords(key).MatchString(a.request.Words) {
 			return true
@@ -491,6 +494,10 @@ func (a *answer) bringsIn(words string) bool {
 	return slices.ContainsFunc(a.projectNames(), func(name *regexp.Regexp) bool {
 		return name.MatchString(words) && !name.MatchString(a.request.Words)
 	})
+}
+
+func (a *answer) projectsWhole() bool {
+	return a.projectsRead.whole && !a.projectsRead.moved && !a.projectsRead.unread
 }
 
 func (a *answer) projectNames() []*regexp.Regexp {
@@ -522,6 +529,7 @@ type outsideState struct {
 	ThisIssue   string   `json:"this_issue,omitempty"`
 	ThisProject string   `json:"this_project,omitempty"`
 	Projects    []string `json:"dispatch_projects,omitempty"`
+	ProjectsCut bool     `json:"dispatch_projects_not_all_read,omitempty"`
 	Earlier     []string `json:"earlier,omitempty"`
 	Items       []string `json:"items,omitempty"`
 	GitHub      []string `json:"github,omitempty"`
@@ -529,7 +537,8 @@ type outsideState struct {
 }
 
 func (a *answer) outsideState(things []githubThing, pages []string) outsideState {
-	state := outsideState{Request: a.request.Words, ThisProject: a.pageProject(), WebPages: pages}
+	state := outsideState{Request: a.request.Words, ThisProject: a.pageProject(), WebPages: pages,
+		ProjectsCut: !a.projectsWhole() || len(a.projects) > projectsGiven}
 	if a.page != nil {
 		state.ThisIssue = a.page.Key + ": " + a.page.Title
 	}

@@ -1,7 +1,10 @@
 package question
 
 import (
+	"fmt"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -61,4 +64,74 @@ func TestAWebQuestionThatNamesAProjectIsNotSearchedBeforeTheSecondQuestion(t *te
 			}
 		})
 	}
+}
+
+// TestAWebQuestionIsNotSearchedBeforeTheSecondQuestionWhenNotEveryProjectWasRead: where the read of
+// the projects failed, or stopped before the end of the list, no name of a project is known for
+// certain, so the panel sends nothing to the web before the second question, which is told that not
+// every project was read, and the earlier words are not offered for the search. A whole list lets a
+// public product go to the web at once.
+func TestAWebQuestionIsNotSearchedBeforeTheSecondQuestionWhenNotEveryProjectWasRead(t *testing.T) {
+	const public = "what is the newest release of PostgreSQL?"
+	const ferry = "what is the newest release of Ferry?"
+	for _, c := range []struct {
+		name, words string
+		projects    func(run *fakeRun)
+		whole       bool
+	}{
+		{name: "the projects read fails, and a public product", words: public, projects: func(run *fakeRun) {
+			run.reads[projectsPath(0)] = `{"error":"the store is down"}`
+			run.statuses = map[string]int{projectsPath(0): http.StatusInternalServerError}
+		}},
+		{name: "a project named on a page after the fifth", words: ferry, projects: func(run *fakeRun) {
+			rows := make([]string, 1200)
+			for at := range rows {
+				rows[at] = fmt.Sprintf(`{"key":"P%04d","name":"Project %d"}`, at, at)
+			}
+			rows[1100] = `{"key":"FERRY","name":"Ferry"}`
+			for page, offset := 0, 0; page < projectPages; page, offset = page+1, offset+projectsPage-1 {
+				run.reads[projectsPath(offset)] = `{"items":[` + strings.Join(rows[offset:offset+projectsPage], ",") + `],"total":1200}`
+			}
+		}},
+		{name: "control: every project read, and a public product", words: public, projects: func(*fakeRun) {}, whole: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run := ferryRun(releaseWeb)
+			onLevel(run, levelStandard)
+			run.yes = map[string]bool{aspectGeneral: true, aspectWeb: true}
+			run.outside = map[string]string{"web_search " + c.words: releaseResults}
+			c.projects(run)
+			askOn(t, run, Request{Words: c.words, Level: levelStandard})
+			var want []OutsideRead
+			if c.whole {
+				want = []OutsideRead{{Kind: OutsideWebSearch, Query: c.words}}
+			}
+			if !slices.Equal(run.went, want) {
+				t.Errorf("the outside reads were %+v, want %+v", run.went, want)
+			}
+			at := slices.IndexFunc(run.decided, func(asked []string) bool { return slices.Contains(asked, askWebSearch) })
+			if asked := at >= 0; asked == c.whole {
+				t.Fatalf("the second question asked whether the question needs the web %t, want %t: %v", asked, !c.whole, run.decided)
+			}
+			if !c.whole && !strings.Contains(run.states[at], `"dispatch_projects_not_all_read":true`) {
+				t.Errorf("the second question was not told that not every project was read: %s", run.states[at])
+			}
+		})
+	}
+	t.Run("the earlier words, where the projects read failed", func(t *testing.T) {
+		earlier := []Turn{{Words: "what is the latest major release of PostgreSQL", Answer: releaseWeb}}
+		for _, whole := range []bool{false, true} {
+			a := newAnswer(&fakeRun{}, Request{Words: "and when was it released?", Earlier: earlier})
+			a.projects = []projectRead{{Key: "FERRY", Name: "Ferry"}}
+			a.projectsRead = paged[projectRead]{rows: a.projects, whole: whole, unread: !whole}
+			offered := slices.ContainsFunc(a.searchWordsOffered(), func(words searchWords) bool { return words.id == "earlier" })
+			if offered != whole {
+				t.Errorf("with every project read %t, the earlier words were offered %t", whole, offered)
+			}
+		}
+	})
+}
+
+func projectsPath(offset int) string {
+	return "/api/v2/projects?limit=" + strconv.Itoa(projectsPage) + "&offset=" + strconv.Itoa(offset)
 }
