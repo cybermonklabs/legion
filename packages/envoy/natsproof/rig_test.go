@@ -112,6 +112,7 @@ type proofs struct {
 	data    map[string]string
 	refused error
 	written int
+	proving func()
 }
 
 func (p *proofs) object() natsproof.ConfigMap {
@@ -126,6 +127,11 @@ func (p *proofs) Get(context.Context) (natsproof.ConfigMap, error) {
 
 // Update keeps the version where it changes nothing, as Kubernetes does.
 func (p *proofs) Update(_ context.Context, object natsproof.ConfigMap) (natsproof.ConfigMap, error) {
+	_, proved := object.Data[natsproof.LayoutKey]
+	if before := p.proving; proved && before != nil {
+		p.proving = nil
+		before()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.refused != nil {
@@ -134,7 +140,7 @@ func (p *proofs) Update(_ context.Context, object natsproof.ConfigMap) (natsproo
 	if object.Version != strconv.Itoa(p.version) {
 		return natsproof.ConfigMap{}, errors.New("the object has been modified")
 	}
-	if _, proved := object.Data[natsproof.LayoutKey]; proved {
+	if proved {
 		p.written++
 	}
 	if !maps.Equal(object.Data, p.data) {

@@ -8,8 +8,11 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	goruntime "runtime"
+	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -32,6 +35,201 @@ func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	if state, connected := launchers.State(workerToken, "pod"); connected {
 		t.Fatalf("launcher with no initial state is connected: %+v", state)
 	}
+}
+
+func TestStopAwaitingStopsALauncherThatToldItsStateWhenTheWaitForItHadEnded(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	stops := answeredStops(t, session)
+	testwait.Eventually(t, "the launcher's first state", session.Ready)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
+	defer cancel()
+	for try := range 64 {
+		id := "stop-" + strconv.Itoa(try)
+		if err := launchers.StopAwaiting(ended, ctx, workerToken, "pod", shimwire.LauncherStop{ID: id, Generation: 7}); err != nil {
+			t.Fatalf("try %d: StopAwaiting after its wait for the connected launcher ended = %v, want the stop sent and answered", try, err)
+		}
+		if got := testwait.Receive(t, "the stop the launcher read", stops); got.ID != id {
+			t.Fatalf("try %d: the launcher read the stop %q, want %q", try, got.ID, id)
+		}
+	}
+	err := launchers.StopAwaiting(ended, ctx, workerToken, "another-pod", shimwire.LauncherStop{ID: "stop-other", Generation: 7})
+	if err == nil || !strings.Contains(err.Error(), "did not connect") || !errors.Is(err, context.Canceled) {
+		t.Fatalf("StopAwaiting for a pod with no launcher after its wait ended = %v, want did not connect: context.Canceled", err)
+	}
+}
+
+func TestAwaitWithAnEndedContextReturnsNoLauncher(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	answeredStops(t, session)
+	testwait.Eventually(t, "the launcher's first state", session.Ready)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	for try := range 64 {
+		if got, err := launchers.Await(ended, workerToken, "pod"); got != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("try %d: Await with an ended context = %p, %v; want no launcher and context.Canceled", try, got, err)
+		}
+	}
+}
+
+func TestAwaitReturnsTheLauncherThatReplacedOneThatNeverToldItsState(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		launchers := testLaunchers()
+		silent := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "silent"})
+		silentServer, silentPeer := net.Pipe()
+		defer func() { _ = silentServer.Close(); _ = silentPeer.Close() }()
+		go silent.ServeLauncher(silentServer, bufio.NewReader(silentServer), shimwire.NewWriter(silentServer))
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		type awaited struct {
+			session *Session
+			err     error
+		}
+		result := make(chan awaited, 1)
+		go func() {
+			session, err := launchers.Await(ctx, workerToken, "pod")
+			result <- awaited{session, err}
+		}()
+		synctest.Wait()
+		select {
+		case early := <-result:
+			t.Fatalf("Await returned %p, %v before any launcher of the pod told its state", early.session, early.err)
+		default:
+		}
+
+		start := time.Now()
+		replacement := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "replacement"})
+		server, peer := net.Pipe()
+		defer func() { _ = server.Close(); _ = peer.Close() }()
+		go replacement.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+		if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+			t.Fatal(err)
+		}
+		got := <-result
+		if got.err != nil || got.session != replacement {
+			t.Fatalf("Await = %p, %v; want the replacement launcher %p, which told its state", got.session, got.err, replacement)
+		}
+		if waited := time.Since(start); waited >= time.Second {
+			t.Fatalf("Await returned the replacement launcher %v after it told its state, want at once", waited)
+		}
+	})
+}
+
+func TestAwaitReturnsNoLauncherWhenItsContextEndsWhileItReadsTheLauncher(t *testing.T) {
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	if err := shimwire.NewWriter(peer).WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the launcher's first state", session.Ready)
+
+	holding, endHold := context.WithCancel(context.Background())
+	defer endHold()
+	go func() {
+		_, _, _ = launchers.RequestSession(holding, session, shimwire.LauncherStop{ID: "held", Generation: 7}, "held")
+	}()
+	testwait.Eventually(t, "a request that holds the launcher while its peer does not read", func() bool {
+		return aGoroutineIn("launcherconn.(*Launchers).writeFrame(", "")
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	type awaited struct {
+		session *Session
+		err     error
+	}
+	result := make(chan awaited, 1)
+	go func() {
+		session, err := launchers.Await(ctx, workerToken, "pod")
+		result <- awaited{session, err}
+	}()
+	testwait.Eventually(t, "Await waiting for the launcher the request holds", func() bool {
+		return aGoroutineIn("launcherconn.(*Launchers).Await(", "sync.Mutex.Lock")
+	})
+	cancel()
+	if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Receive(t, "the return of Await", result)
+	if got.session != nil || !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("Await whose context ended while it read the launcher = %p, %v; want no launcher and context.Canceled", got.session, got.err)
+	}
+}
+
+func TestRequestSessionWithAnEndedContextWritesNothing(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+	stops := answeredStops(t, session)
+	testwait.Eventually(t, "the launcher's first state", session.Ready)
+	ended, end := context.WithCancel(context.Background())
+	end()
+	for try := range 64 {
+		id := "ended-" + strconv.Itoa(try)
+		if _, _, err := launchers.RequestSession(ended, session, shimwire.LauncherStop{ID: id, Generation: 7}, id); !errors.Is(err, context.Canceled) {
+			t.Fatalf("try %d: RequestSession with an ended context = %v, want context.Canceled", try, err)
+		}
+	}
+	if _, _, err := launchers.RequestSession(t.Context(), session, shimwire.LauncherStop{ID: "live", Generation: 7}, "live"); err != nil {
+		t.Fatalf("RequestSession with a live context = %v", err)
+	}
+	if got := testwait.Receive(t, "the first stop the launcher read", stops); got.ID != "live" {
+		t.Fatalf("the launcher read the stop %q, which was sent with an ended context; want only the stop %q", got.ID, "live")
+	}
+}
+
+func aGoroutineIn(frame, state string) bool {
+	buffer := make([]byte, 16<<20)
+	stacks := string(buffer[:goruntime.Stack(buffer, true)])
+	for stack := range strings.SplitSeq(stacks, "\n\n") {
+		head, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(stack, frame) && strings.Contains(head, state) {
+			return true
+		}
+	}
+	return false
+}
+
+func answeredStops(t *testing.T, session *Session) <-chan shimwire.LauncherStop {
+	t.Helper()
+	server, peer := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	reader, writer := shimwire.NewReader(peer), shimwire.NewWriter(peer)
+	stops := make(chan shimwire.LauncherStop, 1)
+	go func() {
+		for {
+			line, err := reader.ReadLine()
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			stop, ok := frame.(shimwire.LauncherStop)
+			if err != nil || !ok {
+				continue
+			}
+			select {
+			case stops <- stop:
+			case <-t.Context().Done():
+				return
+			}
+			if writer.WriteFrame(shimwire.LauncherStopResult{ID: stop.ID, OK: true}) != nil {
+				return
+			}
+		}
+	}()
+	if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+		t.Fatal(err)
+	}
+	return stops
 }
 
 func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {

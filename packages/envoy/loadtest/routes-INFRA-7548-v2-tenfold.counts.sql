@@ -27,9 +27,11 @@
 --                          a route to a session the listener lists live or unresponsive reaches
 --                          it, and a route to a role reaches the session that holds it (of the
 --                          sessions that list it, the one seen last, then the least id) where that
---                          session is live or unresponsive (api's routeRoster.reach); any other
---                          route, one that does not parse among them, reaches nobody. v2_totals
---                          reads the roster from the listener, which the window's load registered
+--                          session is live or unresponsive (api's RouteRoster.Reach); any other
+--                          route, one that does not parse among them, reaches nobody. Nor does a
+--                          route to a session that the reader may not see, which the count leaves
+--                          out: the load's sessions hold no role, and no issue is routed to one.
+--                          v2_totals reads the roster from the listener, which the window's load registered
 --                          its sessions with, before the route_status forms' pages and after them,
 --                          and fails on a roster that moved between the two reads;
 --   the windows            updated_at and closed_at at or after the from and before the to;
