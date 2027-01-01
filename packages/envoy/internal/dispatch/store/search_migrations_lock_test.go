@@ -98,12 +98,25 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 		t.Fatalf("release messages: %v", err)
 	}
 	store.locking = pgmigrate.Locking{Clock: fake, Deadline: testDeadline(t)}
+	type measuredStep struct {
+		migration pgmigrate.Migration
+		recorded  bool
+		elapsed   time.Duration
+	}
+	var measured []measuredStep
+	replayCtx := context.WithValue(ctx, searchReplayProbeKey{}, func(migration pgmigrate.Migration, recorded bool, elapsed time.Duration) {
+		measured = append(measured, measuredStep{migration, recorded, elapsed})
+	})
 	replayStarted := time.Now()
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- store.Migrate(replayCtx) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}
 	t.Logf("store lock phase post-release replay: %s", time.Since(replayStarted))
+	for _, step := range measured {
+		t.Logf("search replay step version=%d name=%s marked=%t recorded=%t ns=%d",
+			step.migration.Version, step.migration.Name, step.migration.NonTransactional, step.recorded, step.elapsed.Nanoseconds())
+	}
 	var version int
 	ledgerStarted := time.Now()
 	if err := store.Pool.QueryRow(ctx, "select max(version) from schema_migrations").Scan(&version); err != nil {

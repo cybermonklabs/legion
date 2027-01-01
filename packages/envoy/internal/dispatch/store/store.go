@@ -448,6 +448,8 @@ func (s *Store) migrationRun() pgmigrate.Locking {
 	return run
 }
 
+type searchReplayProbeKey struct{}
+
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
@@ -488,8 +490,16 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		}
 	}
 	step := &indexBuildStep{budget: s.budget}
+	probe, _ := ctx.Value(searchReplayProbeKey{}).(func(pgmigrate.Migration, bool, time.Duration))
 	for _, migration := range plan.Steps {
+		var started time.Time
+		if probe != nil {
+			started = time.Now()
+		}
 		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step)
+		if probe != nil {
+			probe(migration, ran, time.Since(started))
+		}
 		if ran {
 			applied = append(applied, migration.Version)
 		}
