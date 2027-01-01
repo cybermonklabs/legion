@@ -1422,7 +1422,7 @@ func TestReads(t *testing.T) {
 	}
 }
 '''.replace("<CR>", "\r")
-# Non-test code of testdb that reads a file of its own testdata, from its own directory.
+# Non-test code of testdb that returns the path of a file of its own testdata, from its own directory.
 SEED_SOURCE = """package testdb
 
 import (
@@ -1857,7 +1857,7 @@ class ReplayClosureTest(unittest.TestCase):
         # test runs.
         reads = self.tree_edit({RECORD + "reads_test.go": READS_TEST, "packages/envoy/text/text.go": "package text\n",
                                 "packages/daemon/internal/testpg/testdb/seed.go":
-                                    'package testdb\n\n// seedFile is read from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
+                                    'package testdb\n\n// seedFile names a file from the directory of the test that runs.\nconst seedFile = "../../../contracts/seed.sql"\n'})
         named = {
             "a Join of literals": "packages/contracts/fixtures/dedupe-keys.json",
             "a file in a directory that a Join of literals names": "packages/contracts/fixtures/dispatch-results/closed.json",
@@ -2004,14 +2004,16 @@ class ReplayClosureTest(unittest.TestCase):
                 self.assertIn(f"changes: {data}", reasons[-1])
 
     def test_testdata_of_a_package_whose_tests_the_replay_does_not_run_selects_nothing(self):
-        # Tester19718's nit: testpg/pgplan/testdata/history-claims.sql selected, though the replay runs no
-        # testpg test. By go's convention only a package's tests read its testdata.
+        # Tester19718's nit: a testdata file of pgplan selected, though the replay runs no testpg test. By go's
+        # convention only a package's tests read its testdata. In the real tree pgplan's own code embeds
+        # testdata/history-claims.sql, so that file still selects (EmbedFiles); this pgplan embeds nothing, and
+        # testdata/seq-scan.out stands for a file that only pgplan's tests read (Reviewer19718's n3 of round 3).
         pgplan, testdb = "packages/daemon/internal/testpg/pgplan/", "packages/daemon/internal/testpg/testdb/"
-        base = self.tree_edit({pgplan + "plan.go": "package pgplan\n", pgplan + "testdata/history-claims.sql": "select 1;\n",
+        base = self.tree_edit({pgplan + "plan.go": "package pgplan\n", pgplan + "testdata/seq-scan.out": "Seq Scan\n",
                                pgplan + "include/plan.h": "#define PLAN 1\n", testdb + "testdata/seed.sql": "select 1;\n",
                                testdb + "seed.go": SEED_SOURCE})
         self.assertIn(pgplan + "plan.go", self.replay_build(base))
-        for path in (pgplan + "testdata/history-claims.sql", pgplan + "testdata/.gitattributes"):
+        for path in (pgplan + "testdata/seq-scan.out", pgplan + "testdata/.gitattributes"):
             with self.subTest(path=path):
                 self.assertSelectsNothing(base, {path: "changed\n"})
         # Controls: pgplan's own directory, a directory below it that is not testdata, the testdata of a
@@ -2021,6 +2023,12 @@ class ReplayClosureTest(unittest.TestCase):
             with self.subTest(path=path):
                 reasons = self.assertSelects(base, {path: "package pgplan\n\nvar _ = 1\n" if path.endswith(".go") else "changed\n"})
                 self.assertIn(f"changes: {path}", reasons[-1])
+        # Control: as in the real tree, a testdata file that pgplan's own code embeds selects.
+        embeds = self.tree_edit({pgplan + "plan.go": "package pgplan\n", pgplan + "testdata/history-claims.sql": "select 1;\n",
+                                 pgplan + "fixture.go": 'package pgplan\n\nimport _ "embed"\n\n//go:embed testdata/history-claims.sql\nvar historyClaims string\n'})
+        self.assertIn(pgplan + "testdata/history-claims.sql", self.replay_build(embeds))
+        reasons = self.assertSelects(embeds, {pgplan + "testdata/history-claims.sql": "select 2;\n"})
+        self.assertIn(f"changes: {pgplan}testdata/history-claims.sql", reasons[-1])
 
     def test_a_file_in_a_package_below_a_replayed_package_selects_the_template_replay(self):
         # Reviewer19718's R3-L3 of round 3: a replayed test runs in its package's directory and can read each
