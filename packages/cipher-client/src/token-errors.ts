@@ -61,6 +61,7 @@ export class BrokerRefusedError extends Error {
   get permanent(): boolean {
     return (
       !outage(this.status) &&
+      this.code !== "invalid_request" &&
       this.code !== INVALID_DPOP_PROOF &&
       this.code !== USE_DPOP_NONCE &&
       this.code !== MEMBERSHIP_HELD &&
