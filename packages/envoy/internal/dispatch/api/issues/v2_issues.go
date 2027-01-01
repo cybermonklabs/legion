@@ -1069,7 +1069,10 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
 	"moved there and by whom. sort=status (the default) lists issues in lifecycle order of their status, then by rank, "+
 	"creation time and key; sort=rank lists them in the one board order across every project: rank in byte order, "+
-	"then creation time, then key in byte order. sort=-status and sort=-rank reverse every term of their order. "+
+	"then creation time, then key in byte order; sort=created lists them by creation time, then key in byte order. "+
+	"A - before the name reverses every term of its order. created is fixed: an issue that matches the filters, and that "+
+	"the reader may see, from the first page to the last comes exactly once. status and rank are moving: an issue whose "+
+	"status, rank or place in the board order changes during the read can come twice or not at all. "+
 	"Each is one row: its own fields (%s), last_event_id (the id of the issue's newest event, null with none), "+
 	"its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
@@ -1099,11 +1102,17 @@ var IssueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	issuekit.IssuePriorityFields, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, core.MaxListLimitForAPI, 2*core.MaxListLimitForAPI,
 	core.MaxListLimitForAPI, DefaultListLimitForAPI)
 
-const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after). This " +
+const IssueListTotalText = " total counting every readable issue the filters match (null under changed_after); limit=0 counts them " +
+	"and lists none, and is refused with changed_after and on a continued list. This " +
 	"route does not read at a past cut: it refuses an undeclared query key, as_of among them, with 400 " +
 	"QUERY_KEY_UNKNOWN, and a read-only token that carries a cut with 403 " + contracts.DispatchAsOfTokenNotServed + "."
 
-const IssueListContinuationText = " continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
+const IssueListContinuationText = " next is the address of the next page, to be sent as it stands, and null on the last page. " +
+	"Its page_token holds the place of the page's last issue, and the page after it starts behind that place: " +
+	"it takes another limit, and no offset (400 PAGE_TOKEN_OFFSET), and with other filters, another sort or another " +
+	"include it is 400 PAGE_TOKEN_FILTERS. The server keeps nothing for it, and it does not expire. " +
+	"A continued list is read otherwise, and next then names the address that its Link header names. " +
+	"continuation=true on a first page keeps the keys of the whole filtered list in its order for 15 minutes and " +
 	`answers Link: <...>; rel="next" where rows stay after the page; a first page without it, or one that holds ` +
 	`the whole list, keeps nothing and sends no rel="next". Each later page sent with the link's page_token reads ` +
 	"the next part of that kept list, each issue, with the members include= names, as it stands now, and answers " +
@@ -1123,7 +1132,7 @@ const IssueListContinuationText = " continuation=true on a first page keeps the 
 var ParentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
-	V2IssueList  = core.ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit}
+	V2IssueList  = core.ListBoundsForAPI{Default: contracts.DefaultIssuePageLimit, Max: contracts.MaxIssuePageLimit, Counts: true}
 	V2IssueTimes = []string{"updated_at", "closed_at"}
 )
 
@@ -1136,7 +1145,7 @@ type IssueFiltersV2 struct {
 	core.PageQuery `dispatch:"private"`
 	issueContinuationV2
 	issuelist.BoardFilters
-	Sort         core.QuerySort `query:"sort" enum:"status,rank" default:"status"`
+	Sort         core.QuerySort `query:"sort" enum:"status,rank,created" default:"status"`
 	Status       []string       `query:"status"`
 	Parent       string         `query:"parent"`
 	Label        []string       `query:"label"`
@@ -1166,7 +1175,8 @@ func (s *Server) issueListLoginV2(w http.ResponseWriter, r *http.Request, filter
 }
 
 func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewer model.Viewer, projects []string, ref *string, filters IssueFiltersV2, owner string) {
-	if filters.PageToken != nil {
+	page := core.V2Page(r)
+	if filters.PageToken != nil && page == nil {
 		if _, ok := s.issueListLoginV2(w, r, filters); !ok {
 			return
 		}
@@ -1292,7 +1302,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	filterSet.ChangedAfter = filters.ChangedAfter != nil
 	if !steps && filterSet.Key && len(keySet) == 0 && !filterSet.ChangedAfter {
-		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery))
+		core.WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.PageQuery, nil))
 		return
 	}
 	noProjectSeen := false
@@ -1321,7 +1331,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	namesAdvances := len(advances) > 0 || noAdvances || anyAdvances
 	namesPriority := len(priorities) > 0 || unsetPriority
-	boardIndex := board && !filters.OpenAsks && !order.rank()
+	boardIndex := board && !filters.OpenAsks && !order.ofColumns()
 	index := (!board || boardIndex) && !filters.Pinned && !open && parent == "" && len(labels) == 0 && !namesPriority && !namesAdvances &&
 		filters.UpdatedFrom == nil && filters.UpdatedTo == nil && filters.ClosedFrom == nil && filters.ClosedTo == nil
 	plainPage := !filters.Pinned && routeStatus == ""
@@ -1331,6 +1341,9 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		moved: filters.Moved, pinned: filters.Pinned, login: login,
 		routeStatus: routeStatus, page: filters.PageQuery, noProjectSeen: noProjectSeen,
 		known: claimRoster, steps: steps, billingOwner: billingOwner,
+	}
+	if page != nil {
+		read.window = *page
 	}
 	switch {
 	case filterSet.ChangedAfter:
@@ -1363,10 +1376,10 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	plain := v2PlainRead{
 		texts: v2IssueListTextKey{
 			filters: v2IssueFilterSet{ProjectScan: len(projects) == 1}, order: order, pinned: filters.Pinned, index: index, board: index && board,
-			stored: stored, drops: drops, counted: counted, everyProject: order.rank() && !filters.Pinned && len(projects) == 0,
+			stored: stored, drops: drops, counted: counted, everyProject: order.ofColumns() && !filters.Pinned && len(projects) == 0,
 		},
 		common: common, projects: projects, statuses: statuses, viewer: viewerArg,
-		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery,
+		login: login, moved: filters.Moved, routeStatus: routeStatus, page: filters.PageQuery, window: read.window,
 		listed: claimRoster, steps: steps, billingOwner: billingOwner,
 	}
 	if plain.texts.board {
@@ -1388,7 +1401,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 				return
 			}
 			plain.texts.routed, plain.listed, plain.roster = true, &roster, argument
-			if order.rank() {
+			if order.ofColumns() {
 				plain.routeStatus = ""
 			}
 		}

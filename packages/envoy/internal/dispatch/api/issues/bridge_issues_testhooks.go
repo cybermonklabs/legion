@@ -412,11 +412,15 @@ func V2IssueListTextKeyRoutesForTest(v *v2IssueListTextKey) bool { return v.rout
 
 type V2OrderForTest = v2Order
 
+const V2OrderCreatedForTest = v2OrderCreated
+
+const V2OrderCreatedReversedForTest = v2OrderCreatedReversed
+
 var V2OrderNameForTest = v2Order.name
 
-const V2OrderRankForTest = v2OrderRank
+var V2OrderOfColumnsForTest = v2Order.ofColumns
 
-var V2OrderRankForTest2 = v2Order.rank
+const V2OrderRankForTest = v2OrderRank
 
 const V2OrderRankReversedForTest = v2OrderRankReversed
 

@@ -424,8 +424,9 @@ func readV2StatementPlans(t *testing.T, database *store.Store, statement apitest
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set), analyzed, as person-0, who may read every issue: the page reads its keys in one
 // statement and counts them in another, and each statement is run again under the plan made for its
 // arguments and under the generic plan. The keys read scans issues_list_order, or
-// issues_project_list_order for one project, reads at most the offset and the limit of its entries,
-// and reads no row of any other relation or index; the count reads issues by an index-only scan,
+// issues_project_list_order for one project, reads at most two of its entries beside the offset and
+// the limit (the one that shows that another page follows, and the one that ends the last group of
+// equal places, which the page sorts by key), and reads no row of any other relation or index; the count reads issues by an index-only scan,
 // so it reads no row of the table, and reads no summary or component relation.
 //
 // At the base, the page sends one statement, which gathers, sorts and counts every issue the
@@ -480,7 +481,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				page.name, target, sent, report.summary())
 			continue
 		}
-		bound := float64(page.offset + limit)
+		bound := float64(page.offset + limit + 2)
 		for _, plan := range readV2StatementPlans(t, database, keys[0], settings...) {
 			t.Logf("%s (%s): the keys read under the %s plan:\n%s", page.name, target, plan.kind, plan.outline)
 			entries, rounding := 0.0, 0.0
@@ -498,7 +499,7 @@ func v2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T, profile issuelists
 				}
 			}
 			if entries == 0 || entries-rounding > bound {
-				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset and its limit",
+				t.Errorf("%s: the keys read under the %s plan reads %.0f entries of %s, want at least one and at most %.0f, its offset, its limit, the entry that shows a next page and the one that ends the last group of equal places",
 					page.name, plan.kind, entries, page.index, bound)
 			}
 		}

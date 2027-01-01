@@ -6,6 +6,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -65,6 +66,8 @@ type Policy struct {
 	OwnProjectOnly          bool
 	CacheControl            string
 	List                    ListBounds
+	Orders                  []keyset.Order
+	OwnPage                 OwnPage
 	Refusals                []apicode.Refusal
 	RefusalForm             RefusalForm
 	CLI                     []CLIBinding
@@ -126,7 +129,7 @@ func (row RouteRow) policy() Policy {
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		OfINFRA979: row.OfINFRA979, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
-		List: row.List, Refusals: row.Refusals, RefusalForm: row.RefusalForm, CLI: row.CLI, NoCommand: row.NoCommand,
+		List: row.List, Orders: row.Orders, OwnPage: row.OwnPage, Refusals: row.Refusals, RefusalForm: row.RefusalForm, CLI: row.CLI, NoCommand: row.NoCommand,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,

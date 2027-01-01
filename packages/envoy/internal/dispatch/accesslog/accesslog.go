@@ -138,8 +138,8 @@ const (
 	// ContinuationFirst is a request to one of the two issue lists of /api/v2 whose query holds no
 	// page_token and continuation=true: a first page that asks to keep its list.
 	ContinuationFirst = "first"
-	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds
-	// page_token: a later page of a kept list.
+	// ContinuationLater is a request to one of the two issue lists of /api/v2 whose query holds a
+	// page_token that is no place in an order (NotePlacePage): a later page of a kept list.
 	ContinuationLater = "later"
 )
 
@@ -163,6 +163,8 @@ type recorder struct {
 	envoyStoredAt          time.Time
 	pluginReceiptAcceptMS  float64
 	advancesForm           string
+	listQueryKeys          string
+	placePage              bool
 	searchKey              string
 	searchShape            string
 	searchFallback         string
@@ -1342,6 +1344,32 @@ func NoteAdvancesForm(ctx context.Context, priorities int, keyword bool) {
 	rec.mu.Unlock()
 }
 
+// NoteListQuery records on ctx's request's line, as query_keys, which of a list's declared query keys
+// the request sends, in the order given. The /api/v2 decoder notes them for every list that it reads,
+// so a count over the log says which callers still send no sort or page by offset. It takes names that
+// the route declares and never a value or a name of the caller's own, which can hold a secret.
+func NoteListQuery(ctx context.Context, declared []string) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.listQueryKeys = strings.Join(declared, ",")
+	rec.mu.Unlock()
+}
+
+// NotePlacePage records that the page_token of ctx's request holds the place of a row, so the
+// request's line does not name it a later page of a kept list (ContinuationLater).
+func NotePlacePage(ctx context.Context) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.placePage = true
+	rec.mu.Unlock()
+}
+
 // Stream is a streamed answer's hand on its request's line, which StartStream gives the stream.
 // The line names what the stream reports after the four timings, so status, elapsed_ms and bytes
 // stay one run. Each moment is read on the clock the request is timed on (HandlerOn), as
@@ -1911,6 +1939,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	searchDegraded, searchDegradedCause := rec.searchDegraded, rec.searchDegradedCause
 	nearCopy, relatedCheck := rec.nearCopy, rec.relatedCheck
 	advancesForm := rec.advancesForm
+	listQueryKeys, placePage := rec.listQueryKeys, rec.placePage
 	messageID := rec.messageID
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
@@ -2051,7 +2080,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if r.Method == http.MethodGet && r.URL.RawQuery != "" && slices.Contains(issueListRoutes, rec.route) {
 		query = r.URL.Query()
 	}
-	if keys := queryKeys(query); keys != "" {
+	if keys := cmp.Or(queryKeys(query), listQueryKeys); keys != "" {
 		attrs = append(attrs, slog.String(fieldQueryKeys, keys))
 	}
 	if advancesForm != "" {
@@ -2103,7 +2132,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if aborted && !closedByClient {
 		attrs = append(attrs, slog.Bool(fieldAborted, true))
 	}
-	if page := continuationPage(rec.route, query); page != "" {
+	if page := continuationPage(rec.route, query); page != "" && !placePage {
 		attrs = append(attrs, slog.String(fieldContinuation, page))
 	}
 	kind, id := caller.charged(address)

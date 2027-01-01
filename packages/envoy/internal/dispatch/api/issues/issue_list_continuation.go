@@ -21,7 +21,14 @@ import (
 )
 
 func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filters IssueFiltersV2) bool {
-	if !filters.Continuation && filters.PageToken == nil {
+	keptPage := filters.PageToken != nil && core.V2Page(r) == nil
+	if filters.Limit == 0 && (filters.ChangedAfter != nil || filters.Continuation || keptPage) {
+		core.WriteError(w, r, apicode.InvalidLimit, fmt.Sprintf(
+			"limit must be one integer from 1 to %d with changed_after or continuation=true, and on a later page of a continued list: limit=0 counts the issues of a list read without them",
+			V2IssueList.Max))
+		return true
+	}
+	if !filters.Continuation && !keptPage {
 		return false
 	}
 	if filters.ChangedAfter != nil {
@@ -115,7 +122,7 @@ func (s *Server) answerContinuedIssueListV2(w http.ResponseWriter, r *http.Reque
 	if page.expires != nil {
 		link = continuedPageLink(r, continuation.Token{ID: row.id, Place: uint32(len(items)), Expires: *page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page), read.billingOwner && !read.steps, link)
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, page.total, read.page, nil), read.billingOwner && !read.steps, link)
 }
 
 func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx, row *issueContinuationRow) (context.Context, error) {
@@ -272,7 +279,7 @@ func readContinuedRouteCandidates(ctx context.Context, tx pgx.Tx, read v2IssueLi
 		if err != nil {
 			return err
 		}
-		candidates, err = collectIssueRouteCandidatesV2(rows, false)
+		candidates, err = collectIssueRouteCandidatesV2(rows, read.order)
 		return err
 	})
 	return candidates, err
@@ -374,7 +381,7 @@ var issueListArmsOverSets = issueListArms{
 
 func issueContinuedKeyWrite(param func() string, limit string, order v2Order) string {
 	return `listed as materialized (
-		select coalesce(array_agg(i.key order by ` + order.terms() + `), '{}'::text[]) as keys
+		select coalesce(array_agg(i.key order by ` + order.keptTerms() + `), '{}'::text[]) as keys
 		from filtered i
 	), ` + issueContinuationWrite(param, limit) + `
 	select cardinality(l.keys),
@@ -519,7 +526,7 @@ func (s *Server) answerLaterIssueListV2(w http.ResponseWriter, r *http.Request, 
 	if end := place + len(page.items); end < page.total {
 		link = continuedPageLink(r, continuation.Token{ID: token.ID, Place: uint32(end), Expires: page.expires})
 	}
-	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}),
+	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(page.items, page.total, core.PageQuery{Limit: filters.Limit, Offset: place}, nil),
 		billingOwner && !steps, link)
 }
 

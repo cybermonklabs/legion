@@ -98,7 +98,7 @@ func (p Page) next(last Place) string {
 }
 
 const (
-	tokenVersion = 1
+	tokenVersion = 2
 	digestSize   = 8
 )
 

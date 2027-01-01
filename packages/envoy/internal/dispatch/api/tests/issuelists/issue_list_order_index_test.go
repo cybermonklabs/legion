@@ -32,7 +32,8 @@ import (
 // parent_key too, which the Board's roots= reads on both routes; each key column is ascending
 // with nulls last, as the listing reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
-// one the append writes.
+// one the append writes. The two indexes of the order by creation time hold created_at, then key in the
+// C collation in which sort=created ends, and include no column.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -45,6 +46,8 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 	}{
 		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status", "parent_key"}},
 		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}},
+		{"issues_created_order", []string{"created_at", `key COLLATE "C"`}, nil},
+		{"issues_project_created_order", []string{"project_key", "created_at", `key COLLATE "C"`}, nil},
 	} {
 		t.Run(want.index, func(t *testing.T) {
 			var (
