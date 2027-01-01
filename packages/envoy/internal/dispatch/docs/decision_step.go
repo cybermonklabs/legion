@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
@@ -55,8 +54,7 @@ import (
 // boot counts none of it, since that count reads document_block_versions, which phase 1 never
 // reads: the count stands absent until the process's first tick has run.
 //
-// A tick with no work on a fleet of one build reads no table whole once the process's first tick
-// has read them (probe): it reads the live processes, the newest event
+// A tick with no work reads no table whole (probe): it reads the live processes, the newest event
 // and whether any document that is not retired owes its block index, each through an index, and
 // where events were appended since its last read, a mark of the event log and whether one of them
 // is of a write that can move the count of what the restore and the conversion owe (recountOwed),
@@ -67,9 +65,7 @@ import (
 // only another build writes a row it finds. The count reads whole tables too, so where it read
 // zero it is read again only when something can have made it non-zero: another build live, a
 // phase of the step run, a block index a document that is not retired owes, or an event of a
-// write that can (decisionStepOwedMoved). The count leaves out a document that owes its index, so
-// both are read in one snapshot: an index owed after a read of its own and done before the next
-// tick would leave a zero that no later tick reads again. The events of every other write, which a fleet appends
+// write that can (decisionStepOwedMoved). The events of every other write, which a fleet appends
 // all the time, a version of any document but an issue's spec among them, leave the count
 // standing, since no write outside the step changes a stored document's slug or issue, or undoes
 // its retirement; a write past a retired document's marks is probed apart (retiredDecisionsOwed).
@@ -278,8 +274,8 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 }
 
 // Tick is one pass of the step on its tick. It probes what each phase owes first (probe), on the
-// shared pool, so a tick with no work costs those probes and holds no connection past them, also
-// beside another build. Otherwise it takes the step's
+// shared pool, so a tick with no work - every tick once the fleet is one build and every row is
+// stated - costs those probes and holds no connection past them. Otherwise it takes the step's
 // lock on the shared pool's connection it holds for the pass (acquireStepConn), skips where
 // another process holds it, since the holder is doing the work, and runs phase 1 where it has
 // work; then, where phase 2 has work, it releases the step's lock and takes phase 2's
@@ -453,13 +449,10 @@ const retiredDecisionsOwed = `select exists (
 )`
 
 // kept for one release: decisions-step
-var documentOwesIndex = `exists (select 1 from document_block_versions owed
-		               where owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)`
-
-// kept for one release: decisions-step
 var recountProbe = `
 		select coalesce((select id from events order by id desc limit 1), 0),
-		       ` + documentOwesIndex + `
+		       exists (select 1 from document_block_versions owed
+		               where owed.version is null and not ` + refs.DocumentRetired(`owed.artifact_id`) + `)
 	`
 
 // kept for one release: decisions-step
@@ -496,33 +489,19 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 			return nil
 		}
 	}
-	type count struct {
-		owed      DecisionStepOwed
-		indexOwed bool
-	}
-	made, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (count, error) {
-		var read count
-		err := s.database.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-			if err := tx.QueryRow(ctx, `select `+documentOwesIndex).Scan(&read.indexOwed); err != nil {
-				return fmt.Errorf("read whether a document owes its block index: %w", err)
-			}
-			var err error
-			read.owed, err = countDecisionStepOwed(ctx, tx)
-			return err
-		})
-		return read, err
+	owed, schema, err := pmdoc.UnderOneSchema(ctx, func(pmdoc.Schema) (DecisionStepOwed, error) {
+		return countDecisionStepOwed(ctx, s.database.Pool)
 	})
 	if err != nil {
 		return err
 	}
-	owed := made.owed
 	s.owed.Store(&owed)
 	s.countedSchema = schema
 	s.log().Info("dispatch: decisions step counted what it owes",
 		"owed", owed.Total, "decisions_documents", owed.DecisionsDocuments,
 		"answers_left_spec", owed.AnswersLeftSpec, "gated_steps_lists", owed.GatedStepsLists,
 		"commit", s.commit)
-	s.recount, s.countedThrough, s.countedIndexOwed = other, floor, made.indexOwed
+	s.recount, s.countedThrough, s.countedIndexOwed = other, floor, indexOwed
 	return nil
 }
 
