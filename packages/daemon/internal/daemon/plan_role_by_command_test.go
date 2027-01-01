@@ -112,7 +112,7 @@ func TestARoleOfAPlanTakesTheProgramOfTheRoleThatItServesAs(t *testing.T) {
 			if !strings.Contains(text, tc.own) {
 				t.Errorf("the role's text lacks its own instructions %q", tc.own)
 			}
-			if told := strings.Contains(text, "run `dispatch start-task` before you act"); told != (program != "") {
+			if told := strings.Contains(text, "run `dispatch task start` before you act"); told != (program != "") {
 				t.Errorf("the role's text tells it to get its task by command: %t, want %t", told, program != "")
 			}
 			if program != "" && strings.Contains(text, "mcp__legion__legion") {
