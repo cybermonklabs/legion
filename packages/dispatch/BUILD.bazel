@@ -755,6 +755,44 @@ bun_script_test(
     tools = ["node"],
 )
 
+# The import rules of web/src and the proof editor (.dependency-cruiser.json), held to the two
+# known lists at the root, which only shrink against the change base (web/scripts/check-modules.ts).
+bun_script_test(
+    name = "check_modules",
+    size = "small",
+    timeout = "moderate",
+    command = [
+        "bun",
+        "packages/dispatch/web/scripts/check-modules.ts",
+    ],
+    data = [
+        "tsconfig.base.json",
+        "tsconfig.json",
+        "web/scripts/check-modules.ts",
+        "web/tsconfig.app.json",
+        "web/tsconfig.scripts.json",
+        "web/tsconfig.test.json",
+        ":design_lint_sources",
+        "//:.dependency-cruiser.json",
+        "//:.dependency-cruiser-known-feature-cycles.json",
+        "//:.dependency-cruiser-known-violations.json",
+        "//packages/proof-editor:design_lint_sources",
+        "@dispatch_modules_base//:base",
+    ],
+    directory = "",
+    env = {"CHANGE_BASE_STATE": "$(rlocationpath @dispatch_modules_base//:base)"},
+    tools = ["node"],
+)
+
+bun_test(
+    name = "check_modules_test",
+    size = "small",
+    srcs = ["web/scripts/check-modules.test.ts"],
+    bun_args = ["web/scripts/check-modules.test.ts"],
+    data = ["web/scripts/check-modules.ts"],
+    script = "test:harness",
+)
+
 _ROUTE_BUDGET_DATA = [
     "web/route-budgets.json",
     "web/scripts/bundle-budget.ts",
