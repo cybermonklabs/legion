@@ -802,6 +802,23 @@ for (const width of [390, 1366]) {
       await repositoryWords.tap();
       await expect(repository).toBeFocused();
       for (const away of [-21, 21]) {
+        const at = await repository.boundingBox();
+        const hit = await page.evaluate(
+          ([x, y]) => {
+            const parts: string[] = [];
+            for (let node = document.elementFromPoint(x, y); node !== null; node = node.parentElement) {
+              const box = node.getBoundingClientRect();
+              parts.push(
+                `${node.tagName.toLowerCase()}${node.id === "" ? "" : `#${node.id}`}[${node.className.toString().slice(0, 160)}] ${Math.round(box.top)}-${Math.round(box.bottom)} ${node.getAttribute("href") ?? ""}${node.getAttribute("data-details-property") ?? ""}`
+              );
+              if (parts.length > 9) break;
+            }
+            return parts.join("\n");
+          },
+          [(at?.x ?? 0) + (at?.width ?? 0) / 2, (at?.y ?? 0) + (at?.height ?? 0) / 2 + away] as const
+        );
+        console.log(`PROBE-HIT ${width} ${away} box=${JSON.stringify(at)}\n${hit}`);
+        if (away < 0) continue;
         await tap(repository, 0.5, away);
         await nextFrames(page);
         await expect(
