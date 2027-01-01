@@ -6,11 +6,15 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ErrNobodyListens is the server's answer to a RoleService request on a subject that no client
 // subscribes. It is not ErrNoResponders, which Rooms.Request answers, and errors.Is tells them apart.
 var ErrNobodyListens error = bus.ErrNobodyListens
+
+// ErrLimitPassed is the answer to a request whose limitPassed held right before the send. Nothing went out.
+var ErrLimitPassed error = bus.ErrRequestLimitPassed
 
 // ErrNotRoleServiceEndpoint refuses a subject that is not one of the role service's two endpoints
 // for Dispatch, envoy.roles.v1.send.dispatch.<caller> and envoy.roles.v1.read.dispatch.<caller>.
@@ -29,7 +33,7 @@ type RoleServiceAnswer struct {
 // RoleService owns a connection that asks one endpoint of the role service, and knows whether the
 // answers can arrive on it. Its methods may be called at once from many goroutines.
 type RoleService struct {
-	requester *bus.RoleServiceRequester
+	requester *bus.EndpointRequester
 	subject   string
 }
 
@@ -37,7 +41,8 @@ type RoleService struct {
 type RoleServiceOption func(*roleServiceOptions)
 
 type roleServiceOptions struct {
-	clock clock.Clock
+	clock      clock.Clock
+	credential *natscred.Credential
 }
 
 // WithRoleServiceClock times two waits on c in place of the machine's clock: the one before a
@@ -47,7 +52,14 @@ func WithRoleServiceClock(c clock.Clock) RoleServiceOption {
 	return func(o *roleServiceOptions) { o.clock = c }
 }
 
-// ReplyState says whether the answers to a RoleService's requests can arrive.
+// WithRoleServiceCredential logs in with credential, which the process read once at its start, at each
+// dial. Without it each dial reads the credential that the environment names again: a seed that is
+// handed over once is gone by then, and a changed file is another user than the process's own.
+func WithRoleServiceCredential(credential natscred.Credential) RoleServiceOption {
+	return func(o *roleServiceOptions) { o.credential = &credential }
+}
+
+// ReplyState says whether the answers to the requests of a RoleService or a DispatchSessions can arrive.
 type ReplyState string
 
 const (
@@ -70,11 +82,22 @@ const (
 // under Dispatch's own prefix alone, so a request under the NATS library's would look unanswered. It
 // blocks for up to 5 seconds where the server takes the first connection and holds its handshake.
 func ConnectRoleService(name string, urls []string, environment func(string) (string, bool), inboxPrefix, subject string, options ...RoleServiceOption) (*RoleService, error) {
+	if err := bus.ValidateRoleServiceEndpoint(subject); err != nil {
+		return nil, err
+	}
 	var opts roleServiceOptions
 	for _, option := range options {
 		option(&opts)
 	}
-	requester, err := bus.ConnectRoleServiceRequester(name, urls, environment, inboxPrefix, subject, bus.WithClock(opts.clock))
+	dial := []bus.DialOption{bus.WithClock(opts.clock)}
+	if opts.credential != nil {
+		credential, err := bus.WithProcessCredential(*opts.credential)
+		if err != nil {
+			return nil, err
+		}
+		dial = append(dial, credential)
+	}
+	requester, err := bus.ConnectEndpointRequester(name, urls, environment, inboxPrefix, dial...)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +106,8 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 
 // Request publishes body at most once and returns the first answer. It reads neither body. It waits
 // until ctx ends, or 10 seconds under a ctx with no deadline, for the connection and for the answer.
+// limitPassed, where it is not nil, is asked once the connection can carry the request and right before
+// it leaves: a request that waited for its connection then does not leave after its caller's limit.
 //
 // Its error names the reply subject it allocated and matches exactly one of these. The role service
 // has not taken the request, so a repeat is no second one:
@@ -93,6 +118,7 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 //   - ErrNobodyListens: no client subscribes the endpoint.
 //   - ErrReconnecting: ctx ended before the connection could carry the request.
 //   - ErrClosed: the request was made after Close.
+//   - ErrLimitPassed: limitPassed held.
 //
 // The role service may have taken the request, so a repeat is safe only where the service knows it
 // by its body for the same request:
@@ -104,8 +130,8 @@ func ConnectRoleService(name string, urls []string, environment func(string) (st
 //
 // A body whose write had stalled when ctx ended can still reach the role service after Request has
 // returned, so the caller never changes body.
-func (s *RoleService) Request(ctx context.Context, body []byte) (RoleServiceAnswer, error) {
-	reply, answer, err := s.requester.Request(ctx, body)
+func (s *RoleService) Request(ctx context.Context, body []byte, limitPassed func() bool) (RoleServiceAnswer, error) {
+	reply, answer, err := s.requester.Request(ctx, s.subject, body, limitPassed)
 	if err != nil {
 		return RoleServiceAnswer{}, fmt.Errorf("request to %s with reply_subject %s: %w", s.subject, reply, err)
 	}
@@ -116,10 +142,10 @@ func (s *RoleService) Request(ctx context.Context, body []byte) (RoleServiceAnsw
 	return RoleServiceAnswer{ReplySubject: reply, Subject: answer.Subject, Headers: headers, Body: answer.Data}, nil
 }
 
-// ServerRefusal gives the server's own words where err, an error of RoleService.Request, holds its
-// refusal of a right: under ErrRefused, and under ctx's own error where the server refused a send
-// while several were on their way. The second still matches ctx's error alone, since the role service
-// may have taken that request.
+// ServerRefusal gives the server's own words where err, an error of RoleService.Request or of an
+// endpoint of DispatchSessions, holds its refusal of a right: under ErrRefused, and under ctx's own
+// error where the server refused a send while several were on their way. The second still matches
+// ctx's error alone, since that request may have been taken.
 func ServerRefusal(err error) (words string, refused bool) { return bus.ServerRefusal(err) }
 
 // ReplyState answers the state and, under RepliesRefused alone, the server's words. A lost

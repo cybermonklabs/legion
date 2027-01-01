@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
@@ -21,10 +20,10 @@ func TestTheReceiverGivesItsStoreAContextBoundByItsClock(t *testing.T) {
 	reached := make(chan context.Context, 1)
 	rig := newRouteRig(t, func(c *receiver.Config) {
 		c.Clock = fake
-		c.Store = &recordingStore{publish: func(ctx context.Context, _ *nats.Msg) (bool, error) {
+		c.Other = &recordingQueue{put: func(ctx context.Context, _ delivery.Message) error {
 			reached <- ctx
 			<-ctx.Done()
-			return false, ctx.Err()
+			return ctx.Err()
 		}}
 	})
 	var answer *httptest.ResponseRecorder
@@ -34,10 +33,13 @@ func TestTheReceiverGivesItsStoreAContextBoundByItsClock(t *testing.T) {
 		close(done)
 	}()
 	ctx := testwait.Receive(t, "store to receive its bounded context", reached)
-	defer func() { fake.Advance(7 * time.Second); testwait.Receive(t, "receiver to release its store", done) }()
+	defer func() {
+		fake.Advance(8 * time.Second)
+		testwait.Receive(t, "receiver to release its queue write", done)
+	}()
 	_, shown := ctx.Deadline()
-	require.True(t, shown, "JetStream must see a deadline even when the test clock owns its end")
-	fake.Advance(7 * time.Second)
+	require.True(t, shown, "the SDK must see a deadline even when the test clock owns its end")
+	fake.Advance(8 * time.Second)
 	testwait.Receive(t, "receiver to answer its clock's deadline", done)
 	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 	require.Equal(t, http.StatusServiceUnavailable, answer.Code)

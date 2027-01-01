@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -34,8 +33,6 @@ func contentHash(expr string) string {
 }
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
-
-func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
 
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
@@ -177,16 +174,7 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	return result, nil
 }
 
-func Cover(ctx context.Context, deps Deps) error {
-	_, err := coverPass(ctx, deps)
-	return err
-}
-
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
@@ -233,10 +221,6 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
@@ -274,7 +258,7 @@ func runCoverage(ctx context.Context, deps Deps) {
 			}
 		}
 		timer := c.NewTimer(duty.Jittered(identityRecheckInterval))
-		deps.reportParked(err, answered)
+		deps.runBeforeCoverageWait(err, answered)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -283,17 +267,6 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case <-answered:
 			timer.Stop()
 		}
-	}
-}
-
-func (d Deps) reportParked(err error, answered <-chan struct{}) {
-	if d.coverageParked == nil || err != nil {
-		return
-	}
-	select {
-	case <-answered:
-	default:
-		d.coverageParked(answered != nil)
 	}
 }
 
@@ -318,10 +291,14 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
+// CoverageDeltaBound is how many rows of writes that are not in the counts yet a coverage read takes in before it refuses
+// with ErrCoverageFoldBehind.
 func CoverageDeltaBound() int { return coverageDeltaBound }
 
+// ErrCoverageNotFilled is the answer while the search upkeep has not activated and the older count triggers are gone.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
+// ErrCoverageFoldBehind is the answer while more than CoverageDeltaBound rows of writes wait for the counts.
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 
@@ -471,10 +448,10 @@ const markClasses = `mark_classes as (` + numericMarkClasses + `
 
 var coverageStatementTimeout = 10 * time.Second
 
-const coverageRollbackTimeout = 2 * time.Second
-
+// ErrCoverageTimedOut means that the counts are unknown, never that they are zero.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
+// CoverageStatementTimeout is the bound of one coverage read, as an answer to a caller writes it.
 func CoverageStatementTimeout() string {
 	return coverageStatementTimeout.String()
 }
@@ -500,6 +477,8 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
+// With an empty identity no item counts as current.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
@@ -509,13 +488,12 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {

@@ -17,12 +17,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -68,14 +71,14 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("initial exact launch = %+v, found %t, %v", first, found, err)
 	}
 	c, found, err := st.ReadClaim(ctx, first.Claim)
-	if err != nil || !found || c.TreeEpoch != 0 || c.State != supervise.StateLaunching || c.Session != "" {
+	if err != nil || !found || c.State != supervise.StateLaunching || c.Session != "" {
 		t.Fatalf("initial claim has to be a task-only process that never registered: %+v, found %t, %v", c, found, err)
 	}
 	if c.EndedWork.Generation != 1 || c.EndedWork.Death != runtime.DeathMissingCheckout || c.Generation == c.EndedWork.Generation {
 		t.Fatalf("the earlier checkout marker was not preserved on the new process: %+v, generation %d", c.EndedWork, c.Generation)
 	}
-	if err := st.CheckLaunch(ctx, c); err == nil || !strings.Contains(err.Error(), "unbound lifecycle epoch") {
-		t.Fatalf("legacy launch check for this same process = %v, want the unbound epoch refusal", err)
+	if err := st.CheckLaunch(ctx, c); !errors.Is(err, treelifecycle.ErrLifecycleAbsent) {
+		t.Fatalf("legacy launch check for this same process = %v, want the refusal of a tree with no lifecycle", err)
 	}
 
 	const other = "LEGION-210"
@@ -170,7 +173,7 @@ func TestUnregisteredTaskProcessEndsUnderExactCustodyBeforeConfirmingItsReplacem
 		t.Fatalf("fired %d replacement deadlines, want one", n)
 	}
 	c, found, err = st.ReadClaim(ctx, replacement.Claim)
-	if err != nil || !found || c.State != supervise.StateFailed || c.ProcessEndedAt().IsZero() ||
+	if err != nil || !found || c.State != supervise.StateExhausted || c.ProcessEndedAt().IsZero() ||
 		c.ProcessEnded.Generation != replacement.ProcessGeneration || c.FailureCause != supervise.CauseNeverRegistered ||
 		c.Budgets.LaunchFailures != r.sup.deps.Limits.LaunchFailures || len(r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the exhausted claim has no durable matching terminal proof: %+v, found %t, %v", c, found, err)
@@ -222,15 +225,18 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 		t.Fatalf("fired %d registration deadlines, want one", n)
 	}
 	failed, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || failed.State != supervise.StateFailed || failed.FailureCause != supervise.CauseNeverRegistered ||
+	if err != nil || !found || failed.State != supervise.StateExhausted || failed.FailureCause != supervise.CauseNeverRegistered ||
 		failed.ProcessEndedAt().IsZero() || failed.ProcessEnded.Generation != launch.ProcessGeneration ||
 		failed.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation || failed.Session != "" {
-		t.Fatalf("the unregistered task did not durably fail at its deadline: %+v, found %t, %v", failed, found, err)
+		t.Fatalf("the unregistered task is not durably exhausted at its deadline: %+v, found %t, %v", failed, found, err)
 	}
 	for range 2 {
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("observe the failed task launch: %v", err)
 		}
+	}
+	if spawned := launchRig.rt.CallsOf("Spawn"); len(spawned) != 1 {
+		t.Fatalf("replaying the failed attempt started %d processes, want only the first", len(spawned))
 	}
 	var id int64
 	var createdAt time.Time
@@ -291,6 +297,117 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
 }
 
+func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWhy(t *testing.T) {
+	t.Parallel()
+	const task, listed, unlisted = "build", "test-provider/listed", "test-provider/unlisted"
+	for _, tc := range []struct {
+		name, role, reason string
+		inputs             []dispatch.WorkflowAttempt
+		remedies           []string
+	}{
+		{name: "a role with no role block", role: "auditor", reason: `task role "auditor" is undefined for ` + custodyTestIssue},
+		{name: "a role whose model the deployment does not list", role: "checker", reason: `task role "checker" uses unavailable model "` + unlisted + `"`},
+		{
+			name: "a check of separate revisions", role: "reviewer",
+			reason:   `task "build" attests inputs a, b at different revisions`,
+			remedies: []string{"task that joins", "pull_request"},
+			inputs: []dispatch.WorkflowAttempt{
+				{ID: "a-attempt", Task: "a", Report: &report.Receipt{Facts: report.Facts{Commit: "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+				{ID: "b-attempt", Task: "b", Report: &report.Receipt{Facts: report.Facts{Commit: "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+			},
+		},
+		{
+			name: "a check across repositories", role: "reviewer",
+			reason:   `task "build" attests inputs a, b in different repositories`,
+			remedies: []string{"Give each repository its own check"},
+			inputs: []dispatch.WorkflowAttempt{
+				{ID: "a-attempt", Task: "a", Definition: dispatch.WorkflowTask{Repository: "acme/widgets"},
+					Report: &report.Receipt{Facts: report.Facts{Commit: "aaaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+				{ID: "b-attempt", Task: "b", Definition: dispatch.WorkflowTask{Repository: "acme/gadgets"},
+					Report: &report.Receipt{Facts: report.Facts{Commit: "baaa7ea4919b09d87d4eded8c9fd40ff2636f666"}}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			rig := newIssueRig(t)
+			rig.sup.store, rig.sup.deps.Store = st, st
+			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			rig.sup.deps.Limits.LaunchFailures = 1
+			if len(tc.inputs) == 0 {
+				rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", models: []string{listed},
+					repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+						return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: unlisted, Prompt: "# Checker"}}, nil
+					}}
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			client := placedRecoveryDispatch{&registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}}
+			w := &workflowRuntime{
+				bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
+				dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}, limits: rig.sup.deps.Limits,
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+					Definition: dispatch.WorkflowTask{ID: task, Role: tc.role}, Current: true}}}
+			for _, input := range tc.inputs {
+				snapshot.Attempts[0].Inputs = append(snapshot.Attempts[0].Inputs, dispatch.WorkflowInput{Attempt: input.ID, Attests: true})
+				snapshot.Attempts = append(snapshot.Attempts, input)
+			}
+			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
+			client.snapshot = &snapshot
+			launched := w.launchSelectedTask(ctx, snapshot, slot)
+			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+			if err != nil || !found {
+				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
+			}
+			failed, found, err := st.ReadClaim(ctx, launch.Claim)
+			if err != nil || !found || len(rig.rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("the refused %s claim has state %s, found %t (%v), and %d process starts",
+					tc.role, failed.State, found, err, len(rig.rt.CallsOf("Spawn")))
+			}
+			if len(tc.inputs) != 0 {
+				if failed.State != supervise.StateQueued || failed.Budgets.LaunchFailures != 0 || failed.LastStartFailure != "" {
+					t.Fatalf("the unjoined check claim is %s with %d launch failures and start failure %q, want it queued and uncharged",
+						failed.State, failed.Budgets.LaunchFailures, failed.LastStartFailure)
+				}
+			} else if failed.State != supervise.StateExhausted || !strings.Contains(failed.LastStartFailure, tc.reason) {
+				t.Fatalf("the unavailable %s claim is %s with start failure %q, want it exhausted with %q",
+					tc.role, failed.State, failed.LastStartFailure, tc.reason)
+			}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatalf("observe the failed task launch: %v", err)
+			}
+			var payload []byte
+			var notices int
+			if err := st.Pool().QueryRow(ctx, `select count(*), (array_agg(payload))[1] from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue).Scan(&notices, &payload); err != nil {
+				t.Fatalf("read the architect's failed-launch notice: %v", err)
+			}
+			if notices != 1 {
+				t.Fatalf("the architect has %d failed-launch notices, want one", notices)
+			}
+			var notice record.Notice
+			if err := json.Unmarshal(payload, &notice); err != nil {
+				t.Fatal(err)
+			}
+			if notice.Role != claim.Role(tc.role) || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
+				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) ||
+				slices.ContainsFunc(tc.remedies, func(remedy string) bool { return !strings.Contains(notice.Failure.Detail, remedy) }) {
+				t.Fatalf("the architect's notice = %+v with failure %+v, want the %s launch refused with %q", notice, notice.Failure, tc.role, tc.reason)
+			}
+		})
+	}
+}
+
 type registrationRecoveryDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -300,9 +417,13 @@ type registrationRecoveryDispatch struct {
 	denied            []uint64
 	acceptReplacement bool
 	retiredFirst      bool
+	snapshot          *dispatch.WorkflowSnapshot
 }
 
-func (*registrationRecoveryDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *registrationRecoveryDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	if d.snapshot != nil {
+		return *d.snapshot, nil
+	}
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
 
@@ -329,6 +450,16 @@ func (d *registrationRecoveryDispatch) RetireReportLaunch(ctx context.Context, i
 	}
 	d.retiredFirst = true
 	return report.Retirement{}, nil
+}
+
+type placedRecoveryDispatch struct{ *registrationRecoveryDispatch }
+
+func (d placedRecoveryDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, n uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := d.registrationRecoveryDispatch.ConfirmTaskLaunch(ctx, issue, attempt, n, binding)
+	if confirmed.Placement != nil {
+		confirmed.Placement.Repository = "acme/widgets"
+	}
+	return confirmed, err
 }
 
 func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *testing.T) {

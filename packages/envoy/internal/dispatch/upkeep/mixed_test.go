@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package upkeep_test
 
 import (
@@ -5,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -25,9 +26,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
 // and an issue no later write touches cross one, then the restarted worker stops after one commit,
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
-// drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
+// drain because only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
@@ -86,8 +87,6 @@ func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 		})
 	}
 }
-
-const ownMarks = `select count(*) from search_upkeep_marks where source = any($1)`
 
 func requireOneBatchOfMarks(t *testing.T, f *fixture) int {
 	t.Helper()
@@ -176,7 +175,7 @@ func (f *fixture) mixedWrites(t *testing.T, issue model.Issue) map[itemID]itemSt
 	}
 	tx := begin(t, f, pgx.ReadCommitted)
 	must(t, store.LockOwners(t.Context(), tx, store.IssueOwner(issue.Key)))
-	must(t, refs.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
+	must(t, refsindex.WriteDocumentWindows(t.Context(), tx, issue.PrimaryArtifactID, md, offsets))
 	must(t, tx.Commit(t.Context()))
 	name := textAt(t, f, `select name from artifacts where id=$1`, issue.PrimaryArtifactID)
 	var input []itemblocks.WindowBlock
@@ -249,33 +248,6 @@ func (f *fixture) requireRunKept(t *testing.T, w *upkeep.TestWorker, windows map
 	requireNoMarkLeft(t, f)
 }
 
-func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
-	f := openCoverageFixture(t, false)
-	f.api(t)
-	database := storetest.SecondProcess(t, f.Store)
-	second := &fixture{Store: database}
-	second.registerAPI(t)
-	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
-	first := f.create(t, "Written before the drop", "The previous stored specification.")
-	other := second.create(t, "Written by another caller", "A second specification.")
-	f.title(t, first.Key, "Edited before the drop")
-
-	drop := begin(t, f, pgx.ReadCommitted)
-	exec(t, drop, kepttriggers.DropSQL)
-	during := second.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+other.Key, map[string]any{"title": "Edited across the drop"})
-	storetest.WaitForLockWaiters(t, drop, 1)
-	must(t, drop.Commit(t.Context()))
-	answered(t, testwait.Receive(t, "the in-flight API write to commit after the drop", during), http.StatusOK)
-	f.title(t, first.Key, "Edited after the drop")
-	f.upload(t, other.Key, "spec.md", "Version written after the drop.")
-	drain(t, w, f)
-	requireItemState(t, f, nil)
-	requireHeadCounts(t, f)
-	requireCoverageRoutes(t, f, "")
-	requireNoMarkLeft(t, f)
-}
-
 func (f *fixture) makeDocumentUnloadable(t *testing.T, artifact string) {
 	t.Helper()
 	must(t, f.documents.Evict(t.Context(), artifact))
@@ -335,60 +307,4 @@ func (b badVectorEmbedder) Embed(ctx context.Context, texts []string, input embe
 		}
 	}
 	return vectors, err
-}
-
-type itemID struct{ kind, id string }
-type itemState struct{ hash, project string }
-
-func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
-	t.Helper()
-	ctx := t.Context()
-	tx, err := f.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	must(t, err)
-	defer tx.Rollback(ctx)
-	want := make(map[itemID]itemState, len(windows))
-	maps.Copy(want, windows)
-	rows, err := tx.Query(ctx, `select key, issue_embedding_text(title, issue_embedding_spec(key)), project_key from issues`)
-	must(t, err)
-	for rows.Next() {
-		var key, body, project string
-		must(t, rows.Scan(&key, &body, &project))
-		want[itemID{"issue", key}] = itemState{hash(body), project}
-	}
-	must(t, rows.Err())
-	rows, err = tx.Query(ctx, `select coalesce(e.kind,q.kind), coalesce(e.id,q.id),
-		coalesce(q.content_hash, e.embedded_hash, ''), coalesce(q.project_key, e.project_key, ''),
-		coalesce(q.text_snapshot, e.text_snapshot, '')
-		from embeddings e full join embedding_queue q using (kind,id)`)
-	must(t, err)
-	got := map[itemID]itemState{}
-	for rows.Next() {
-		var k itemID
-		var v itemState
-		var body string
-		must(t, rows.Scan(&k.kind, &k.id, &v.hash, &v.project, &body))
-		if v.hash != "" && v.hash != hash(body) {
-			t.Errorf("%+v holds a hash that does not describe its text", k)
-		}
-		got[k] = v
-	}
-	must(t, rows.Err())
-	keys := map[itemID]bool{}
-	for k := range got {
-		keys[k] = true
-	}
-	for k := range want {
-		keys[k] = true
-	}
-	for k := range keys {
-		g, inGot := got[k]
-		w, inWant := want[k]
-		if inGot != inWant || g != w {
-			t.Errorf("%s %s holds or waits for %q in project %q (present %t); the source wants %q in project %q (present %t)",
-				k.kind, k.id, g.hash, g.project, inGot, w.hash, w.project, inWant)
-		}
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
 }

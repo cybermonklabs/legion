@@ -18,6 +18,7 @@ import (
 )
 
 func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
+	t.Parallel()
 	read := natsgrant.KVRead(native.PresenceBucket)
 	daemonSeed, daemonKey := testnats.User(t)
 	readOnlySeed, readOnlyKey := testnats.User(t)
@@ -173,4 +174,74 @@ func TestStopIfOutcomesUnderTheKVReadGrant(t *testing.T) {
 		require.ErrorAs(t, err, &outage, "the delete while the stream stands")
 		require.ErrorIs(t, err, natsgo.ErrNoResponders)
 	})
+}
+
+func TestAStopThatTheStreamDidNotAnswerIsAnOutageAndNotANewerWrite(t *testing.T) {
+	first, _, _ := instanceVectors(t)
+	for name, row := range map[string]struct{ answer, says string }{
+		"its lookup failed": {testnats.LookupFailedAnswer, testnats.LookupFailed},
+		"another stream refused it": {
+			`{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 8"},"stream":"KV_another","seq":0}`, "KV_another",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := startStandIn(t)
+			s.serve(t, infoPage(1, 0, subjectsPerPage, "n1", first.Key))
+			testnats.RespondOn(t, s.api, "$KV."+native.PresenceBucket+"."+first.Key, row.answer)
+			outcome, err := presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+				ClientInstanceID: first.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+			})
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage, "the stop answered %+v", outcome)
+			require.ErrorContains(t, err, row.says)
+			require.Zero(t, outcome)
+		})
+	}
+}
+
+func TestStopIfNeedsTheStoppedProcessesOwnRecordAlone(t *testing.T) {
+	first, second, _ := instanceVectors(t)
+	both := infoPage(2, 0, subjectsPerPage, "n1", first.Key, second.Key)
+	onlyFirst := infoPage(1, 0, subjectsPerPage, "n1", first.Key)
+	stopSecond := func(t *testing.T, unreadable []presenceVector, pages ...string) (presence.StopOutcome, error) {
+		t.Helper()
+		s := startStandIn(t)
+		for _, v := range unreadable {
+			s.unreadable = append(s.unreadable, "$KV."+native.PresenceBucket+"."+v.Key)
+		}
+		_, err := s.api.Subscribe("$KV."+native.PresenceBucket+"."+second.Key, func(m *natsgo.Msg) {
+			_ = m.Respond([]byte(`{"stream":"` + presenceStream + `","seq":8}`))
+		})
+		require.NoError(t, err)
+		s.serve(t, pages...)
+		return presence.StopIf(testnats.Context(t), s.client, "ses_a", presence.StopConditions{
+			ClientInstanceID: second.record(t).ClientInstanceID, Revision: 7, EndedAt: time.Now().Add(time.Minute),
+		})
+	}
+	for name, pages := range map[string][]string{
+		"another process's record is listed and cannot be read":       {both, both},
+		"another process's record cannot be read and no list answers": {both},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome, err := stopSecond(t, []presenceVector{first}, pages...)
+			require.NoError(t, err)
+			require.Equal(t, presence.StopOutcome{Result: presence.Stopped}, outcome)
+		})
+	}
+	for name, tc := range map[string]struct {
+		unreadable []presenceVector
+		pages      []string
+	}{
+		"its own record is listed and cannot be read":                     {[]presenceVector{second}, []string{both, both}},
+		"its own record left and another process's record cannot be read": {[]presenceVector{first, second}, []string{both, onlyFirst}},
+		"it holds no record and another process's record cannot be read":  {[]presenceVector{first}, []string{onlyFirst, onlyFirst}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			outcome, err := stopSecond(t, tc.unreadable, tc.pages...)
+			var outage *presence.Outage
+			require.ErrorAs(t, err, &outage, "the stop answered %+v", outcome)
+			require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+		})
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -231,28 +232,57 @@ func TestCauseRefusesUnrecordedRerun(t *testing.T) {
 func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 	const retained = "retained_failure_reads_main"
 	const newFailure = "retained_failure_without_main_key"
+	const service = "matching_attempt_beside_a_build_service_failure"
+	const serviceIncomplete = "matching_attempt_beside_a_build_service_failure_with_a_leg_defect"
+	const baseService = "failure_against_a_build_service_fault_of_the_base"
+	known := mergebot.FailedTarget{Label: "//:known_test", Status: "FAILED", Inputs: []string{incidentMD}, Records: []string{"known part"}}
 	for _, tc := range []struct {
 		name    string
 		attempt int
 		part    string
 		code    int
 		fault   string
+		nul     bool
 	}{
-		{"matching_attempt", 1, incidentPart, 0, "PASS: goal"},
-		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test"},
-		{retained, 1, "another hunk", 0, "PASS: goal"},
-		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey},
-		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1"},
-		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1"},
+		{"matching_attempt", 1, incidentPart, 0, "PASS: goal", true},
+		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change", false},
+		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
+		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
+		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test", false},
+		{retained, 1, "another hunk", 0, "PASS: goal", false},
+		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey, false},
+		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1", false},
+		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := goalWeekRecord(t)
-			goalFailedJob(incidentFailedTargets())(r)
+			landed, part := incidentFailedTargets(), tc.part
+			if tc.nul {
+				landed.Targets[0].Records[0] += "\x00"
+				part += "\uFFFD"
+			}
+			goalFailedJob(landed)(r)
+			if tc.nul {
+				r.Landed[0].Evidence.FailedTargets["31"] = goalLandedFileRead(t, r.Repo, r.Landed[0].Evidence, landed)
+			}
 			if tc.name == retained || tc.name == newFailure {
 				file := r.Landed[0].Evidence.FailedTargets["31"]
 				file.Complete = true
 				file.Targets[0].Defects = nil
 				file.Targets[0].FailedInputKeys = []string{goalNewTestKey}
+			}
+			if tc.name == service || tc.name == serviceIncomplete {
+				file := r.Landed[0].Evidence.FailedTargets["31"]
+				evicted := mergebot.FailedTarget{Label: "//:evicted_test", Status: "FAILED_TO_BUILD", Inputs: []string{incidentMD},
+					Class: "spawn.REMOTE_CACHE_EVICTED", Infrastructure: true, Log: "README.md: blob not found"}
+				file.Targets, file.Infrastructure = append(file.Targets, evicted), evicted.BuildFailureMark()
+				if tc.name == serviceIncomplete {
+					file.LegDefects = &[]string{"no query names the inputs of //pkg:missing_test"}
+				}
+			}
+			if tc.name == baseService {
+				file := r.Landed[0].Evidence.FailedTargets["31"]
+				file.Targets = append(file.Targets, known)
 			}
 			if tc.name == retained {
 				goalMainRecord(func(main *mergebotgithub.MainRecord) {
@@ -266,11 +296,47 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 				land := raw["landed"].([]any)[0].(map[string]any)
 				if tc.attempt != 0 {
 					f := incidentFailedTargets()
-					f.Targets[0].Records[0] = tc.part
+					f.Targets[0].Records[0] = part
 					land["base_evidence"] = []any{map[string]any{"run": incidentBaseRun, "attempt": tc.attempt, "job": "test-x86_64 (2)", "file": f}}
+					if tc.name == baseService {
+						evicted := mergebot.FailedTarget{Label: incidentTarget, Status: "FAILED_TO_BUILD", Inputs: f.Targets[0].Inputs,
+							Class: "spawn.REMOTE_CACHE_EVICTED", Infrastructure: true, Log: "README.md: blob not found"}
+						f.Targets, f.Infrastructure = []mergebot.FailedTarget{known, evicted}, evicted.BuildFailureMark()
+					}
 				}
 			})
 			checkGoalReplay(t, got, fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}
+}
+
+func goalLandedFileRead(t *testing.T, repo string, e runEvidence, file *mergebot.FailedTargetsFile) *mergebot.FailedTargetsFile {
+	t.Helper()
+	archive, leg := incidentArtifact(t, file), e.Jobs[0]
+	runPath := fmt.Sprintf("/repos/%s/actions/runs/%d", repo, e.Run.ID)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch req.URL.Path {
+		case runPath, runPath + "/attempts/1":
+			_ = json.NewEncoder(w).Encode(e.Run)
+		case runPath + "/attempts/1/jobs":
+			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "jobs": []any{map[string]any{"id": leg.ID, "name": leg.Name,
+				"status": "completed", "conclusion": "failure", "check_run_url": fmt.Sprintf("https://api.github.com/check-runs/%d", leg.ID)}}})
+		case runPath + "/artifacts":
+			fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":%d,"name":"%s%d"}]}`, leg.ID, mergebot.FailedTargetsArtifactPrefix, leg.ID)
+		case fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", repo, leg.ID):
+			_, _ = w.Write(archive)
+		default:
+			t.Errorf("unexpected read %s", req.URL)
+			http.NotFound(w, req)
+		}
+	}))
+	defer server.Close()
+	c := apiClient{http: server.Client(), github: server.URL}
+	read, err := c.evidence(t.Context(), repo, e.Run.ID, stagingRead{})
+	key := strconv.FormatInt(leg.ID, 10)
+	if err != nil || read.FailedTargets[key] == nil {
+		t.Fatalf("evidence %+v, error %v; want leg %d's failed-target file", read, err, leg.ID)
+	}
+	return read.FailedTargets[key]
 }

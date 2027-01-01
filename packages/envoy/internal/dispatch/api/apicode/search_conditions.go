@@ -2,9 +2,10 @@ package apicode
 
 var (
 	// SearchRecordMissing is the {id} of a search record (POST
-	// /api/v2/search-records/{id}/opened-hits) that names no record: no search made it, or the
-	// search's record is not stored yet, which a hit opened before that store ends meets.
-	SearchRecordMissing = Condition{"search record missing"}
+	// /api/v2/search-records/{id}/opened-hits) that names no record the caller may list: no search
+	// made it, the caller may not list it (GET /api/v2/search-records), or the search's record is not
+	// stored yet, which a hit opened before that store ends meets.
+	SearchRecordMissing = shared("search record missing", SearchRecordNotFound)
 )
 
 var (
@@ -44,8 +45,9 @@ var (
 
 var (
 	// SearchRecordOfAnotherCaller is an opened hit of a search another caller made (POST
-	// /api/v2/search-records/{id}/opened-hits): the record's caller kind and id, as the search's
-	// access-log line named them, are not those of the caller that reports the hit.
+	// /api/v2/search-records/{id}/opened-hits), in a record the caller may list: the record's caller
+	// kind and id, as the search's access-log line named them, are not those of the caller that
+	// reports the hit.
 	SearchRecordOfAnotherCaller = Condition{"search record of another caller"}
 )
 

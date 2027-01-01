@@ -709,6 +709,24 @@ func (s *Server) FreezeReplies(t testing.TB) func() {
 
 func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject string) uint64 {
 	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored
+}
+
+func (s *Server) StoredOnInWait(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
+	stored, err := s.storedOn(t, ctx, stream, subject)
+	if err != nil && !testwait.PastGiveUp(ctx) {
+		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+	}
+	return stored, err
+}
+
+func (s *Server) storedOn(t testing.TB, ctx context.Context, stream, subject string) (uint64, error) {
+	t.Helper()
 	srv := s.natsServer()
 	if srv == nil {
 		t.Fatalf("read stream %s of a NATS server that is not running", stream)
@@ -721,9 +739,9 @@ func (s *Server) StoredOn(t testing.TB, ctx context.Context, stream, subject str
 	}
 	info, err := js.StreamInfo(stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject}, natsgo.Context(ctx))
 	if err != nil {
-		t.Fatalf("read what stream %s holds on %s in the NATS server itself: %v", stream, subject, err)
+		return 0, err
 	}
-	return info.State.Subjects[subject]
+	return info.State.Subjects[subject], nil
 }
 
 func (s *Server) ConsumersOn(t testing.TB, ctx context.Context, stream string) int {
@@ -852,12 +870,12 @@ func (s *Server) whileStopped(t testing.TB, change func()) bool {
 func (s *Server) Log() string { return s.log.String() }
 
 // CutStream stops the server, cuts stream's first block to keep's size, removes its index, and
-// starts the server again. An unfinished shutdown fails t without calling keep or changing files,
-// and returns zero for both sizes.
+// starts the server again, and waits for its named clients as restartForNamedClients does. An
+// unfinished shutdown fails t without calling keep or changing files, and returns zero for both sizes.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
 	s.awaitConsumersStored(t, stream)
-	s.whileStopped(t, func() {
+	s.restartForNamedClients(t, func() {
 		messages := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs")
 		block, index := filepath.Join(messages, "1.blk"), filepath.Join(messages, "index.db")
 		stat, err := os.Stat(block)
@@ -879,18 +897,11 @@ func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) in
 }
 
 // FlipStored restarts s with one byte of each body changed in the stream's first message block on s's
-// own disk, so that s can read none of them, or, the second time, with each whole again. An
-// unfinished shutdown fails t without changing files. It returns once every named client that s had is
-// connected to it again: a request made before the client reads that the restart closed its connection
-// is lost with that connection. A client with no name, such as Connect makes, never reconnects. A member
-// of a cluster must have no named client, which could move to another member.
+// own disk, so that s can read none of them, or, the second time, with each whole again. It waits for
+// s's named clients as restartForNamedClients does. An unfinished shutdown fails t without changing files.
 func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 	t.Helper()
-	var connected map[string]int
-	if s.running() {
-		connected = s.namedClients(t)
-	}
-	restarted := s.whileStopped(t, func() {
+	s.restartForNamedClients(t, func() {
 		path := filepath.Join(s.store, "jetstream", "$G", "streams", stream, "msgs", "1.blk")
 		block, err := os.ReadFile(path)
 		if err != nil {
@@ -907,7 +918,19 @@ func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 			t.Fatalf("write the stream's first message block: %v", err)
 		}
 	})
-	if !restarted {
+}
+
+// restartForNamedClients is whileStopped, and it returns once every named client that s had is
+// connected to it again: a request made before the client reads that the restart closed its connection
+// is lost with that connection. A client with no name, such as Connect makes, never reconnects. A member
+// of a cluster must have no named client, which could move to another member.
+func (s *Server) restartForNamedClients(t testing.TB, change func()) {
+	t.Helper()
+	var connected map[string]int
+	if s.running() {
+		connected = s.namedClients(t)
+	}
+	if !s.whileStopped(t, change) {
 		return
 	}
 	until(t, boundOf(t), fmt.Sprintf("the clients %v to connect again after the server at %s restarted", connected, s.url), func() (map[string]int, bool) {
@@ -1358,6 +1381,7 @@ type logCapture struct {
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
+	also                       io.Writer
 }
 
 const (
@@ -1372,6 +1396,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	if c.also != nil {
+		fmt.Fprintf(c.also, "%s [%s] %s\n", time.Now().UTC().Format("15:04:05.000"), level, line)
+	}
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
 		c.jetStreamFrom = observeBegin()
@@ -1777,6 +1804,28 @@ func Context(t testing.TB) context.Context {
 		cancel()
 	})
 	return shown
+}
+
+// SlowConsumer makes the slow consumer's error the last one of conn. nats.go has one value for it, so
+// two of them look the same, and what conn heard between them stays hidden.
+func SlowConsumer(t testing.TB, conn *natsgo.Conn) {
+	t.Helper()
+	subject := conn.NewInbox()
+	sub, err := conn.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe the slow consumer: %v", err)
+	}
+	if err := sub.SetPendingLimits(1, -1); err != nil {
+		t.Fatalf("limit the slow consumer: %v", err)
+	}
+	for range 3 {
+		if err := conn.Publish(subject, nil); err != nil {
+			t.Fatalf("publish past the slow consumer's limit: %v", err)
+		}
+	}
+	if err := conn.FlushWithContext(Context(t)); err != nil || !errors.Is(conn.LastError(), natsgo.ErrSlowConsumer) {
+		t.Fatalf("flush past the slow consumer's limit: %v, last error %v, want none and the slow consumer's", err, conn.LastError())
+	}
 }
 
 func waitForJetStream(t testing.TB, check func() error) {

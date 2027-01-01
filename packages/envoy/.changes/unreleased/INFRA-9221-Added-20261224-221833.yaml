@@ -1,0 +1,5 @@
+kind: Added
+body: Select words in a Dispatch document and choose Quote reply. Press `q` when reading, or `Ctrl+Alt+Q` (`⌘+Option+Q` on a Mac) when editing. Issue documents quote into the issue composer with a link to the selected block. In a live project document, a selection within one block can start an anchored comment in the margin. A selection across blocks opens a document comment with a live link to the first selected block. A quote from a saved project version opens a document comment with a link to that version and block.
+time: 2026-12-24T22:18:33Z
+custom:
+    Issue: INFRA-9221

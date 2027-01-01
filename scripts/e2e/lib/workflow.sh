@@ -3,7 +3,18 @@
 
 dispatch_url() { printf '%s' "$dispatch_base"; }
 dispatch_get() {
-  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v1/$1"
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/${2:-v1}/$1"
+}
+dispatch_get_v2() {
+  curl -sS --fail-with-body --max-time 20 -H "@$work/dispatch-auth-header" "$(dispatch_url)/api/v2/$1"
+}
+issue_close_read() { dispatch_get_v2 "issues/$1/close"; }
+dispatch_steps() {
+  local page
+  page=$(dispatch_get_v2 "issues/$1/step-tasks?limit=200") || return 1
+  jq -c --arg issue "$1" '(.items // []) as $tasks
+    | if .total > ($tasks | length) then error("\($issue) has \(.total) step tasks, more than one page holds")
+      else {issue: $issue, tasks: $tasks} end' <<<"$page"
 }
 session_actor_body() { jq -c --arg id "$1" '. + {actor: {kind: "session", id: $id}}' <<<"$2"; }
 proof_human_body() {
@@ -15,12 +26,13 @@ proof_human_body() {
 }
 dispatch_human() {
   local method=$1 path=$2 body=${3:-}
+  [[ $path == /* ]] || path=/api/v1/$path
   if [ -n "$body" ]; then
     body=$(proof_human_body "$body")
     curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" -H 'content-type: application/json' \
-      --data "$body" "$(dispatch_url)/api/v1/$path"
+      --data "$body" "$(dispatch_url)$path"
   else
-    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)/api/v1/$path"
+    curl -sS --fail-with-body --max-time 20 -X "$method" -H "@$work/dispatch-human-header" "$(dispatch_url)$path"
   fi
 }
 new_issue() {
@@ -28,7 +40,7 @@ new_issue() {
   [ -n "$spec" ] || spec=$(smoke_spec)
   payload=$(jq -cn --arg project "$project" --arg title "$title" --arg parent "$parent" --arg spec "$spec" \
     'if $parent == "" then {project:$project,title:$title,labels:["legion"],spec:$spec,force:true} else {project:$project,title:$title,parent:$parent,force:true} end')
-  dispatch_human POST issues "$payload" | jq -er .key
+  dispatch_human POST /api/v2/issues "$payload" | jq -er .key
 }
 smoke_spec() {
   printf '%s\n' "## Summary" "" \
@@ -36,7 +48,7 @@ smoke_spec() {
     "## Scope" "" \
     "A review of the pull request may ask for one more line appended to that same file; that is in scope. Nothing else changes."
 }
-set_status() { dispatch_human PATCH "issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
+set_status() { dispatch_human PATCH "/api/v2/issues/$1" "$(jq -cn --arg status "$2" '{status:$status}')" >/dev/null; }
 
 
 daemon_state() { "$work/legion" state --json --config "$work/legion.yaml"; }
@@ -78,21 +90,14 @@ send_agent() {
   dispatch_human POST "issues/$issue/messages" "$body" >/dev/null
   note "sent $role instruction to session $session"
 }
-gate_registered() {
-  daemon_state | jq -e --arg issue "$1" --arg artifact "$2" \
-    '.issues[$issue].designGate.artifactId == $artifact and .issues[$issue].designGate.currentVersion > 0'
-}
 architect_is_live() { issue_worker_live "$1" architect; }
 wait_for_architect() {
   until_true 300 "live architect on $1 to register" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
-architect_registers_gate() {
-  local issue=$1 label=$2 artifact
-  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
-  wait_for_architect "$issue"
-  until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
+architect_takes_catch_up() {
+  wait_for_architect "$1"
+  until_true 300 "$2 architect to be given its catch-up notice" notice_delivered "$1" architect "$(notice_needle catch-up "$1")"
 }
 
 notice_needle() { printf 'summary: %s on %s' "$1" "$2"; }
@@ -102,7 +107,7 @@ notice_deliveries() {
 notice_delivered() { [ "$(notice_deliveries "$@")" -ge 1 ]; }
 
 
-workflow_lib=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+case ${BASH_SOURCE[0]} in */*) workflow_lib=${BASH_SOURCE[0]%/*} ;; *) workflow_lib=. ;; esac
 # shellcheck source=lib/github-apps.sh
 . "$workflow_lib/github-apps.sh"
 implement_app_login=
@@ -123,15 +128,26 @@ role_app() {
   printf '%s' "$login"
 }
 
+gh_seconds=120
+gh_bounded() { timeout "$gh_seconds" gh "$@" 2>"$work/gh-bounded.err"; }
+gh_said() {
+  local said
+  if [ "$1" = 124 ]; then
+    printf 'gh gave no answer within %ss' "$gh_seconds"
+  else
+    said=$(tr '\n' ' ' <"$work/gh-bounded.err")
+    printf 'gh exited %s: %s' "$1" "${said%"${said##*[! ]}"}"
+  fi
+}
 
 proof_human_login='sjawhar-agent[bot]'
 proof_human=
 require_proof_human() {
   local login found said status=0
-  login=$(GH_REPO="$repo" timeout 60 gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
+  login=$(GH_REPO="$repo" timeout "$gh_seconds" gh api graphql -f query='{viewer{login}}' --jq .data.viewer.login 2>"$work/proof-human.err") ||
     { status=$?; login=; }
   found=${login:-no account}
-  [ "$status" != 124 ] || found="no account (gh gave no answer within 60 s)"
+  [ "$status" != 124 ] || found="no account (gh gave no answer within $gh_seconds s)"
   said=$(<"$work/proof-human.err")
   said=${said//$'\n'/ }
   [ "$login" = "$proof_human_login" ] ||
@@ -142,7 +158,7 @@ require_proof_human() {
 
 smoke_branch_state() {
   local refs
-  refs=$(timeout 60 gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
+  refs=$(timeout "$gh_seconds" gh api "repos/$repo/git/matching-refs/heads/$1" --jq ".[] | select(.ref == \"refs/heads/$1\") | .ref") || return 1
   if [ -n "$refs" ]; then echo present; else echo absent; fi
 }
 smoke_rate_limit_wait=900
@@ -151,14 +167,14 @@ smoke_commit_files() {
   err=$(mktemp)
   for attempt in 1 2; do
     status=0
-    out=$(timeout 60 gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
+    out=$(timeout "$gh_seconds" gh api "repos/$repo/commits/$commit" --jq '.files[].filename' 2>"$err") || status=$?
     if [ "$status" = 0 ]; then
       rm -f "$err"
       printf '%s\n' "$out"
       return 0
     fi
     if grep -qi 'rate limit' "$err" && [ "$attempt" = 1 ]; then
-      reset=$(timeout 60 gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
+      reset=$(timeout "$gh_seconds" gh api rate_limit --jq '.resources.core.reset' 2>/dev/null) || reset=
       case "$reset" in '' | *[!0-9]*) break ;; esac
       wait=$((reset - $(date +%s) + 5))
       if [ "$wait" -gt "$smoke_rate_limit_wait" ]; then break; fi
@@ -181,24 +197,32 @@ smoke_commit_files() {
 
 
 run_pull_requests() {
-  gh pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
+  gh_bounded pr list -R "$repo" --state open --limit 1000 --json number,headRefName,isCrossRepository \
     --jq "[.[] | select(.isCrossRepository == false and (.headRefName | startswith(\"legion/$project-\"))) | .number] | .[]"
 }
 close_run_pull_requests() {
-  local prs pr out refused=0
+  local prs pr said state refused=0
   prs=$(run_pull_requests) || {
-    printf "could not list the open pull requests on %s (gh's reason is on stderr)\n" "$repo"
+    printf 'could not list the open pull requests on %s: %s\n' "$repo" "$(gh_said $?)"
     return 1
   }
   for pr in $prs; do
-    if out=$(gh pr close "$pr" -R "$repo" --delete-branch 2>&1); then
+    if gh_bounded pr close "$pr" -R "$repo" --delete-branch >/dev/null; then
       printf 'closed %s#%s and deleted its branch\n' "$repo" "$pr"
-    elif [ "$(gh pr view "$pr" -R "$repo" --json state --jq .state 2>/dev/null)" = CLOSED ]; then
-      printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$out"
+      continue
     else
-      printf 'could not close %s#%s: %s\n' "$repo" "$pr" "$out"
-      refused=1
+      said=$(gh_said $?)
     fi
+    if state=$(gh_bounded pr view "$pr" -R "$repo" --json state --jq .state); then
+      if [ "$state" = CLOSED ]; then
+        printf 'closed %s#%s; its branch was not deleted: %s\n' "$repo" "$pr" "$said"
+        continue
+      fi
+      printf 'could not close %s#%s: %s; GitHub shows it %s\n' "$repo" "$pr" "$said" "${state:-with no state}"
+    else
+      printf 'could not close %s#%s: %s; its state could not be read: %s\n' "$repo" "$pr" "$said" "$(gh_said $?)"
+    fi
+    refused=1
   done
   return "$refused"
 }
@@ -250,7 +274,7 @@ assert_handoff_record() {
   read -r id version <<<"$handoff"
   session=$(issue_worker_session "$issue" "$role") && [ -n "$session" ] ||
     fail "the daemon's state names no session for $issue's $role"
-  record=$(dispatch_get "handoffs/$id") || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
+  record=$(dispatch_get "handoffs/$id" v2) || fail "Dispatch could not read $issue's $role $phase round $round handoff record $id: $record"
   daemon="legion-daemon:$project"
   jq -e --arg issue "$issue" --arg word "$word" --argjson version "$version" --arg session "$session" --arg daemon "$daemon" \
     '.issue_key == $issue and .phase == $word and .version == $version and .author.kind == "session" and .author.id == $daemon and .step_session == $session' <<<"$record" >/dev/null ||

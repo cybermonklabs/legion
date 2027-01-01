@@ -52,6 +52,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 	var facts asks.Facts
 	var lock store.OwnerLock
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) (err error) {
+		requested = RunRequested{}
 		if facts, err = asks.FactsUnchecked(ctx, tx, asked.AskID); err != nil {
 			return err
 		}
@@ -59,7 +60,7 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		if facts.Project != nil {
 			requested.Project = *facts.Project
 		}
-		lock, err = a.Server.HoldAsk(ctx, tx, facts.ID, ToRewordInRun)
+		lock, err = a.Server.HoldAsk(ctx, tx, facts.ID, ToStartRun)
 		return err
 	})
 	if err != nil {
@@ -86,6 +87,11 @@ func (a *Asks) StartRun(ctx context.Context, asked NewRun, who model.Actor) (Run
 		return requested, apicode.Refuse(apicode.AskNotOpen, "only an open question is rewritten")
 	}
 	run := Run{Rewriting: asks.Rewriting{AskID: ask.ID, Run: uuid.NewString()}, By: who, Viewer: asked.Viewer, Instructions: asked.Instructions}
+	// The lookup comes after the row's lock, so it reads a side question whose store holds the row
+	// once that store has committed (asks.LockRewrite).
+	if err := asks.LockRewrite(ctx, tx, ask.ID); err != nil {
+		return requested, err
+	}
 	if run.Waiting, err = a.Reads.In(tx).WaitingQuestionUnchecked(ctx, ask.ID); err != nil {
 		return requested, err
 	}

@@ -2,6 +2,7 @@ package nativeclient_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,6 +64,13 @@ type lease struct {
 	session, process, authority string
 	epoch                       uint64
 	handedBack, free            bool
+	backAt                      time.Time
+	state                       native.HolderState
+	suspended                   bool
+}
+
+func (l *lease) isNobodys() bool {
+	return l == nil || l.free || l.handedBack && !l.suspended && time.Since(l.backAt) >= 5*time.Minute
 }
 
 type letter struct {
@@ -71,15 +79,17 @@ type letter struct {
 }
 
 type service struct {
-	visible bool
-	t       testing.TB
-	mu      sync.Mutex
+	visible       bool
+	hidesOwnLease bool
+	t             testing.TB
+	mu            sync.Mutex
 
-	leases map[nativeclient.Role]*lease
-	mail   map[nativeclient.Role][]*letter
-	gaps   map[nativeclient.Role]time.Time
-	epochs uint64
-	seq    uint64
+	leases    map[nativeclient.Role]*lease
+	mail      map[nativeclient.Role][]*letter
+	gaps      map[nativeclient.Role]time.Time
+	epochs    uint64
+	seq       uint64
+	mailboxes uint64
 
 	requests    []request
 	treat       func(r request, n int) *treatment
@@ -227,10 +237,12 @@ func (s *service) read(verb string, header nats.Header, body []byte) request {
 }
 
 func (s *service) place(verb string, c native.RoleReceiptRequest) {
-	if c.Copy != copyName(c.Seq) {
+	if !strings.HasSuffix(c.Copy, copyName(c.Seq)[numberInCopy:]) {
 		s.t.Errorf("a %s of the copy %s names the place %d", verb, c.Copy, c.Seq)
 	}
 }
+
+const numberInCopy = 48
 
 func copyName(seq uint64) string { return fmt.Sprintf("%064x", seq) }
 
@@ -252,7 +264,10 @@ func catchupAnswer(a native.RoleCatchupAnswer) []byte {
 }
 
 func unavailable(verb string, wait time.Duration) []byte {
-	ms := uint64(wait.Milliseconds())
+	return unavailableFor(verb, uint64(wait.Milliseconds()))
+}
+
+func unavailableFor(verb string, ms uint64) []byte {
 	switch verb {
 	case native.RoleCallVerbClaim:
 		return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultUnavailable, RetryAfterMs: ms})
@@ -293,10 +308,14 @@ func (s *service) sees(authority string, r nativeclient.Role) bool {
 }
 
 func (l *lease) holder() *native.RoleLeaseHolder {
-	if l.free {
+	if l.isNobodys() {
 		return nil
 	}
-	return &native.RoleLeaseHolder{Session: l.session, ClientInstanceID: l.process, HolderState: native.HolderLive, HandedBack: l.handedBack}
+	state := cmp.Or(l.state, native.HolderLive)
+	if l.suspended && state == native.HolderGone {
+		state = native.HolderUnresponsive
+	}
+	return &native.RoleLeaseHolder{Session: l.session, ClientInstanceID: l.process, HolderState: state, HandedBack: l.handedBack}
 }
 
 func (s *service) serve(r request) []byte {
@@ -314,13 +333,14 @@ func (s *service) serve(r request) []byte {
 		return must(native.EncodeHeartbeatAnswer(a))
 	case native.RoleCallVerbClaim:
 		c := r.claim
+		isForced, isLast := c.Mode == native.RoleClaimModeHard, l != nil && l.session == c.PreviousSessionID && l.process == c.ClientInstanceID
 		switch {
 		case !s.sees(r.Authority, r.Role):
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed})
 		case mine && !l.handedBack:
 			l.authority = r.Authority
-		case l != nil && !l.free && !l.handedBack && c.Mode == native.RoleClaimModeSoft && l.session != c.PreviousSessionID,
-			l != nil && !l.free && c.IfEpoch != nil && *c.IfEpoch != l.epoch:
+		case !l.isNobodys() && !mine && (isForced && c.IfEpoch != nil && *c.IfEpoch != l.epoch ||
+			!isForced && (l.suspended || cmp.Or(l.state, native.HolderLive) == native.HolderLive && !isLast)):
 			return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalHeldByOther, Holder: l.holder()})
 		default:
 			l = s.grant(r.Role, mySession, c.ClientInstanceID)
@@ -329,7 +349,7 @@ func (s *service) serve(r request) []byte {
 		return claimAnswer(native.RoleClaimAnswer{Result: native.RoleClaimResultHeld, HolderEpoch: l.epoch})
 	case native.RoleCallVerbRead:
 		switch {
-		case !s.sees(r.Authority, r.Role) && !mine:
+		case !s.sees(r.Authority, r.Role) && (l.isNobodys() || l.session != mySession || s.hidesOwnLease):
 			return leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNotAllowed})
 		case l == nil:
 			return leaseAnswer(native.RoleLeaseRead{Result: native.LeaseResultNoLease})
@@ -355,7 +375,12 @@ func (s *service) serve(r request) []byte {
 	}
 	if word == native.RoleEndResultDone {
 		if r.Verb == native.RoleCallVerbRelease {
-			l.free, l.handedBack = r.release.Mode == native.RoleReleaseModeRelease, r.release.Mode == native.RoleReleaseModeHandBack
+			switch {
+			case r.release.Mode == native.RoleReleaseModeRelease:
+				l.free, l.handedBack = true, false
+			case !l.handedBack:
+				l.handedBack, l.backAt = true, time.Now()
+			}
 		} else {
 			s.mail[r.Role] = slices.DeleteFunc(s.mail[r.Role], func(m *letter) bool { return m.copy.Copy == r.Copy })
 		}
@@ -410,14 +435,19 @@ func (s *service) store(r nativeclient.Role, text string) string {
 func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool) string {
 	s.mu.Lock()
 	s.seq++
-	id := copyName(s.seq)
-	s.mail[r] = append(s.mail[r], &letter{copy: native.RoleMailCopy{
-		Copy: id, Seq: s.seq, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: id, OriginSubject: origin, OriginProject: r.Project, Body: body,
-	}})
+	id := s.putLocked(r, body, origin)
 	s.mu.Unlock()
 	if push {
 		s.push(r)
 	}
+	return id
+}
+
+func (s *service) putLocked(r nativeclient.Role, body, origin string) string {
+	id := fmt.Sprintf("%0*x", numberInCopy, s.mailboxes) + copyName(s.seq)[numberInCopy:]
+	s.mail[r] = append(s.mail[r], &letter{copy: native.RoleMailCopy{
+		Copy: id, Seq: s.seq, FirstAt: uint64(time.Now().UnixMilli()), PublicationDigest: id, OriginSubject: origin, OriginProject: r.Project, Body: body,
+	}})
 	return id
 }
 
@@ -566,8 +596,11 @@ const mostAtOnce = 1000
 
 func (h *host) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
 	g := &given{At: time.Now(), Item: item, Text: "gap", answer: answer}
-	if item.Copy != nil {
+	switch {
+	case item.Copy != nil:
 		g.Text = item.Copy.Envelope.PayloadSummary
+	case item.Unreadable != nil:
+		g.Text = "unreadable"
 	}
 	h.mu.Lock()
 	h.items = append(h.items, g)
@@ -714,7 +747,7 @@ func newRig(t testing.TB, roles ...nativeclient.Role) *rig {
 
 func (r *rig) start(t testing.TB) {
 	t.Helper()
-	s, err := nativeclient.Start(r.config)
+	s, err := nativeclient.StartWatched(t, r.config)
 	if err != nil {
 		t.Fatal(err)
 	}

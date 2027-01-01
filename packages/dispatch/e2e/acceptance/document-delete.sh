@@ -221,7 +221,7 @@ make_project() {
 tree() {
   project="D${stamp}$(printf '%02d' "$number")"
   make_project "$project"
-  send POST "/api/v1/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
+  send POST "/api/v2/issues" "$(jq -cn --arg t "Document delete: $row" --arg p "$project" \
     --argjson w "$(writer)" '{project: $p, title: $t, spec: ("The spec of " + $t + ".\n"), force: true, actor: $w}')"
   want_status 201 "$row" "create the issue of $row"
   key="$(jq -er '.key' "$work/body")" || fail "$row" "create the issue of $row" "no key: $(body)"
@@ -229,7 +229,7 @@ tree() {
 }
 
 set_status() {
-  request person PATCH "/api/v1/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
+  request person PATCH "/api/v2/issues/$key" "$(jq -cn --arg s "$1" '{status: $s}')"
   want_status 200 "$row" "$2"
   pass "$row" "$2"
 }
@@ -242,9 +242,18 @@ owner_path() {
 }
 
 upload() {
-  local text ref_key
+  local text ref_key held token=""
   if [[ $# -ge 3 ]]; then
-    text="$(jq -cn --arg n "$2" --arg c "$3" --argjson w "$(writer)" '{name: $n, content: $c, actor: $w}')"
+    get "$(owner_path "$1")/artifacts"
+    want_status 200 "$row" "read the documents of ${1#*:}"
+    held="$(jq -r --arg n "$2" '[.[] | select(.name == $n) | .id][0] // ""' "$work/body")"
+    if [[ -n "$held" ]]; then
+      get "/api/v1/artifacts/$held/text"
+      want_status 200 "$row" "read the token of $2 in ${1#*:}"
+      token="$(jq -er '.token' "$work/body")" || fail "$row" "read the token of $2 in ${1#*:}" "no token: $(body)"
+    fi
+    text="$(jq -cn --arg n "$2" --arg c "$3" --arg t "$token" --argjson w "$(writer)" \
+      '{name: $n, content: $c, actor: $w} + (if $t == "" then {} else {precondition: {document: $t}} end)')"
   else
     text="$(jq -cn --arg n "$2" --argjson w "$(writer)" '{name: $n, actor: $w}')"
   fi
@@ -527,7 +536,7 @@ row_name_free() {
 row_session_refused() {
   tree
   upload "issue:$key" "Spare notes"
-  request person POST "/api/v1/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
+  request person POST "/api/v2/me/agent-tokens" "$(jq -cn --arg n "document-delete $row $stamp" '{name: $n, scopes: ["read"]}')"
   want_status 201 "$row" "$person mints a read-only token"
   jq -er '.token' "$work/body" >"$rowdir/read-only" || fail "$row" "$person mints a read-only token" "$(body)"
   printf 'Authorization: Bearer %s\n' "$(<"$rowdir/read-only")" >"$rowdir/read-only.auth"
@@ -823,7 +832,7 @@ cut_leaves_out() {
 }
 
 coverage_filled() {
-  get "/api/v1/search/coverage"
+  get "/api/v2/search-coverage"
   [[ "$status" != 503 || "$(jq -r '.code // ""' "$work/body" 2>/dev/null)" != SEARCH_COVERAGE_NOT_FILLED ]]
 }
 
@@ -831,7 +840,7 @@ embedder() {
   wait_until "the server's search coverage is filled" 120 coverage_filled
   want_status 200 "$row" "read the search coverage"
   [[ -n "$(jq -r '.identity // ""' "$work/body")" ]] ||
-    fail "$row" "the server has an embedder" "GET /api/v1/search/coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
+    fail "$row" "the server has an embedder" "GET /api/v2/search-coverage answers identity null: run with DISPATCH_E2E_EMBEDDER=1"
   pass "$row" "the server embeds with $(jq -r '.identity' "$work/body")"
 }
 
@@ -920,8 +929,6 @@ walk() {
   route "POST /api/v1/artifacts/{id}/reviews" person POST "/api/v1/artifacts/$id/reviews" "$review"
   route "GET /api/v1/artifacts/{id}/spec-form" agent GET "/api/v1/artifacts/$id/spec-form"
   route "GET /api/v1/artifacts/{id}/subscribers" person GET "/api/v1/artifacts/$id/subscribers"
-  route "DELETE /api/v1/artifacts/{id}/subscribers/{session_id}" person DELETE \
-    "/api/v1/artifacts/$id/subscribers/$session"
   route "GET /api/v1/artifacts/{id}/text" agent GET "/api/v1/artifacts/$id/text"
   route "POST /api/v1/artifacts/{id}/versions" agent POST "/api/v1/artifacts/$id/versions" "$version_body"
   route "GET /api/v1/artifacts/{id}/versions/{number}" agent GET "/api/v1/artifacts/$id/versions/1"
@@ -967,10 +974,11 @@ walk_reaching() {
       '{body: "A comment the walk anchors.", anchor: {artifact: $s, quote: "which the review reads"}, actor: $w}')"
   route "PATCH /api/v1/asks/{id} of its block ask" agent PATCH "/api/v1/asks/$ask" \
     "$(jq -cn --argjson w "$w" '{question: "Which store keeps the walk'"'"'s records, reworded?", actor: $w}')"
-  route "POST /api/v1/asks/{id}/rewrites of its block ask" person POST "/api/v1/asks/$ask/rewrites"
+  route "PUT /api/v2/asks/{id}/rewrite of its block ask" person PUT "/api/v2/asks/$ask/rewrite" \
+    '{"instructions": "Make it shorter."}'
+  route "PUT /api/v2/asks/{id}/rewrite of an issue ask anchored to the document" person PUT \
+    "/api/v2/asks/$anchored_ask/rewrite" '{"instructions": "Make it shorter."}'
   route "POST /api/v2/asks/{id}/rewrites of its block ask" person POST "/api/v2/asks/$ask/rewrites"
-  route "POST /api/v1/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
-    "/api/v1/asks/$anchored_ask/rewrites"
   route "POST /api/v2/asks/{id}/rewrites of an issue ask anchored to the document" person POST \
     "/api/v2/asks/$anchored_ask/rewrites"
   for version in v1 v2; do
@@ -979,12 +987,10 @@ walk_reaching() {
     route "POST /api/$version/asks/{id}/instructed-rewrites of an issue ask anchored to the document" person POST \
       "/api/$version/asks/$anchored_ask/instructed-rewrites" '{"instructions": "Make it shorter."}'
   done
-  for version in v1 v2; do
-    route "POST /api/$version/definitions of its words" person POST "/api/$version/definitions" \
-      "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
-    route "POST /api/$version/definitions of its block ask" person POST "/api/$version/definitions" \
-      "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
-  done
+  route "POST /api/v2/definitions of its words" person POST "/api/v2/definitions" \
+    "$(jq -cn --arg d "$id" '{document: $d, words: ["design"]}')"
+  route "POST /api/v2/definitions of its block ask" person POST "/api/v2/definitions" \
+    "$(jq -cn --arg a "$ask" '{ask_id: $a, words: ["store"]}')"
   route "GET /api/v1/me/documents/{id}/read" person GET "/api/v1/me/documents/$id/read"
   route "PUT /api/v1/me/documents/{id}/read" person PUT "/api/v1/me/documents/$id/read" '{"version": 1}'
   route "GET /api/v2/me/marks/document/{id}" person GET "/api/v2/me/marks/document/$id"
@@ -1107,7 +1113,6 @@ live_reads() {
       "v2-issue-references|kept|agent|/api/v2/issues/$key/references"
       "comment|same|agent|/api/v1/comments/$comment"
       "v2-comment|same|agent|/api/v2/comments/$comment"
-      "people-nodes|kept|person|/api/v1/people/$person/nodes"
       "v2-nodes|kept|person|/api/v2/nodes?person=$person"
     )
   fi

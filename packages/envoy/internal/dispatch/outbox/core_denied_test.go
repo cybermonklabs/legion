@@ -17,8 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -41,13 +39,13 @@ func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.C
 	urls := []string{grant.URL}
 	environment := testnats.SeedOnly(seed)
 	envoybustest.ProvisionStream(t, urls, testnatsstream.Settings{Environment: environment})
-	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment))
+	client, err := envoybustest.Connect(urls, envoybustest.WithEnvironment(environment), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 
-	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment)
+	subscriber, err := envoybustest.Dial("test-subscriber", urls, environment, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the subscriber: %v", err)
 	}
@@ -75,7 +73,7 @@ func flushSubscriber(t *testing.T, conn *natsgo.Conn) {
 func publishedDestinations(t *testing.T, database *store.Store, eventID int64) (destinations []string, attempts int) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_destinations, attempt_count from events where id = $1`, eventID,
+		`select published_destinations, attempt_count from event_delivery where id = $1`, eventID,
 	).Scan(&destinations, &attempts); err != nil {
 		t.Fatalf("read published destinations: %v", err)
 	}
@@ -427,8 +425,8 @@ func (w passingWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return answer
 }
 
-func (w passingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
-	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(bus.BatchOutcome) {
+func (w passingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
+	return relayBatch(w.Sender.PublishBatchAsync(ctx, items), func(envoybustest.BatchOutcome) {
 		if w.hold.written.Add(int64(len(items))) >= w.hold.sends {
 			w.hold.passed.Store(true)
 		}
@@ -509,7 +507,7 @@ func TestADenialDuringALaneBatchBacksOffOnlyTheDeniedEvent(t *testing.T) {
 		contracts.LegacyDispatchIssueSubject("T-1", "message.created"),
 		contracts.DispatchIssueSubject("TT", "T-1", "message.created"),
 		"_INBOX.>", "$JS.API.>")
-	bustest.SetStreamAllowsBatches(t, subscriber, true)
+	envoybustest.SetStreamAllowsBatches(t, subscriber, true)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)

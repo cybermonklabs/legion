@@ -80,6 +80,7 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 		return row.answer(data)
 	})
 	rig := newRelayRigUnownedOn(t, relayRigClient(t, info.URL()), info.URL(), relayPauseFirst, relayPauseMax)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	shortenEdgeNakLadder(rig.relays)
 	ctx := testwait.Context(t)
 	js := rig.harness.client.JS()
@@ -115,20 +116,21 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 	if err != nil {
 		t.Fatalf("UNKNOWN: make the receipt: %v", err)
 	}
-	refSeq := store(contracts.GitHubCICopyReference(delivery, receipt))
 	receiptSeq := store(receipt)
+	refSeq := store(ciReference(t, delivery, receipt, receiptSeq))
+	_, fenceSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(follower))
 	unreadable.Store(true)
 	client := startSessionStandIn(t, rig.url, follower, answerDone)
 	rig.subscribe(t, consumerRegistration(follower, "resume", contracts.LegacyAgentSubject(follower), kind))
-	rig.relays.setOwned(true)
-	fence := client.receive(t, 1)[0]
-	if fence.seq != receiptSeq || fence.item.EventID != receipt.EventID {
-		t.Fatalf("UNKNOWN: the reference reached the session before its receipt, so its exact GET did not answer not-found: %+v", fence)
+	rig.relays.setOwned(endlessTerm())
+	frames := client.receive(t, 2)
+	if frames[0].seq != receiptSeq || frames[0].item.EventID != receipt.EventID || frames[1].seq != fenceSeq {
+		t.Fatalf("UNKNOWN: the reference reached the session before the message behind it, so its exact GET did not answer not-found: %+v", frames)
 	}
 	const withheld = "listener withheld a frame from a session"
 	absent := map[string]any{"session_id": follower, "subject": delivery.Topic, "reason": "ci_copy_absent"}
 	if row.settles {
-		requireSettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
+		requireSettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
 		if logs := rig.harness.logs.String(); len(linesIn(logs, withheld, absent)) == 0 {
 			t.Errorf("the settled reference was not withheld as ci_copy_absent:\n%s", logs)
 		}
@@ -142,7 +144,7 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 	if logs := rig.harness.logs.String(); len(linesIn(logs, withheld, absent)) != 0 {
 		t.Fatalf("the relay acknowledged the reference as ci_copy_absent, though the copy stream still holds the copy at the reference's epoch and this answer cannot prove it gone:\n%s", logs)
 	}
-	requireUnsettledBefore(t, rig.consumers, follower, refSeq, receiptSeq)
+	requireUnsettledBefore(t, rig.consumers, follower, refSeq, fenceSeq)
 	if logs := rig.harness.logs.String(); len(linesIn(logs, "listener could not resolve a CI copy reference; the consumer will retry it",
 		map[string]any{"session_id": follower, "stream_seq": float64(refSeq)})) == 0 {
 		t.Errorf("the retried reference was not logged as unresolved:\n%s", logs)
@@ -152,7 +154,7 @@ func testCICopyEpochAnswer(t *testing.T, row ciCopyEpochAnswer) {
 	if retried.seq != refSeq || retried.item.Payload != body || retried.item.Topic != delivery.Topic {
 		t.Fatalf("the copy was not delivered once its exact GET answered: %+v", retried)
 	}
-	awaitAcked(t, rig.consumers, follower, receiptSeq)
+	awaitAcked(t, rig.consumers, follower, fenceSeq)
 	rig.noneThroughMarker(t, client, follower)
 }
 

@@ -1,0 +1,16 @@
+# nats-account-gate-compares-one-server: the accounts of one server of three are held against the file.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAServerThatRunsOtherAccounts
+# must fail: TestAccountGateCompareCommandReadsTheServersAndSignsInNowhere
+--- a/packages/envoy/infra/accountgate/compare.go
++++ b/packages/envoy/infra/accountgate/compare.go
+@@ -98,6 +98,9 @@
+ 			}
+ 			declared = servers[:len(names)]
+ 			read, err := natscensus.ReadMonitoredAccounts(ctx, servers, 0)
++			for i := range read {
++				read[i].Accounts = read[0].Accounts
++			}
+ 			if gap != "" {
+ 				err = errors.Join(err, fmt.Errorf("%w: the StatefulSet %s/%s: %s", natscensus.ErrPartial, h.Namespace, h.StatefulSet, gap))
+ 			}

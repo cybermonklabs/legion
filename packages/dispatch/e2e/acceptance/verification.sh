@@ -47,7 +47,6 @@ readonly session
 
 work_dir
 cli_env
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 written=()
 closed=()
@@ -67,7 +66,7 @@ cleanup() {
     [[ "${closed[$index]}" == 1 ]] || close_written "$issue"
   done
   if [[ "$set_default" == 1 ]]; then
-    person_send PUT "/api/v1/projects/$project/default-repository" '{"repo": null}'
+    person_send PATCH "/api/v2/projects/$project" '{"default_repository": null}'
     [[ "$status" == 2?? ]] ||
       printf 'verification.sh: could not clear the default repository of %s: HTTP %s: %s\n' \
         "$project" "$status" "$(body)" >&2
@@ -91,11 +90,11 @@ request() {
   if [[ "$1" == person ]]; then
     auth=(-b "$work/jar" -H "Origin: $origin")
   else
-    auth=(-H "@$work/auth")
+    auth=(-H @-)
   fi
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   status="$(curl -sS -X "$2" -o "$work/body" -w '%{http_code}' "${auth[@]}" "${data[@]}" \
-    "$base$3" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
+    "$base$3" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 
 send() { request agent "$@"; }
@@ -674,8 +673,8 @@ elif [[ -z "$default_repo" && -z "$dev_login" ]]; then
   skip reading "a result at the pull request's head: PROJECT has no default repository, and setting one is a write of a setting, which needs the settings scope: DEV_SIGNIN_LOGIN is unset, so no person who holds it is signed in"
 else
   if [[ -z "$default_repo" ]]; then
-    person_send PUT "/api/v1/projects/$project/default-repository" \
-      "$(jq -cn --arg r "$driven_repo" '{repo: $r}')"
+    person_send PATCH "/api/v2/projects/$project" \
+      "$(jq -cn --arg r "$driven_repo" '{default_repository: $r}')"
     want_status 200 reading "set $driven_repo as $project's default repository"
     set_default=1
     pass reading "set $driven_repo as $project's default repository"

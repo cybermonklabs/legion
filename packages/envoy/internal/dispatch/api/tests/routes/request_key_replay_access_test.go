@@ -17,10 +17,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -429,7 +433,7 @@ type beforeTheKeptNamesRead struct {
 }
 
 func (h *beforeTheKeptNamesRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if data.SQL == api.KeptNamesReadableQueryForTest && h.armed.CompareAndSwap(true, false) {
+	if data.SQL == usecases.KeptNamesReadableQueryForTest && h.armed.CompareAndSwap(true, false) {
 		h.act()
 	}
 	return ctx
@@ -552,7 +556,7 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 		member        string
 	}{
 		{"a forced create's title_matches", "TMATCH", 1, true, "title_matches"},
-		{"an unforced create's likely_duplicate", "LIKELY", (core.DuplicateNudgeScoreForTest + core.DuplicateRefuseScoreForTest) / 2, false, "likely_duplicate"},
+		{"an unforced create's likely_duplicate", "LIKELY", (graphkit.DuplicateNudgeScoreForTest + graphkit.DuplicateRefuseScoreForTest) / 2, false, "likely_duplicate"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -613,20 +617,21 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 	}
 }
 
-// TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte holds answerLessNames to its bytes over
+// TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte holds AnswerLessNames to its bytes over
 // an answer of each shape keptPlacesOf reads: a check's result whose likely_duplicate is its first
 // member and is cut out with the comma after it, whose related list loses its middle offer and
 // whose title_matches loses its only entry; a refusal that loses its first candidate and so names
 // its second in its text; an object that carries lists of the same names and no outcome or code,
 // which names nothing and is never cut; a refusal that loses every candidate; an unchecked create
 // whose note names its near copy, which stands in a note naming none, and one whose note names
-// none, which is never cut.
+// none, which is never cut; and a document write that loses one of its design gates, or the whole
+// member with its last one.
 func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	t.Parallel()
-	unreadableText, _ := json.Marshal(api.PossibleDuplicateUnreadableTextForTest)
-	namingNote, _ := json.Marshal(core.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
-	unreadableNote, _ := json.Marshal(api.NearCopyCheckUnrecordedUnreadableForTest)
-	failedNote, _ := json.Marshal(core.NearCopyCheckFailedForTest)
+	unreadableText, _ := json.Marshal(requestkit.PossibleDuplicateUnreadableTextForTest)
+	namingNote, _ := json.Marshal(graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: "T-9", Title: `Nine "of" (them)`}))
+	unreadableNote, _ := json.Marshal(graph.NearCopyCheckUnrecordedUnreadableForTest)
+	failedNote, _ := json.Marshal(graphkit.NearCopyCheckFailedForTest)
 	for _, row := range []struct {
 		name       string
 		stored     string
@@ -669,6 +674,28 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 			want:       `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(unreadableNote) + `,"search":"keywords_only"}}` + "\n",
 		},
 		{
+			name: "a document write that keeps one design gate",
+			stored: `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-1","step":"spec"},` +
+				`{"issue":"T-2","step":"spec"}]}},"version":4}` + "\n",
+			names:      []string{"issue T-1", "issue T-2"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-2","step":"spec"}]}},"version":4}` + "\n",
+		},
+		{
+			name:       "a document write that keeps no design gate",
+			stored:     `{"advice":{"superseded_approval":{"version":3,"design_gates":[{"issue":"T-1","step":"spec"}]}},"version":4}` + "\n",
+			names:      []string{"issue T-1"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"advice":{"superseded_approval":{"version":3}},"version":4}` + "\n",
+		},
+		{
+			name:       "an object that begins with its design gates",
+			stored:     `{"design_gates":[{"issue":"T-1","step":"spec"}],"version":3}`,
+			names:      []string{"issue T-1"},
+			unreadable: []string{"issue T-1"},
+			want:       `{"version":3}`,
+		},
+		{
 			name:   "an unchecked create whose note names none",
 			stored: `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(failedNote) + `}}`,
 			want:   `{"key":"T-5","suggestions":{"outcome":"none","related":[],"near_copy_check":` + string(failedNote) + `}}`,
@@ -676,19 +703,19 @@ func TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			places := api.KeptPlacesOfForTest([]byte(row.stored))
+			places := usecases.KeptPlacesOfForTest([]byte(row.stored))
 			var names []string
 			var readable []bool
 			for _, place := range places {
-				for _, name := range api.KeptPlaceNamesOfForTest(place) {
-					names = append(names, api.KeptNameKindOfForTest(name)+" "+api.KeptNameIdOfForTest(name))
-					readable = append(readable, !slices.Contains(row.unreadable, api.KeptNameKindOfForTest(name)+" "+api.KeptNameIdOfForTest(name)))
+				for _, name := range requestkit.KeptPlaceNamesOfForTest(place) {
+					names = append(names, requestkit.KeptNameKindOfForTest(name)+" "+requestkit.KeptNameIdOfForTest(name))
+					readable = append(readable, !slices.Contains(row.unreadable, requestkit.KeptNameKindOfForTest(name)+" "+requestkit.KeptNameIdOfForTest(name)))
 				}
 			}
 			if !slices.Equal(slices.Sorted(slices.Values(names)), slices.Sorted(slices.Values(row.names))) {
 				t.Fatalf("the answer names %v, want %v", names, row.names)
 			}
-			if got := string(api.AnswerLessNamesForTest([]byte(row.stored), places, readable)); got != row.want {
+			if got := string(requestkit.AnswerLessNamesForTest([]byte(row.stored), places, readable)); got != row.want {
 				t.Fatalf("the answer less its unreadable names is\n  %s\nwant\n  %s", got, row.want)
 			}
 		})

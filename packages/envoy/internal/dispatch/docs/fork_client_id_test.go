@@ -51,7 +51,7 @@ func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 			var err error
 			switch fork {
 			case "warm":
-				forked, err = service.warmFork(write, room)
+				forked, err = service.warmFork(context.Background(), write, room)
 			case "cold":
 				service.persistence = &history
 				forked, err = service.coldFork(context.Background(), write, historyHead{head: 1, generation: history.generation}, 0)
