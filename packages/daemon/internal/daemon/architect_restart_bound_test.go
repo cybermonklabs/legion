@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -214,4 +215,57 @@ func TestARootArchitectAtItsAcceptanceThatFailsAfterEachReadyIsNotStartedAgainWi
 	r := newBoundRig(t, boundLimit, root.Key, root)
 	restarts := r.failsAfterEachReady(boundFailures)
 	r.wantRanOut("a root architect that fails at its acceptance after each ready", restarts, boundLimit)
+}
+
+// An architect that dies while idle after each ready is relaunched by its claim, and each relaunch after a death
+// counts toward the claim's launch failure limit. Ready keeps that count, so deaths soon after each ready end the
+// claim as its launch failures ran out once they reach the limit: with a limit of boundLimit the claim relaunches
+// once, and the second death ends it. The architect here is a child's, outside its acceptance, so the workflow does
+// not start it again. The control runs each run for the launch failure window before it dies: such a run stayed up,
+// so the count starts over at each death, and every death is relaunched.
+func TestAnArchitectThatDiesIdleAfterEachReadyIsNotRelaunchedWithoutBound(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		up     time.Duration
+		want   int
+		ranOut bool
+	}{
+		{name: "each run dies a minute after its ready", up: time.Minute, want: boundLimit - 1, ranOut: true},
+		{name: "control: each run stays up for the launch failure window", up: launchFailureHour + time.Minute, want: boundFailures},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			child := boundChild(phase.Implementing)
+			r := newBoundRig(t, boundLimit, child.Key, boundRoot(phase.Implementing), child)
+			clock := r.sup.deps.Clock.(*hourClock)
+			r.must(supervise.RequestSpawn{Claim: r.token})
+			relaunches := 0
+			for death := 1; death <= boundFailures; death++ {
+				r.ready()
+				clock.pass(tc.up)
+				loc := r.machine.Claim().Locator
+				if loc == nil {
+					t.Fatalf("premise: the architect's run %d has no process to die", death)
+				}
+				launched := r.launches()
+				_ = r.machine.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *loc, Kind: runtime.Gone, At: clock.Now()}})
+				r.settle()
+				r.runOutbox("death " + strconv.Itoa(death))
+				if r.launches() == launched {
+					break
+				}
+				relaunches++
+			}
+			got := r.machine.Claim()
+			if relaunches != tc.want {
+				t.Errorf("an architect that died idle %v after each ready was relaunched %d times after up to %d deaths, want %d with a launch failure limit of %d; "+
+					"the claim is %s with failure %q and budgets %+v", tc.up, relaunches, boundFailures, tc.want, boundLimit, got.State, got.Failure, got.Budgets)
+			}
+			if ranOut := got.State == supervise.StateFailed && strings.HasPrefix(got.Failure, launchesRanOut); ranOut != tc.ranOut {
+				t.Errorf("an architect that died idle %v after each ready ends %s with failure %q and budgets %+v, want its launch failures ran out %v",
+					tc.up, got.State, got.Failure, got.Budgets, tc.ranOut)
+			}
+		})
+	}
 }
