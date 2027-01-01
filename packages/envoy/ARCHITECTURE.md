@@ -2024,6 +2024,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   So the worker reads the session's entry at its leader before the release, and looks at the role again for that long after it, and until a look gets an answer.
   Where the entry names the project and nobody holds the role, it claims the role for the session again.
   That claim is a soft one, so a newer process of the session or another session that took the role meanwhile keeps it, and a role that the session releases itself is looked at no more.
+  A release through another listener shows in the lease, because each grant raises the epoch and a release keeps it: a free role with a later epoch than the worker released was given up since, and is looked at no more either.
+  Where no new epoch was granted in between, the service does not tell such a release from the worker's own, and the role can come back to its session.
   It takes the roles from the joined list below, at most once in ten seconds for all sessions together, and only to know which leases to read.
   It has that list read anew, because a session that an old one clears would not be judged again for minutes.
 

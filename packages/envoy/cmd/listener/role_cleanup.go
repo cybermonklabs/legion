@@ -48,10 +48,15 @@ type roleCleanup struct {
 	noted      map[string]notedSession
 	clean      map[string]roleJudgement
 	cleanSince time.Time
-	released   map[releasedRole]time.Time
+	released   map[releasedRole]releasedClaim
 }
 
 type releasedRole struct{ session, role string }
+
+type releasedClaim struct {
+	epoch uint64
+	until time.Time
+}
 
 type notedSession struct {
 	hold   *edgeTopicHold
@@ -64,7 +69,7 @@ type roleJudgement struct {
 }
 
 func newRoleCleanup(d *listenerDeps, logger *logging.Logger) *roleCleanup {
-	return &roleCleanup{d: d, logger: logger, wake: make(chan struct{}, 1), noted: map[string]notedSession{}, clean: map[string]roleJudgement{}, released: map[releasedRole]time.Time{}}
+	return &roleCleanup{d: d, logger: logger, wake: make(chan struct{}, 1), noted: map[string]notedSession{}, clean: map[string]roleJudgement{}, released: map[releasedRole]releasedClaim{}}
 }
 
 func (c *roleCleanup) note(hold *edgeTopicHold) {
@@ -123,7 +128,7 @@ func (c *roleCleanup) leave(sessionID string, roles ...string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	maps.DeleteFunc(c.released, func(of releasedRole, _ time.Time) bool {
+	maps.DeleteFunc(c.released, func(of releasedRole, _ releasedClaim) bool {
 		return of.session == sessionID && (len(roles) == 0 || slices.Contains(roles, of.role))
 	})
 }
@@ -238,24 +243,25 @@ func (c *roleCleanup) giveBack(ctx context.Context, hold *edgeTopicHold, role st
 	}
 	releasing, cancel := clock.WithShownTimeout(d.clk(), ctx, roleCleanupWait)
 	defer cancel()
-	sent, done, err := c.release(releasing, hold, role)
+	epoch, done, err := c.release(releasing, hold, role)
 	late = err != nil && releasing.Err() != nil
-	if sent {
+	if epoch != 0 {
 		of := releasedRole{hold.sessionID, role}
 		c.mu.Lock()
-		c.released[of] = d.clk().Now().Add(roleservice.ActLimit)
+		c.released[of] = releasedClaim{epoch: epoch, until: d.clk().Now().Add(roleservice.ActLimit)}
 		c.mu.Unlock()
 		late = c.look(context.WithoutCancel(ctx), of) || late
 	}
 	return done, late, err
 }
 
-// release releases role unless the session's stored entry names the role's project. It answers whether the service
-// may carry a release out, also after an error, and whether the session is left without the role.
-func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role string) (sent, done bool, err error) {
+// release releases role unless the session's stored entry names the role's project. It answers the holder epoch of
+// the claim whose release the service may carry out, also after an error, or 0 for none, and whether the session is
+// left without the role.
+func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role string) (epoch uint64, done bool, err error) {
 	d := c.d
 	if _, names, err := d.standingEntry(ctx, hold.sessionID, role); err != nil || names {
-		return false, false, err
+		return 0, false, err
 	}
 	caller := roleCaller{
 		Kind: native.RoleCallerSession, Identity: hold.sessionID, Session: hold.sessionID, Scope: publicScope(native.RoleUnverified),
@@ -263,89 +269,97 @@ func (c *roleCleanup) release(ctx context.Context, hold *edgeTopicHold, role str
 	read, err := d.leaseAtService(ctx, &caller, role)
 	switch {
 	case errors.Is(err, errRoleNotAllowed), err == nil && (read.Holder == nil || read.Holder.Session != hold.sessionID):
-		return false, true, nil
+		return 0, true, nil
 	case err != nil:
-		return false, false, err
+		return 0, false, err
 	}
 	_, err = d.releaseAtService(ctx, caller, role, read.HolderEpoch, read.HolderEpoch, false)
 	d.lists.forget()
 	switch {
 	case errors.Is(err, store.ErrReleaseSuperseded):
-		return false, false, nil
+		return 0, false, nil
 	case err == nil:
 		hold.logReleased([]string{role})
 	}
-	return true, err == nil, err
+	return read.HolderEpoch, err == nil, err
 }
 
 // look claims a released role back where its session may hold it and nobody does. It answers whether it used its
 // whole time up.
 func (c *roleCleanup) look(ctx context.Context, of releasedRole) (late bool) {
-	until, waits := c.watches(of)
+	claim, waits := c.watches(of)
 	if !waits {
 		return false
 	}
 	began := c.d.clk().Now()
 	looking, cancel := clock.WithShownTimeout(c.d.clk(), ctx, roleCleanupWait)
 	defer cancel()
-	if err := c.claimBack(looking, of); err != nil {
+	isOver, err := c.claimBack(looking, of, claim.epoch)
+	if err != nil {
 		c.logger.Warn("listener could not see whether a role that it released belongs to its session again; it looks again",
 			slog.String("session_id", of.session), slog.String("role", of.role), slog.String("error", err.Error()))
 		return looking.Err() != nil
 	}
-	if !began.Before(until) {
+	if isOver || !began.Before(claim.until) {
 		c.leave(of.session, of.role)
 	}
 	return false
 }
 
-func (c *roleCleanup) watches(of releasedRole) (until time.Time, waits bool) {
+func (c *roleCleanup) watches(of releasedRole) (claim releasedClaim, waits bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	until, waits = c.released[of]
-	return until, waits
+	claim, waits = c.released[of]
+	return claim, waits
 }
 
 // claimBack claims the role for its session where the session's stored entry names the project and nobody holds
 // the role. The claim is a soft one, so a process or a session that took the role meanwhile keeps it.
-func (c *roleCleanup) claimBack(ctx context.Context, of releasedRole) error {
+//
+// It answers that the looks are over where a claim later than released, the epoch that this listener released, has
+// been given up: each grant raises the epoch and a release keeps it, so that release was not this listener's. Where
+// no later epoch was granted, the service does not tell a release through another listener from this one's.
+func (c *roleCleanup) claimBack(ctx context.Context, of releasedRole, released uint64) (isOver bool, err error) {
 	d := c.d
 	entry, names, err := d.standingEntry(ctx, of.session, of.role)
 	if err != nil {
-		return err
+		return false, err
 	}
 	switch side := d.sides.of(of.role); {
 	case !names, side.listener():
-		return nil
+		return false, nil
 	case !side.service():
-		return d.sides.away(of.role, side.away)
+		return false, d.sides.away(of.role, side.away)
 	}
 	caller := d.storedCaller(ctx, entry)
 	read, err := d.leaseAtService(ctx, &caller, of.role)
-	if err != nil || read.Holder != nil {
-		return err
+	switch {
+	case err != nil || read.Holder != nil:
+		return false, err
+	case read.HolderEpoch > released:
+		return true, nil
 	}
 	if err := d.claimPresent(ctx, entry, entry.ClientInstanceID); err != nil {
-		return err
+		return false, err
 	}
 	granted, err := d.claimAtService(ctx, caller, serviceClaim{role: of.role, session: of.session, process: entry.ClientInstanceID, soft: true})
 	d.lists.forget()
 	var held *roleHeldAtService
 	switch {
 	case errors.As(err, &held):
-		return nil
+		return false, nil
 	case err != nil:
-		return err
+		return false, err
 	}
 	if _, waits := c.watches(of); !waits {
 		// The session released the role itself while this claim was on its way.
 		_, err := d.releaseAtService(ctx, caller, of.role, granted.epoch, granted.epoch, false)
-		return err
+		return true, err
 	}
 	c.logger.Info("listener gave a session's role claim back, which it released as a newer registration of the session was stored",
 		slog.String("session_id", of.session), slog.String("role", of.role))
 	_, err = d.registry.FollowRole(ctx, entry.SessionID, entry.MachineID, of.role, "", sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"))
-	return err
+	return false, err
 }
 
 func (d *listenerDeps) standingEntry(ctx context.Context, sessionID, role string) (entry session.SessionEntry, names bool, err error) {

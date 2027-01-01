@@ -560,6 +560,56 @@ func TestARoleThatItsSessionReleasesItselfIsNotClaimedBack(t *testing.T) {
 	}
 }
 
+func (r *sidesRig) releasesPastTheListener(t *testing.T, session, role string, epoch uint64) {
+	t.Helper()
+	name, err := contracts.RoleClaimOf(role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := *r.deps.sides.service
+	direct.conn = func() *natsgo.Conn { return r.admin }
+	answer, err := direct.release(testwait.Context(t), roleCaller{
+		Kind: native.RoleCallerSession, Identity: session, Session: session, Process: "epoch-1",
+		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
+	}, native.RoleReleaseRequest{HeldRole: native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease})
+	if err != nil || answer.Result != native.RoleEndResultDone {
+		t.Fatalf("the release of %s by %s past the listener answered %+v: %v", role, session, answer, err)
+	}
+}
+
+func TestARoleThatItsSessionReleasesThroughAnotherListenerIsNotClaimedBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		away bool
+	}{{"after this listener claimed it back", false}, {"after the session claimed it again", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, older, newer, held := newPrivatelyHeldRig(t)
+			steps := []cleanupStep{{call: 3, then: func() { rig.heartbeat(t, newer, sidesHolder, "epoch-1") }}}
+			if row.away {
+				steps = append(steps, cleanupStep{call: 4, over: serviceAway})
+			}
+			rig.passWith(t, func() { rig.heartbeat(t, older, sidesHolder, "epoch-1") }, steps...)
+			if row.away {
+				rig.requireFree(t, "UNKNOWN: after the look that failed", sidesPrivate)
+				rig.claimsDirectly(t, sidesHolder, sidesPrivate)
+			}
+			again := rig.requireHolder(t, "UNKNOWN: before the session's own release", sidesPrivate, sidesHolder, "epoch-1")
+			if again <= held {
+				t.Fatalf("UNKNOWN: the session holds epoch %d after %d, so nothing was granted in between", again, held)
+			}
+			rig.releasesPastTheListener(t, sidesHolder, sidesPrivate, again)
+
+			rig.nextPass(t)
+			rig.requireFree(t, "after the release through another listener", sidesPrivate)
+			if looks := rig.watched(); looks != 0 {
+				t.Errorf("the clean-up still looks at %d roles, want the session's own release to end that", looks)
+			}
+		})
+	}
+}
+
 func TestASessionThatTakesARoleIsJudgedAgainAtItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	const later = "PRIV.reviewer"
