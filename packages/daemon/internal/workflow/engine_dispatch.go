@@ -74,8 +74,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if err := e.pendingRequestEvent(ctx, tx, *issue, fact); err != nil {
 		return intake.Result{}, err
 	}
-	if fact.LinksKnown {
-		moved, err := e.takeLinks(ctx, tx, *issue, fact.Links, true)
+	if links, known := doneLinks(*issue, fact); known {
+		moved, err := e.takeLinks(ctx, tx, *issue, links, true)
 		if err != nil || moved {
 			return intake.Result{}, err
 		}
@@ -214,8 +214,8 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 // recorded parent and under the parent this event gives it. A boot listing's done also needs that ownership under the
 // parent the done's own event gave the child, since the listing shows the newest parent. A child held with its task
 // stopped keeps the set-back, where stoppedMergeVerifies takes its merge. A linked pull request that holds the close
-// holds this done too: holds names them for the set-back. A boot listing's done is judged on the links its own event
-// shows, as intake judges them once it has taken them (listedLinkHolds).
+// holds this done too: holds names them for the set-back. A boot listing's done has taken its own event's links by
+// then, as intake takes an event's links (doneLinks).
 func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, string, error) {
 	if !fact.SessionProven || record.HeldFor(issue, record.HoldTaskStopped) {
 		return false, "", nil
@@ -235,12 +235,7 @@ func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue rec
 			return false, "", err
 		}
 	}
-	var holds []heldLink
-	if fact.ListedWrite != nil && fact.ListedWrite.LinksKnown {
-		holds, err = e.listedLinkHolds(ctx, tx, issue, fact.ListedWrite.Links)
-	} else {
-		holds, err = setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil || len(holds) == 0 {
 		return err == nil, "", err
 	}
@@ -249,62 +244,26 @@ func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue rec
 		named = append(named, held.named())
 	}
 	e.logOnCommit(ctx, "workflow: linked pull requests hold the close of the owning architect's done", "issue", issue.Key,
-		"session", fact.ActorSession, "holds", len(holds), "listed", fact.ListedWrite != nil)
+		"session", fact.ActorSession, "holds", len(holds))
 	return false, fmt.Sprintf(" Linked pull requests hold its close: %s. Close or withdraw each pull request, or remove its link, then write done on it again, or a person closes it.",
 		strings.Join(named, "; ")), nil
 }
 
-// listedLinkHolds are the linked pull requests that hold the close of a boot listing's done, judged on the links the
-// done's own event shows, as intake judges them once takeLinks has taken that event's links. Boot takes an issue's
-// links only after the listing. A link the event keeps holds as setHolds judges it now, and one it removes holds
-// nothing. One it adds holds while Legion has not read it, and while its pull request is this issue's and either open
-// or ended while the issue worked on another repository, since taking the link opens that one again (linkAdded).
-func (e *Engine) listedLinkHolds(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) ([]heldLink, error) {
-	taken, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
-	if err != nil {
-		return nil, err
+// doneLinks are the links dispatchIssue takes before it judges the fact: the fact's own, where it shows them. A boot
+// listing shows no links, and boot takes an issue's links only after the listing. So for a done by a session Dispatch
+// proved on a child whose close waits, where the owning architect's done can close the child, it gives the links the
+// done's own status event showed. Taking them runs takeLinks on them, as intake does on that event before it judges
+// the close, so the close is judged on the links as intake leaves them.
+func doneLinks(issue record.Issue, fact intake.DispatchIssue) ([]intake.PullRequestLink, bool) {
+	if fact.LinksKnown {
+		return fact.Links, true
 	}
-	current, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil {
-		return nil, err
+	listed := fact.ListedWrite
+	if listed == nil || !listed.LinksKnown || !fact.SessionProven || fact.Status != record.DoneStatus ||
+		issue.Phase != phase.Verifying && !record.OnNextChange(issue) {
+		return nil, false
 	}
-	var given []record.PullRequestLink
-	var holds []heldLink
-	for _, link := range links {
-		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
-		if own := e.issueNameOf(issue, link.Repo); own != "" {
-			written.Repo = own
-		}
-		if slices.ContainsFunc(given, sameLink(written)) {
-			continue
-		}
-		given = append(given, written)
-		if slices.ContainsFunc(taken, sameLink(written)) {
-			if i := slices.IndexFunc(current, func(held heldLink) bool { return sameLink(written)(held.link) }); i >= 0 {
-				holds = append(holds, current[i])
-			}
-			continue
-		}
-		row, err := linkedRow(ctx, e.store, e.cfg.RepositoryRenames, tx, written.Repo, written.Number)
-		if err != nil {
-			return nil, err
-		}
-		if row == nil {
-			holds = append(holds, heldLink{link: written})
-			continue
-		}
-		if row.Issue != issue.Key {
-			continue
-		}
-		left, err := e.store.PullRequestEndedWhileLeft(ctx, tx, row.Repo, row.Number)
-		if err != nil {
-			return nil, err
-		}
-		if row.State == record.PullRequestOpen || left {
-			holds = append(holds, heldLink{link: written, row: row})
-		}
-	}
-	return holds, nil
+	return listed.Links, true
 }
 
 func (e *Engine) ownsUnderParent(ctx context.Context, tx pgx.Tx, issue record.Issue, architect, parent string) (bool, error) {
