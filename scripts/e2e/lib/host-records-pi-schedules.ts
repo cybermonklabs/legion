@@ -83,6 +83,7 @@ import {
   piRetriedInTheOtherMode,
   piRetryKilledAtTheRow,
 } from "./host-records-retry-in-the-other-mode";
+import { piBeginsOnNative, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { roleMessage } from "./host-records-role";
 
 export type PiSchedule = Schedule & { readonly host: "pi" };
@@ -257,6 +258,9 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   },
   { case: "follows", name: "session-switch", placement: ["local", "pod"], run: sessionSwitch },
   { case: "follows", name: "switched-after-an-unavailable-follow", placement: ["local"], run: switchedAfterAnUnavailableFollow },
+  { case: "follows", name: "native-begins", placement: ["local"], run: piBeginsOnNative },
+  { case: "follows", name: "native-moves", placement: ["local"], run: piMovesToNative },
+  { case: "follows", name: "native-killed", placement: ["local"], run: piKilledOnNative },
   { case: "follows", name: "topics-asked-by-name", placement: ["local"] },
   { case: "follows", name: "asked-while-a-person-ends", placement: ["local"] },
   { case: "follows", name: "unsubscribed-by-a-person", placement: ["local"] },
