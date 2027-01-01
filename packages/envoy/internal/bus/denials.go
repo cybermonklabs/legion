@@ -625,7 +625,18 @@ func definiteCall[T any](ctx context.Context, owner *Client, call func(context.C
 		defer cancel()
 	}
 	owner.beforeDefiniteDialForTest()
-	nc, refused, err := owner.definiteConn(ctx)
+	return definiteOn(ctx, owner.definiteConn, call)
+}
+
+// DefiniteDial opens a connection for a definite answer (definiteOn) with settings applied last.
+type DefiniteDial func(ctx context.Context, settings nats.Option) (*nats.Conn, error)
+
+// definiteOn runs call on a connection of its own that dial opens, as definiteCall says. ctx bounds every
+// wait.
+func definiteOn[T any](ctx context.Context, dial DefiniteDial, call func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	var none T
+	refused := make(chan error, 1)
+	nc, err := dial(ctx, definiteSettings(refused))
 	if err != nil {
 		return none, fmt.Errorf("%w: %w", errNoDefiniteAnswer, err)
 	}
@@ -682,15 +693,10 @@ func refusalOn(ctx context.Context, nc *nats.Conn) error {
 
 var errNoDefiniteDial = errors.New("bus: the client knows no server to open a connection for a definite answer")
 
-// definiteConn opens a connection of the client's own settings, servers and dialer for definiteCall. It
-// does not reconnect, calls none of the client's connection callbacks and error handlers, and reports
-// each refusal of a publish on refused.
-func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, error) {
-	if c == nil || len(c.urls) == 0 {
-		return nil, nil, errNoDefiniteDial
-	}
-	refused := make(chan error, 1)
-	own := func(o *nats.Options) error {
+// definiteSettings makes a connection for a definite answer: it does not reconnect, calls none of its
+// owner's connection callbacks and error handlers, and reports each refusal of a publish on refused.
+func definiteSettings(refused chan<- error) nats.Option {
+	return func(o *nats.Options) error {
 		o.AllowReconnect = false
 		o.RetryOnFailedConnect = false
 		o.ClosedCB, o.DisconnectedCB, o.ConnectedCB, o.ReconnectedCB, o.DiscoveredServersCB, o.LameDuckModeHandler = nil, nil, nil, nil, nil, nil
@@ -705,11 +711,15 @@ func (c *Client) definiteConn(ctx context.Context) (*nats.Conn, <-chan error, er
 		}
 		return nil
 	}
-	nc, err := connectTrying(ctx, 1, 0, c.ownDialClock(), newCallbackLines(c.log(), c.name), c.name, c.urls, allOf(c.connectionSettings, own), c.dialer, connectCallbacks{}, c.reconnectErrClock)
-	if err != nil {
-		return nil, nil, err
+}
+
+// definiteConn opens a connection of the client's own settings, servers and dialer for definiteCall,
+// with settings applied last.
+func (c *Client) definiteConn(ctx context.Context, settings nats.Option) (*nats.Conn, error) {
+	if c == nil || len(c.urls) == 0 {
+		return nil, errNoDefiniteDial
 	}
-	return nc, refused, nil
+	return connectTrying(ctx, 1, 0, c.ownDialClock(), newCallbackLines(c.log(), c.name), c.name, c.urls, allOf(c.connectionSettings, settings), c.dialer, connectCallbacks{}, c.reconnectErrClock)
 }
 
 // definiteRequest sends msg on a connection of its own as that connection's only publish, with a PING

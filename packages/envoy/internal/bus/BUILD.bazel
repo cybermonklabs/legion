@@ -112,6 +112,7 @@ go_library(
         "session_use_floor_names.go",
         "settings.go",
         "sever.go",
+        "shared_conn_refusals.go",
         "socks5.go",
         "start_wait.go",
         "stored.go",

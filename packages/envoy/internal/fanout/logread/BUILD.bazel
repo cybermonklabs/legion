@@ -37,6 +37,7 @@ go_test(
         "reader_test.go",
         "recovery_test.go",
         "settings_test.go",
+        "shared_refusal_live_test.go",
         "skip_live_test.go",
         "unanswered_live_test.go",
     ],

@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The session move's hub and the fanout log reader read a refusal of a publish by its subject alone on a
+  connection that other requests share, so one request's refusal could end another. A request of
+  `envoy-admin session move` that was open when the hub heard an earlier request's refusal of its
+  subject failed with `no_right`, also where its write of the record may be stored; a read of the log
+  that went unanswered while another sender's read of the log was refused ended the whole reading.
+  Now the hub hears a refusal of a request's subject only while the request is open, and such a
+  refusal makes the request uncertain. A read, or a write of the move's record under the last
+  sequence of its subject that it expects, goes out again as the one publish of a connection of its
+  own, and only a refusal there is `no_right`. The log reader sends an unanswered request again on a
+  connection of its own where a refusal came in while it waited, and only a refusal there ends the
+  reading.
+time: 2027-01-01T02:31:16Z
+custom:
+  Issue: INFRA-10477

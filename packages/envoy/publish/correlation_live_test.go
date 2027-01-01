@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,4 +183,78 @@ func TestPublishersShareSubjectTurnsButKeepTheirOwnClocks(t *testing.T) {
 	clock2.Advance(9 * time.Second)
 	requireRefused(t, testwait.Receive(t, "the second publisher's answer", two), publish.ReasonOutsideGrant)
 	require.Equal(t, uint64(2), r.messages(t))
+}
+
+// A call whose publish the server refused, and whose answer did not come within its wait, ends
+// uncertain, and the client can parse its refusal only after the call ended. The next call on the
+// subject fences before it registers its wait: its PING follows the refusal, so nats.go reads the
+// refusal with no call of the subject open, and a grant of the subject in between leaves the next call
+// its own answer. The proxy holds the first call's publish until it freezes the server's replies, so
+// the server refuses the publish while the client cannot yet read the refusal; the first call ends at
+// its wait; the grant then takes the subject; and the next call's fence or its publish comes before
+// the client reads the refusal. Catches: a call that registers its wait with no fence after an
+// uncertain call, which the late refusal then finds, so a publish that the grant permits is refused
+// outside the grant.
+func TestAnUncertainCallsLateRefusalStaysOutOfTheNextCall(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(otherToken)
+	r.createStream(t, nil, subject)
+	proxy := testnats.StartProxy(t, r.cluster.Servers[0].URL())
+	heard := make(chan error, 4)
+	dial := &pingDialer{pings: make(chan struct{}, 100)}
+	conn := r.daemonAt(t, proxy.URL(), natsgo.SetCustomDialer(dial), natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { heard <- err }))
+	p, fake := publisher(t, conn)
+	first := newRow(t, subject, "refused-late")
+	heldFirst := proxy.Withhold(subject, "refused-late")
+	firstResult := make(chan error, 1)
+	go func() { _, err := first.stored(r.ctx, p); firstResult <- err }()
+	testwait.Receive(t, "the first call's publish at the proxy", heldFirst.Held())
+	proxy.FreezeServerReplies()
+	t.Cleanup(proxy.Restore)
+	heldFirst.Release()
+	testwait.Until(t, "the server to refuse the first call's publish", func() (string, bool) {
+		log := r.cluster.Servers[0].Log()
+		return log, strings.Contains(log, "Publish Violation") && strings.Contains(log, subject)
+	})
+	fake.Advance(publish.DefaultAcknowledgementWait)
+	requireOutage(t, testwait.Receive(t, "the first call at the end of its wait", firstResult), publish.ReasonNoAcknowledgement)
+
+	grant := daemonGrant()
+	grant.Publish = append(slices.Clone(grant.Publish), subject)
+	r.reloadGrant(t, grant)
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	ack := proxy.WithholdPublishAck(bus.Stream, stream.CachedInfo().State.LastSeq+1)
+	second := newRow(t, subject, "granted-after")
+	heldSecond := proxy.Withhold(subject, "granted-after")
+	for len(dial.pings) != 0 {
+		<-dial.pings
+	}
+	type result struct {
+		stored publish.Stored
+		err    error
+	}
+	secondResult := make(chan result, 1)
+	go func() {
+		stored, err := second.stored(r.ctx, p)
+		secondResult <- result{stored: stored, err: err}
+	}()
+	select {
+	case <-dial.pings:
+	case <-heldSecond.Held():
+	case <-testwait.Context(t).Done():
+		t.Fatal("the next call neither fenced nor published")
+	}
+	proxy.Restore()
+	testwait.Receive(t, "the next call's publish at the proxy", heldSecond.Held())
+	heldSecond.Release()
+	testwait.Receive(t, "the first call's refusal at the connection's own handler", heard)
+	testwait.Receive(t, "the next call's stored acknowledgement", ack.Held())
+	ack.Release()
+	got := testwait.Receive(t, "the next call's answer", secondResult)
+	require.NoError(t, got.err, "the first call's late refusal reached the next call, which the grant permits")
+	require.Equal(t, publish.ResultStored, got.stored.Result)
+	require.Equal(t, uint64(1), r.messages(t))
+	require.Empty(t, heard, "the connection's own handler hears the one refusal once")
 }

@@ -4,9 +4,9 @@ package live
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -23,21 +23,16 @@ import (
 const requestWait = 5 * time.Second
 
 // Hub is the command's connection. Each of its requests names its answer under
-// natsgrant.SessionMoveInbox, and one that the hub refuses fails at once with sessionmove.ErrDenied.
+// natsgrant.SessionMoveInbox. The server's refusal of a publish names its subject alone, so a refusal
+// of a request's subject while the request is open can be another request's: it makes the request
+// uncertain (bus.ErrPublishUncertain). A request that is safe to send twice then goes out again on a
+// connection of its own, where a refusal is its own and fails it with sessionmove.ErrDenied.
 type Hub struct {
 	conn    *nats.Conn
 	streams jetstream.JetStream
 	clock   clock.Clock
 	stop    func()
-
-	mu      sync.Mutex
-	waiting map[*request]struct{}
-}
-
-type request struct {
-	subject string
-	cancel  context.CancelFunc
-	denied  bool
+	dial    bus.DefiniteDial
 }
 
 // Open logs in at servers with the token that reader gives, and logs in again before the hub ends
@@ -59,15 +54,15 @@ func Open(servers []string, reader natscred.TokenReader, clk clock.Clock) (*Hub,
 }
 
 func connect(servers []string, clk clock.Clock, login nats.Option) (*Hub, error) {
-	h := &Hub{clock: clk, stop: func() {}, waiting: map[*request]struct{}{}}
+	h := &Hub{clock: clk, stop: func() {}}
 	conn, err := natsconn.Connect(strings.Join(servers, ","), login,
 		nats.Name("envoy-admin session move"), nats.CustomInboxPrefix(natsgrant.SessionMoveInbox),
 		nats.IgnoreDiscoveredServers(), nats.Timeout(requestWait), nats.MaxReconnects(-1), nats.ReconnectBufSize(-1),
-		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { h.refused(err) }))
+		nats.ErrorHandler(bus.HearingPublishRefusals(nil)))
 	if err != nil {
 		return nil, fmt.Errorf("connect to the hub: %s", natsconn.ConnectionClass(err))
 	}
-	h.conn = conn
+	h.conn, h.dial = conn, bus.DialLike(conn)
 	if h.streams, err = jetstream.New(conn); err != nil {
 		conn.Close()
 		return nil, err
@@ -81,34 +76,21 @@ func (h *Hub) Close() {
 	h.conn.Close()
 }
 
-func (h *Hub) refused(err error) {
-	subject, publish := bus.RefusedPublishSubject(err)
-	if !publish {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	for r := range h.waiting {
-		if r.subject == subject {
-			r.denied = true
-			r.cancel()
-		}
-	}
-}
-
-func asked[T any](ctx context.Context, h *Hub, subject string, call func(ctx context.Context) (T, error)) (T, error) {
+// asked runs send, a request of the hub's that publishes to subject, within requestWait, open to
+// refusals of subject (bus.RefusedOn). A request that a refusal left uncertain runs again as again,
+// the same request on a connection of its own (bus.DefiniteOn), where again is not nil; where that
+// connection answers nothing, the uncertain outcome stands.
+func asked[T any](ctx context.Context, h *Hub, subject string, send func(ctx context.Context) (T, error), again func(ctx context.Context, conn *nats.Conn) (T, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestWait)
 	defer cancel()
-	r := &request{subject: subject, cancel: cancel}
-	h.mu.Lock()
-	h.waiting[r] = struct{}{}
-	h.mu.Unlock()
-	value, err := call(ctx)
-	h.mu.Lock()
-	delete(h.waiting, r)
-	denied := r.denied
-	h.mu.Unlock()
-	if err != nil && denied {
+	value, err := bus.RefusedOn(ctx, h.conn, []string{subject}, send)
+	if again != nil && errors.Is(err, bus.ErrPublishUncertain) {
+		definite, definiteErr := bus.DefiniteOn(ctx, h.dial, again)
+		if !errors.Is(definiteErr, bus.ErrNoDefiniteAnswer) {
+			value, err = definite, definiteErr
+		}
+	}
+	if errors.Is(err, bus.ErrPublishDenied) {
 		return value, fmt.Errorf("%w: %s", sessionmove.ErrDenied, subject)
 	}
 	return value, err
@@ -116,7 +98,21 @@ func asked[T any](ctx context.Context, h *Hub, subject string, call func(ctx con
 
 // Request sends msg and gives its answer.
 func (h *Hub) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return asked(ctx, h, msg.Subject, func(ctx context.Context) (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) })
+	var again func(context.Context, *nats.Conn) (*nats.Msg, error)
+	if sendsTwice(msg) {
+		again = func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) { return bus.AskDefinitely(ctx, conn, msg) }
+	}
+	return asked(ctx, h, msg.Subject, func(ctx context.Context) (*nats.Msg, error) { return h.conn.RequestMsgWithContext(ctx, msg) }, again)
+}
+
+// sendsTwice reports whether msg may go out again on a connection of its own: a read that the bus
+// sends twice (bus.SendsSafelyTwice), or a write of a record under the last sequence of its subject
+// that it expects (records.publish). The stream stores at most one copy of such a write, since the
+// copy that comes second finds another last sequence. So a second copy where the first was stored
+// changes nothing, and its answer sends the move to read the record back; a second copy that the
+// server refuses shows a grant without the write.
+func sendsTwice(msg *nats.Msg) bool {
+	return bus.SendsSafelyTwice(msg) || strings.HasPrefix(msg.Subject, recordSubject) && msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) != ""
 }
 
 // RequestWithContext sends data on subject and gives the answer.
@@ -134,6 +130,14 @@ type bucketName struct {
 func (b bucketName) Bucket() string { return b.name }
 
 func readRow[T any](ctx context.Context, h *Hub, bucket string, read func(ctx context.Context, kv bus.KeyValue) (T, error)) (T, error) {
-	kv := bus.NewKeyValue(bucketName{name: bucket}, nil, h.streams)
-	return asked(ctx, h, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(ctx context.Context) (T, error) { return read(ctx, kv) })
+	return asked(ctx, h, "$JS.API.STREAM.MSG.GET.KV_"+bucket, func(ctx context.Context) (T, error) {
+		return read(ctx, bus.NewKeyValue(bucketName{name: bucket}, nil, h.streams))
+	}, func(ctx context.Context, conn *nats.Conn) (T, error) {
+		streams, err := jetstream.New(conn)
+		if err != nil {
+			var none T
+			return none, err
+		}
+		return read(ctx, bus.NewKeyValue(bucketName{name: bucket}, nil, streams))
+	})
 }

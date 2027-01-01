@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -268,7 +269,15 @@ func (r *Reader) Close() error {
 
 // Info reads the log's identity, bounds and settings at its leader.
 func (r *Reader) Info(ctx context.Context) (Info, error) {
-	stream, err := ask(ctx, r, r.api("STREAM.INFO."+r.stream), func(ctx context.Context) (jetstream.Stream, error) { return r.js.Stream(ctx, r.stream) })
+	stream, err := ask(ctx, r, func(ctx context.Context) (jetstream.Stream, error) {
+		return r.js.Stream(ctx, r.stream)
+	}, func(ctx context.Context, conn *nats.Conn) (jetstream.Stream, error) {
+		js, err := r.jetStreamOn(conn)
+		if err != nil {
+			return nil, err
+		}
+		return js.Stream(ctx, r.stream)
+	})
 	if err != nil {
 		return Info{}, err
 	}
@@ -310,6 +319,7 @@ var (
 	errDeliveryOrder  = errors.New("delivery out of order")
 	errStoredHeader   = errors.New("unreadable stored header")
 	errChangedMessage = errors.New("the log's leader holds another message under the number of a delivered one")
+	errMadeAside      = errors.New("the consumer was made on a connection of its own, which closed")
 )
 
 var endings = []error{jetstream.ErrStreamNotFound, nats.ErrPermissionViolation, nats.ErrConnectionClosed, errStoredHeader}
@@ -323,34 +333,61 @@ func oneOf(err error, of []error) bool {
 	return slices.ContainsFunc(of, func(one error) bool { return errors.Is(err, one) })
 }
 
-func ask[T any](ctx context.Context, r *Reader, subject string, request func(context.Context) (T, error)) (T, error) {
-	before := r.js.Conn().LastError()
+// ask sends request within the client's limit. Where it goes unanswered and the connection reported the
+// server's refusal of a publish while it waited, the refusal may be its own: the server names the
+// refused subject alone, and other senders share the connection, so the refusal can be another send's,
+// or another refusal can have taken its place as the connection's last error. Only again, the same
+// request on a connection of its own (bus.DefiniteOn), says: its answer is the request's answer, and its
+// refusal is the request's own, which ends the reading. Any other outcome of again leaves the request
+// unanswered, and the reader asks again on its own connection. A refusal of the connection's inbox ends
+// the reading, since no answer to any request can come back.
+func ask[T any](ctx context.Context, r *Reader, request func(context.Context) (T, error), again func(context.Context, *nats.Conn) (T, error)) (T, error) {
+	conn := r.js.Conn()
+	before := conn.LastError()
 	answer, err := unanswered.Ask(ctx, r.js.Options().DefaultTimeout, request)
-	if unanswered.Is(err) {
-		if refused := r.missingRight(before, subject); refused != nil {
-			err = refused
-		}
+	if !unanswered.Is(err) {
+		return answer, err
+	}
+	last := conn.LastError()
+	if last == before || !errors.Is(last, nats.ErrPermissionViolation) {
+		return answer, err
+	}
+	if r.inboxRefused(last) {
+		return answer, last
+	}
+	definiteCtx, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
+	defer cancel()
+	definite, definiteErr := bus.DefiniteOn(definiteCtx, bus.DialLike(conn), again)
+	if definiteErr == nil || errors.Is(definiteErr, bus.ErrPublishDenied) {
+		return definite, definiteErr
 	}
 	return answer, err
 }
 
+// missingRight is the refusal of the reader's pull, or of the connection's inbox, that came in since
+// before. The pull's subject names the reader's own consumer, which no other sender pulls from, and
+// each earlier pull of it was answered, since a batch that ends in an error leaves the consumer: so a
+// refusal of that subject is the reader's own.
 func (r *Reader) missingRight(before error, subject string) error {
-	conn := r.js.Conn()
-	last := conn.LastError()
+	last := r.js.Conn().LastError()
 	if last == before || !errors.Is(last, nats.ErrPermissionViolation) {
 		return nil
 	}
-	inbox := strings.TrimSuffix(conn.Opts.InboxPrefix, ".")
-	if inbox == "" {
-		inbox = strings.TrimSuffix(nats.InboxPrefix, ".")
-	}
-	if refused, sent := bus.RefusedPublishSubject(last); sent && strings.HasPrefix(refused, subject) || strings.Contains(last.Error(), `Subscription to "`+inbox) {
+	if refused, sent := bus.RefusedPublishSubject(last); sent && refused == subject || r.inboxRefused(last) {
 		return last
 	}
 	return nil
 }
 
-func (r *Reader) api(request string) string {
+func (r *Reader) inboxRefused(last error) bool {
+	inbox := strings.TrimSuffix(r.js.Conn().Opts.InboxPrefix, ".")
+	if inbox == "" {
+		inbox = strings.TrimSuffix(nats.InboxPrefix, ".")
+	}
+	return strings.Contains(last.Error(), `Subscription to "`+inbox)
+}
+
+func (r *Reader) apiPrefix() string {
 	opts := r.js.Options()
 	prefix := strings.TrimSuffix(opts.APIPrefix, ".")
 	if prefix == "" {
@@ -359,20 +396,50 @@ func (r *Reader) api(request string) string {
 			prefix = "$JS." + opts.Domain + ".API"
 		}
 	}
-	return prefix + "." + request
+	return prefix
 }
 
+func (r *Reader) api(request string) string {
+	return r.apiPrefix() + "." + request
+}
+
+// jetStreamOn is the reader's JetStream API on conn, a connection of a definite answer.
+func (r *Reader) jetStreamOn(conn *nats.Conn) (jetstream.JetStream, error) {
+	return jetstream.NewWithAPIPrefix(conn, r.apiPrefix())
+}
+
+// createConsumer makes the reader's consumer. A making that went unanswered on the reader's connection
+// and was then made on a connection of its own (ask) keeps its name, so the next making asks for the
+// same consumer on the reader's connection, and the server answers with the one it made.
 func (r *Reader) createConsumer(ctx context.Context) error {
-	name := nuid.Next()
-	handle, err := ask(ctx, r, r.api("CONSUMER.CREATE."+r.stream+"."), func(ctx context.Context) (jetstream.Consumer, error) {
-		return r.js.CreateConsumer(ctx, r.stream, jetstream.ConsumerConfig{
-			Name:          name,
-			DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
-			AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
-			Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
-			MaxWaiting: 1, MaxRequestBatch: r.window,
-		})
+	if r.naming == "" {
+		r.naming = nuid.Next()
+	}
+	name := r.naming
+	config := jetstream.ConsumerConfig{
+		Name:          name,
+		DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: r.next,
+		AckPolicy: jetstream.AckNonePolicy, ReplayPolicy: jetstream.ReplayInstantPolicy,
+		Replicas: 1, MemoryStorage: true, InactiveThreshold: 5 * time.Minute,
+		MaxWaiting: 1, MaxRequestBatch: r.window,
+	}
+	var madeAside atomic.Bool
+	handle, err := ask(ctx, r, func(ctx context.Context) (jetstream.Consumer, error) {
+		return r.js.CreateConsumer(ctx, r.stream, config)
+	}, func(ctx context.Context, conn *nats.Conn) (jetstream.Consumer, error) {
+		js, err := r.jetStreamOn(conn)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := js.CreateConsumer(ctx, r.stream, config); err != nil {
+			return nil, err
+		}
+		madeAside.Store(true)
+		return nil, errMadeAside
 	})
+	if err == nil || !madeAside.Load() {
+		r.naming = ""
+	}
 	if err != nil {
 		return err
 	}
@@ -410,8 +477,10 @@ type storedMessage struct {
 func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 	body := append(strconv.AppendUint([]byte(`{"seq":`), seq, 10), '}')
 	subject := r.api("STREAM.MSG.GET." + r.stream)
-	reply, err := ask(ctx, r, subject, func(ctx context.Context) (*nats.Msg, error) {
+	reply, err := ask(ctx, r, func(ctx context.Context) (*nats.Msg, error) {
 		return r.js.Conn().RequestWithContext(ctx, subject, body)
+	}, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
+		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: subject, Data: body})
 	})
 	if err != nil {
 		return nil, err

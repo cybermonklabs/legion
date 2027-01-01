@@ -33,10 +33,11 @@ go_test(
     size = "small",
     srcs = [
         "hub_test.go",
+        "late_refusal_test.go",
         "signin_test.go",
     ],
+    embed = [":live"],
     deps = [
-        ":live",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
@@ -51,6 +52,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
