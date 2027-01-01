@@ -46,6 +46,7 @@ import { blankPlaces, withFontlessPage } from "./fontless";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
+import { besideTouchTest } from "./mouse-beside-touch";
 import { setCreatedAt } from "./seed";
 import { sessionIds } from "./session-ids";
 import { closeControlPanel } from "./table-controls";
@@ -794,7 +795,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
   }
 });
 
-for (const width of [360, 1280]) {
+for (const width of [360, 767, 1280]) {
   // SLOW(>=2s): two sessions seeded, one page load, then six taps beside three boxes and two on names.
   test(`by touch at ${width} px a tap beside an agent's box ticks it, and the names and the next row keep their own taps`, async ({
     browser,
@@ -858,6 +859,40 @@ for (const width of [360, 1280]) {
     }
   });
 }
+
+besideTouchTest(
+  "with a mouse beside a touch screen each box of the Agents page keeps its whole 44 px square clear of the search field and the rows",
+  async ({ besideTouch }) => {
+    await setLiveSessions([
+      {
+        capabilities: ["aside", "btw"],
+        dir: "/workspaces/Ada",
+        machine_id: "build-host",
+        roles: ["planner"],
+        session_id: "ada-session",
+        title: "Ada",
+      },
+    ]);
+    const alice = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1280 } });
+    try {
+      const page = await alice.newPage();
+      await page.goto("/agents");
+      const agents = page.getByRole("region", { name: "Agents" });
+      await expect(agents.getByText("1 matching")).toBeVisible();
+      const search = agents.getByRole("searchbox", { name: "Search agents" });
+      expect(
+        await search.locator("..").boundingBox(),
+        "UNKNOWN: not a mouse beside a touch screen"
+      ).toMatchObject({ height: 28 });
+      for (const name of ["Select all matching agents", "Select Ada for broadcast"]) {
+        const box = agents.getByRole("checkbox", { name });
+        expect.soft(await pressFaults(box, "main :is(a, button, input)"), name).toEqual([]);
+      }
+    } finally {
+      await alice.close();
+    }
+  }
+);
 
 // If this test fails because it is brittle, delete it.
 test("select-all ticks the rows in the order the page shows them, not the order the registry lists them", async ({

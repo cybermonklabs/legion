@@ -3,119 +3,24 @@ package receiver_test
 import (
 	"bytes"
 	"net"
-	"net/http"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/hpack"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/intake/receiver"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const (
 	appIDHeader   = "X-GitHub-Hook-Installation-Target-ID"
 	appTypeHeader = "X-GitHub-Hook-Installation-Target-Type"
 )
-
-func TestStatusReceiptsKeepBothAppsOnOneGUID(t *testing.T) {
-	t.Parallel()
-	for _, reversed := range []bool{false, true} {
-		name := "123 first"
-		if reversed {
-			name = "456 first"
-		}
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig, served := realReceiver(t, nil, intaketest.BodiesLimit(8<<20))
-			const guid = "status-guid"
-			apps := [...]struct{ id, token string }{
-				{"123", "stat67d2334f3a3944676e4feb0a5c60"},
-				{"456", "stat5de69d6f8078753f4d0963c65345"},
-			}
-			if reversed {
-				apps[0], apps[1] = apps[1], apps[0]
-			}
-			first := paddedBody(delivery.InlineLimit + 1)
-			second := []byte(`{"state":"success"}`)
-			retry := paddedBody(delivery.InlineLimit + 2)
-			send := func(id string, body []byte) {
-				answer := served.serve(intaketest.GitHubRequest(t, "/webhook/github", "status", guid, body, intaketest.AppHeaders("51", id)))
-				require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			}
-			send(apps[0].id, first)
-			require.Len(t, rig.Objects(t), 1)
-			original := rig.Objects(t)[0]
-			send(apps[1].id, second)
-			send(apps[0].id, retry)
-			require.Equal(t, uint64(2), rig.Stored(t), "one receipt per App, even with one GUID")
-			require.Equal(t, []string{original}, rig.Objects(t), "only the original object's name should remain")
-			require.Equal(t, int64(1), intaketest.Count(served.registry, receiver.DeliveriesMetric, map[string]string{
-				"route": "github", "hook": "51", "outcome": "duplicate",
-			}))
-			objects, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
-			require.NoError(t, err)
-			for i, msg := range intaketest.Take(t, rig.JS, delivery.GitHub, 2) {
-				d, err := delivery.Read(testnats.Context(t), msg, objects)
-				require.NoError(t, err)
-				require.Equal(t, guid, d.SenderID)
-				require.Equal(t, "status", d.Event)
-				require.Equal(t, "integration", d.TargetType)
-				require.Equal(t, apps[i].id, msg.Header.Get(appIDHeader))
-				require.Equal(t, "github."+apps[i].token, msg.Header.Get(nats.MsgIdHdr))
-				require.Equal(t, "envoy.intake.deliveries.github."+apps[i].token+"."+d.Attempt, msg.Subject)
-				if i == 0 {
-					require.Equal(t, original, d.Object)
-					require.Equal(t, "github."+apps[i].token+"."+d.Digest+"."+d.Attempt, d.Object)
-					require.True(t, bytes.Equal(first, d.Body), "duplicate replaced the original object bytes")
-				} else {
-					require.Empty(t, d.Object)
-					require.Equal(t, second, d.Body)
-				}
-			}
-		})
-	}
-	t.Run("ordinary receipts", func(t *testing.T) {
-		rig, served := realReceiver(t, nil)
-		cases := [...]struct{ event, target, id string }{
-			{"status", "integration", ""},
-			{"status", "integration", "0123"},
-			{"status", "integration", "1e3"},
-			{"status", "repository", "123"},
-			{"status", "organization", "123"},
-			{"push", "integration", "123"},
-		}
-		for i, row := range cases {
-			head := intaketest.AppHeaders("51", row.id)
-			head[appTypeHeader] = row.target
-			request := intaketest.GitHubRequest(t, "/webhook/github", row.event, "plain-"+strconv.Itoa(i), []byte(`{}`), head)
-			if row.id == "" {
-				request.Header.Del(appIDHeader)
-			}
-			require.Equal(t, http.StatusOK, served.serve(request).Code)
-		}
-		require.Equal(t, uint64(len(cases)), rig.Stored(t))
-		for i, msg := range intaketest.Take(t, rig.JS, delivery.GitHub, len(cases)) {
-			d, err := delivery.Read(testnats.Context(t), msg, nil)
-			require.NoError(t, err)
-			require.Equal(t, "plain-"+strconv.Itoa(i), d.SenderID)
-			require.Equal(t, cases[i].event, d.Event)
-			require.Equal(t, cases[i].target, d.TargetType)
-			require.Equal(t, []byte(`{}`), d.Body)
-			require.Empty(t, msg.Header.Values(appIDHeader))
-			require.Equal(t, "github."+bus.SenderToken(d.SenderID), msg.Header.Get(nats.MsgIdHdr))
-		}
-	})
-}
 
 func TestStatusAppIDFitsAdmittedHeaderBudget(t *testing.T) {
 	t.Parallel()
@@ -126,12 +31,12 @@ func TestStatusAppIDFitsAdmittedHeaderBudget(t *testing.T) {
 	}{
 		{"HTTP1-fresh", 512 << 10, 53_262},
 		{"HTTP1-kept", (512 << 10) + 1, 57_344},
-		{"HTTP2-inline", 512 << 10, (48 << 10) + 320},
-		{"HTTP2-object", (512 << 10) + 1, (48 << 10) + 320},
+		{"HTTP2-small", 512 << 10, (48 << 10) + 320},
+		{"HTTP2-large", (512 << 10) + 1, (48 << 10) + 320},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig, served := realReceiver(t, nil, intaketest.BodiesLimit(4<<20))
+			served := newRouteRig(t, nil)
 			at := time.Now().UTC().Truncate(time.Second).Add(123456789)
 			address := serveOnReceiverServer(t, served, fixedClock{Clock: clock.Real(), at: at})
 			body := paddedBody(row.bodySize)
@@ -177,27 +82,20 @@ func TestStatusAppIDFitsAdmittedHeaderBudget(t *testing.T) {
 				require.Equal(t, "200", h2Status(t, address, fields, body, row.limit))
 			}
 			require.Greater(t, len(appID), 20)
-			count := uint64(1)
+			count := 1
 			if row.name == "HTTP1-kept" {
-				count++
+				count += 2
 			}
-			require.Equal(t, count, rig.Stored(t), "only requests admitted by the transport are stored")
-			msg := intaketest.Take(t, rig.JS, delivery.GitHub, int(count))[count-1]
-			objects, err := rig.JS.ObjectStore(bus.IntakeBodiesBucket)
+			messages := served.store.Calls()
+			require.Len(t, messages, count, "only requests admitted by the transport are stored")
+			d, err := delivery.Read(messages[count-1])
 			require.NoError(t, err)
-			d, err := delivery.Read(testnats.Context(t), msg, objects)
-			require.NoError(t, err)
-			require.Equal(t, "exact", d.SenderID)
-			require.Equal(t, "status", d.Event)
-			require.Equal(t, hook, d.Hook)
-			require.Equal(t, "integration", d.TargetType)
-			require.True(t, msg.Header.Get(appIDHeader) == appID, "stored App ID: got %d bytes, want %d", len(msg.Header.Get(appIDHeader)), len(appID))
-			require.True(t, bytes.Equal(body, d.Body), "receipt body changed")
-			require.Equal(t, row.bodySize > 512<<10, d.Object != "")
-			block := wireHeaderBlock(msg.Header)
-			t.Logf("admitted header bytes=%d App ID bytes=%d NATS header bytes=%d message bytes=%d", row.limit, len(appID), block, block+len(msg.Data))
-			require.LessOrEqual(t, block, 65_535)
-			require.LessOrEqual(t, block+len(msg.Data), 1<<20)
+			require.Equal(t, "exact", d.ID())
+			require.Equal(t, "status", d.Event())
+			require.Equal(t, hook, d.Header.Get("X-GitHub-Hook-ID"))
+			require.Equal(t, "integration", d.Header.Get(appTypeHeader))
+			require.Equal(t, appID, d.Header.Get(appIDHeader), "stored App ID")
+			require.Equal(t, body, d.Body)
 		})
 	}
 }

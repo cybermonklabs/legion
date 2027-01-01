@@ -10,53 +10,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/klauspost/compress/zstd"
-
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-var stagedFrom = time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
-
 func stagedMessage(t *testing.T, at time.Duration) string {
 	t.Helper()
 	return stagedDay(t, []string{"a"}, fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 7, Time: stagedFrom.Add(at), Subject: "notifications.agent.a", DataBytes: 40, To: []int32{0}}})
-}
-
-func stagedDay(t *testing.T, sessions []string, records ...fanouttest.ReplayRecord) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "replay.zst")
-	file, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	packed, err := zstd.NewWriter(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	end := fanouttest.ReplayEnd{}
-	for _, r := range records {
-		if r.List != nil {
-			end.Lists++
-			continue
-		}
-		end.Messages++
-		end.Copies += int64(len(r.Message.To))
-	}
-	all := append([]fanouttest.ReplayRecord{{Header: &fanouttest.ReplayHeader{Form: fanouttest.ReplayForm, From: stagedFrom, To: stagedFrom.Add(24 * time.Hour), LogFirstSeq: 7, LogEndSeq: 8, Sessions: sessions}}}, records...)
-	encoder := json.NewEncoder(packed)
-	for _, r := range append(all, fanouttest.ReplayRecord{End: &end}) {
-		if err := encoder.Encode(r); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := packed.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }
 
 func TestARecordIsJudgedAgainAsItWasByABuildThatMakesItsLoad(t *testing.T) {

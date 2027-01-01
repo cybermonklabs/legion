@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 exports_files(
@@ -25,17 +25,22 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
         "broker_token.go",
+        "capability_judges_issues.go",
+        "capability_judges_records.go",
         "close_checks.go",
         "constraint_routes.go",
         "coverage.go",
         "decision_entries.go",
         "decisions.go",
+        "decode_v2.go",
         "delivery_rank_cutover.go",
+        "deps_issues.go",
         "document_test_hooks.go",
         "entry_json.go",
         "events.go",
         "gate_joined_landed.go",
         "going_catalogue.go",
+        "handler_errors.go",
         "handoff_bodies.go",
         "handoffs.go",
         "issue_as_of.go",
@@ -56,6 +61,8 @@ go_library(
         "issue_list_read.go",
         "issue_list_route_status.go",
         "issue_list_stream.go",
+        "issue_list_v2.go",
+        "issue_list_v2_testhooks.go",
         "issue_map.go",
         "issue_map_layout.go",
         "issue_page.go",
@@ -68,6 +75,8 @@ go_library(
         "issue_relations.go",
         "issue_role_holders.go",
         "issue_route_status.go",
+        "issue_state_recovery.go",
+        "issue_state_v2.go",
         "issue_status_rights.go",
         "issue_summary.go",
         "issue_tree_branch.go",
@@ -92,10 +101,14 @@ go_library(
         "plan_task_brief.go",
         "plans.go",
         "pointer_routes.go",
+        "policy_names.go",
         "priorities.go",
         "priority_page.go",
         "priority_queries.go",
+        "priority_side.go",
+        "project_controller.go",
         "rank_order.go",
+        "read_classes.go",
         "reasoning_routes.go",
         "reasoning_write.go",
         "reference_graph_reads.go",
@@ -187,6 +200,7 @@ go_library(
         "route_api_v2_issues_{key}_handoffs_bodies+get.go",
         "route_api_v2_issues_{key}_lenses+post.go",
         "route_api_v2_issues_{key}_map+get.go",
+        "route_api_v2_issues_{key}_node-operations+post.go",
         "route_api_v2_issues_{key}_nodes+get.go",
         "route_api_v2_issues_{key}_nodes_{id}_findings+post.go",
         "route_api_v2_issues_{key}_nodes_{id}_pointers+post.go",
@@ -217,6 +231,7 @@ go_library(
         "route_api_v2_issues_{key}_runs_{run}_report-returns_{receipt}+put.go",
         "route_api_v2_issues_{key}_runs_{run}_reports+put.go",
         "route_api_v2_issues_{key}_runs_{run}_reports_{receipt}+get.go",
+        "route_api_v2_issues_{key}_state+put.go",
         "route_api_v2_issues_{key}_status-writes+post.go",
         "route_api_v2_issues_{key}_step-tasks+get.go",
         "route_api_v2_issues_{key}_steps+get.go",
@@ -246,6 +261,7 @@ go_library(
         "seed_events.go",
         "server.go",
         "server_embedding.go",
+        "server_issue_maps_state.go",
         "sight.go",
         "status_change.go",
         "status_change_answer.go",
@@ -263,6 +279,7 @@ go_library(
         "v2_logs.go",
         "v2_nodes.go",
         "v2_projects.go",
+        "v2_refusals.go",
         "v2_role_holders.go",
         "v2_threads.go",
         "workflow_reports.go",
@@ -284,7 +301,15 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
+        "//packages/envoy/internal/dispatch/api/core/conversationkit",
+        "//packages/envoy/internal/dispatch/api/core/documentkit",
+        "//packages/envoy/internal/dispatch/api/core/legionkit",
+        "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/graph/graphkit",
+        "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/rows",
@@ -300,6 +325,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/conversationnodes",
+        "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/issuelist",
         "//packages/envoy/internal/dispatch/issuetree",
@@ -333,4 +359,29 @@ go_library(
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
+)
+
+go_test(
+    name = "issues_test",
+    size = "small",  # keep
+    srcs = ["server_stand_ins_test.go"],
+    embed = [":issues"],
+    deps = ["//packages/envoy/internal/dispatch/api/core"],
+)
+
+# issues_test compiles with testhooks, so only this target runs what api/core compiles without it
+# (server_nohooks.go and the server_*_nohooks.go files).
+# keep
+go_test_part(
+    name = "issues_untagged_test",
+    size = "small",
+    timeout = "short",
+    of = "issues_test",
+    args = [
+        "-test.run",
+        anchored(["TestAServerWithNoHookSetTakesProductionsSteps"]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
 )

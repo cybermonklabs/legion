@@ -76,7 +76,6 @@ type workflowRuntime struct {
 	gatedSteps                                              []record.DesignStep
 	bootRecord                                              int64
 	bootStore                                               *store.Store
-	release                                                 string
 	tokens                                                  appauth.Tokens
 	apps                                                    appauth.Source
 	forget                                                  appauth.Forgetter
@@ -247,7 +246,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	client := daemonDispatchClient(cfg, dispatchTransport, release)
 	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
