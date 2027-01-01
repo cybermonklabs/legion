@@ -158,6 +158,7 @@ paths:
   - packages/envoy/internal/sessionmove
   - packages/envoy/internal/shapetest
   - packages/envoy/internal/shellword
+  - packages/envoy/internal/skewpostgres
   - packages/envoy/internal/sockettest
   - packages/envoy/internal/stacktest
   - packages/envoy/internal/statetoken
