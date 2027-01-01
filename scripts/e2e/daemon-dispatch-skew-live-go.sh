@@ -31,9 +31,9 @@ link_skew_repo() {
   ((${#lines[@]} == 3)) || fail "$record holds ${#lines[@]} lines, not the 3 of a record of the skew repository"
   [[ ${lines[0]} == 'skew repo' ]] || fail "$record is no record of the skew repository: ${lines[0]}"
   [[ ${lines[1]} =~ ^daemon\ commit\ $5\ tree\ $6\ files\ [1-9][0-9]*$ ]] ||
-    fail "the daemon tree was archived from '${lines[1]}', not from commit $5 tree $6"
+    fail "the daemon tree was checked out from '${lines[1]}', not from commit $5 tree $6"
   [[ ${lines[2]} =~ ^dispatch\ commit\ $7\ tree\ $8\ files\ [1-9][0-9]*$ ]] ||
-    fail "the Dispatch tree was archived from '${lines[2]}', not from commit $7 tree $8"
+    fail "the Dispatch tree was checked out from '${lines[2]}', not from commit $7 tree $8"
   objects=$(realpath -e -- "$objects") && [[ -d $objects/pack ]] || fail "$2 is no objects directory with a pack directory"
   mkdir -p "$repo/.git/objects/info" || fail "cannot make the objects/info directory of $repo"
   printf '%s\n' "$objects" >"$repo/.git/objects/info/alternates" || fail "cannot point $repo at the objects $objects"

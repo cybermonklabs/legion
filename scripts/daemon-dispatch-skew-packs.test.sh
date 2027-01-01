@@ -366,7 +366,7 @@ bash "$make_pack" "$treesrc" "$tree_commit" "$work/trees.pack"
 make_repo=$root/scripts/e2e/make-daemon-dispatch-skew-repo.sh
 make_repo() {
   local script=$1 out=$2 daemon_tree=$3
-  TMPDIR=$work bash "$script" "$(command -v git)" "$(command -v tar)" "$import_pack" "$work/good.pack" "$commit" "$daemon_tree" \
+  TMPDIR=$work bash "$script" "$(command -v git)" "$import_pack" "$work/good.pack" "$commit" "$daemon_tree" \
     "$work/trees.pack" "$tree_commit" "$tree_tree" "$out"
 }
 tree_listing() {
@@ -378,28 +378,31 @@ repo_refused() {
   if make_repo "$script" "$out" "$daemon_tree" >"$out.log" 2>&1; then echo "the repo script accepted $3" >&2; return 1; fi
   cat "$out.log"
   grep -F -- "$want" "$out.log" || { echo "the repo script refused $3 without $want" >&2; return 1; }
-  [[ ! -e $out/shallow && ! -e $out/daemon.tar && ! -e $out/dispatch.tar && ! -e $out/record && ! -e $out/.work ]] &&
-    [[ -z $(ls -A "$out/objects" 2>/dev/null) ]] || { echo "the refused repo script $3 left an output or its work directory" >&2; return 1; }
+  [[ ! -e $out/shallow && ! -e $out/record && ! -e $out/.work ]] &&
+    [[ -z $(find "$out/objects" "$out/daemon_tree" "$out/dispatch_tree" -mindepth 1 -print -quit 2>/dev/null) ]] ||
+    { echo "the refused repo script $3 left an output or its work directory" >&2; return 1; }
 }
 for run in 1 2; do
   make_repo "$make_repo" "$work/repo-$run" "$tree" || { echo 'the repo script refused the two fixture packs' >&2; exit 1; }
 done
 [[ $(<"$work/repo-1/record") == "skew repo"$'\n'"daemon commit $commit tree $tree files 1"$'\n'"dispatch commit $tree_commit tree $tree_tree files 3" ]] ||
   { echo 'the repo record does not name each kind, commit, root tree and file count' >&2; cat "$work/repo-1/record" >&2; exit 1; }
-for file in daemon.tar dispatch.tar record shallow; do
+for file in record shallow; do
   cmp "$work/repo-1/$file" "$work/repo-2/$file" || { echo "two runs of the repo script gave two $file files" >&2; exit 1; }
 done
+for checkout in daemon_tree dispatch_tree; do
+  [[ $(tree_listing "$work/repo-1/$checkout") == "$(tree_listing "$work/repo-2/$checkout")" ]] ||
+    { echo "two runs of the repo script gave two $checkout directories" >&2; exit 1; }
+done
 [[ ! -e $work/repo-1/.work ]] || { echo 'the repo script left its work directory' >&2; exit 1; }
-mkdir -p "$work/unpacked"
-(umask 022 && tar -xf "$work/repo-1/dispatch.tar" -C "$work/unpacked")
-[[ $(tree_listing "$work/unpacked") == "$(tree_listing "$treesrc")" ]] ||
-  { echo 'dispatch.tar does not hold the checkout of its commit with its modes and its link' >&2; exit 1; }
-[[ -z $(TZ=UTC tar --numeric-owner -tvf "$work/repo-1/dispatch.tar" | awk '$2 != "0/0" || $4 != "1970-01-01"') ]] ||
-  { echo 'dispatch.tar holds an entry whose owner is not 0/0 or whose time is not 0' >&2; exit 1; }
-if tar -tf "$work/repo-1/daemon.tar" | grep -vxF ./file; then echo 'daemon.tar holds more than the file of its commit' >&2; exit 1; fi
+diff -r --exclude=.git "$work/repo-1/dispatch_tree" "$treesrc" ||
+  { echo 'dispatch_tree does not hold the files of its commit' >&2; exit 1; }
+[[ $(tree_listing "$work/repo-1/dispatch_tree") == "$(tree_listing "$treesrc")" ]] ||
+  { echo 'dispatch_tree does not hold the checkout of its commit with its modes and its link' >&2; exit 1; }
+[[ $(cd "$work/repo-1/daemon_tree" && find . -mindepth 1) == ./file ]] || { echo 'daemon_tree holds more than the file of its commit' >&2; exit 1; }
 repo_refused "cannot import the daemon pack $work/good.pack at commit $commit tree $blob" "$make_repo" wrong-tree "$blob" || exit 1
-sed 's/-prune -o -print0/-prune -o -type f -print0/' "$make_repo" >"$work/repo-files-only.sh"
-repo_refused "dispatch.tar holds 2 files and links, but $tree_commit lists 3" "$work/repo-files-only.sh" files-only "$tree" || exit 1
+sed 's#^\(  GIT_INDEX_FILE=.* checkout-index .*\)$#\1\n  find "$checkout" -type l -delete#' "$make_repo" >"$work/repo-files-only.sh"
+repo_refused "$work/repo-files-only/dispatch_tree holds 2 files and links, but $tree_commit lists 3" "$work/repo-files-only.sh" files-only "$tree" || exit 1
 link_repo() {
   local name=$1 objects=$2 pinned=$3
   git init -q --template= --object-format=sha1 "$live/repo-$name"
@@ -420,7 +423,7 @@ if ! git -C "$live/repo-good" cat-file -e "$commit:file" || ! git -C "$live/repo
 fi
 [[ $(git -C "$live/repo-good" rev-parse --is-shallow-repository) == true ]] || { echo 'the linked repository is not shallow' >&2; exit 1; }
 if link_repo wrong-pin "$work/repo-1/objects" "$second"; then echo 'the launcher linked a repository whose record names another commit than its pin' >&2; exit 1; fi
-grep -F "fail: the daemon tree was archived from 'daemon commit $commit tree $tree files 1', not from commit $second tree $tree" "$live/link-wrong-pin"
+grep -F "fail: the daemon tree was checked out from 'daemon commit $commit tree $tree files 1', not from commit $second tree $tree" "$live/link-wrong-pin"
 git init -q --template= --object-format=sha1 "$live/empty"
 if link_repo no-objects "$live/empty/.git/objects" "$commit"; then echo 'the launcher linked objects that lack the pinned commits' >&2; exit 1; fi
 grep -F "fail: the skew repository gives the daemon commit $commit the root tree none, not $tree" "$live/link-no-objects"
@@ -956,7 +959,7 @@ fi
 cat "$work/record-mutant.err"
 grep -F 'the launcher accepted' "$work/record-mutant.err" ||
   { echo 'control: the launcher without its sha256 comparison failed another way' >&2; exit 1; }
-printf 'skew repo fixture: imported two fixture packs and archived each checkout, the same bytes twice, with a record of each kind, commit, root tree and file count; the Dispatch archive unpacks to the checkout with its modes, its link, owner 0 and time 0; refused a wrong root tree and a copy that archives files alone, with no output\n'
+printf 'skew repo fixture: imported two fixture packs and checked out each commit into its own directory, the same files twice, with a record of each kind, commit, root tree and file count; the Dispatch directory matches the checkout of its commit by diff -r and by names, types, modes, link target and contents; refused a wrong root tree and a copy that drops the links of its checkout, with no output\n'
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused a Docker that is not the test Docker, a cgroup that is not <prefix>/legion-test-net/tests, neither, and a SKEW_LIVE_ARM that is empty or not pass or failure, each before any Docker call or evidence; reached docker version with /job/legion-test-net/tests in the pass arm and with //legion-test-net/tests in the failure arm, each recording the process cgroup, which is not that cgroup, with no verdict and no memory-guard.txt, and writing the same step lines, the launcher start, the tools, and the exit steps around the census, each with its UTC time to the millisecond and in order, to the test log and timing.txt\n'
 printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"

@@ -49,7 +49,7 @@ def daemon_dispatch_skew_live_test(name):
     """Declares the pass arm as name and the failure arm as name without _test and with _failure_test.
 
     Each arm is a small deadline_test of 60 s that runs scripts/e2e/daemon-dispatch-skew-live.sh with the
-    pinned Postgres image, the skew-repo archives and the two binaries that build actions made.
+    pinned Postgres image, the skew-repo checkouts and the two binaries that build actions made.
 
     Args:
       name: the pass arm's name, which ends in _test.
@@ -62,7 +62,7 @@ def daemon_dispatch_skew_live_test(name):
     images = image_attributes([_IMAGE])
 
     # go_sdk, not go: the go tool brings @go_module_proxy, which no build here reads.
-    tools = tool_attributes(["git", "go_sdk", "jj", "jq", "omp", "postgresql", "tar"] + images.tools)
+    tools = tool_attributes(["git", "go_sdk", "jj", "jq", "omp", "postgresql"] + images.tools)
     env = {
         "LEGION_WRAPPED_TEST": "$(rlocationpath %s)" % _LAUNCHER,
         "SKEW_PG_TAG": IMAGE_TAGS[_IMAGE],

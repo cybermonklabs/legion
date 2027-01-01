@@ -100,10 +100,13 @@ The verdict takes the status that the wrapper wrote to `test-binary.exit`, never
 This is the test binary's result under test2json, not a go test verdict.
 
 `--prebuilt-trees <directory>` goes with `--test-binary` and `--prebuilt-envoy`.
-`<directory>` holds `<commit>.tar` for the daemon commit and for the Dispatch commit, each a checkout of that commit without its `.git` file, as [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) writes it; the script refuses a directory that lacks either.
-The script then makes each worktree with `git worktree add --no-checkout --detach`, unpacks the two commits' archives into them with `tar -xmf`, both at once, and then runs `git read-tree HEAD` in each, which fills the worktree's index from the commit's tree without reading the files.
-A signal during the unpack stops the `tar` that runs in the background before the cleanup removes the worktrees.
-So no checkout writes the files from Git objects, and the check of the `.sum` files [below](#output-and-exit-status) compares the unpacked files with the commit.
+`<directory>` holds a directory `<commit>` for the daemon commit and for the Dispatch commit, each a checkout of that commit without its `.git` file, as [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md) writes it; the script refuses a directory that lacks either.
+The script makes no worktree and writes nothing into either checkout: it runs the test binary in the daemon checkout and gives the Dispatch checkout as `LEGION_E2E_REPO_ROOT`, each in place, so each checkout can be read-only.
+To find each checkout, the script takes the first regular file that `git ls-tree -r` lists for the commit, resolves that file under `<directory>/<commit>` with `realpath`, and requires its `git hash-object` to be the commit's blob.
+The directory that holds the resolved file is the checkout, so a checkout that is a link, or a tree of links to each file as a Bazel sandbox gives it, runs from the directory that holds the files.
+A file that cannot be read, or that is not the commit's, makes the script exit 3 before it starts Oh My Pi or a container.
+The check of the `.sum` files [below](#output-and-exit-status) reads each commit's tree into a scratch index with `git read-tree`, and compares the checkout with that index alone, with `core.fileMode=false`: the check compares the contents of each `.sum` file, not its mode, since a Bazel output is mode 0555.
+It drops the column of `git status` that compares the index with `HEAD`, since the scratch repository's `HEAD` names no commit of either tree.
 
 ## A run in a build Job
 
@@ -126,7 +129,7 @@ A test of a published release runs on the Job's own image helper, which runs the
 `//scripts/skew-live:daemon_dispatch_skew_live_test` and `//scripts/skew-live:daemon_dispatch_skew_live_failure_test` are small tests tagged `requires-docker`, each with a short timeout and a deadline of 60 s, which main's full run runs with the rest of `//...`.
 Each runs this script once against a PostgreSQL in the isolated test Docker, with the daemon commit `a8d1243215896292303a83ca01ebe3213e20485f` and the Dispatch commit `05cdb479489f0cb6fca2362c549173e3d85161d2`:
 the first with one named database test, which must pass, and the second with a selector that matches no test, which the script must reject.
-The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub, and `//scripts/skew-live:skew-repo` archives the checkout of each for `--prebuilt-trees`.
+The two commits are the build targets `//scripts/skew-live:daemon-pack` and `//scripts/skew-live:dispatch-pack`, which fetch each commit by its ID from GitHub, and `//scripts/skew-live:skew-repo` checks each out into a directory for `--prebuilt-trees`.
 The launcher records the memory and CPU limits of its container's cgroup with no verdict.
 These pages describe the parts of the test:
 
@@ -142,7 +145,7 @@ These pages describe the parts of the test:
 
 - [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks such a pack and imports its commit into a scratch repository.
 
-- [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md), which imports both packs and archives each commit's checkout in a build action.
+- [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md), which imports both packs and checks out each commit in a build action.
 
 - [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md), which selects the named test's passing event from the test binary's events under test2json.
 
@@ -159,7 +162,7 @@ So do a test that ran fewer times than `--count`, a nonzero go test exit, and a 
 In a local run, once go test has ended, the script writes go test's own exit status, a whole number and a newline, to `go-test.exit` in `--out`, before its verdict, and prints `go test exited <n>` for people;
 a program that judges the run reads the file, since the log also holds whatever the tests printed.
 In the prebuilt form the file is `test-binary.exit`, with the test binary's own exit status or `UNKNOWN`, and the line is `test binary exited <status>; go tool test2json exited <n>`, or `test2json exited <n>` with `--test2json`.
-In a local run, after go test, the script lists each `.sum` file that go test changed or added in either worktree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
+In a local run, after go test, the script lists each `.sum` file that go test changed or added in either tree, with `git status --untracked-files=all --ignored=matching`, so neither the repository's settings nor a `.gitignore` hides one.
 In a workspace, go adds the sum of a module that no `go.sum` or `go.work.sum` of the build pins to `go.work.sum`, even with `-mod=readonly`, so such a file means a build read a module that its own commit does not pin, and no verdict on the tests holds.
 The script then prints `daemon-dispatch-skew: go test changed these sums files, so a build read a module that its own commit does not pin:` and each file as `<daemon|dispatch>: <status> <path>`, and exits 3 with `SKEW FAIL (exit 3)`, not the exit 1 of a run whose tests failed.
 `//scripts:daemon_dispatch_skew_test` runs it with a fake go that adds `go.work.sum` to the Dispatch worktree, once hidden by `status.showUntrackedFiles=no` and once by `.git/info/exclude`.
@@ -172,7 +175,7 @@ A failed or missing test or a nonzero Go exit makes the Job return 1, even when 
 The script exits 0 on `SKEW PASS` and 1 on a failed run, including a local compile failure or a local run that reports no result.
 It exits 2 on invalid input, and 3 when it reports a setup or log-collection failure, a `.sum` file that go test changed, or a Job skip verdict.
 An `--out` that `find` cannot list is UNKNOWN and exits 3, as does a scratch directory whose real path cannot be resolved, which the script then removes by the path that `mktemp` gave.
-At exit, also after a failure or a signal, it removes the container by its name with `skew-postgres remove`, then both worktrees by their exact paths.
+At exit, also after a failure or a signal, it removes the container by its name with `skew-postgres remove`, then each worktree that it made, by its exact path; in the prebuilt form it made none, and it removes no checkout of `--prebuilt-trees`.
 A removal that fails, and a worktree registry that git cannot read at exit, which is UNKNOWN, make a run that had not failed exit 3;
 a run that had already failed keeps its exit status, and the cleanup still runs each later step.
 It then searches `--out` for the password:
@@ -187,16 +190,17 @@ So a second signal that comes before the cleanup starts does not run a second `e
 
 When a step ends, the script prints `daemon-dispatch-skew: step <label> <UTC time to the millisecond>`, or `UNKNOWN (date exited <n>)` in place of a time that `date` cannot give.
 The labels, in order, are `local-start`, once the arguments are checked;
-`worktrees-start` and `worktrees-done`, around the two worktrees;
+`worktrees-start` and `worktrees-done`, around the two worktrees, or in the prebuilt form around the check of the two checkouts;
 `omp-done`, once Oh My Pi is found or downloaded;
 `pg-started`, once `skew-postgres start` has returned;
 `wal-before-done`, after the connection check and the first WAL reading;
 `tests-done`, once the tests have ended;
 `cleanup-start` and `cleanup-done`, around the cleanup at exit, before its last `SKEW FAIL (exit <n>)` line;
 and inside the cleanup, `pg-removed`, once `skew-postgres remove` has returned, when the run started a container, and `worktrees-removed`, once the worktrees that git lists are removed, when it lists any.
+The prebuilt form makes no worktree, so it prints no `worktrees-removed`.
 A run in a build Job, and a run that refuses its arguments, prints only `cleanup-start` and `cleanup-done`.
 [The launcher](daemon-dispatch-skew-live.md#step-times) passes each of these lines on to its test log and its `timing.txt` as the script prints it.
-`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the eleven lines in that order, with times in order.
+`//scripts:daemon_dispatch_skew_test` checks that a passing group run prints the eleven lines in that order, with times in order, and that the prebuilt form with `--prebuilt-trees` prints the ten lines without `worktrees-removed`.
 
 ## Selector regression fixture
 
@@ -211,11 +215,16 @@ For a binary that matches no test, it checks `SUMMARY UNKNOWN`, `SKEW FAIL`, a `
 For a binary that prints a passing test and `PASS` and then exits 7, it checks a `test-binary.exit` of 7, the line `test binary exited 7; go tool test2json exited 1`, `SKEW FAIL`, a package `fail` event, a `FAILED package` line from the failure recorder, and a refusal that names `the test binary exited 7, not 0`.
 As a control, a copy of the script that takes the status from the converter writes 1 for that binary, not 7.
 It also checks that `--job` refuses the prebuilt form and that `--test-binary` needs `--prebuilt-envoy`.
-With `--prebuilt-trees`, it runs the prebuilt form on archives of the fixture's two commits, each with a file that the commit lacks.
-A binary whose named test passes gets `SKEW PASS`, runs in the daemon worktree's package directory, and finds the file of the Dispatch commit's archive in `LEGION_E2E_REPO_ROOT`, and `tar -xmf` unpacks each of the two archives.
-A binary that changes the tracked `packages/envoy/go.sum` of the Dispatch worktree fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`.
-As a control, a copy of the script that runs no `git read-tree HEAD` fails the passing binary with exit status 3 and names the Dispatch worktree's `go.sum` as untracked.
-The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's archive is refused before any external command.
+With `--prebuilt-trees`, it runs the prebuilt form on two checkouts of the fixture's two commits, each with a file that the commit lacks, made read-only as Bazel makes its outputs.
+A binary whose named test passes gets `SKEW PASS`, runs in the package directory of the daemon checkout, and finds the file of the Dispatch checkout in `LEGION_E2E_REPO_ROOT`; the script runs no `git worktree` and no `tar`, and both checkouts keep their names, modes and contents.
+With a tree of links to each file of the two checkouts, the binary runs in the directory that holds the files.
+In a repository whose `HEAD` names no commit, as the launcher's scratch repository, the passing binary still gets `SKEW PASS` and the script names no `.sum` file; as a control, a copy that keeps the lines of `git status` that compare the index with `HEAD` fails it with exit status 3 and names the `go.sum` of both checkouts.
+A binary that changes the tracked `packages/envoy/go.sum` of a writable Dispatch checkout fails with exit status 3, and the script names that file alone as `dispatch:  M packages/envoy/go.sum`, and so does a Dispatch checkout whose `go.sum` differs from its commit.
+As controls, the passing binary fails with exit status 3 under a copy of the script that reads no tree into the scratch index, which names the Dispatch `go.sum` as untracked;
+under a copy without `core.fileMode=false`, which names the read-only Dispatch `go.sum` as changed;
+and under a copy whose cleanup takes the two checkouts for worktrees, which names each as a path where git lists no worktree.
+A daemon checkout that holds the Dispatch commit's files fails with exit status 3 and names the file that is not the daemon commit's, and a Dispatch checkout that cannot be read fails with exit status 3 and stays in place; neither runs the test binary.
+The test also checks that `--prebuilt-trees` needs `--test-binary`, that a path that is no directory is refused, and that a directory that lacks the Dispatch commit's checkout is refused before any external command.
 With `--test2json` naming a wrapper that records its arguments and runs the build of `//bazel/go:test2json`, the passing binary gets `SKEW PASS`, the line `test binary exited 0; test2json exited 0` and its verdict row, and the wrapper records `-t -p github.com/sjawhar/legion/daemon/internal/daemon`;
 the binary that exits 7 gets a `test-binary.exit` of 7 and the line `test binary exited 7; test2json exited 1`.
 `--test2json` without `--test-binary`, and a path that is no executable file, are refused before any external command.

@@ -350,8 +350,8 @@ git init -q --template= --object-format=sha1 "$repo"
 link_skew_repo "$repo" "$runfiles/${SKEW_REPO_OBJECTS:?}" "$runfiles/${SKEW_REPO_SHALLOW:?}" "$runfiles/${SKEW_REPO_RECORD:?}" \
   "$daemon" e1bb7969bac5f60267fcc32de148782c909a5b50 "$dispatch" 96936e289b64c565941acc076dff9ca18bae9ab4 "$evidence/sources.txt"
 mkdir -p "$work/trees"
-ln -s "$runfiles/${SKEW_DAEMON_TREE:?}" "$work/trees/$daemon.tar"
-ln -s "$runfiles/${SKEW_DISPATCH_TREE:?}" "$work/trees/$dispatch.tar"
+ln -s "$runfiles/${SKEW_DAEMON_TREE:?}" "$work/trees/$daemon"
+ln -s "$runfiles/${SKEW_DISPATCH_TREE:?}" "$work/trees/$dispatch"
 step repo-linked
 test_binary=$runfiles/${SKEW_DAEMON_BINARY:?}
 test2json=$runfiles/${SKEW_TEST2JSON:?}

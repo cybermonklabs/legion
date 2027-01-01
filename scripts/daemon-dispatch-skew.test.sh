@@ -3,7 +3,7 @@ set -euo pipefail
 
 repository=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-dispatch-skew-test.XXXXXXXX")
-trap 'rm -rf -- "$work"' EXIT
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
 # shellcheck source=bazel/sh/test-lib.sh
 source "$repository/bazel/sh/test-lib.sh"
 
@@ -229,7 +229,7 @@ cat >"$work/test-binary" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$PWD" "${LEGION_E2E_PREBUILT_ENVOY:-unset}" "${LEGION_TEST_BUILD_BAZEL-unset}" "${GOPROXY:-unset}" "$*" \
-  "$(cat "$LEGION_E2E_REPO_ROOT/archive-marker" 2>/dev/null || echo none)" >"$FIXTURE_CASE/binary.env"
+  "$(cat "$LEGION_E2E_REPO_ROOT/tree-marker" 2>/dev/null || echo none)" >"$FIXTURE_CASE/binary.env"
 mark=$'\x16'
 case $FIXTURE_MODE in
   binary-none)
@@ -774,27 +774,51 @@ expect_status 2
 check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --test-binary and --prebuilt-envoy go together')" 1)"
 
 trees=$work/trees
-mkdir -p "$trees"
-for ref in historical current; do
-  commit=$(git -C "$repo" rev-parse "$ref")
-  mkdir -p "$work/tree-$ref"
-  git -C "$repo" archive "$commit" | tar -xf - -C "$work/tree-$ref"
-  printf '%s tree from its archive\n' "$ref" >"$work/tree-$ref/archive-marker"
-  tar --format=gnu --mtime=@0 --owner=0 --group=0 --numeric-owner -C "$work/tree-$ref" -cf "$trees/$commit.tar" .
-done
 historical_commit=$(git -C "$repo" rev-parse historical)
 current_commit=$(git -C "$repo" rev-parse current)
+for ref in historical current; do
+  commit=$(git -C "$repo" rev-parse "$ref")
+  mkdir -p "$trees/$commit"
+  git -C "$repo" archive "$commit" | tar -xf - -C "$trees/$commit"
+  printf '%s tree\n' "$ref" >"$trees/$commit/tree-marker"
+done
+for copy in writable changed swapped unreadable; do cp -R "$trees" "$work/trees-$copy"; done
+cp -rs "$trees" "$work/trees-linked"
+printf 'example.com/pinned v1.0.0 h1:changed=\n' >"$work/trees-changed/$current_commit/packages/envoy/go.sum"
+rm -rf -- "${work:?}/trees-swapped/$historical_commit"
+cp -R "$trees/$current_commit" "$work/trees-swapped/$historical_commit"
+chmod -R 0555 "$trees"
 real_trees=$(realpath "$trees")
+tree_state() { (cd "$trees" && find . -printf '%y %m %p %l\n' | LC_ALL=C sort && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum); }
+trees_before=$(tree_state)
 with_trees=("${prebuilt[@]}" --prebuilt-trees "$trees")
 mode=binary-pass
 case_name='the prebuilt form with --prebuilt-trees: a test binary whose named test passes'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
 expect_status 0
 check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
-check "$case_name: runs the binary in the daemon worktree's package directory" "$(contains "$(sed -n 1p "$case_dir/binary.env")" '/daemon/packages/daemon/internal/daemon$')"
-check "$case_name: gives the binary a Dispatch worktree unpacked from the archive of the Dispatch commit" "$(is "$(sed -n 6p "$case_dir/binary.env")" 'current tree from its archive')"
-check "$case_name: unpacks each archive without its times" "$(is "$(grep -c -- '^-xmf$' "$case_dir/argv/tar.args")" 2)"
-check "$case_name: unpacks the archive of each commit" "$(is "$(grep -cxF -e "$real_trees/$historical_commit.tar" -e "$real_trees/$current_commit.tar" "$case_dir/argv/tar.args")" 2)"
+check "$case_name: runs the binary in the package directory of the daemon tree, in place" "$(is "$(sed -n 1p "$case_dir/binary.env")" "$real_trees/$historical_commit/packages/daemon/internal/daemon")"
+check "$case_name: gives the binary the Dispatch tree in place" "$(is "$(sed -n 6p "$case_dir/binary.env")" 'current tree')"
+check "$case_name: makes no worktree and runs no tar" "$(is "$(grep -cx worktree "$case_dir/argv/git.args"):$(test -e "$case_dir/argv/tar.args" && echo tar || echo 'no tar')" '0:no tar')"
+check "$case_name: leaves both read-only trees as they were" "$(is "$(tree_state)" "$trees_before")"
+check "$case_name: prints the steps without worktrees-removed" "$(is "$(steps)" 'local-start worktrees-start worktrees-done omp-done pg-started wal-before-done tests-done cleanup-start pg-removed cleanup-done')"
+git -C "$repo" symbolic-ref HEAD refs/heads/unborn
+case_name="the prebuilt form with --prebuilt-trees in a repository whose HEAD names no commit, as the launcher's does"
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+expect_status 0
+check "$case_name: says SKEW PASS and names no sums file" "$(is "$(said 'SKEW PASS'):$(grep -cE '^(daemon|dispatch): ' <<<"$output")" 1:0)"
+sed "s/'' | ?' '\\*) ;;/'') ;;/" "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy keeps the status lines that compare the index with HEAD' "$(is "$(grep -cF "'' | ?' '*) ;;" "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
+case_name='control: the passing test binary under that copy, in a repository whose HEAD names no commit'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+check "$case_name: fails the sums check on both trees, so the pass above needs a check of the trees against the index alone" "$(is "$status:$(grep -cE '^(daemon|dispatch): ' <<<"$output")" 3:2)"
+cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
+git -C "$repo" symbolic-ref HEAD refs/heads/main
+case_name='the prebuilt form with --prebuilt-trees of a link to each file'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-linked"
+expect_status 0
+check "$case_name: says SKEW PASS" "$(is "$(said 'SKEW PASS')" 1)"
+check "$case_name: runs the binary in the directory that holds the files, not in the links" "$(is "$(sed -n 1p "$case_dir/binary.env")" "$real_trees/$historical_commit/packages/daemon/internal/daemon")"
 test2json=$TEST_SRCDIR/${SKEW_TEST_TEST2JSON:?the test names the prebuilt test2json in SKEW_TEST_TEST2JSON}
 mkdir -p "$work/converter"
 printf '#!/bin/sh\nprintf "%%s\\n" "$@" >>"${FIXTURE_CASE:?}/test2json.args"\nexec %q "$@"\n' "$test2json" >"$work/converter/test2json"
@@ -825,44 +849,61 @@ expect_status 2
 check "$case_name: is refused" "$(is "$(said "daemon-dispatch-skew: --test2json is no executable file: $work/envoy")" 1)"
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 mode=binary-sums
-case_name='the prebuilt form with --prebuilt-trees: a test binary that changes the go.sum of the Dispatch worktree'
-run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+case_name='the prebuilt form with --prebuilt-trees: a test binary that changes the go.sum of the Dispatch tree'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-writable"
 expect_status 3
-check "$case_name: names the changed go.sum of the Dispatch worktree alone" "$(is "$(grep -E '^(daemon|dispatch): ' <<<"$output")" 'dispatch:  M packages/envoy/go.sum')"
+check "$case_name: names the changed go.sum of the Dispatch tree alone" "$(is "$(grep -E '^(daemon|dispatch): ' <<<"$output")" 'dispatch:  M packages/envoy/go.sum')"
 check "$case_name: fails with exit 3" "$(is "$(said 'SKEW FAIL (exit 3)')" 1)"
-sed '/read-tree HEAD/d' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
-check 'control: the copy reads no tree into the index of an unpacked worktree' "$(is "$(grep -c 'read-tree HEAD' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
 mode=binary-pass
-case_name='control: the passing test binary under a copy that reads no tree into the index of an unpacked worktree'
+case_name='the prebuilt form with --prebuilt-trees: a Dispatch tree whose go.sum differs from its commit'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-changed"
+expect_status 3
+check "$case_name: names that go.sum alone" "$(is "$(grep -E '^(daemon|dispatch): ' <<<"$output")" 'dispatch:  M packages/envoy/go.sum')"
+sed '/GIT_INDEX_FILE=\$index git -C "\$root" read-tree/d' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy reads no tree into the scratch index' "$(is "$(grep -c 'GIT_INDEX_FILE=$index git -C "$root" read-tree' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
+case_name='control: the passing test binary under a copy that reads no tree into the scratch index'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
 check "$case_name: fails the sums check, so the pass above needs the index" "$(is "$status:$(said 'dispatch: ?? packages/envoy/go.sum')" 3:1)"
+sed 's/ -c core\.fileMode=false / /' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy compares the modes of the files' "$(is "$(grep -c 'core.fileMode=false' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 0)"
+case_name='control: the passing test binary under a copy that compares the modes of the read-only trees'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+check "$case_name: fails the sums check, so the pass above needs core.fileMode=false" "$(is "$status:$(said 'dispatch:  M packages/envoy/go.sum')" 3:1)"
+sed 's/for tree in "\${worktrees\[@\]}"; do/for tree in "$daemon_tree" "$dispatch_tree"; do/' "$work/skew-kept.sh" >"$repo/scripts/e2e/daemon-dispatch-skew.sh"
+check 'control: the copy takes the trees for worktrees in its cleanup' "$(is "$(grep -c 'for tree in "$daemon_tree" "$dispatch_tree"; do' "$repo/scripts/e2e/daemon-dispatch-skew.sh")" 1)"
+case_name='control: the passing test binary under a copy whose cleanup takes the trees for worktrees'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${with_trees[@]}"
+check "$case_name: fails, so the pass above needs a cleanup that leaves the trees alone" "$(is "$status:$(grep -c 'exists but git lists no worktree there$' <<<"$output")" 3:2)"
 cp "$work/skew-kept.sh" "$repo/scripts/e2e/daemon-dispatch-skew.sh"
+case_name='the prebuilt form with --prebuilt-trees: a daemon tree of the Dispatch commit'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-swapped"
+expect_status 3
+check "$case_name: names the file that is not the daemon commit's" "$(is "$(said "daemon-dispatch-skew: $(realpath "$work/trees-swapped")/$historical_commit/packages/daemon/fixture is not the packages/daemon/fixture of $historical_commit, so $(realpath "$work/trees-swapped")/$historical_commit is no tree of $historical_commit")" 1)"
+check "$case_name: runs no test binary and finishes its cleanup" "$(is "$(test -e "$case_dir/binary.env" && echo ran || echo 'not run'):$(steps)" 'not run:local-start worktrees-start cleanup-start cleanup-done')"
+chmod 0000 "$work/trees-unreadable/$current_commit"
+case_name='the prebuilt form with --prebuilt-trees: a Dispatch tree that cannot be read'
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/trees-unreadable"
+expect_status 3
+check "$case_name: names the tree it could not read" "$(is "$(said "daemon-dispatch-skew: could not read packages/daemon/fixture in the prebuilt tree $(realpath "$work/trees-unreadable")/$current_commit")" 1)"
+check "$case_name: runs no test binary, finishes its cleanup and fails with exit 3" "$(is "$(test -e "$case_dir/binary.env" && echo ran || echo 'not run'):$(steps):$(said 'SKEW FAIL (exit 3)')" 'not run:local-start worktrees-start cleanup-start cleanup-done:1')"
+chmod 0755 "$work/trees-unreadable/$current_commit"
+check "$case_name: leaves the tree in place" "$(is "$(cat "$work/trees-unreadable/$current_commit/tree-marker")" 'current tree')"
 mode=pass
 case_name='--prebuilt-trees without a test binary'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' --prebuilt-trees "$trees"
 expect_status 2
 check "$case_name: is refused" "$(is "$(said 'daemon-dispatch-skew: --prebuilt-trees goes with --test-binary and --prebuilt-envoy')" 1)"
 case_name='--prebuilt-trees that is no directory'
-run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$trees/$current_commit.tar"
+run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$trees/$current_commit/tree-marker"
 expect_status 2
-check "$case_name: is refused" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees is no directory: $trees/$current_commit.tar")" 1)"
+check "$case_name: is refused" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees is no directory: $trees/$current_commit/tree-marker")" 1)"
 mkdir -p "$work/one-tree"
-ln -s "$trees/$historical_commit.tar" "$work/one-tree/"
-case_name='--prebuilt-trees that lacks the archive of the Dispatch commit'
+ln -s "$trees/$historical_commit" "$work/one-tree/"
+case_name='--prebuilt-trees that lacks the tree of the Dispatch commit'
 run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/one-tree"
 expect_status 2
-check "$case_name: is refused by the missing archive" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees holds no $current_commit.tar: $(realpath "$work/one-tree")")" 1)"
+check "$case_name: is refused by the missing tree" "$(is "$(said "daemon-dispatch-skew: --prebuilt-trees holds no directory $current_commit: $(realpath "$work/one-tree")")" 1)"
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
-mkdir -p "$work/bad-trees"
-printf 'no tar archive\n' >"$work/bad-trees/$historical_commit.tar"
-printf 'no tar archive\n' >"$work/bad-trees/$current_commit.tar"
-mode=binary-pass
-case_name='--prebuilt-trees whose archives tar cannot unpack'
-run --daemon-ref historical --dispatch-ref current --run '^TestAlpha$' "${prebuilt[@]}" --prebuilt-trees "$work/bad-trees"
-expect_status 3
-check "$case_name: names the Dispatch archive it could not unpack" "$(is "$(grep -c "^daemon-dispatch-skew: could not unpack $(realpath "$work/bad-trees")/$current_commit.tar into the worktree " <<<"$output")" 1)"
-check "$case_name: removes both worktrees and finishes its cleanup" "$(is "$(steps)" 'local-start worktrees-start cleanup-start worktrees-removed cleanup-done')"
-check "$case_name: fails with exit 3" "$(is "$(said 'SKEW FAIL (exit 3)')" 1)"
 
 for selector in neither both zero negative fractional text; do
   case_name="invalid selector: $selector"

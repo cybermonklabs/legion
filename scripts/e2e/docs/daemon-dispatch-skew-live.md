@@ -31,8 +31,8 @@ A build that fails, or that changed a sums file, makes the target fail to build,
 
 The target takes the two commits from the target `skew-repo`, a `skew_repo` of both packs, one build action of mnemonic `SkewRepo` that runs [`make-daemon-dispatch-skew-repo.sh`](make-daemon-dispatch-skew-repo.md).
 It imports both packs into a scratch repository with [`import-daemon-dispatch-skew-pack.sh`](import-daemon-dispatch-skew-pack.md), which checks each commit, its root tree, every object of it and no other object.
-It writes the repository's objects and its `shallow` file, each commit's checkout as a tar, and a record that names each commit, its root tree and its number of files and links.
-So the test imports no pack and checks out no commit: the launcher borrows those objects, and the skew script unpacks each tar into its worktree.
+It writes the repository's objects and its `shallow` file, each commit's checkout as a directory, and a record that names each commit, its root tree and its number of files and links.
+So the test imports no pack, checks out no commit and copies no tree: the launcher borrows those objects, and the skew script reads each checkout in place, from the test's runfiles.
 The action declares every input and reads no network, as the builds above do.
 
 The launcher refuses a run outside an isolated test Docker:
@@ -89,7 +89,7 @@ Each step runs from the line before it to its own line.
 
 - `docker-version-done`: `python.txt` and `docker-version.txt` are written.
 
-- `repo-linked`: the scratch repository borrows the objects of `skew-repo`, and the two archives are linked for the skew script.
+- `repo-linked`: the scratch repository borrows the objects of `skew-repo`, and the two checkouts are linked for the skew script.
 
 - `records-checked`: both build records are checked.
 
@@ -124,15 +124,15 @@ It makes a scratch repository and, with `link_skew_repo` of `daemon-dispatch-ske
 It then checks that the scratch repository gives each commit its root tree.
 A record of another commit or tree, or objects that do not give a commit its tree, fail the run by name.
 `sources.txt` holds the record.
-The launcher links the two archives as `<commit>.tar` in a directory of its own, the form that the skew script's `--prebuilt-trees` takes.
+The launcher links the two checkouts as `<commit>` in a directory of its own, the form that the skew script's `--prebuilt-trees` takes.
 With `check_build_record`, it then checks each binary's record before any arm:
 the record's first line must name the binary's kind, its second must be the commit and root tree the launcher pinned, its sixth must be `sums unchanged`, and its last must be a sha256 equal to the binary's.
 The Dispatch record must also name the build tag `testhooks` and `vcs.revision=05cdb479489f0cb6fca2362c549173e3d85161d2`.
 A record of another kind or commit, a record without those lines, or a binary whose sha256 is not its record's fails the run by name.
 It appends each record to `sources.txt`.
 It links the checked Dispatch binary as `dispatch` in a directory of its own, the form that `LEGION_E2E_PREBUILT_ENVOY` names.
-Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two archives, so no arm compiles Go or checks out a commit:
-[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) unpacks each archive into its worktree and runs the binary under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
+Each arm runs the skew script with `--test-binary`, the checked daemon test binary, `--prebuilt-envoy`, that directory, and `--prebuilt-trees`, the directory of the two checkouts, so no arm compiles Go, checks out a commit or copies a tree:
+[the skew script](daemon-dispatch-skew.md#the-prebuilt-form) checks that each checkout belongs to its commit and runs the binary in the daemon checkout, in place, under that test2json, which the launcher passes as `--test2json`, with `GOPROXY=off`, and the pinned test takes Dispatch from `LEGION_E2E_PREBUILT_ENVOY`.
 It copies `daemon-dispatch-skew.sh` into that repository, so the script takes the scratch repository as its root.
 
 Each arm runs the script with those two commits, `--count 1` and an `--out` directory of its own.
