@@ -3,6 +3,8 @@
  *  an option, Ask back and Decline are there, the question's earlier replies show, Define takes
  *  words of the question its row draws, and one press of Rewrite sends one request */
 
+import { appendFileSync } from "node:fs";
+
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { askNow, defineRule, keptRewrite, rewriteRule, selectWords } from "./ask-card";
@@ -285,6 +287,59 @@ interface Box {
   readonly bottom: number;
 }
 
+interface ProbeState {
+  readonly words: Box;
+  readonly selection: Box | null;
+  readonly scrollY: number;
+  readonly scrollers: readonly string[];
+}
+
+function probeState(scope: Locator, wanted: string): Promise<ProbeState> {
+  return scope.evaluate((root, text) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let words = { bottom: Number.NaN, top: Number.NaN };
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const at = node.textContent?.indexOf(text) ?? -1;
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, at);
+      range.setEnd(node, at + text.length);
+      const { bottom, top } = range.getBoundingClientRect();
+      words = { bottom, top };
+      break;
+    }
+    const picked = window.getSelection();
+    const selection =
+      picked === null || picked.rangeCount === 0 || picked.isCollapsed
+        ? null
+        : (({ bottom, top }) => ({ bottom, top }))(picked.getRangeAt(0).getBoundingClientRect());
+    const scrollers: string[] = [];
+    for (let el: Element | null = root; el !== null; el = el.parentElement) {
+      if (el.scrollHeight > el.clientHeight && el.scrollTop !== 0) {
+        scrollers.push(
+          `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}=${el.scrollTop}`
+        );
+      }
+    }
+    return { scrollY: window.scrollY, scrollers, selection, words };
+  }, wanted);
+}
+
+async function scrollAround(scope: Locator, by: number): Promise<void> {
+  await scope.evaluate((root, step) => {
+    const top = () => root.getBoundingClientRect().top;
+    const was = top();
+    for (const sign of [1, -1]) {
+      for (let el: Element | null = root.parentElement; el !== null; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight) el.scrollTop += sign * step;
+        if (top() !== was) return;
+      }
+      window.scrollBy(0, sign * step);
+      if (top() !== was) return;
+    }
+  }, by);
+}
+
 function selectionBox(page: Page): Promise<Box | null> {
   return page.evaluate(() => {
     const selection = window.getSelection();
@@ -361,7 +416,11 @@ for (const [width, height, touch] of [
       await expect
         .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
         .toBe(DEFINED);
+      const probe = process.env.TREE_PROBE ?? "";
       const selected = await selectionBox(page);
+      const before = await probeState(words, DEFINED);
+      if (probe.endsWith("-scroll")) await scrollAround(words, 120);
+      const moved = await probeState(words, DEFINED);
       await press(question.locator("[data-ask-menu-button]"));
       const item = page.locator('[data-ask-menu] [data-ask-menu-item="define"]');
       await expect(
@@ -375,11 +434,20 @@ for (const [width, height, touch] of [
         { ask_id: id, words: [DEFINED] },
       ]);
       const shown = await popover.boundingBox();
+      const after = await probeState(words, DEFINED);
       if (selected === null || shown === null) throw new Error("no selection or no popover box");
-      const below = shown.y - selected.bottom;
-      const above = selected.top - (shown.y + shown.height);
+      const mark = probe.startsWith("fixed") ? after.words : selected;
+      const below = shown.y - mark.bottom;
+      const above = mark.top - (shown.y + shown.height);
+      const ok = (below >= 0 && below <= 16) || (above >= 0 && above <= 16);
+      if (process.env.TREE_PROBE_OUT) {
+        appendFileSync(
+          process.env.TREE_PROBE_OUT,
+          `${JSON.stringify({ above, after, before, below, moved, ok, probe, repeat: test.info().repeatEachIndex, selected, shown, width })}\n`
+        );
+      }
       expect(
-        (below >= 0 && below <= 16) || (above >= 0 && above <= 16),
+        ok,
         `the definition opens just under or just over the selected words, as on the card (${Math.round(below)} px under, ${Math.round(above)} px over)`
       ).toBe(true);
       expect(shown.x, "the definition stands in the page").toBeGreaterThanOrEqual(0);
