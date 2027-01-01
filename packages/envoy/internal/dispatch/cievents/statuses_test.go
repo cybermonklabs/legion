@@ -826,7 +826,7 @@ func TestAStatusReceiptSettlesOnlyOnAnAnswerHoldingItsStatus(t *testing.T) {
 	subject := cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure"
 	receiptOf := func(delivery string, status testStatus, seq uint64) Raw {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":6,"raw_epoch":%d,"receipt_first":true,"status_created_at":%q,"status_id":%d}`,
+		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":6,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true,"status_created_at":%q,"status_id":%d}`,
 			testRepo, sha, cievidence.CopiesStream, copyEpoch, status.created.UTC().Format(time.RFC3339), status.id)
 		raw := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: delivery, Topic: subject, Payload: payload,
 			DedupeKey: contracts.GitHubCIReceiptDedupeKey(delivery)}, testEpoch+1, seq)
@@ -910,7 +910,7 @@ func TestAStatusReceiptSettlesOnTheContextsCurrentStatusOfItsSecond(t *testing.T
 	insertPullRequest(t, pool, 1, sha, "open")
 	lost := testStatus{sha, "ci/x", "failure", 102, stamp(50), botA}
 	copyEpoch := testEpoch + 5
-	payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":6,"raw_epoch":%d,"receipt_first":true,"status_created_at":%q,"status_id":%d}`,
+	payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":6,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true,"status_created_at":%q,"status_id":%d}`,
 		testRepo, sha, cievidence.CopiesStream, copyEpoch, lost.created.UTC().Format(time.RFC3339), lost.id)
 	receipt := envelopeRaw(t, contracts.Envelope{Source: "envoy", SourceEventID: "lost-status-no-id",
 		Topic: cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.status.failure", Payload: payload,
@@ -977,7 +977,7 @@ func TestAReceiptNamingTheStatusVersionFillsADeliverysRow(t *testing.T) {
 	copyEpoch := testEpoch + 5
 	receipt := func(rawSequence uint64, receiptSeq uint64, version bool) Raw {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true`,
+		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true`,
 			testRepo, sha, cievidence.CopiesStream, rawSequence, copyEpoch)
 		if version {
 			payload += fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, lost.created.UTC().Format(time.RFC3339), lost.id)
@@ -1036,7 +1036,7 @@ func TestALearnedStatusVersionReopensADebtAnEarlierAnswerCovered(t *testing.T) {
 	copyEpoch := testEpoch + 5
 	receipt := func(rawSequence, receiptSeq uint64, version bool) Raw {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true`,
+		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true`,
 			testRepo, sha, cievidence.CopiesStream, rawSequence, copyEpoch)
 		if version {
 			payload += fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, lost.created.UTC().Format(time.RFC3339), lost.id)
@@ -1092,7 +1092,7 @@ func TestALearnedStatusVersionTheAnswerProvedLeavesTheDebtSettled(t *testing.T) 
 	copyEpoch := testEpoch + 5
 	receipt := func(rawSequence, receiptSeq uint64, version bool) Raw {
 		t.Helper()
-		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true`,
+		payload := fmt.Sprintf(`{"repository":{"full_name":%q,"id":1},"head_sha":%q,"kind":"status","context":"ci/x","raw_stream":%q,"raw_sequence":%d,"raw_epoch":%d,"receipt_first":true,"copy_accepted":true`,
 			testRepo, sha, cievidence.CopiesStream, rawSequence, copyEpoch)
 		if version {
 			payload += fmt.Sprintf(`,"status_created_at":%q,"status_id":%d`, lost.created.UTC().Format(time.RFC3339), lost.id)

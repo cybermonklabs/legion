@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -160,8 +161,16 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 						and (d.answered_status_created_at > sibling.status_created_at
 							or (d.answered_status_created_at = sibling.status_created_at and (sibling.status_id is null
 								or d.answered_status_id is null or sibling.status_id <= d.answered_status_id)))))
+				-- A receipt with no accepted copy (copy_seq 0) that ci_receipt_uncovered leaves out only
+				-- because no covered loss range can hold its copy yet stays while its stream can still
+				-- accept that copy: a range whose receipt coverage a later pass proves can need it.
+				and not (coalesce(d.copy_seq, 1) = 0 and d.raw_seq > d.answered_through and not d.answered_without_copy
+					and d.stream_epoch >= coalesce((select p.stream_epoch from ci_event_positions p
+						where p.durable = $3 and p.worker = 0), d.stream_epoch)
+					and not exists (select 1 from applied_deliveries a where a.delivery_id = d.delivery_guid and a.effect = 'ci_' || d.kind
+						and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)))
 		)
-		select count(*) from removed`, before, receiptBefore).Scan(&pruned); err != nil {
+		select count(*) from removed`, before, receiptBefore, bus.DispatchCICopiesPosition).Scan(&pruned); err != nil {
 		return 0, err
 	}
 	return pruned, tx.Commit(ctx)

@@ -227,6 +227,26 @@ func newLossSeed(t *testing.T) *lossSeed {
 	return s
 }
 
+// coverRange makes the seed's loss range a finished one of first through last whose receipt coverage
+// holds under the lane's long-ago activation (ci_loss_range_covered), so that a receipt with no accepted
+// copy whose lower bound is a lost sequence of it, which no receipt names, holds its context. The loss pass
+// scans no finished range. The range starts past the stream's first sequence, so its own time counts, not
+// the stream's creation.
+func (s *lossSeed) coverRange(first, last int64) {
+	s.t.Helper()
+	s.exec(`update ci_loss_recovery set phase = 'finished', first_seq = $1, last_seq = $2, retained_through = $2,
+		receipt_covered_at = observed_at, receipt_ledger_covered_at = observed_at,
+		receipt_covered_epoch = (select stream_epoch from ci_event_positions where durable = $3 and worker = 0)`,
+		first, last, cievidence.ReceiptsDurable)
+	var covered bool
+	if err := s.pool.QueryRow(s.t.Context(), `select coalesce(bool_and(ci_loss_range_covered(l)), false) from ci_loss_recovery l`).Scan(&covered); err != nil {
+		s.t.Fatal(err)
+	}
+	if !covered {
+		s.t.Fatalf("control: the loss range %d-%d is not covered", first, last)
+	}
+}
+
 func (s *lossSeed) loseStatus() {
 	s.t.Helper()
 	s.receipt(1, s.sha, contracts.GithubStatusKind, 0, "ci/lost", 0)

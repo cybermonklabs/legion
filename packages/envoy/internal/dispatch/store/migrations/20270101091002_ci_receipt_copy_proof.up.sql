@@ -25,12 +25,18 @@ $$;
 -- ci_receipt_uncovered names its columns and adds copy_seq as its last, so the repair can place an
 -- uncovered receipt in a loss range by its exact copy sequence (ci_receipt_exact_copy_seq). The rows
 -- it holds are as 20261224000932_ci_receipt_copy_stream made them, less a row with no accepted copy
--- (copy_seq 0), whose raw_seq is a lower bound of its copy's sequence, where main holds no receipt:
--- - no loss range of its stream ends at or past that bound, so no range can hold its copy. Main
---   writes its one receipt after the broker accepts the copy; until the copy is accepted (the
---   receipt that names it sets copy_seq), such a row holds no context, as main's missing receipt
---   holds none. A range that can hold the copy needs the row, the only receipt of a copy it lost
---   that the receipt intake must have applied before the range counts as covered;
+-- (copy_seq 0), whose raw_seq is a lower bound of its copy's sequence, where main holds no receipt. A
+-- row with no copy_seq names its copy's own sequence, as every row of main's release does, and stays.
+-- The row with no accepted copy drops out where:
+-- - no covered loss range of its stream (ci_loss_range_covered) has a lost sequence at or past that
+--   bound that no receipt names as its copy's (ci_receipt_exact_copy_seq). Main writes its one
+--   receipt after the broker accepts the copy, so until a receipt names the accepted copy such a row
+--   holds no context, as main's missing receipt holds none. A covered range is the one place main
+--   withholds what this release serves: the record skips the gap it holds (ci_lane_gap_to). There a
+--   lost copy that no receipt names can be this row's, whose receipt naming it the receipt intake
+--   has not applied yet, and this row is then the only receipt of it that the range's receipt
+--   coverage proves, so it holds its context. A lost sequence that another receipt names is not its
+--   copy's, and a range that is not covered leaves its gap to main's status_before_lane_gap;
 -- - a need-12 read answered it (answered_without_copy);
 -- - its copy stream is older than the one the copy intake reads (the dispatch-ci-copies position
 --   names a later epoch; an epoch is its stream's creation time): no stream can accept that copy
@@ -44,8 +50,14 @@ select d.repo, d.repository_id, d.head_sha, d.kind, d.object_id, d.context, d.at
     d.recovery_checked, d.raw_stream, d.copy_seq
 from ci_receipt_debts d
 where d.raw_seq > d.answered_through
-    and not (d.copy_seq = 0 and (d.answered_without_copy
-        or not exists (select 1 from ci_loss_recovery l where l.stream_epoch = d.stream_epoch and l.last_seq >= d.raw_seq)
+    and (coalesce(d.copy_seq, 1) <> 0 or not (d.answered_without_copy
+        or not exists (
+            select 1 from ci_loss_recovery l
+            where l.stream_epoch = d.stream_epoch and l.last_seq >= d.raw_seq and ci_loss_range_covered(l)
+                and (select count(distinct ci_receipt_exact_copy_seq(e.copy_seq, e.raw_seq)) from ci_receipt_debts e
+                    where e.stream_epoch = l.stream_epoch and e.raw_stream = d.raw_stream
+                        and ci_receipt_exact_copy_seq(e.copy_seq, e.raw_seq) between greatest(l.first_seq, d.raw_seq) and l.last_seq)
+                    <= l.last_seq - greatest(l.first_seq, d.raw_seq))
         or d.stream_epoch < coalesce(
             (select p.stream_epoch from ci_event_positions p where p.durable = 'dispatch-ci-copies' and p.worker = 0),
             d.stream_epoch)))

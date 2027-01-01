@@ -136,11 +136,15 @@ The [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/) retr
 
 Dispatch uses the accepted sequence to prove the delivery belongs to a lost range before it asks GitHub for the object.
 A receipt from a copy-first listener already names the accepted sequence.
-A receipt with only a lower bound leaves its object incomplete where a loss range of its copy stream ends at or past that bound, until a redelivery, an applied copy, or a matching answer supplies the missing evidence.
+A receipt with only a lower bound leaves its object incomplete where a covered loss range of its copy stream has a lost sequence at or past that bound that no receipt names, until a redelivery, an applied copy, or a matching answer supplies the missing evidence.
 A loss range's membership, order and cursor use the exact copy sequence (`ci_receipt_exact_copy_seq`): the sequence the stream accepted, or the receipt's own sequence for a receipt that names its copy's.
 A receipt whose copy the stream has not accepted (`copy_seq` 0) has no exact copy sequence, so it is in no range, and the loss pass never reads it.
-Until the stream accepts its copy, such a receipt holds its context only where a loss range of its copy stream ends at or past the receipt's lower bound: only then can a range hold the copy, and then the receipt is the only one of that copy that the range's receipt coverage proves was applied.
+Until the stream accepts its copy, such a receipt holds its context only where a covered loss range of its copy stream ([What a covered range proves](#what-a-covered-range-proves)) has a lost sequence at or past the receipt's lower bound that no receipt names as its copy's.
+A covered range is the one place where main's record leaves a gap that this release serves, and there a lost copy that no receipt names can be the receipt's, whose only receipt the range's receipt coverage proves was applied is then this one.
 Elsewhere it holds nothing, as main writes its one receipt only once the stream accepts the copy; a read that answered before GitHub created the receipt's status then leaves the context served as on main.
+A lost sequence that another receipt names is that receipt's copy, and a range whose receipt coverage is not proved leaves its gap to `status_before_lane_gap`, as on main.
+A receipt that names its copy's own sequence, as every receipt of main's release does, holds its context as on main.
+The prune of applied deliveries keeps a receipt with no accepted copy past the receipt window while its stream can still accept the copy, no need-12 read answered it and its delivery is not applied, since a range that a later pass proves covered can need it.
 A copy-first listener stores its receipt only once the stream accepts the copy, so it stores none for a copy that the stream never accepts, and the read after a recorded lane gap (`need` 12) reads the status that the gap holds.
 Such a receipt leaves that read as it is: need 12 leaves out only a context whose uncovered receipt has an exact copy sequence, and the reads after a gap wait only for the copy of such a receipt.
 An answer of that read that holds the status version the receipt names, or a newer one, settles the receipt, as no boundary can reach a copy that never entered the stream.
@@ -148,9 +152,9 @@ An answer of an earlier second than the receipt's status does not settle it, as 
 That answer is kept apart from the receipt's copy boundary (`answered_without_copy`), and it counts only while no copy is accepted.
 When the stream later accepts a copy of the receipt's delivery, as after a redelivery, the receipt takes that copy's sequence as its own, as the receipt of a copy-first listener names it, and owes the copy: a claim or an answer that reached only the receipt's lower bound does not reach the copy, so need 12 leaves its context out again until the copy is applied or the loss pass answers it.
 A receipt that names only a lower bound never lowers the sequence of a row that holds an exact copy, also when the intake applies it after the copy's receipt.
-A receipt row of another copy stream refuses no receipt of the same delivery, also where its answer reached its copy: as on main, the redelivery's receipt in a replaced stream is stored, and its copy is owed there.
-A receipt whose copy the stream has not accepted is owed until the copy intake reads a later copy stream than the receipt's: once the intake's `dispatch-ci-copies` position names a later epoch (an epoch is its stream's creation time), no stream can accept that copy, so the receipt keeps no context from serving and no read waits for it, as main holds no receipt for a copy that its stream never accepted.
-A receipt of a later stream than the intake still reads stays owed, since the receipt intake can pass a replacement before the copy intake does.
+A receipt row of another copy stream refuses no receipt of the same delivery, also where its answer reached its copy: as on main, the redelivery's receipt in a replaced stream is stored, and its copy is owed there once the stream accepts it.
+A receipt whose copy the stream has not accepted and that a covered range holds stays owed until the copy intake reads a later copy stream than the receipt's: once the intake's `dispatch-ci-copies` position names a later epoch (an epoch is its stream's creation time), no stream can accept that copy, so the receipt keeps no context from serving and no read waits for it, as main holds no receipt for a copy that its stream never accepted.
+Such a receipt of a later stream than the intake still reads stays owed, since the receipt intake can pass a replacement before the copy intake does.
 The loss pass reads a receipt-first row as soon as its range is ready, as it reads every other row.
 It does not wait for the copy intake to apply a copy that the stream still holds: such an early read costs at most one more request.
 GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.

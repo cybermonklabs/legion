@@ -348,6 +348,60 @@ func TestCIReceiptPruneKeepsProofOfAnOwedReceiptInAnotherEpoch(t *testing.T) {
 	checkPruned(nil)
 }
 
+// A receipt stored before its copy, with no copy accepted (copy_seq 0), that ci_receipt_uncovered leaves out
+// because no covered loss range can hold its copy, outlives the receipt window while its stream can still
+// accept the copy: a range whose receipt coverage a later pass proves can need it, as the release before,
+// whose view held such a receipt, kept it. It is pruned once a need-12 read answered it, once its delivery
+// is applied, or once the copy intake reads a later stream than its own.
+// Mutants: no such receipt kept ("waiting" and "later-stream" are pruned; fails); one kept whatever the
+// copy intake's stream, the need-12 answer or the applied delivery (the other rows stay; fails).
+func TestCIReceiptPruneKeepsAReceiptWhoseStreamCanStillAcceptItsCopy(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	now := time.Now().UTC()
+	received := now.Add(-contracts.GitHubCIReceiptTTL - time.Hour)
+	exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, 2, 1, now(), now()) on conflict (durable, worker) do update set stream_epoch = excluded.stream_epoch`,
+		envoybustest.DispatchCICopiesPosition)
+	for _, row := range []struct {
+		delivery    string
+		epoch       int64
+		withoutCopy bool
+	}{
+		{"waiting", 2, false},
+		{"later-stream", 3, false},
+		{"answered-without-copy", 2, true},
+		{"replaced-stream", 1, false},
+		{"applied", 2, false},
+	} {
+		exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, raw_stream, copy_seq, answered_without_copy)
+			values ($1, 1, $2, 'status', 0, 'ci/held', 0, $3, $4, 5, $5, 'ENVOY_CI_COPIES', 0, $6)`,
+			repairRepo, repairSHA(97), row.delivery, row.epoch, received, row.withoutCopy)
+	}
+	exec(`insert into applied_deliveries (delivery_id, effect, applied_at) values ('applied', 'ci_status', $1)`, now)
+	if got := count(t, ctx, pool, `select count(*) from ci_receipt_uncovered`); got != 0 {
+		t.Fatalf("control: ci_receipt_uncovered holds %d receipts with no accepted copy and no covered loss range; want none", got)
+	}
+	if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `select delivery_guid from ci_receipt_debts order by delivery_guid`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(left, []string{"later-stream", "waiting"}) {
+		t.Fatalf("retained receipts = %v, %v; want those whose stream can still accept their copy", left, err)
+	}
+}
+
 func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
