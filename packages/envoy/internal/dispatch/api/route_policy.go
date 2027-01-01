@@ -10,6 +10,7 @@ import (
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
@@ -31,6 +32,9 @@ func routeOwnRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 
 func handlerOnlyRefusalCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	var codes []apicode.Code
+	if p.Sight == routing.SightUntilPrivate || p.Sight == routing.SightOpenOnly {
+		codes = append(codes, apicode.RestrictedMember)
+	}
 	if p.ApproveApprovalAsks {
 		codes = append(codes, apicode.ApproveOnlyToken)
 	}
