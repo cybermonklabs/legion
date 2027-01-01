@@ -279,7 +279,9 @@ func (c *Closer) take(l *look, conn *nats.Conn, asked time.Time, data []byte) {
 		}
 	}
 	whole := len(a.Data.Connections) >= a.Data.Total
-	c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)
+	if len(l.inquiries) > 0 && (l.inquiryServers == nil || slices.Contains(l.inquiryServers, a.Server.Name)) {
+		c.reply(l.inquiries, a.Server.Name, whole, a.Data.Connections)
+	}
 	l.take(a.Server.Name, whole, stays)
 }
 
@@ -364,13 +366,14 @@ func (c *Closer) forgetKicks() {
 }
 
 type look struct {
-	rows      []Row
-	byLabel   map[string][]int
-	inquiries []Inquiry
-	user      string
-	named     []string
-	asked     []string
-	answered  chan struct{}
+	rows           []Row
+	byLabel        map[string][]int
+	inquiries      []Inquiry
+	inquiryServers []string
+	user           string
+	named          []string
+	asked          []string
+	answered       chan struct{}
 
 	mu      sync.Mutex
 	ended   bool
@@ -384,12 +387,17 @@ func newLook(rows []Row, inquiries []Inquiry, servers []string, allServers bool)
 		rows: slices.Clone(rows), byLabel: make(map[string][]int, len(rows)), inquiries: slices.Clone(inquiries), named: servers, asked: servers,
 		answered: make(chan struct{}, 1), whole: make(map[string]bool, len(servers)), stays: make([]bool, len(rows)),
 	}
-	if len(rows) == 0 && len(inquiries) > 0 && !allServers {
-		l.asked = slices.DeleteFunc(slices.Clone(servers), func(server string) bool {
+	if len(rows) == 0 && len(inquiries) > 0 {
+		asked := slices.DeleteFunc(slices.Clone(servers), func(server string) bool {
 			return !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return slices.Contains(inquiry.Servers, server) })
 		})
-		if !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return inquiry.Session != inquiries[0].Session }) {
-			l.user = inquiries[0].user()
+		if allServers {
+			l.inquiryServers = asked
+		} else {
+			l.asked = asked
+			if !slices.ContainsFunc(inquiries, func(inquiry Inquiry) bool { return inquiry.Session != inquiries[0].Session }) {
+				l.user = inquiries[0].user()
+			}
 		}
 	}
 	for i, row := range rows {
