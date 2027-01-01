@@ -67,6 +67,11 @@ export type PagedReferenceRoute = Exclude<
   DispatchReferenceRoute,
   { kind: "person" | "requirement" | "check" }
 >;
+export type ItemReferenceRoute = Extract<
+  DispatchReferenceRoute,
+  { kind: "agent-artifact" | "artifact" | "ask" | "comment" | "document" | "spec" }
+>;
+export type ItemReference = `dispatch://${string}/${string}`;
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
 
@@ -419,6 +424,8 @@ function pageRoutes(
   return { block: withBlock(route, id), page: route };
 }
 
+export function buildDispatchReference(route: ItemReferenceRoute): ItemReference;
+export function buildDispatchReference(route: DispatchReferenceRoute): string;
 export function buildDispatchReference(route: DispatchReferenceRoute): string {
   switch (route.kind) {
     case "requirement":
@@ -481,7 +488,7 @@ export function isAgentArtifact<T extends Pick<Artifact, "session_id">>(
 export function documentRoute(
   artifact: Pick<Artifact, "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug">,
   version?: number
-): PagedReferenceRoute {
+): ItemReferenceRoute {
   if (isAgentArtifact(artifact)) {
     return version === undefined
       ? { kind: "agent-artifact", session: artifact.session_id, slug: artifact.slug }
@@ -579,7 +586,7 @@ export function itemRoute(
   kind: "ask" | "comment",
   item: { id: string; issue_key: string | null },
   document: DocumentOwner | undefined
-): PagedReferenceRoute | undefined {
+): ItemReferenceRoute | undefined {
   if (item.issue_key !== null) {
     return { id: item.id, key: item.issue_key, kind };
   }
