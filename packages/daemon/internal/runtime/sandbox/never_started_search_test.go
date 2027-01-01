@@ -8,12 +8,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// A search for a task's process whose launcher never reported (FindTaskProcess) answers that there is none where the
-// pod's node never started the pod's containers and the pod is older than its start bound (neverStarted): no
-// launcher ran in that pod, so no process of the task runs there, and the move of a child whose architect was
-// started in such a pod does not wait for one. The search still refuses while the pod is inside its start bound,
-// where its containers may yet start, and for a launcher that ran and lost its connection, whose process may still
-// run.
+// TestATaskProcessSearchFindsNoneInAPodWhoseContainersNeverStarted searches for a task's process whose launcher never
+// reported. Where the node never started the pod's containers and the start bound has passed, no process runs there.
+// Inside the bound, and for a launcher that ran and lost its connection, the search still refuses.
 func TestATaskProcessSearchFindsNoneInAPodWhoseContainersNeverStarted(t *testing.T) {
 	t.Parallel()
 	const boot = 120 * time.Second

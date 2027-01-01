@@ -1646,11 +1646,6 @@ func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round
 	s.postRoundEnd(issue, group, round)
 }
 
-// postRoundEnd posts the end of the round to each member of it that the walk read, and to every other claim of the
-// issue that the daemon supervises and that is not over. A claim that takes the round's opening after the walk read
-// it is a member that the group does not show, and a start held for the round's pod outside the round waits for
-// this end (supervise endPodUpdate); a claim in neither place decides nothing of it. The end never overtakes the
-// opening, since a claim takes what is posted to it in order.
 func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round string) {
 	posted := map[claim.Token]bool{}
 	end := func(token claim.Token) {
@@ -1671,13 +1666,6 @@ func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round 
 	}
 }
 
-// endWaitsOnLeftPod ends each start's wait on a pod that the issue's Sandbox no longer holds, once the Sandbox holds
-// another pod. A pod replaced from outside has no update round, so no round's end reaches a start that waited for it,
-// and the walk reads the issue's claims as waiting on a pod that is gone, or, beside a claim that waits on the new pod,
-// on two pods; over neither it opens a round. That also holds the wait the daemon keeps for a start it no longer
-// makes, such as a retro that was lost. A supervised claim that is in no round over the pod it waits on takes that
-// pod's end as a round's end (supervise endPodUpdate): its start goes again, and the next walk reads it as waiting on
-// no pod. A member of a round over that pod gets its end when the walk ends that round.
 func (s *supervision) endWaitsOnLeftPod(issue string, group []supervise.Claim) {
 	if !slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator == nil && podOf(c.AwaitsPod) != "" }) {
 		return

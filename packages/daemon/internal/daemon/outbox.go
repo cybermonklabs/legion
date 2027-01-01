@@ -4730,17 +4730,8 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 	return nil
 }
 
-// moveInboxBound bounds how long a move's stop waits for the machine of a worker to decide the events already in
-// its inbox (inboxDecided). Such a decision takes milliseconds; a longer one, such as a relaunch, holds up no row:
-// past the bound the stop answers that the worker still runs, and its caller tries again at its next pass.
 const moveInboxBound = 2 * time.Second
 
-// inboxDecided says whether the worker's machine decided, within moveInboxBound, every event posted to its inbox
-// before this call (supervisor.drained). A move's stop goes to the machine at once, while the events in the inbox
-// wait for their turn: the start of a turn there (StreamTurnStart, as after a direct message such as a person's
-// answer) has not yet made the claim working, and the end, which spares only a claim in a turn, would cut that
-// turn off and leave the message that began it in the kept session with no turn started on it. An event still on
-// its way from the pod is not in the inbox yet, and this wait does not cover it.
 func (r *outbox) inboxDecided(ctx context.Context, token claim.Token) (bool, error) {
 	done := make(chan struct{})
 	r.supervisor.drained(token, done)
