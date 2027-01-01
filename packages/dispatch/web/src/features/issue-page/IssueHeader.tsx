@@ -1,5 +1,5 @@
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import type { IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -16,9 +16,11 @@ import {
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
+import { isEditableTarget } from "../shell/keymap";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
 import { standingDetailsControl } from "./DetailsControl";
+import { useSaidFailure } from "./details-error";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
@@ -74,7 +76,25 @@ export function IssueHeader({
   const menuButton = useRef<HTMLElement | null>(null);
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
+  const [followingMarked, setFollowingMarked] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
+  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const followingFailure =
+    subscribers.error || unsubscribeRefusal !== null
+      ? `${subscribers.error ? subscribers.errorUpdateCount : 0}:${unsubscribeRefusal?.count ?? 0}`
+      : null;
+  const followingFailureSeen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const before = followingFailureSeen.current;
+    followingFailureSeen.current = followingFailure;
+    if (followingFailure === null || followingFailure === before || followingOpen) return;
+    if (isEditableTarget(document.activeElement)) {
+      setFollowingMarked(true);
+      return;
+    }
+    setFollowingOpen(true);
+    requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
+  }, [followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
@@ -99,10 +119,12 @@ export function IssueHeader({
     },
     {
       id: "agents",
+      marked: followingMarked,
       run: () => {
         menuButton.current =
           header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
         setFollowingAsked(true);
+        setFollowingMarked(false);
         setFollowingOpen((open) => !open);
         requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
       },
@@ -186,10 +208,11 @@ export function IssueHeader({
         </IssueIdentityRow>
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
-        {followingOpen ? (
+        {followingAsked ? (
           <div
             className="flex min-w-0 flex-col gap-2 pb-2"
             data-testid="issue-following"
+            hidden={!followingOpen}
             ref={followingBox}
           >
             <SubscribersList
