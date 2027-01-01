@@ -119,6 +119,53 @@ func TestATodoOlderThanTheStopAboveItStartsNothingUntilTheNextTodo(t *testing.T)
 	})
 }
 
+func TestAPersonsNextTodoStartsAChildWhoseTreeEnded(t *testing.T) {
+	t.Parallel()
+	for state, leave := range liveParentLeaves {
+		for order, read := range map[string]func(*historyRig){
+			"its events are read before the stop above": func(h *historyRig) {
+				left := leave(h)
+				h.deliver(h.store(stopFromAbove), h.store(parkRoot), h.store(todoRoot))
+				h.admit()
+				h.deliver(left)
+			},
+			"only restarts show its events": func(h *historyRig) {
+				leave(h)
+				h.store(stopFromAbove)
+				h.restart()
+				h.admit()
+				h.store(parkRoot)
+				h.store(todoRoot)
+				h.restart()
+				h.admit()
+			},
+			"one restart shows all of them": func(h *historyRig) {
+				leave(h)
+				h.store(stopFromAbove)
+				h.store(parkRoot)
+				h.store(todoRoot)
+				h.restart()
+				h.admit()
+			},
+		} {
+			t.Run(fmt.Sprintf("%s %s, %s", liveParent, state, order), func(t *testing.T) {
+				t.Parallel()
+				h := firstSeenUnder(t, liveParent)
+				h.deliver(h.store(todoRoot))
+				h.listTwice()
+				if got := h.issue(); got.Tree != liveParent || got.StoppedBy != "" {
+					t.Fatalf("before the stop the child is in the tree of %s, stopped by %q, want it live in the tree of %s", got.Tree, got.StoppedBy, liveParent)
+				}
+				read(h)
+				h.listTwice()
+				if err := h.runsAlone(); err != nil {
+					t.Errorf("a person's next todo does not start the child: %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestAnIssueBelowANewerStopHasItsLogReadOncePerChange(t *testing.T) {
 	t.Parallel()
 	h := firstSeenUnder(t, liveParent)
