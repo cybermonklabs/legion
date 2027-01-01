@@ -66,7 +66,7 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owner, quote *model.AnchorInput) error {
-	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote)
+	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote, docs.MarkAsk)
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {

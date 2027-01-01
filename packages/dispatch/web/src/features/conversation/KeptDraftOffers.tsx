@@ -213,7 +213,7 @@ export function KeptDraftOffers({
               : { label: "Use my draft", press: onTakeOffered }
           }
         >
-          {`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} for other words: “${offered.anchor.quote}”. It is kept here:`}
+          {`You wrote this draft${offered.kind === undefined || offered.kind === kind ? "" : ` as ${KIND_WORDS[offered.kind]},`} ${offered.anchor === undefined ? "on a saved version" : `for other words: “${offered.anchor.quote}”`}. It is kept here:`}
         </DraftOffer>
       )}
       {}
