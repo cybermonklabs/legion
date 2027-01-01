@@ -487,6 +487,16 @@ func (l *rollLoad) answerOne(process *dispatchProcess, build string, repeat bool
 	}
 }
 
+func (l *rollLoad) readers() map[string][]string {
+	readers := map[string][]string{}
+	for _, post := range l.posts {
+		if post.reaches != "" {
+			readers[post.id] = []string{post.reaches}
+		}
+	}
+	return readers
+}
+
 type rollShare struct {
 	finishing, done chan struct{}
 }
@@ -678,10 +688,7 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 		}
 		stored[message.item.SourceEventID][message.subject]++
 	}
-	posts := map[string]rollPost{}
-	for _, post := range r.load.posts {
-		posts[post.id] = post
-	}
+	readers := r.load.readers()
 	var unsent, wrong []string
 	comments, copies := 0, 0
 	for _, event := range events {
@@ -689,14 +696,14 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 			unsent = append(unsent, fmt.Sprintf("event %d, %s of comment %s", event.ID, event.Type, event.Comment))
 		}
 		subjects := stored[strconv.FormatInt(event.ID, 10)]
-		topics, reached := 0, map[string]bool{}
+		topics, reached := 0, []string(nil)
 		for subject, times := range subjects {
 			copies += times
 			if times != 1 {
 				wrong = append(wrong, fmt.Sprintf("event %d, %s, is in the stream %d times on %s", event.ID, event.Type, times, subject))
 			}
 			if session, ok := subjectnames.AgentSession(subject); ok {
-				reached[session] = true
+				reached = append(reached, session)
 			} else if strings.HasPrefix(subject, envoybustest.DispatchTopicPrefix) {
 				topics++
 			}
@@ -705,23 +712,17 @@ func (r *deliveryRoll) requireEventsInStreamOnce(t *testing.T, js natsgo.JetStre
 			continue
 		}
 		comments++
-		want := map[string]bool{}
-		for _, session := range rollSessionsOf(event.Subjects) {
-			want[session] = true
-		}
-		if post := posts[event.Comment]; post.reaches != "" && event.Type == model.CommentCreated.Type() {
-			want[post.reaches] = true
-		}
-		if topics != 2 || !maps.Equal(reached, want) {
-			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, is in the stream on %v, want its issue's two subjects and the sessions %v",
-				event.ID, event.Type, event.Comment, slices.Sorted(maps.Keys(subjects)), slices.Sorted(maps.Keys(want))))
+		want := readers[event.Comment]
+		if topics != 2 || !slices.Equal(reached, want) || !slices.Equal(rollSessionsOf(event.Subjects), want) {
+			wrong = append(wrong, fmt.Sprintf("event %d, %s of comment %s, is in the stream on %v and recorded as sent on %v, want its issue's two subjects and the sessions %v",
+				event.ID, event.Type, event.Comment, slices.Sorted(maps.Keys(subjects)), event.Subjects, want))
 		}
 	}
 	r.counted(t, "events", len(events))
 	r.counted(t, "comment_events", comments)
 	r.counted(t, "copies_in_the_stream", copies)
 	r.wantNone(t, "events_unsent", "each event is recorded as sent", unsent)
-	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on each subject that it goes to", wrong)
+	r.wantNone(t, "events_not_in_the_stream_once", "the stream holds each comment's event once on its issue's subjects and on those of the sessions that the load wrote it for", wrong)
 }
 
 func rollSessionsOf(subjects []string) []string {
@@ -752,7 +753,8 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 			comments[event.ID] = event
 		}
 	}
-	var unnamed, misjudged []string
+	readers := r.load.readers()
+	var unnamed, misjudged, strangers []string
 	without := 0
 	for _, row := range rows {
 		at := place(row.Event, row.Kind, row.Addressee)
@@ -760,6 +762,9 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		event, about := comments[row.Event]
 		if !about {
 			continue
+		}
+		if row.Kind != model.RecipientKindSession || !slices.Contains(readers[event.Comment], row.Addressee) {
+			strangers = append(strangers, fmt.Sprintf("%s, %s of comment %s, want the sessions %v", at, event.Type, event.Comment, readers[event.Comment]))
 		}
 		if words := event.ByPerson && model.PersonWordsEvent("user", event.Type); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
@@ -776,6 +781,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.counted(t, "rows_from_before_the_migrations_with_no_comment_id", without)
 	r.wantNone(t, "rows_without_their_comment_id", "each row written after the migrations, and each older one that a clean-up could delete, names its comment", unnamed)
 	r.wantNone(t, "rows_with_wrong_person_words", "person_words is true for a person's new comment alone", misjudged)
+	r.wantNone(t, "rows_of_others", "a comment's event has a row for no one but the sessions that the load wrote it for", strangers)
 
 	var lost []string
 	byCurrent, late := 0, 0
@@ -784,7 +790,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		if !event.About {
 			continue
 		}
-		for _, session := range rollSessionsOf(event.Subjects) {
+		for _, session := range readers[event.Comment] {
 			if event.ByCurrent {
 				byCurrent++
 			}
