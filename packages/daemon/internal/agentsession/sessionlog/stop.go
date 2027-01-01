@@ -216,7 +216,7 @@ func (l *PG) StopStatus(ctx context.Context, sid uuid.UUID) (StopStatus, error) 
 		slices.Sort(keys)
 		for _, key := range keys {
 			state := head.Reapers[key]
-			if state.Fenced || len(state.Lost) == 0 && state.LastStarted <= state.Cutoff {
+			if state.Fenced || len(state.Lost) == 0 && state.LastStarted <= state.Cutoff && state.LastReserved <= state.SettledReserved {
 				continue
 			}
 			id, incText, ok := strings.Cut(key, "/")
@@ -235,7 +235,7 @@ func (l *PG) StopStatus(ctx context.Context, sid uuid.UUID) (StopStatus, error) 
 			for _, generation := range state.Lost {
 				status.AwaitingEvidence = append(status.AwaitingEvidence, EvidenceWait{Incarnation: wait.Incarnation, HostRef: wait.HostRef, Generation: generation, Lost: true, Evidence: wait.Evidence})
 			}
-			if state.LastStarted > state.Cutoff && !slices.Contains(state.Lost, state.Generation) {
+			if (state.LastStarted > state.Cutoff || state.LastReserved > state.SettledReserved) && !slices.Contains(state.Lost, state.Generation) {
 				wait.Generation = state.Generation
 				status.AwaitingEvidence = append(status.AwaitingEvidence, wait)
 			}

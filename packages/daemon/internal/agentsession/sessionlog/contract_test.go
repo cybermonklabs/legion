@@ -917,6 +917,20 @@ func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	}
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
 		event.CancelApplied{Turn: 1, Code: event.CodeCostLimit}))
+	reg := testRegistration(Executor{ID: "cancel-reservation", URL: "http://127.0.0.1:1", Token: "test"})
+	if _, err := l.RegisterExecutor(ctx, reg); err != nil {
+		t.Fatal(err)
+	}
+	reporter := ExecutorCredential{ExecutorID: reg.ID, Incarnation: reg.Incarnation, Token: reg.Token}
+	reapGeneration(t, l, sid, reporter, epoch, 1, 77)
+	req := LaunchRequest{AttemptID: uuid.New(), LauncherID: uuid.New(), LaunchKind: "call", CallID: "c1", Generation: 1, CgroupID: 77}
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("reservation after cancellation: %v", err)
+	}
+	req.CallID = "c2"
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+		t.Fatalf("other turn: %v", err)
+	}
 	old := event.Event{Kind: event.KindCancelApplied, Author: event.AuthorDriver, Body: []byte(`{"turn":2,"killed":[]}`)}
 	oldSeq := mustWrite(t, l, sid, epoch, old)[0]
 	evs, err := l.Range(ctx, sid, oldSeq, oldSeq)

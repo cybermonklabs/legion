@@ -71,11 +71,13 @@ func (f executorFlags) toolIdentity() (*toolwrap.Identity, error) {
 	if identity == nil {
 		return nil, err
 	}
-	if err := requireToolUserCapabilities(); err != nil {
+	if err := checkToolUserCapabilities(); err != nil {
 		return nil, toolUserError(f.toolUser, err)
 	}
 	return identity, nil
 }
+
+var checkToolUserCapabilities = requireToolUserCapabilities
 
 func requireToolUserCapabilities() error {
 	const setGID, setUID = 1 << 6, 1 << 7

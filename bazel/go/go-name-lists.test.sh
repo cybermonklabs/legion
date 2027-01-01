@@ -234,6 +234,7 @@ defaults() {
   service_run='^(TestD)$$'
   timed_run='^(TestE)$$'
   service_runner="$pkg:daemon_service_test_run"
+  timed_inner='$(rootpath :daemon_timed_test_inner)'
   tagged_inner='$(rootpath :daemon_tagged_service_test_inner)'
 }
 
@@ -261,10 +262,11 @@ graph() {
     RULE_TEST="$service_runner" rule "$pkg:daemon_service_test" service_test - - "$pkg:daemon_service_test_inner" -test.run "$service_run"
     rule "$pkg:daemon_service_test_run" sh_test - manual "$pkg:daemon_service_test_inner"
     rule "$pkg:daemon_service_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$service_run"
-    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner" \
-      900 '$(rootpath :daemon_timed_test_service)' -test.run "$timed_run"
+    RULE_SERVICE="$pkg:daemon_timed_test_service" rule "$pkg:daemon_timed_test" timed_service_test - - "$pkg:daemon_timed_test_service,$pkg:daemon_timed_test_inner,$pkg:guest" \
+      900 '$(rootpath :daemon_timed_test_service)' "$timed_inner" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_timed_test_run" rule "$pkg:daemon_timed_test_service" service_test_binary - ci-service-inner "$pkg:daemon_timed_test_inner" -test.run "$timed_run"
     rule "$pkg:daemon_timed_test_run" sh_binary - ci-service-inner "$pkg:daemon_timed_test_inner"
+    rule "$pkg:guest" go_test_binary auto "ci-inner,manual" "$pkg:all_files"
     rule "$pkg:daemon_timed_test_inner" go_test auto "ci-inner,manual" "$pkg:all_files" -test.run "$timed_run"
     RULE_TEST="$pkg:daemon_tagged_service_test_run" rule "$pkg:daemon_tagged_service_test" service_test - - \
       "$pkg:daemon_tagged_service_test_inner" --tagged '$(rootpath //tools/tagged-tests)' \
@@ -1512,6 +1514,13 @@ check "exits 1" "$(is "$status" 1)"
 check "names only the skipped test no part runs, under the public label" \
   "$(is "$(grep -c . <<<"$out"):$(contains "$out" "^$pkg:daemon_skip_service_test: its -test.skip takes TestB, which no other Go test target of $dir runs")" '1:true')"
 extra=
+
+echo "case: a timed service with a guest must identify its executable"
+defaults
+timed_inner=not-a-label
+run_check missing_timed_inner
+check "exits 1" "$(is "$status" 1)"
+check "names the ambiguous service" "$(contains "$out" "^$pkg:daemon_timed_test: its data holds 2 inner Go tests, expected one named in its args")"
 
 echo "case: a timed service wrapper's list is checked under the public label"
 defaults

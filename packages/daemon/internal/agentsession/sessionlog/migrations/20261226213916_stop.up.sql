@@ -88,13 +88,13 @@ begin
 end
 $$;
 alter table public.sessions add column awaiting_evidence boolean generated always as (
-    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
+    jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.settled_reserved) && @.fenced == false)')
 ) stored;
 alter table public.sessions add column unfinished boolean generated always as (
     open_turn > 0 or cardinality(open_calls) > 0 or compact_pending or auto_compact_id is not null
     or (cardinality(stop_pending) = 0 and cardinality(held_by) = 0 and cardinality(pending_wake) > 0)
     or (cardinality(stop_pending) > 0 and stop_awaiting = 0
-        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.cutoff) && @.fenced == false)')
+        and (not jsonb_path_exists(reapers, '$.* ? ((@.lost.size() > 0 || @.last_started > @.cutoff || @.last_reserved > @.settled_reserved) && @.fenced == false)')
             or evidence_round < stop_last))
 ) stored;
 create index sessions_held_by on public.sessions using gin (held_by);
@@ -633,13 +633,15 @@ begin
                 raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
             end if;
             if exists (select 1 from jsonb_each(all_reapers) r
-                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                    and r.value -> 'retired_cgroup_ids' ? cgroup) then
                 raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
             end if;
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb)
                 || jsonb_build_object(g::text, cgroup::numeric));
         end if;
-        entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq);
+        entry := entry || jsonb_build_object('generation', g, 'last_reserved', event_seq, 'settled_reserved', coalesce((entry ->> 'settled_reserved')::bigint, 0));
         update public.sessions set reapers = jsonb_set(reapers, array[key], entry, true), evidence_round = 0
         where id = sid;
         return 'ok';
@@ -664,7 +666,9 @@ begin
                 raise sqlstate 'P1008' using message = format('stale_generation: generation %s recorded another cgroup', g);
             end if;
             if exists (select 1 from jsonb_each(all_reapers) r
-                where r.value -> 'retired_cgroup_ids' ? cgroup) then
+                join public.executor_incarnations i on r.key = i.executor_id || '/' || i.incarnation::text
+                where i.executor_id = exec_id and i.host_ref = reg.host_ref
+                    and r.value -> 'retired_cgroup_ids' ? cgroup) then
                 raise sqlstate 'P1008' using message = format('cgroup_retired: cgroup %s is retired', cgroup);
             end if;
             entry := jsonb_set(entry, '{cgroup_ids}', coalesce(entry -> 'cgroup_ids', '{}'::jsonb) || jsonb_build_object(g::text, cgroup::numeric));
@@ -1043,7 +1047,11 @@ begin
     end;
     if p_body ->> 'executor_id' is distinct from p_id
         or reported is null
-        or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, reported) then
+        or not public.agentsession_authorize_executor(p_id, p_reporter, p_token, reported)
+        or ((p_kind = 'cgroup_retired' or p_body ->> 'scope' = 'session_cgroup')
+            and not exists (select 1 from public.executor_incarnations source
+            join public.executor_incarnations target using (executor_id, host_ref)
+            where source.incarnation = p_reporter and target.incarnation = reported)) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
     end if;
     select head_seq into head from public.sessions where id = p_sid for no key update;
@@ -1151,6 +1159,7 @@ declare
     live boolean;
     held public.launch_tickets%rowtype;
     payload jsonb;
+    planned_turn integer;
     placement text := '';
     workdir text := '';
     workclaim bigint := 0;
@@ -1189,10 +1198,10 @@ begin
         raise sqlstate 'P1006' using message = 'a stop of the session or an ancestor is pending';
     end if;
     if p_kind = 'call' then
-        select coalesce(body ->> 'placement', '') into placement from public.events
+        select coalesce(body ->> 'placement', ''), (body ->> 'turn')::integer into placement, planned_turn from public.events
         where session_id = p_sid and kind = 'tool_planned' and body ->> 'call_id' = p_call
         order by seq limit 1;
-        if placement = '' then
+        if coalesce(placement, '') = '' then
             raise sqlstate 'P1002' using message = 'the call was never planned';
         end if;
         if exists (select 1 from public.events where session_id = p_sid
@@ -1202,6 +1211,10 @@ begin
         if exists (select 1 from public.events where session_id = p_sid
             and kind = 'tool_started' and body ->> 'call_id' = p_call) then
             raise sqlstate 'P1003' using message = 'the call was already started';
+        end if;
+        if exists (select 1 from public.events where session_id = p_sid and kind = 'cancel_applied'
+            and (body ->> 'turn')::integer = planned_turn) then
+            raise sqlstate 'P1005' using message = format('call %s of turn %s', p_call, planned_turn);
         end if;
     end if;
     payload := json_strip_nulls(json_build_object(
@@ -1324,7 +1337,10 @@ declare
     covers bigint;
     can_fork boolean;
 begin
-    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_incarnation) then
+    if not public.agentsession_authorize_executor(p_id, p_reporter, p_token, p_incarnation)
+        or (coalesce(p_cgroup, 0) <> 0 and not exists (select 1 from public.executor_incarnations source
+            join public.executor_incarnations target using (executor_id, host_ref)
+            where source.incarnation = p_reporter and target.incarnation = p_incarnation)) then
         raise sqlstate 'P1007' using message = 'executor credential or reported incarnation is not current';
     end if;
     select head_seq, stop_pending into head, pending from public.sessions where id = p_sid for no key update;
@@ -1446,6 +1462,10 @@ declare
     covered bigint;
     owed boolean;
 begin
+    if not exists (select 1 from public.executor_incarnations i where i.incarnation = p_incarnation
+        and i.executor_id || '/' || i.incarnation::text = p_key) then
+        raise sqlstate 'P1007' using message = 'settlement key does not match the incarnation';
+    end if;
     select s.reapers -> p_key into entry from public.sessions s where s.id = p_sid for no key update;
     if entry is null then
         return 0;
@@ -1460,7 +1480,12 @@ begin
                 and coalesce((entry ->> 'fenced')::boolean, false) = false
                 and not exists (select 1 from public.events e
                     where e.session_id = p_sid and e.seq > t.seq
-                        and e.body ->> 'incarnation' = p_incarnation::text
+                        and (e.body ->> 'incarnation' = p_incarnation::text
+                            or (e.kind = 'processes_ended' and e.body ->> 'scope' = 'session_cgroup'
+                                and exists (select 1 from public.executor_incarnations source
+                                    join public.executor_incarnations target using (executor_id, host_ref)
+                                    where source.incarnation = (e.body ->> 'incarnation')::uuid
+                                        and target.incarnation = p_incarnation)))
                         and (e.kind = 'calls_fenced'
                             or (e.kind = 'processes_ended'
                                 and coalesce(e.body ->> 'drain_id', '') <> ''
@@ -1479,7 +1504,8 @@ begin
         return 0;
     end if;
     update public.sessions
-    set reapers = jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered))
+    set reapers = jsonb_set(jsonb_set(reapers, array[p_key, 'cutoff'], to_jsonb(covered)),
+        array[p_key, 'settled_reserved'], to_jsonb(covered))
     where id = p_sid and reapers ? p_key;
     return covered;
 end

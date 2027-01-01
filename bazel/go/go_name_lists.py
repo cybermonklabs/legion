@@ -1015,10 +1015,15 @@ def go_tests(saved=None, *, graph=None) -> dict:
         held = [item for item in data if item in inners]
         if not held:
             continue
-        if len(held) != 1:
-            problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one")
-            continue
         args = target_args(label, args)
+        if len(held) > 1:
+            # A service can also carry guest binaries. Only the named executable gets its arguments.
+            selected = [target for word in args if (variable := LABEL_VARIABLE.fullmatch(word))
+                        and (target := absolute(variable.group(1), package)) in held]
+            if len(selected) != 1:
+                problems.append(f"{label}: its data holds {len(held)} inner Go tests, expected one named in its args")
+                continue
+            held = selected
         service = rules.get(label, {})
         if kind == "timed_service_test":
             service_label = attributes_of(service).get("service", {}).get("stringValue", "")
