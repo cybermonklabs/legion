@@ -77,6 +77,10 @@ MANUAL_CLIENT = r'''#!/usr/bin/env bash
 set -u
 directory=${0%/*}
 name=${0##*/}
+if [[ $name = docker && $* = "version --format {{.Server.Version}}" ]]; then
+  printf '29.1.0\n'
+  exit 0
+fi
 phase=$name
 for argument in "$@"; do
   case $argument in
@@ -159,6 +163,10 @@ def manual_uri_cases(work, environment, binaries):
     for relative in (
         "scripts/e2e/dispatch-compose-credential.sh",
         "scripts/e2e/lib/dispatch-compose-credential.sh",
+        "scripts/e2e/lib/docker-call.py",
+        "scripts/e2e/lib/docker-call.sh",
+        "scripts/e2e/lib/docker-path/docker",
+        "scripts/e2e/lib/docker-path/docker-compose",
         "scripts/e2e/lib/loopback-dsn.sh",
         "scripts/e2e/lib/loopback-dsn.py",
         "packages/envoy/scripts/lib/pg-url.sh",
@@ -168,7 +176,7 @@ def manual_uri_cases(work, environment, binaries):
     ):
         target = tree / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / relative, target)
+        shutil.copy(root / relative, target)
     (tree / "packages/envoy/scripts/dev-stack.sh").write_text(MANUAL_STACK)
     clients = work / "manual-clients"
     clients.mkdir()

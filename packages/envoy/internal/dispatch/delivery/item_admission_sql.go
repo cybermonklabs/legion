@@ -89,14 +89,6 @@ func pullRequestItemObserved(repo, number, heads, deliveries string) string {
 				or exists (select from ` + deliveries + ` d where regexp_replace(lower(d.repo), '\.git$', '') = ` + repo + ` and d.number = ` + number + `))`
 }
 
-// repositoryIDNowSQL is the id of the repository that GitHub last gave name, an owner/name in lower case. A name can be used
-// again after a rename, so two names are one repository only where their ids are equal.
-func repositoryIDNowSQL(name string) string {
-	return `select o.repository_id from public.github_repository_observations o
-		where array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[` + name + `]
-		order by o.last_observed_at desc, o.repository_id desc limit 1`
-}
-
 func pullRequestItemAdmissionSQL() string {
 	return `create or replace function public.pull_request_repository_named_unseen(p_repo text, p_projects text[]) returns boolean
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -120,24 +112,7 @@ begin
 	end if;
 end $$;
 
-create or replace function public.pull_request_repository_names(p_repos text[])
-returns table (asked text, name text, present boolean)
-language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
-with asked as materialized (
-	select a.repo, (` + repositoryIDNowSQL("a.repo") + `) as repository_id
-	from (select distinct repo from unnest(p_repos) given(repo)) a
-)
-select a.repo, a.repo, true from asked a
-union all
-select a.repo, other.name, coalesce(other.name = (select lower(last.repository) from (` + github.RepositoryNameNowSQLForNobody("a.repository_id") + `) last), true)
-from asked a cross join lateral (
-	select distinct lower(stored.name) as name from public.github_repository_observations o
-	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
-	where o.repository_id = a.repository_id and stored.name <> ''
-) other
-where other.name <> a.repo and a.repository_id = (` + repositoryIDNowSQL("other.name") + `)
-$$;
-
+` + github.RepositoryNamesSQLForNobody + `
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
 returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
