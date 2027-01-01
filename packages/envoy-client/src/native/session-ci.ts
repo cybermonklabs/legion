@@ -3,9 +3,9 @@ import type {
   SessionMailCopy,
   SessionReadOneResult,
 } from "@legion/contracts/envoy-native";
-import { type CiText, finishGiven, withText } from "./given-again";
-import { complete, TRY_MS } from "./mailbox";
-import { inEach } from "./other-mailboxes";
+import { type CiText, otherGiven, settleGiven, withText } from "./given-again";
+import { settleCopy, TRY_MS } from "./mailbox";
+import { allOf, boxOfCopy, inEach } from "./other-mailboxes";
 import { messageItem, readText } from "./read-session-copy";
 import type { Entry } from "./row";
 import { restore } from "./session-moves";
@@ -14,6 +14,7 @@ import {
   type CiWithoutText,
   later,
   type Queued,
+  type Session,
   type SessionAnswer,
   type Turn,
   update,
@@ -24,9 +25,16 @@ const FIRST_WAIT_MS = 30_000;
 const LATER_WAIT_MS = 5_000;
 const LATER_WAIT_EVERY_MS = 60_000;
 
+interface Waiting {
+  readonly key: string;
+  readonly reference: CiReference;
+  /** @internal The copy that the lookup names. */
+  readonly copy: Pick<SessionMailCopy, "seq" | "session">;
+}
+
 interface Lookup {
   /** @internal Absent once the message has gone without its text. Then the answer only says that the store answers again. */
-  readonly waiting?: { readonly key: string; readonly reference: CiReference };
+  readonly waiting?: Waiting;
   readonly pages: number;
   readonly until: number;
 }
@@ -70,7 +78,7 @@ export function awaitsText(
   const pace = sent(ci.pace, call, now, random);
   later(turn, pace.wait?.until);
   const open = new Map([...ci.open].filter(([, { until }]) => now < until));
-  const waiting = { key, reference };
+  const waiting = { key, reference, copy: { seq, session } };
   open.set(call, { waiting, pages: mailbox.pages, until: now + TRY_MS });
   update(turn, { calls: call, ci: { open, pace, silent } });
   const copy = { mailbox_id: mailbox.store ?? "", session, seq };
@@ -98,14 +106,18 @@ export function hearLookup(turn: Turn, call: number, answer: SessionAnswer): boo
     if (mailbox_id !== undefined) restore(turn, mailbox_id, lookup.pages);
     return true;
   }
-  update(turn, { ci: { open: new Map(), pace: opened(ci.pace, turn.now) } });
+  const stillOut = [...ci.open].filter(
+    ([, { waiting }]) => waiting !== undefined && waiting.key !== lookup.waiting?.key
+  );
+  update(turn, { ci: { open: new Map(stillOut), pace: opened(ci.pace, turn.now) } });
   fit(turn, "read");
   if (lookup.waiting === undefined) return true;
   const { key, reference } = lookup.waiting;
   const { status, message } = answer.result as SessionReadOneResult;
   if (message !== undefined) goWith(turn, key, { body: message.body });
-  else if (status === "not_for_you") finish(turn, key);
-  else goWithoutText(turn, key, reference, status === "too_large" ? status : "ended");
+  else if (status === "too_large") goWithoutText(turn, key, reference, status);
+  else if (!isOfCopyAlone(turn, lookup.waiting, status === "not_for_you"))
+    goWithoutText(turn, key, reference, "ended");
   return true;
 }
 
@@ -134,14 +146,55 @@ function goWith(turn: Turn, key: string, text: CiText): void {
   update(turn, { row: { ...row, entries }, again: withText(again, key, text) });
 }
 
-/** @internal The message is not for this session, so the host hears nothing of it. */
-function finish(turn: Turn, key: string): void {
-  const { again, row } = turn.state;
-  const entries = row.entries.filter((entry) => entry.key !== key);
-  if (entries.length < row.entries.length)
-    update(turn, {
-      ...inEach(turn.state, (one) => complete(one, key, false)),
-      row: { ...row, entries },
-    });
-  else if (again.unfinished.has(key)) update(turn, { again: finishGiven(again, key) });
+type QueuedMail = Extract<Queued, { readonly mail: unknown }>;
+
+/** @internal The same reference as the copy of it that lies in another mailbox of the session, if one does. */
+function otherCopy(
+  state: Session,
+  queued: QueuedMail,
+  isNamed: (copy: Waiting["copy"]) => boolean
+): QueuedMail | undefined {
+  const { item } = queued;
+  if (item.kind !== "message") return undefined;
+  for (const { passed, store = "" } of allOf(state))
+    for (const copy of passed) {
+      if (copy.message_id !== queued.mail.message_id || isNamed(copy)) continue;
+      const { log_id, log_seq, seq, session } = copy;
+      const mail = { ...queued.mail, log_id, log_seq, seq, session };
+      const read = { kind: "message", mail: { ...item.mail, ...mail }, envelope: item.envelope } as const;
+      return { ...queued, store, mail, item: messageItem(state.name, read) };
+    }
+  return undefined;
+}
+
+/** @internal Whether the answer settles only the copy that the lookup named. Another copy of the same message, in the mailbox of
+ * another session that is read too, is asked for next, or once a page brings it. Without one, the host hears nothing of a message
+ * that `isHidden` from this session, and a later copy of it is new. */
+function isOfCopyAlone(turn: Turn, { copy, key }: Waiting, isHidden: boolean): boolean {
+  const { again, mailbox, row } = turn.state;
+  const entry = row.entries.find((one) => one.key === key);
+  if (entry === undefined || "gap" in entry.item) {
+    const next = otherGiven(again, key, copy);
+    if (next === undefined && !isHidden) return false;
+    update(turn, { again: settleGiven(again, key, copy, next) });
+    return true;
+  }
+  const isNamed = ({ seq, session }: Waiting["copy"]): boolean =>
+    session === copy.session && seq === copy.seq;
+  const { item } = entry;
+  const next = isNamed(item.mail) ? otherCopy(turn.state, item, isNamed) : item;
+  const box = boxOfCopy(turn.state, mailbox.store ?? "", copy);
+  const isOnItsWay = allOf(turn.state).some(({ dropped, store }) =>
+    dropped.some(({ id, seq }) => id === key && (store !== box || seq !== copy.seq))
+  );
+  if (next === undefined && !isHidden && !isOnItsWay) return false;
+  const entries = row.entries.flatMap((one): readonly Entry<Queued>[] => {
+    if (one !== entry) return [one];
+    return next === undefined ? [] : [{ ...one, item: next }];
+  });
+  update(turn, {
+    ...inEach(turn.state, (one) => (one.store === box ? settleCopy(one, key, copy.seq) : one)),
+    row: { ...row, entries },
+  });
+  return true;
 }
