@@ -1,7 +1,7 @@
 import type { Message, MessageDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-import { deliveryAttempts } from "../agents/attempts";
+import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
 import {
   closedBeforeSeenText,
   deliveryMode,
@@ -26,12 +26,6 @@ export interface SendStatusContext {
   readonly sessionId: string;
   readonly storedById: ReadonlyMap<string, Message>;
   readonly watched: boolean;
-}
-
-function latestAttempt(source: Message, sessionId: string): MessageDelivery | undefined {
-  return (source.deliveries ?? [])
-    .filter((tried) => tried.session_id === sessionId || tried.session_id === "")
-    .at(-1);
 }
 
 interface UnacceptedWait {
@@ -81,6 +75,10 @@ export function sendStatusMarks(
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined || latest.withdrawn_at != null) return {};
+  if (latest.state === "failed") {
+    const failed = failedSend(source, latest);
+    return failed === undefined ? {} : { sendStatus: failed };
+  }
   const seen = watched || rowsReachBack(rowsSince, source);
   const [attempt] = deliveryAttempts([latest], THIS_SESSION, source.target);
   if (attempt === undefined) return {};
@@ -88,10 +86,6 @@ export function sendStatusMarks(
   const recipient = attempt.keptForRole === true ? (source.target ?? THIS_SESSION) : THIS_SESSION;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
-  if (attempt.state === "failed") {
-    const own = taken || (source.author.kind === "user" && latest.reply_id == null);
-    return own ? { sendStatus: words } : {};
-  }
   if (!taken) {
     const wait = unacceptedWait(source, latest);
     if (wait === undefined || now >= wait.end) return {};

@@ -377,6 +377,7 @@ async function expectRecordHeadNamesNoUrgency(
   record: Locator,
   seeded: SeededRecord,
   clock: number,
+  age: "long" | "short",
   strip?: Locator
 ): Promise<void> {
   await expectRecordRead(record, seeded);
@@ -387,7 +388,7 @@ async function expectRecordHeadNamesNoUrgency(
       "relative"
     ),
     seeded.ask.created_at,
-    expectedAgeWords(seeded.ask.created_at, clock, "short"),
+    expectedAgeWords(seeded.ask.created_at, clock, age),
     true
   );
   const head = card.locator("[data-ask-card-head]");
@@ -796,7 +797,8 @@ test("Inbox drawer completed high and blocking ask cards name no urgency in the 
         card,
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
-        seeded.clock
+        seeded.clock,
+        "short"
       );
     }
   } finally {
@@ -813,6 +815,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
   try {
     const page = await readerPage(alice, seeded.clock);
     await holdReadMarks(page);
+    const age = isPhone(page) ? "short" : "long";
     await page.goto("/");
     for (const record of seeded.records) {
       const id = replyRowId(record.ask.id);
@@ -830,6 +833,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
         seeded.clock,
+        age,
         strip
       );
     }
@@ -841,6 +845,7 @@ test("Inbox reading pane, phone reading view and Done name no urgency in a compl
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
         seeded.clock,
+        age,
         isPhone(page) ? readingView(page).locator("[data-inbox-reading-bar]") : undefined
       );
     }

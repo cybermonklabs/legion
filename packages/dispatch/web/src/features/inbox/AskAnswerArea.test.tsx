@@ -14,9 +14,9 @@ import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answ
 import { api } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { AskCard } from "./AskCard";
 import { AskReplyComposer } from "./AskThread";
-import { EMPTY_DRAFT_REFUSAL } from "./draft-store";
 
 const planner: Agent = {
   capabilities: ["steer"],

@@ -4,9 +4,9 @@ import {
   MAX_BROADCAST_RECIPIENTS,
 } from "@legion/contracts/dispatch-api-constants";
 import { AGENT_LIST_REFILLING } from "../../api/client";
+import { ownWords } from "../../lib/own-words";
 import { deliveryCapabilities, MODE_LABELS } from "../conversation/delivery";
 import type { AgentPart } from "../refs/AgentName";
-import { ownWords } from "../threads/quote-reply";
 
 export interface BroadcastExclusionPlan {
   readonly agent: Agent | undefined;
