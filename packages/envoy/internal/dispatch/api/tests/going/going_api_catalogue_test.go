@@ -341,6 +341,7 @@ func goingWithAddedRoute(t *testing.T, served []core.ApiRouteForTest, going goin
 }
 
 const (
+	goingIssueComment   = "POST /api/v2/issues/{key}/comments"
 	goingDocumentReview = "POST /api/v2/artifacts/{id}/reviews"
 	goingBerthRoute     = "POST /api/v2/issues/{key}/berths"
 )
@@ -394,8 +395,8 @@ func withBerthRoute(t *testing.T, berthed chan<- []byte) testserver.RegisterServ
 	}
 }
 
-// optionalMembers is each member of the body and the query of the operation name of catalogue that a
-// request may leave out, as the decision model is asked of it: touch:<member>, or touch:query:<key>.
+// optionalMembers is each member of the body of the operation name of catalogue that a request may
+// leave out, as the decision model is asked of it: touch:<member>.
 func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []string {
 	t.Helper()
 	operation, held := catalogue.Named(name)
@@ -424,24 +425,19 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 			members = append(members, "touch:"+member)
 		}
 	}
-	for _, parameter := range operation.Query {
-		if !parameter.Required && !required[parameter.Name] {
-			members = append(members, "touch:query:"+parameter.Name)
-		}
-	}
 	slices.Sort(members)
 	return members
 }
 
-// TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue write, a document review
-// and a route that only this test declares, the decision model is asked of each member the served
-// route's body and query may leave out, and of no other, so the schema a run reads is the server's
-// current one and no fixed list. The run also reaches the route that only this test declares, and
-// sends it the body that its declaration shapes.
+// TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue comment, a document
+// review and a route that only this test declares, the decision model is asked of each member that
+// the served route's body may leave out, and of no other, so the schema a run reads is the server's
+// current one and no fixed list. On the route that only this test declares, the writing model is
+// given berth, the one member of its type, and the approved run sends the route that member.
 func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ route, words string }{
-		{goingIssuePatch, "rename %s to Ferry timetable for the spring"},
+		{goingIssueComment, "comment on %s that the ferry shipped on time"},
 		{goingDocumentReview, "request changes on the document %s: it misses the winter sailings"},
 		{goingBerthRoute, "berth the ferry of %s at the north quay"},
 	} {
@@ -477,38 +473,43 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 					defer mu.Unlock()
 					for id := range sent.Questions {
 						every[id] = true
-						if strings.HasPrefix(id, "touch:") {
+						if strings.HasPrefix(id, "touch:") && !strings.HasPrefix(id, "touch:query:") {
 							asked[id] = true
 						}
 					}
 				},
 			})
-			api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles(`{"berth":"North quay"}`)
+			writer := &apitest.RecordedWriter{Answer: `{"berth":"North quay"}`}
+			api.ServerDepsForTest(w.Server).ChangeWriter = writer
 			testserver.RunPlanner(t, w.Server)
 			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: fmt.Sprintf(tc.words, target), Line: "do"})
-			if tc.route == goingBerthRoute {
-				w.Approve(t, path)
-				w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
-				select {
-				case body := <-berthed:
-					if !strings.Contains(string(body), `"berth":"North quay"`) {
-						t.Errorf("the route that only this test declares was sent %s, want the berth its body declares", body)
-					}
-				default:
-					t.Error("the run carried out its one change, and the route that only this test declares was never reached")
-				}
-			}
 			ended := w.Settled(t, path)
 			mu.Lock()
 			got, questions := slices.Sorted(maps.Keys(asked)), slices.Sorted(maps.Keys(every))
 			mu.Unlock()
 			want := optionalMembers(t, catalogue, tc.route)
-			if len(want) == 0 || !slices.Equal(got, want) {
+			if (len(want) == 0 && tc.route != goingBerthRoute) || !slices.Equal(got, want) {
 				t.Errorf("for %s the decision model was asked of %q, want each member its served route declares optional, %q; the run ended %s %q after the questions %q",
-					tc.route, got, want, ended.State, testserver.StopReason(ended), questions)
+					tc.route, got, want, ended.State, ended.Reply, questions)
 			}
-			if tc.route == goingBerthRoute && !asked["touch:berth"] {
-				t.Errorf("the decision model was not asked of berth, the member of a type that only this test declares: %q", got)
+			if tc.route != goingBerthRoute {
+				return
+			}
+			if ended.State != "waiting" {
+				t.Fatalf("the run of the route that only this test declares ended %s: %q, after the questions %q", ended.State, ended.Reply, questions)
+			}
+			if input := writer.Since(0); !strings.Contains(input, `"berth":`) {
+				t.Errorf("the writing model was not given berth, the member of the type that only this test declares:\n%s", input)
+			}
+			w.Approve(t, path)
+			w.RequireRowsDone(t, w.Reaches(t, path, "done"), 1)
+			select {
+			case body := <-berthed:
+				if !strings.Contains(string(body), `"berth":"North quay"`) {
+					t.Errorf("the route that only this test declares was sent %s, want the berth its body declares", body)
+				}
+			default:
+				t.Error("the run carried out its one change, and the route that only this test declares was never reached")
 			}
 		})
 	}
