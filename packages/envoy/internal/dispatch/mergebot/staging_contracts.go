@@ -66,6 +66,4 @@ type StagingStore interface {
 	// the claim holds another time, it keeps nothing and answers ErrStagingClaimTaken.
 	KeepStagingClaim(ctx context.Context, repo string, own time.Time, interval, margin time.Duration) (claimedAt time.Time, kept bool, err error)
 	ReturnStagingClaim(ctx context.Context, repo string, claimedAt, kept time.Time) error
-	// LeaseStands refuses (duty.ErrFenced) where a later holder took a lease whose fence ctx holds.
-	LeaseStands(ctx context.Context) error
 }

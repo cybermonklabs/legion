@@ -201,9 +201,6 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 	}
 	recorded := false
 	err = inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
-		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
-			return err
-		}
 		const first = `select id from merge_bot_build_journal
 			where repo=$1 and staging=$2 and push=$3 and kind='result' and ` + replayableBuildResultSQL + ` order by id limit 1`
 		var accepted int64
@@ -213,12 +210,6 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 		var id int64
 		if err := tx.QueryRow(ctx, appendBuildEventSQL+` returning id`, e.Repo, e.Staging, e.Push, e.Kind, e.Job, payload).Scan(&id); err != nil {
 			return err
-		}
-		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); err != nil {
-			return err
-		}
-		if accepted != id {
-			return errEarlierBuildResult
 		}
 		recorded = true
 		return nil

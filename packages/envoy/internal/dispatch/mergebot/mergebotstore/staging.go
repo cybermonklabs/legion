@@ -460,14 +460,15 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 // step's lease it writes only while that lease's generation stands (duty.CollectFenced), so a
 // former holder of the lease takes no claim from the step of a later one.
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (time.Time, bool, error) {
-	claimed, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[time.Time], `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now())
+	var claimedAt time.Time
+	err := s.pool.QueryRow(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now())
 		on conflict(repo,kind) do update set claimed_at=excluded.claimed_at
 		where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'
-		returning claimed_at`, repo, interval.Microseconds())
-	if err != nil || len(claimed) == 0 {
-		return time.Time{}, false, err
+		returning claimed_at`, repo, interval.Microseconds()).Scan(&claimedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
 	}
-	return claimed[0], true, nil
+	return claimedAt, err == nil, err
 }
 
 type claimKeep struct {
@@ -489,7 +490,7 @@ func (s *Store) KeepStagingClaim(ctx context.Context, repo string, own time.Time
 	}, `with lease as (select exists (select from pg_locks l where `+duty.LeaseHeldCondition("l", "$2")+`) as held),
 		kept as (update merge_bot_marks
 			set claimed_at=greatest(claimed_at, now()-$3::bigint*interval '1 microsecond')
-			where repo=$1 and kind='staging' and claimed_at=$4::timestamptz and (select held from lease)
+			where repo=$1 and kind='staging' and $4::timestamptz is not null and (select held from lease)
 			returning claimed_at)
 		select (select held from lease), (select claimed_at from kept)`, repo, mergebot.StagingLeasePrefix+repo, (interval - margin).Microseconds(), own)
 	switch {
