@@ -1225,6 +1225,8 @@ fn a_program_that_listens_hears_what_it_hears_when_nobody_watches() {
     for (what, at) in [("all", "s/file"), ("all", "s"), ("all", "s/link"), ("changes", "s/file"), ("changes", "s")] {
         let scratch = common::Scratch::new("listens-to");
         scratch.write("s/file", "A");
+        // The process of another test can have it open until its program starts, and the program here would hear the close.
+        std::thread::sleep(Duration::from_millis(50));
         std::os::unix::fs::symlink("file", scratch.at.join("s/link")).unwrap();
         let words = ["listens-to", what, at, "s/file"];
         let alone = Command::new(*ODD).args(words).current_dir(&scratch.at).output().unwrap();
@@ -1257,10 +1259,15 @@ fn nobody_opens_a_file_where_a_program_only_asks_what_it_may_do_there() {
             let at = scratch.write("file", "A");
             let name = std::ffi::CString::new(at.to_str().unwrap()).unwrap();
             let news = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-            assert!(unsafe { libc::inotify_add_watch(news, name.as_ptr(), libc::IN_ALL_EVENTS) } >= 0);
+            // Not for a close: the process of another test has open what `write` read here, until its program starts, and closes it then. Whoever
+            // opens the file from now on is heard by that.
+            let all = libc::IN_ALL_EVENTS & !libc::IN_CLOSE;
+            assert!(unsafe { libc::inotify_add_watch(news, name.as_ptr(), all) } >= 0);
             let record = record_of(way, &scratch.at, &["may", call, right, at.to_str().unwrap()], Stdio::null(), || {});
-            let mut heard = [0u8; 4096];
-            let size = unsafe { libc::read(news, heard.as_mut_ptr().cast(), heard.len()) };
+            // Each piece of news about a file has four numbers, and the second says what it is.
+            let mut heard = [0u32; 1024];
+            let size = unsafe { libc::read(news, heard.as_mut_ptr().cast(), size_of_val(&heard)) };
+            let heard: Vec<_> = heard[..size.max(0) as usize / 4].chunks(4).map(|one| one[1]).collect();
             unsafe { libc::close(news) };
             let holds = || {
                 let check =
@@ -1271,8 +1278,8 @@ fn nobody_opens_a_file_where_a_program_only_asks_what_it_may_do_there() {
             scratch.write("file", "B");
             let (edited, (is_whole, gaps)) = (holds(), gaps_of(&record));
             fs::remove_file(&at).unwrap();
-            if size > 0 || !is_whole || [before, edited, holds()] != [true, true, false] {
-                wrong.push(format!("{way}, {call} {right}: {size} bytes of news, {before}, {edited}: {gaps:?}"));
+            if !heard.is_empty() || !is_whole || [before, edited, holds()] != [true, true, false] {
+                wrong.push(format!("{way}, {call} {right}: heard {heard:x?}, {before}, {edited}: {gaps:?}"));
             }
         }
     }
