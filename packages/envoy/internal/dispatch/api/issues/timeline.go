@@ -44,6 +44,7 @@ type issueTimeline struct {
 	FoldedAgentSpans   []timelineAgentSpan    `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
 	OmittedAgentSpans  int                    `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200."`
 	childPlans         map[string]workflowstore.IssuePlans
+	taskSigns          timelineOwnTaskSigns
 }
 
 const issueTimelineOptionalBudget = time.Second
@@ -66,9 +67,14 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"omitted_folded_agent_spans also counts one for each such run of a child whose runs come as folded_agent_spans. "+
 	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
-	"The estimate history, the children's spans and the children's runs share one read budget of %[5]s: "+
-	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
-	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
+	"The estimate history, the children's spans, the children's runs and the issue's own early signs share one read budget of %[5]s: "+
+	"signs_incomplete is true where the estimate history, a child run read or an early sign read failed or ran out of it. "+
+	"A failed first read of the children's runs leaves null runs and omitted_runs on every child and null folded_agent_spans. "+
+	"A null span list means the child history could not be read in the budget. "+
+	"On the issue's own tasks, sent_back counts failed tests and reviews. large_pull_request gives the repo, number and "+
+	"predicted duration relative to the repository's median-sized pull request for the largest qualifying visible open pull request. "+
+	"slow_first_run_hours gives the implement hours before the first test or review when that time is in the project's slowest third. "+
+	"Each sign needs at least 50 usable comparisons. The three fields are null on descendant tasks. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
@@ -93,9 +99,10 @@ type timelineTask struct {
 	DoneAt          *time.Time       `json:"done_at"`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
-	documentRef     string
-	planTaskKey     string
-	qualifiedNeeds  []workflowstore.TaskNeed
+	timelineTaskSigns
+	documentRef    string
+	planTaskKey    string
+	qualifiedNeeds []workflowstore.TaskNeed
 }
 
 type timelineRun struct {
@@ -107,6 +114,7 @@ type timelineRun struct {
 	SessionID     string     `json:"session_id"`
 	Agent         string     `json:"agent"`
 	Retrospective bool       `json:"retrospective,omitempty"`
+	id            string
 }
 
 // ReadIssueTimeline sets into's timeline, the member that include=timeline asks for
@@ -120,7 +128,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 	answer := issueTimeline{IssueKey: key, Tasks: []timelineTask{}, ChildIssues: []timelineChildIssue{}, Outputs: []timelineOutput{},
 		FoldedAgentSpans: []timelineAgentSpan{}}
 	factsRead := false
-	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+	err = s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) (err error) {
 		ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
 		if err != nil {
 			return err
@@ -145,6 +153,7 @@ func (s *Server) ReadIssueTimeline(r *http.Request, into *IssueReadV2) error {
 			answer.FoldedAgentSpans = nil
 		}
 		deadline := time.Now().Add(issueTimelineOptionalBudget)
+		defer answer.finishTaskSigns(ctx, tx, deadline, project, viewer, &err)
 		var ratio *timelineEstimateRatio
 		complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 			estimate, readErr := readEstimateRatio(ctx, q, project, viewer, answer.AsOf)
@@ -219,7 +228,7 @@ func (answer *issueTimeline) readOptionalTimeline(ctx context.Context, q pgx.Tx,
 		return false, nil
 	}
 	readErr, restoreErr := documentkit.ReadOnSavepoint(ctx, q, func(tx pgx.Tx) error {
-		err := read(timelineSignsQueryer{tx: tx, deadline: deadline})
+		err := read(timelineSignsQueryer{tx: tx, reads: tx, deadline: deadline})
 		if err == nil && time.Until(deadline) <= 0 {
 			return context.DeadlineExceeded
 		}
@@ -236,6 +245,7 @@ func (answer *issueTimeline) readOptionalTimeline(ctx context.Context, q pgx.Tx,
 
 type timelineSignsQueryer struct {
 	tx       pgx.Tx
+	reads    store.Queryer
 	deadline time.Time
 }
 
@@ -252,14 +262,21 @@ func (q timelineSignsQueryer) Query(ctx context.Context, sql string, args ...any
 	if err := q.setTimeout(ctx); err != nil {
 		return nil, err
 	}
-	return q.tx.Query(ctx, sql, args...)
+	return q.reads.Query(ctx, sql, args...)
 }
 
 func (q timelineSignsQueryer) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := q.setTimeout(ctx); err != nil {
 		return core.RefusedRow{Err: err}
 	}
-	return q.tx.QueryRow(ctx, sql, args...)
+	return q.reads.QueryRow(ctx, sql, args...)
+}
+
+func (q timelineSignsQueryer) WithOwnerReads(ctx context.Context, rule store.OwnerRule, read func(store.Queryer) error) error {
+	return store.AsOwnerIn(ctx, q.tx, rule, func(owner store.Queryer) error {
+		q.reads = owner
+		return read(q)
+	})
 }
 
 func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer model.Viewer, reviewRepos []string, title string, issueDoneAt *time.Time) error {
@@ -336,7 +353,7 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 		return err
 	}
 	answer.finishTaskRoster()
-	return nil
+	return answer.readTaskSignFacts(ctx, q, facts.failedTargets)
 }
 
 func (answer *issueTimeline) readPlan(ctx context.Context, q pgx.Tx, selected workflowstore.MadePlan, labels map[string]string, title string) (string, map[string]bool, error) {
@@ -526,7 +543,7 @@ func timelineRunsOf(steps []model.StepRecord) []timelineRun {
 	for _, step := range steps {
 		if role := workflowstore.StepPhase(step.Kind, step.Role, step.Type); role != "" {
 			run := timelineRun{Role: role, Attempt: step.Attempt, StartedAt: step.StartedAt, EndedAt: step.EndedAt,
-				SessionID: step.Session, Agent: step.Agent, Retrospective: step.Kind == workflowstore.StepKindRetro}
+				SessionID: step.Session, Agent: step.Agent, Retrospective: step.Kind == workflowstore.StepKindRetro, id: step.ID}
 			if step.Result != "" {
 				run.Result = &step.Result
 			}

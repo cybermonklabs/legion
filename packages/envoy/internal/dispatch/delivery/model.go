@@ -85,6 +85,7 @@ type DeliveryPullRequest struct {
 	MergeCommitSHA    *string            `json:"merge_commit_sha"`
 	Additions         *int               `json:"additions"`
 	Deletions         *int               `json:"deletions"`
+	ChangedFiles      *int               `json:"-"`
 	Rework            bool               `json:"rework"`
 	IssueKey          *string            `json:"issue"`
 	Sessions          []string           `json:"sessions"`

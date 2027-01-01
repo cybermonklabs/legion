@@ -61,3 +61,7 @@ const OwnerFillsCopiedSources ownerrule.Rule = "give the sources of a run's copi
 // OwnerFindsCopiedProjects reads which of the names that a Going run copies are projects. To the caller a hidden project
 // looks like a name that no project has, and the copy would lose its protection.
 const OwnerFindsCopiedProjects ownerrule.Rule = "find which names in a run's copies are projects"
+
+// OwnerFiltersTimelinePulls classifies requested pull requests and repositories for timeline signs.
+// Hidden issue links and repository associations still count, while their identities stay in the decision.
+const OwnerFiltersTimelinePulls ownerrule.Rule = "filter the pull requests for issue timeline signs"

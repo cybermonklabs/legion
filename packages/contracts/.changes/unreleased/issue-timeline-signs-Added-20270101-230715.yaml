@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Dispatch issue timeline includes each own task's sent-back count, optional large pull request comparison, and optional slow first implement duration.
+time: 2027-01-01T23:07:15Z
+custom:
+  Issue: INFRA-10248

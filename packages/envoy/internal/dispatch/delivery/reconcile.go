@@ -44,28 +44,29 @@ type PullRequestCloses interface {
 // (RecordDeployedEvents). A worker without an App can replay kept events through its reader,
 // or replay only the pull request heads it can store without one.
 type Reconcile struct {
-	pool            *store.Pool
-	github          *githubapp.Client
-	withoutApp      *githubapp.Client
-	replayPulls     bool
-	pullReplayAfter owedPullPosition
-	events          *events.Broker
-	attributor      *Attributor
-	branches        *Branches
-	prCloses        PullRequestCloses
-	ciRepair        *cievents.RepairStep
-	testHooks       reconcileHooks
-	appCoverage     ProjectAppCoverage
-	interval        time.Duration
-	gitHubReads     githubreads.Recorder
-	pushes          PushImports
-	outcomes        *EventOutcomes
-	clock           reconcileClock
-	parentReadEvery time.Duration
-	buildCommit     string
-	warnedRuns      map[warnedProductionRun]struct{}
-	log             *slog.Logger
-	jobConsumer     *jobConsumerRemoval
+	pool              *store.Pool
+	github            *githubapp.Client
+	withoutApp        *githubapp.Client
+	replayPulls       bool
+	pullReplayAfter   owedPullPosition
+	pullSizeRepoAfter string
+	events            *events.Broker
+	attributor        *Attributor
+	branches          *Branches
+	prCloses          PullRequestCloses
+	ciRepair          *cievents.RepairStep
+	testHooks         reconcileHooks
+	appCoverage       ProjectAppCoverage
+	interval          time.Duration
+	gitHubReads       githubreads.Recorder
+	pushes            PushImports
+	outcomes          *EventOutcomes
+	clock             reconcileClock
+	parentReadEvery   time.Duration
+	buildCommit       string
+	warnedRuns        map[warnedProductionRun]struct{}
+	log               *slog.Logger
+	jobConsumer       *jobConsumerRemoval
 }
 
 type reconcileClock interface {
@@ -301,6 +302,9 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record("record issue.deployed events", err)
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
+	}
+	if err := r.reconcilePullSizes(ctx); err != nil {
+		r.logger().Warn("dispatch delivery: fill changed-file counts of merged pull requests", "error", err)
 	}
 
 	if len(failures) > 0 {

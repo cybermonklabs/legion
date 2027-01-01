@@ -129,7 +129,7 @@ delivery_changes event | each recent change of a pull request, a CI run, an eval
 delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_intents delivery | each sending of a comment, message or broadcast that is committed with the post, with its tries and how it ended at Envoy | until one table holds every delivery of a post, then INFRA-10505 deletes it
 delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes, checks and workflow runs whose facts could not be stored yet, kept whole for another try
-delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
+delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, changed lines and files, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
 delivery_rank_project_revisions duty | a number for each project that rises when its delivery order may have changed
@@ -349,7 +349,7 @@ pull_request_commit_read_heads observation | the pull requests that are known on
 pull_request_deploys link | the deploy with which a pull request's merge went live | until its values are compared with delivery_pull_requests, then INFRA-10022 deletes it | into delivery_pull_requests
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
-pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
+pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state, issue and current counts of changed lines and files
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub

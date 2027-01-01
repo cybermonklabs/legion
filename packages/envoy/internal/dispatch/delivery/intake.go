@@ -260,6 +260,9 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 	if work, kept := keptKinds[kind]; kept {
 		handled = settings != nil && work.settings != settingsUnused
 		apply := in.eventApply()
+		if kind == "pr" {
+			apply.webhookFileCounts = pullSizeOfWebhook(envelope, payload)
+		}
 		apply.handOff = withWebhookEvent(withReceivedAt(withDeliveryID(handling, envelope.SourceEventID), receivedAt), kind)
 		var errs []error
 		wrote, errs = work.apply(apply, ctx, settings, payload)
@@ -468,13 +471,14 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 }
 
 type pullRequestWriter struct {
-	pool       *store.Pool
-	github     *githubapp.Client
-	events     *events.Broker
-	attributor *Attributor
-	clock      pageClock
-	deadlines  deadlineClock
-	log        *slog.Logger
+	pool              *store.Pool
+	github            *githubapp.Client
+	events            *events.Broker
+	attributor        *Attributor
+	clock             pageClock
+	deadlines         deadlineClock
+	log               *slog.Logger
+	webhookFileCounts []int
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -565,7 +569,8 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		Repo: repoFull, Number: number, Title: fetched.Title, URL: fetched.URL, Author: fetched.Author,
 		CreatedAt: &fetched.CreatedAt, MergedAt: fetched.MergedAt, FirstCommitAt: fetched.FirstCommitAt,
 		MergeCommitSHA: fetched.MergeCommitSHA, Additions: fetched.Additions, Deletions: fetched.Deletions,
-		Rework: IsRework(fetched.Title), Sessions: sessionTrailers(messages),
+		ChangedFiles: fetched.ChangedFiles,
+		Rework:       IsRework(fetched.Title), Sessions: sessionTrailers(messages),
 		Attribution: &inputs, Partial: false,
 	}, mergeEventAt)
 }

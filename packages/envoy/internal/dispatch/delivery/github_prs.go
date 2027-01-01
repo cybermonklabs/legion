@@ -34,6 +34,7 @@ type FetchedPullRequest struct {
 	MergeCommitSHA *string
 	Additions      *int
 	Deletions      *int
+	ChangedFiles   *int
 	Body           string
 	HeadRef        string
 	HeadRepo       string
@@ -85,15 +86,32 @@ type pullRequestPayload struct {
 	} `json:"base"`
 
 	headRepositoryDeleted bool
+	fileCountsKnown       bool
+	fileCountsReadAt      *time.Time
 }
 
 func (p *pullRequestPayload) UnmarshalJSON(data []byte) error {
 	type pullResponse pullRequestPayload
-	var response pullResponse
+	var response struct {
+		pullResponse
+		Additions    *int `json:"additions"`
+		Deletions    *int `json:"deletions"`
+		ChangedFiles *int `json:"changed_files"`
+	}
 	if err := json.Unmarshal(data, &response); err != nil {
 		return err
 	}
-	*p = pullRequestPayload(response)
+	*p = pullRequestPayload(response.pullResponse)
+	if response.Additions != nil {
+		p.Additions = *response.Additions
+	}
+	if response.Deletions != nil {
+		p.Deletions = *response.Deletions
+	}
+	if response.ChangedFiles != nil {
+		p.ChangedFiles = *response.ChangedFiles
+	}
+	p.fileCountsKnown = response.Additions != nil && response.Deletions != nil && response.ChangedFiles != nil
 	if p.Head.Repo != nil {
 		return nil
 	}
@@ -160,6 +178,10 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
+	var changedFiles *int
+	if payload.fileCountsKnown {
+		changedFiles = &payload.ChangedFiles
+	}
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -171,6 +193,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		MergeCommitSHA: payload.MergeCommitSHA,
 		Additions:      &additions,
 		Deletions:      &deletions,
+		ChangedFiles:   changedFiles,
 		Body:           payload.Body,
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
@@ -180,6 +203,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githubapp.Client, token, owner, repo string, number int) (pullRequestPayload, error) {
 	pullPath := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), number)
+	started := time.Now()
 	body, status, header, err := readGitHubPage(ctx, waits, client, token, pullPath)
 	if err != nil {
 		return pullRequestPayload{}, fmt.Errorf("fetch %s/%s PR #%d: %w", owner, repo, number, err)
@@ -196,6 +220,9 @@ func fetchPullRequestPayload(ctx context.Context, waits pageClock, client *githu
 	var payload pullRequestPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return pullRequestPayload{}, fmt.Errorf("decode %s/%s PR #%d: %w", owner, repo, number, err)
+	}
+	if payload.fileCountsKnown {
+		payload.fileCountsReadAt = &started
 	}
 	return payload, nil
 }

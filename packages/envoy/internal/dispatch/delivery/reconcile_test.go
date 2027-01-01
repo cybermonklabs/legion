@@ -132,6 +132,45 @@ func TestReconcileClearsLastErrorOnceItSucceedsAgain(t *testing.T) {
 	}
 }
 
+func TestReconcileKeepsDeliveryFreshWhenPullSizeHistoryIsUnavailable(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliverySettings(t, ctx, pool)
+	const repo = "acme/widgets"
+	merged := time.Now().AddDate(0, 0, -90)
+	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+		Repo: repo, Number: 42, Title: "Historical pull request",
+		URL: "https://github.com/acme/widgets/pull/42", Author: "octocat",
+		CreatedAt: new(merged.Add(-24 * time.Hour)), MergedAt: &merged, Additions: new(2), Deletions: new(1),
+		Attribution: &AttributionInputs{HeadRepo: new(repo)},
+	}); err != nil {
+		t.Fatalf("store the merged pull request: %v", err)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/actions/workflows/.github%2Fworkflows%2Fpr-checks.yml/runs", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"total_count": 0, "workflow_runs": []any{}})
+	})
+	var requested atomic.Bool
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		requested.Store(true)
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
+	})
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	if !requested.Load() {
+		t.Fatal("the delivery reconcile made no size-history request")
+	}
+	settings, err := GetSettings(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.LastError != nil {
+		t.Fatalf("delivery reconcile failed after an unavailable size: %s", *settings.LastError)
+	}
+	if settings.LastReconcileAt == nil {
+		t.Fatal("delivery reconcile did not record a successful pass")
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestReconcileMarksA404PullRequestUnfetchableAndSkipsItUntilItRecovers(t *testing.T) {
 	t.Parallel()

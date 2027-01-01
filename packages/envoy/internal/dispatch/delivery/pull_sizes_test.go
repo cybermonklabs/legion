@@ -1,0 +1,464 @@
+package delivery
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
+)
+
+func TestPullSizeHistoryBoundsAndContinues(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+		(repo, number, title, url, author, created_at, merged_at, additions, deletions)
+		select 'acme/widgets', n, '', '', '', now() - interval '1 day' - n * interval '1 minute',
+			now() - (205 - n) * interval '1 minute', 1, 1
+		from generate_series(1,205) n`); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var requests atomic.Int32
+	pullAlias := regexp.MustCompile(`p([0-9]+):\s*pullRequest\(number:\s*([0-9]+)\)`)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Query string }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		aliases := pullAlias.FindAllStringSubmatch(body.Query, -1)
+		if len(aliases) != 50 {
+			t.Errorf("GraphQL request has %d pull requests, want 50", len(aliases))
+		}
+		if requests.Add(1) == 1 {
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []map[string]any{
+				{"type": "INTERNAL", "path": []string{"repository"}, "message": "temporary GitHub failure"},
+			}})
+			return
+		}
+		answer := make(map[string]any, len(aliases))
+		for _, alias := range aliases {
+			n, err := strconv.Atoi(alias[2])
+			if err != nil || n < 6 || n > 205 {
+				t.Errorf("unexpected pull request %s", alias[2])
+			}
+			answer["p"+alias[1]] = map[string]any{"number": n, "state": "MERGED", "changedFiles": 4}
+		}
+		mustEncode(t, w, map[string]any{"data": map[string]any{"repository": answer}})
+	})
+	r := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	count := func(want int) {
+		t.Helper()
+		var got int
+		if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where changed_files = 4`).Scan(&got); err != nil || got != want {
+			t.Errorf("filled %d pull requests, want %d: %v", got, want, err)
+		}
+	}
+	if err := r.reconcilePullSizes(ctx); err == nil {
+		t.Error("the failed batch did not report an error")
+	}
+	if got := requests.Load(); got != 4 {
+		t.Errorf("first pass used %d GitHub requests, want 4", got)
+	}
+	count(150)
+	if err := r.reconcilePullSizes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := requests.Load(); got != 5 {
+		t.Errorf("two passes used %d GitHub requests, want 5", got)
+	}
+	count(200)
+}
+
+func TestPullSizeHistoryStopsAtRateLimit(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+		(repo, number, title, url, author, created_at, merged_at, additions, deletions)
+		select 'acme/widgets', n, '', '', '', now() - interval '1 day', now(), 1, 1
+		from generate_series(1,51) n`); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var requests atomic.Int32
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.Header().Set("X-RateLimit-Remaining", "0")
+		w.Header().Set("Retry-After", "60")
+		http.Error(w, `{"message":"API rate limit exceeded"}`, http.StatusForbidden)
+	})
+	r := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	if err := r.reconcilePullSizes(ctx); err == nil {
+		t.Fatal("history read did not return the rate limit")
+	} else if _, limited := githubapp.AsRateLimit(err); !limited {
+		t.Fatalf("history read returned %v, want a rate limit", err)
+	}
+	if got := requests.Load(); got != 1 {
+		t.Errorf("rate-limited pass sent %d requests, want 1", got)
+	}
+	var tried int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_pull_requests where size_read_tried_at is not null`).Scan(&tried); err != nil || tried != 0 {
+		t.Errorf("rate-limited pass deferred %d pull requests, want 0: %v", tried, err)
+	}
+}
+
+func TestPullSizeHistoryWindowKeepsDistinctPulls(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
+		select repo, number, '', '', '', now() - interval '1 day' - recency * interval '1 minute',
+			now() - interval '1 hour' + recency * interval '1 minute', 1, 1, files
+		from (values ('acme/widgets', 44, 3, null), ('Acme/Widgets', 44, 3, 4), ('ACME/WIDGETS', 44, 3, 5),
+			('acme/widgets', 43, 3, null), ('acme/widgets', 42, 2, 7),
+			('acme/widgets', 45, 4, 0), ('acme/other', 99, 5, 8)) as seed(repo, number, recency, files)`); err != nil {
+		t.Fatal(err)
+	}
+	type pullSize struct {
+		repo   string
+		number int
+		files  int64
+	}
+	for _, tc := range []struct {
+		name          string
+		limit         int
+		includeUnread bool
+		want          []pullSize
+	}{
+		{name: "first pull", limit: 1, includeUnread: true, want: []pullSize{{"Acme/Widgets", 44, 4}}},
+		{name: "with unread", limit: 2, includeUnread: true, want: []pullSize{{"Acme/Widgets", 44, 4}, {"acme/widgets", 43, -1}}},
+		{name: "known only", limit: 2, want: []pullSize{{"Acme/Widgets", 44, 4}, {"acme/widgets", 42, 7}}},
+	} {
+		query := `select repo, number, coalesce(changed_files, -1) from (` + PullSizeWindowSQL("$1", "$2", tc.includeUnread) + `) history
+			order by merged_at desc, number desc`
+		rows, err := pool.Query(ctx, query, "acme/widgets", tc.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pullSize, error) {
+			var pull pullSize
+			err := row.Scan(&pull.repo, &pull.number, &pull.files)
+			return pull, err
+		})
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%s history returned %v, want %v: %v", tc.name, got, tc.want, err)
+		}
+	}
+}
+
+func TestOpenPullSizeUsesHeadReadAndInvalidatesOnHeadOrBaseChange(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	headSHA, baseSHA := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	fake.handle("GET /repos/acme/widgets/pulls/42", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"number": 42, "state": "open", "additions": 13, "deletions": 2, "changed_files": 7,
+			"head": map[string]any{"sha": headSHA, "ref": "change"},
+			"base": map[string]any{"sha": baseSHA, "ref": "main", "repo": map[string]any{"full_name": "acme/widgets"}}})
+	})
+	r := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+	token, err := r.github.RepositoryToken(ctx, "acme", "widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := fetchPullRequestPayload(ctx, r.clock, r.github, token, "acme", "widgets", 42)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	head := headRow("acme/widgets", "", payload, headAttributionResult{}, &now)
+	write := func(h PullRequestHead) {
+		t.Helper()
+		if _, err := upsertPullRequestHead(ctx, pool, nil, h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want []int64) {
+		t.Helper()
+		var got []int64
+		var storedHead, storedBase *string
+		err := pool.QueryRow(ctx, `select file_counts, file_counts_head_sha, file_counts_base_ref
+			from pull_request_heads where repo = 'acme/widgets' and number = 42`).Scan(&got, &storedHead, &storedBase)
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("open pull counts = %v, want %v: %v", got, want, err)
+		}
+		if want == nil && (storedHead != nil || storedBase != nil) ||
+			want != nil && (storedHead == nil || storedBase == nil || *storedHead != headSHA || *storedBase != "main") {
+			t.Errorf("open pull counts %v were recorded for head %v and base %v", got, storedHead, storedBase)
+		}
+	}
+	write(head)
+	check([]int64{13, 2, 7})
+	write(PullRequestHead{Repo: head.Repo, Number: 42, HeadSHA: headSHA, BaseRef: "main", BaseSHA: strings.Repeat("d", 40),
+		State: "open", EventAt: new(now.Add(time.Minute)), FromEvent: true})
+	check([]int64{13, 2, 7})
+	write(PullRequestHead{Repo: head.Repo, Number: 42, HeadSHA: headSHA, BaseRef: "stable", State: "open",
+		EventAt: new(now.Add(time.Minute)), FromEvent: true})
+	check([]int64{13, 2, 7})
+	write(PullRequestHead{Repo: head.Repo, Number: 42, HeadSHA: headSHA, BaseRef: "stable", State: "open", EventAt: new(now.Add(2 * time.Minute)), FromEvent: true})
+	check(nil)
+	head.EventAt = new(now.Add(3 * time.Minute))
+	write(head)
+	check([]int64{13, 2, 7})
+	write(PullRequestHead{Repo: head.Repo, Number: 42, HeadSHA: strings.Repeat("c", 40), BaseRef: "main", State: "open", EventAt: new(now.Add(4 * time.Minute)), FromEvent: true})
+	check(nil)
+}
+
+func TestOpenPullSizeUsesTheWebhookForItsHeadAndBase(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	in := newPullIntake(tuningFor(t), nil, IntakeDeps{Pool: pool, Attributor: NewAttributor()})
+	const repo, number = "acme/widgets", 42
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, event := range []struct {
+		action, revision, bodyBase string
+		files                      int
+		want                       []int64
+	}{
+		{"opened", "a", "main", 3, []int64{13, 2, 3}},
+		{"synchronize", "b", "main", 7, []int64{13, 2, 7}},
+		{"synchronize", "c", "old-base", 99, nil},
+	} {
+		head := strings.Repeat(event.revision, 40)
+		updated := now.Add(time.Duration(i) * time.Second).Format(time.RFC3339)
+		body := windowPullRequestBody(event.action, number, head, updated, event.files, 13, 2)
+		body["pull_request"].(map[string]any)["base"].(map[string]any)["ref"] = event.bodyBase
+		envelope := windowBodyEnvelope(t, "size-"+event.revision, "pr.42", "pull_request", body)
+		fields := withTestIDs(map[string]string{
+			"kind": "pr", "action": event.action, "number": "42", "repo": repo, "state": "open",
+			"head_sha": head, "base_ref": "main", "head_repo": repo, "updated_at": updated,
+		}, repo, number)
+		payload, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope.Payload = string(payload)
+		if _, failures := in.route(ctx, nil, envelope); len(failures) != 0 {
+			t.Fatalf("%s wrote with failures: %v", event.action, failures)
+		}
+		var storedHead string
+		var counts []int64
+		err = pool.QueryRow(ctx, `select head_sha, file_counts from pull_request_heads where repo = $1 and number = $2`, repo, number).
+			Scan(&storedHead, &counts)
+		if err != nil || storedHead != head || !slices.Equal(counts, event.want) {
+			t.Fatalf("%s stored head %q and counts %v, want %q and %v: %v", event.action, storedHead, counts, head, event.want, err)
+		}
+	}
+}
+
+func TestOpenPullSizeWriterPrefersNewestRead(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	readAt := time.Now().UTC().Truncate(time.Microsecond)
+	head := PullRequestHead{
+		Repo: "acme/widgets", Number: 42, HeadSHA: strings.Repeat("a", 40), HeadRef: "change",
+		BaseRef: "main", State: "open", EventAt: new(readAt.Add(-time.Hour)),
+	}
+	for _, tc := range []struct {
+		name      string
+		readAt    time.Time
+		files     int
+		wantFiles int64
+	}{
+		{name: "initial read", readAt: readAt, files: 7, wantFiles: 7},
+		{name: "older read arrives later", readAt: readAt.Add(-time.Minute), files: 3, wantFiles: 7},
+		{name: "incoming wins at the same read time", readAt: readAt, files: 9, wantFiles: 9},
+	} {
+		head.fileCounts = []int{13, 2, tc.files}
+		head.fileCountsReadAt = &tc.readAt
+		written, err := upsertPullRequestHead(ctx, pool, nil, head)
+		if err != nil || !written.applied {
+			t.Fatalf("%s: matching head write applied = %t: %v", tc.name, written.applied, err)
+		}
+		var got []int64
+		var gotReadAt time.Time
+		err = pool.QueryRow(ctx, `select file_counts, file_counts_read_at from pull_request_heads
+			where repo = 'acme/widgets' and number = 42`).Scan(&got, &gotReadAt)
+		want := []int64{13, 2, tc.wantFiles}
+		if err != nil || !slices.Equal(got, want) || !gotReadAt.Equal(readAt) {
+			t.Errorf("%s: saved %v at %v, want %v at %v: %v", tc.name, got, gotReadAt, want, readAt, err)
+		}
+	}
+}
+
+func TestPullSizeHistoryBacksOffUnavailablePulls(t *testing.T) {
+	t.Parallel()
+	for _, unavailable := range []string{"repository refused", "pull request missing"} {
+		t.Run(unavailable, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if _, err := pool.Exec(ctx, `insert into delivery_pull_requests
+				(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
+				select 'acme/widgets', n, '', '', '', now() - interval '1 day', now() - (241 - n) * interval '1 minute',
+					2, 1, case when n > 42 then 4 end
+				from generate_series(41,241) n`); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			var requests atomic.Int32
+			fake.handle("POST /graphql", func(w http.ResponseWriter, req *http.Request) {
+				requests.Add(1)
+				var body struct{ Query string }
+				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+					t.Error(err)
+					return
+				}
+				if strings.Count(body.Query, ":pullRequest(") != 1 || !strings.Contains(body.Query, "p42:pullRequest(number:42)") {
+					t.Errorf("requested %s, want only pull request 42", body.Query)
+				}
+				if unavailable == "repository refused" {
+					http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+					return
+				}
+				mustEncode(t, w, map[string]any{"data": map[string]any{"repository": map[string]any{"p42": nil}}})
+			})
+			r := NewReconcile(pool, fake.newTestClient(), nil, NewAttributor())
+			if err := r.reconcilePullSizes(ctx); err == nil {
+				t.Error("historical pull size refusal went unreported")
+			}
+			if err := r.reconcilePullSizes(ctx); err != nil || requests.Load() != 1 {
+				t.Errorf("second pass requested an unavailable size: %d requests, %v", requests.Load(), err)
+			}
+			for _, age := range []int{1, 25} {
+				mark, err := pool.Exec(ctx, `update delivery_pull_requests set size_read_tried_at = now() - $1::integer * interval '1 hour'
+					where repo = 'acme/widgets' and number = 42 and size_read_tried_at is not null`, age)
+				if err != nil || mark.RowsAffected() != 1 {
+					t.Fatalf("age the unavailable pull request mark to %d hours: %s, %v", age, mark, err)
+				}
+				err = r.reconcilePullSizes(ctx)
+				if age == 1 && (err != nil || requests.Load() != 1) {
+					t.Errorf("pass after 1 hour sent %d total requests, want 1: %v", requests.Load(), err)
+				}
+				if age == 25 && (err == nil || requests.Load() != 2) {
+					t.Errorf("pass after 25 hours sent %d total requests, want 2 and a refusal: %v", requests.Load(), err)
+				}
+			}
+		})
+	}
+}
+
+func TestPullSizeHistoryReadsBounded(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repos = 20
+	seedPullSizeHistory(t, pool, repos, true)
+	fill := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory}}
+	var repo string
+	var numbers []int
+	if err := pool.QueryRow(ctx, fill.SQL, fill.Args...).Scan(&repo, &numbers); err != nil ||
+		repo != "bench/repo-1" || !slices.Equal(numbers, []int{10000}) {
+		t.Fatalf("fill returned %s %v, want bench/repo-1 [10000]: %v", repo, numbers, err)
+	}
+	fit := explaintest.Statement{SQL: PullSizeWindowSQL("$1", "$2", false), Args: []any{"bench/repo-1", PullSizeHistory}}
+	var count, oldest int
+	if err := pool.QueryRow(ctx, `select count(*), min(number) from (`+fit.SQL+`) history`, fit.Args...).Scan(&count, &oldest); err != nil ||
+		count != 199 || oldest != 9801 {
+		t.Fatalf("fit returned %d pulls down to #%d, want 199 down to #9801: %v", count, oldest, err)
+	}
+	for _, check := range []struct {
+		name      string
+		statement explaintest.Statement
+		maxRows   float64
+	}{
+		{name: "fit", statement: fit, maxRows: 400},
+		{name: "fill", statement: fill, maxRows: repos*400 + repos + 1},
+	} {
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, pool, check.statement, mode, "json")
+			var rows, loops float64
+			for _, scan := range explaintest.ScanReads(t, plan) {
+				if scan.Relation == "delivery_pull_requests" {
+					rows += scan.RowsRead
+					loops += scan.Node.Loops
+				}
+			}
+			if loops == 0 || rows > check.maxRows {
+				t.Errorf("%s under %s read %.0f delivery pull rows in %.0f scans, want at least one scan and at most %.0f rows:\n%s",
+					check.name, mode, rows, loops, check.maxRows, explaintest.Outline(t, plan))
+			}
+			t.Logf("%s under %s read %.0f delivery pull rows in %.0f scans", check.name, mode, rows, loops)
+		}
+	}
+}
+
+func seedPullSizeHistory(t testing.TB, pool *store.Pool, repos int, oldTail bool) {
+	t.Helper()
+	ctx := t.Context()
+	seed, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	if _, err := seed.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+		t.Fatal(err)
+	}
+	inserted, err := seed.Exec(ctx, `insert into delivery_pull_requests
+		(repo, number, title, url, author, created_at, merged_at, additions, deletions, changed_files)
+		select repo, n, '', '', '',
+			now() - interval '1 month' - n * interval '1 second',
+			now() - interval '1 week' + n * interval '1 second', 60, 40,
+			case when ($1::boolean and n <= 9800) or (repo = 'bench/repo-1' and n = 10000) then null else 4 end
+		from (
+			select 'bench/repo-' || r as repo, n from generate_series(1,$2::int) r cross join generate_series(1,10000) n
+			union all select 'Bench/Repo-1', 9999
+		) pulls`, oldTail, repos)
+	if want := int64(repos*10000 + 1); err != nil || inserted.RowsAffected() != want {
+		t.Fatalf("seeded %d pull rows, want %d: %v", inserted.RowsAffected(), want, err)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `analyze delivery_pull_requests`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkPullSizeHistoryRead(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		oldTail bool
+	}{
+		{name: "all_filled"},
+		{name: "old_tail_unread", oldTail: true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			pool, ctx := storetest.Open(b).Pool, b.Context()
+			statement := explaintest.Statement{SQL: unreadPullSizes, Args: []any{"", PullSizeHistory}}
+			seedPullSizeHistory(b, pool, 20, tc.oldTail)
+			var repo string
+			var numbers []int
+			err := pool.QueryRow(ctx, statement.SQL, statement.Args...).Scan(&repo, &numbers)
+			if err != nil || repo != "bench/repo-1" || !slices.Equal(numbers, []int{10000}) {
+				b.Fatalf("unread control returned %s %v, want bench/repo-1 [10000]: %v", repo, numbers, err)
+			}
+			if _, err := pool.Exec(ctx, `update delivery_pull_requests set changed_files = 4
+				where repo = 'bench/repo-1' and number = 10000`); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `analyze delivery_pull_requests`); err != nil {
+				b.Fatal(err)
+			}
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainBuffered(b, ctx, pool, statement, mode, "text")
+				b.Logf("%s on 200000 merged pull requests and one case variant in 20 repositories\n%s", mode, plan)
+			}
+			for b.Loop() {
+				if err := pool.QueryRow(ctx, statement.SQL, statement.Args...).Scan(&repo, &numbers); !errors.Is(err, pgx.ErrNoRows) {
+					b.Fatalf("history read returned %s %v, want no candidates: %v", repo, numbers, err)
+				}
+			}
+		})
+	}
+}

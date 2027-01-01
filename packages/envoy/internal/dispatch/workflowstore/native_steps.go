@@ -18,19 +18,19 @@ type RecordedStepPass struct {
 }
 
 // IssueNativeSteps returns the caller's visible attempts. When observe is set,
-// it also observes every projected run and returns the standing pass of each task.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, error) {
+// it also observes every projected run and returns the standing passes and named failure targets.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, map[string][]string, error) {
 	held, err := IssueHasTaskAttempts(ctx, q, issue)
 	if err != nil || !held {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	w, err := readTaskWorkflowFacts(ctx, q, issue)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if observe != nil && w.Plan.TaskForm() {
 		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	projectionSight := visible
@@ -38,7 +38,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 		projectionSight = func(string) bool { return true }
 	}
 	if err := w.ProjectNativeSteps(ctx, q, plans, projectionSight); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if hiddenPull != nil {
 		for i := range w.Attempts {
@@ -55,6 +55,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 	}
 	steps := make([]model.StepRecord, 0, len(w.Attempts))
 	var passes map[string]RecordedStepPass
+	var failures map[string][]string
 	ordinals := make(map[nativeStepOrdinal]int)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
@@ -82,9 +83,18 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 			ordinals[key]++
 			step.Attempt = ordinals[key]
 			steps = append(steps, step)
+			if observe != nil && step.Result == ResultFailed && attempt.Report != nil {
+				targets, decided := w.reportFailureTargets(attempt)
+				if decided || len(attempt.Report.FailedTasks) != 0 {
+					if failures == nil {
+						failures = make(map[string][]string)
+					}
+					failures[step.ID] = append([]string{}, targets...)
+				}
+			}
 		}
 	}
-	return steps, passes, nil
+	return steps, passes, failures, nil
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses

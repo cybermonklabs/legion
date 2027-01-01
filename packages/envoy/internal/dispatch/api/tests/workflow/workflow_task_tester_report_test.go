@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -674,6 +675,29 @@ func TestTaskTesterFailureReturnsTheInputWhosePullHoldsTheFailedCheck(t *testing
 	if next == inputs["left"] || apitest.TaskAttemptIn(t, after, next).Previous != inputs["left"] ||
 		apitest.TaskSlotIn(t, after, "right").Attempt != inputs["right"] {
 		t.Fatalf("the left check's failure did not return only the left input %s: %+v", inputs["left"], after.Tasks)
+	}
+	request := apitest.DispatchRequest(t, f.Handler, http.MethodGet,
+		"/api/v2/issues/"+f.Issue.Key+"?exclude=artifacts&include=timeline", nil, "alice")
+	response := apitest.WantStatus(t, "read the returned tasks on the timeline", request, http.StatusOK)
+	type taskCount struct {
+		Key      string `json:"key"`
+		SentBack *int   `json:"sent_back"`
+	}
+	var issue struct {
+		Timeline struct {
+			Tasks []taskCount `json:"tasks"`
+		} `json:"timeline"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &issue); err != nil {
+		t.Fatal(err)
+	}
+	for task, count := range map[string]int{"left": 1, "right": 0, "test": 0} {
+		i := slices.IndexFunc(issue.Timeline.Tasks, func(row taskCount) bool { return row.Key == task })
+		if i < 0 {
+			t.Errorf("timeline omits task %q", task)
+		} else if got := issue.Timeline.Tasks[i].SentBack; got == nil || *got != count {
+			t.Errorf("%s: sent_back = %v, want %d", task, got, count)
+		}
 	}
 }
 

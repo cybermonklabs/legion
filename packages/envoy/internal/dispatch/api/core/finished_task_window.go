@@ -65,9 +65,11 @@ const finishedTaskNativeLaunch = `
 		limit 1
 	) l on l.session <> '' and not (l.kind = $6 and a.task->>'role' is not distinct from $6)`
 
-const finishedTaskNativeSight = `
+const finishedTaskNativeVisible = `
 	a.started_at <= $2
-	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))
+	and ($3 or a.team_project in ('', $1) or a.team_project = any($4::text[]))`
+
+const finishedTaskNativeSight = finishedTaskNativeVisible + `
 	and not exists (select from workflow_nodes n where n.kind = 'step' and n.id = a.id::text)`
 
 const finishedTaskPositionalSight = `
