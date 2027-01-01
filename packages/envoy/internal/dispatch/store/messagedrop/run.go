@@ -28,7 +28,7 @@ var stopOfOlderBuild = `: SQLSTATE (42P01: relation "(public\.)?(` + strings.Joi
 const endStepsOfMessages = `
 	insert into public.key_fills (table_name, started_at, done_at)
 	select step, case when begun then now() end, now()
-	from unnest($1::text[]) step, (select exists (select from public.key_fills where started_at is not null)) fill(begun)
+	from unnest($1::text[]) step, (select exists (select from public.key_fills where started_at is not null and done_at is distinct from started_at)) fill(begun)
 	union all select 'moved_post_writers', null, now()
 	on conflict (table_name) do update
 	set started_at = coalesce(key_fills.started_at, excluded.started_at), done_at = coalesce(key_fills.done_at, excluded.done_at)

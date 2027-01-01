@@ -26,6 +26,8 @@ func drop(t *testing.T, database *store.Store) messagedrop.Comparison {
 
 const tablesStand = `select to_regclass('public.messages') is not null`
 
+const startedSteps = `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where started_at is not null`
+
 const stateOfThePause = `select concat_ws(' ', case when paused then 'paused' else 'goes on' end, coalesce(stopped_because, '-')) from key_fill_control`
 
 func stateAfterRun(t *testing.T, database *store.Store) string {
@@ -53,7 +55,6 @@ func stateAfterRun(t *testing.T, database *store.Store) string {
 
 func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
 	t.Parallel()
-	const begun = `select count(*)::int from key_fills where started_at is not null`
 	t.Run("one that stood in events", func(t *testing.T) {
 		t.Parallel()
 		database := migrated(t, "fill_in_events.sql")
@@ -70,12 +71,16 @@ func TestTheFillIsAsItWasOnceTheTablesAreGone(t *testing.T) {
 	})
 	t.Run("one that had not begun", func(t *testing.T) {
 		t.Parallel()
-		database := migrated(t, "release_one_rows.sql")
+		database := released(t, "release_one_rows.sql")
+		before := read[string](t, database, startedSteps)
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
 		if state := stateAfterRun(t, database); state != "paused -" {
 			t.Errorf("the fill is now: %s", state)
 		}
-		if started := read[int](t, database, begun); started != 0 {
-			t.Errorf("%d steps have a start", started)
+		if after := read[string](t, database, startedSteps); after != before {
+			t.Errorf("the fill has the started steps %q, want %q as before the migration", after, before)
 		}
 		run(t, database, `update key_fill_control set paused = false`)
 	})

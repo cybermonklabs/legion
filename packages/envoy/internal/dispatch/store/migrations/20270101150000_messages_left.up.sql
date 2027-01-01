@@ -40,10 +40,11 @@ order by refusal.place
 end
 $refusal$;
 
--- A step that walks a table which goes has ended. started_at says whether the fill has begun, so it is set only where another
--- step has one. The build before passes over a step whose table is gone only if that step has both times.
+-- A step that walks a table which goes has ended. started_at says whether the fill has begun, so it is set only where the fill
+-- has started another step. A step with two equal times is no start: a migration wrote it with its table, already ended. The
+-- build before passes over a step whose table is gone only if that step has both times.
 insert into public.key_fills (table_name, started_at, done_at)
-select step, case when exists (select from public.key_fills where started_at is not null) then now() end, now()
+select step, case when exists (select from public.key_fills where started_at is not null and done_at is distinct from started_at) then now() end, now()
 from unnest(array['message_block_state', 'message_blocks', 'message_deliveries', 'message_deliveries_error_author',
   'message_deliveries_error_receipts', 'message_send_request_keys', 'messages', 'user_agent_thread_dismissed']) step
 on conflict (table_name) do update
@@ -57,7 +58,7 @@ on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, exc
 -- the trigger refuses, also after clear-stop. Its text reaches whoever starts the fill, in this build and in the one before.
 do $hold$
 declare
-  begun boolean := exists (select from public.key_fills where started_at is not null);
+  begun boolean := exists (select from public.key_fills where started_at is not null and done_at is distinct from started_at);
 begin
   if exists (select from public.messages) then
     create function public.key_fill_waits_for_message_tables() returns trigger

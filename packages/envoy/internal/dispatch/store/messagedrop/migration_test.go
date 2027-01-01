@@ -68,9 +68,13 @@ func TestTheMigrationRefusesInThreeStates(t *testing.T) {
 	})
 	t.Run("a fill that has not begun", func(t *testing.T) {
 		t.Parallel()
-		database := migrated(t, "release_one_rows.sql")
-		if begun := read[int](t, database, `select count(*)::int from key_fills where started_at is not null`); begun != 0 {
-			t.Errorf("%d steps of a fill that has not begun have a start", begun)
+		database := released(t, "release_one_rows.sql")
+		before := read[string](t, database, startedSteps)
+		if err := database.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if after := read[string](t, database, startedSteps); after != before {
+			t.Errorf("the migration gives a fill that has not begun the started steps %q, want %q as before", after, before)
 		}
 	})
 }
