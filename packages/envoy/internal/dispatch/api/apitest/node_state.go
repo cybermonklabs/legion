@@ -28,5 +28,5 @@ func StateTupleCount(t *testing.T, database *store.Store) int64 {
 
 func RequireGoneRefused(t *testing.T, name string, response *httptest.ResponseRecorder, address string) {
 	t.Helper()
-	RequireRefusedNaming(t, name, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
+	RequireRefused(t, response, http.StatusConflict, apicode.NodeGone.V1Name(), address)
 }

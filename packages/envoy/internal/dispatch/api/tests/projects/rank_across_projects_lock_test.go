@@ -369,7 +369,7 @@ func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
 			if err := holder.Commit(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			apitest.RequireRefusedNaming(t, "the equal move", testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
+			apitest.RequireRefused(t, testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
 		})
 	}
 }
