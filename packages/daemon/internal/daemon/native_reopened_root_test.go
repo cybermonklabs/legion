@@ -265,6 +265,12 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 				t.Fatalf("the daemon queued %d status writes of %s; an active issue reserves its slot without moving its status again (R48)", queued, root)
 			}
 			architect := r.registerArchitect(root)
+			if tc.labelledChild {
+				// Control: open the gate before the hold window, so the check must see the child start.
+				if status, failure := r.registerGate(t, architect, registerBody("reopened-ancestor-spec", 1, "", 0)); status != http.StatusOK {
+					t.Fatalf("register the approved spec of %s early: HTTP %d %s", root, status, failure)
+				}
+			}
 			// With the gate open, a labelled child takes its slot, writes its plan and starts within the first passes
 			// after the root's re-admission; the shut gate must hold it through this window.
 			startedEarly := func() bool {
