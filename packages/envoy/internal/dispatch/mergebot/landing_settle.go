@@ -347,7 +347,30 @@ func (b *Bot) postPlannedFailure(ctx context.Context, store LandStore, reads Lan
 			return false, err
 		}
 	}
+	if err := readMergedPart(ctx, reads, repo, a); err != nil {
+		return false, err
+	}
 	return true, store.PostedFailure(ctx, a.ID, a.Layers)
+}
+
+// readMergedPart binds the squash parent and tree of the layers that merged before the failure, so a
+// stack that merged in part owes the main run at its last merge once the landing ends (spec R6).
+func readMergedPart(ctx context.Context, reads LandReads, repo string, a MergeAction) error {
+	merged := 0
+	for merged < len(a.Layers) && a.Layers[merged].Commit != "" {
+		merged++
+	}
+	if merged == 0 {
+		return nil
+	}
+	commits, reason, err := readChain(ctx, reads, repo, a.Layers[:merged])
+	if err != nil {
+		return fmt.Errorf("read the merge of #%d: %w", a.Layers[merged-1].Number, err)
+	}
+	if reason == "" {
+		bindLayerCommits(a.Layers, commits)
+	}
+	return nil
 }
 
 func refreshPlannedHead(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction, head string) (bool, error) {
