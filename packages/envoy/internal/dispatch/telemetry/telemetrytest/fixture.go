@@ -147,6 +147,7 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		statements = append(statements, "SYSTEM START VIEWS")
 		each("SYSTEM REFRESH VIEW")
 		each("SYSTEM WAIT VIEW")
+		statements = append(statements, "INSERT INTO events.tree_fact_rows (snapshot_at, snapshot_id, snapshot_rows, project, issue_key) VALUES (now64(3, 'UTC'), 'plant', 1, 'PL', 'PL-1')")
 	}
 	for _, statement := range statements {
 		if err := admin.Exec(ctx, statement); err != nil {
