@@ -320,7 +320,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
-		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions()).withOpenPlans(st)
+		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
 		if cfg.RoleService {
 			if plan.roleService, err = notify.NewRoleService(cfg.Project, workflow.conn.Load); err != nil {
 				abandonStart()
@@ -420,6 +420,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
+	planRole = planRole.withOpenPlans(st)
 	if cfg.Runtime.Name == "tmux" {
 		var paneEnvPath string
 		if block := cfg.Runtime.Tmux; block != nil {
