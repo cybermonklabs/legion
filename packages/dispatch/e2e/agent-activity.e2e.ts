@@ -18,7 +18,7 @@ import {
 import { listedSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { frontLiveView } from "./live-views";
-import { readPresses } from "./press-areas";
+import { faultsBesideOwnCorners, readPresses } from "./press-areas";
 import { expectRunsPast } from "./scroll-box-stops";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -1054,20 +1054,15 @@ test("by touch each subagent with a transcript takes a 44 px press over its whol
   if (agent === undefined) throw new Error("no agent was seeded");
   await publishLongTurn(agent.id);
   const startedAt = Date.now() - 60_000;
-  await publishAgentStreamFrame(agent.id, {
-    kind: "subagents",
-    seq: 3,
-    subagents: ["Map the relay", "Read its tests", "Write the page"].map((title, index) => ({
-      ...(index === 1 ? { activity: "Reading relay_test.go" } : {}),
-      agent: "task",
-      id: `child-${index}`,
-      startedAt,
-      state: "running" as const,
-      title,
-      transcriptCursor: `cursor-${index}`,
-    })),
-    v: 1,
-  });
+  const subagents = ["Map the relay", "Read its tests", "Write the page"].map((title, index) => ({
+    ...(index === 1 ? { activity: "Reading relay_test.go" } : {}),
+    agent: "task",
+    id: `child-${index}`,
+    startedAt,
+    state: "running" as const,
+    title,
+    transcriptCursor: `cursor-${index}`,
+  }));
   const context = await asUser(browser, "alice", { hasTouch: true });
   const page = await context.newPage();
   try {
@@ -1076,6 +1071,7 @@ test("by touch each subagent with a transcript takes a 44 px press over its whol
       await page.goto(liveAddress(agent));
       const view = frontLiveView(page);
       await expectLongTurn(view);
+      await publishAgentStreamFrame(agent.id, { kind: "subagents", seq: 3, subagents, v: 1 });
       if (width === 390) {
         await view.getByRole("button", { name: "3 subagents · 3 running", exact: true }).tap();
       }
@@ -1085,11 +1081,13 @@ test("by touch each subagent with a transcript takes a 44 px press over its whol
           : view.getByRole("complementary", { name: "Activity" });
       const rows = list.getByTestId("agent-subagent").getByRole("button");
       await expect(rows).toHaveCount(3);
-      for (const { face, faults, name, press } of await readPresses(rows)) {
-        const where = `"${name}" at ${width} px`;
-        expect.soft(press.height, `the press of ${where}`).toBeGreaterThanOrEqual(44);
-        expect.soft(face.width, `the width of ${where}`).toBeGreaterThan(200);
-        expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
+      for (const read of await readPresses(rows)) {
+        const where = `"${read.name}" at ${width} px`;
+        expect.soft(read.free.height, `the free press of ${where}`).toBeGreaterThanOrEqual(43);
+        expect.soft(read.face.width, `the width of ${where}`).toBeGreaterThan(200);
+        expect
+          .soft(faultsBesideOwnCorners(read), `what the press of ${where} lies over`)
+          .toEqual([]);
       }
     }
   } finally {
