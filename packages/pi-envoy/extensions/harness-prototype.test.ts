@@ -260,7 +260,7 @@ describe("a Pi instance in a simulated process", () => {
       entries: [],
     });
     try {
-      const isBeat = (what: string) => what.startsWith("context.setInterval");
+      const isBeat = (what: string) => what.startsWith("setInterval");
       const registered = listener.log().length;
       await scheduler.advance(DEFAULT_HEARTBEAT_MS - 1);
       const beforeTheInterval = await takeDueTimers(scheduler, "beat");
@@ -278,7 +278,7 @@ describe("a Pi instance in a simulated process", () => {
         registration: [["beat", "subscribe", 200]],
         beforeTheInterval: [],
         callsBefore: [],
-        atTheInterval: [`context.setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
+        atTheInterval: [`setInterval due at ${DEFAULT_HEARTBEAT_MS}`],
         callsAfter: [["beat", "subscribe", 200]],
       });
     } finally {

@@ -17,6 +17,7 @@ import {
   forwardedRoleEnvelope,
   onPassClock,
   type PassClock,
+  plainIntervals,
   rowLogSink,
   rowProbe,
   rowSessionShutdown,
@@ -70,7 +71,10 @@ async function withPacedReads(
 ): Promise<void> {
   const spent = Object.getOwnPropertyDescriptor(RecordLoopSlice.prototype, "spent");
   if (spent === undefined) throw new Error("the harness gave a record slice no spent time");
-  Object.defineProperty(RecordLoopSlice.prototype, "spent", { configurable: true, get: () => true });
+  Object.defineProperty(RecordLoopSlice.prototype, "spent", {
+    configurable: true,
+    get: () => true,
+  });
   if (next !== undefined) {
     Object.defineProperty(RecordLoopSlice.prototype, "next", { configurable: true, value: next });
   }
@@ -423,9 +427,7 @@ describe("envoy OMP extension", () => {
       };
       try {
         await withPacedReads(undefined, async () => {
-          const { default: envoyExtension }: EnvoyModule = await import(
-            "./envoy.ts?paced-switch"
-          );
+          const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-switch");
           const fixture = createPi();
           await envoyExtension(fixture.pi);
           await onPassClock(async (clock) => {
@@ -473,9 +475,7 @@ describe("envoy OMP extension", () => {
         await withPacedReads(
           () => held.promise,
           async () => {
-            const { default: envoyExtension }: EnvoyModule = await import(
-              "./envoy.ts?paced-tool"
-            );
+            const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?paced-tool");
             const fixture = createPi();
             await envoyExtension(fixture.pi);
             const follow = fixture.tools.find(({ name }) => name === "envoy_subscribe");
@@ -733,6 +733,7 @@ describe("envoy OMP extension", () => {
         const stop = rowSessionShutdown(fixture, context);
         const heartbeat = () => {
           for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+          for (const beat of plainIntervals()) beat();
         };
         const transcript = () =>
           fixture.entries
@@ -860,6 +861,7 @@ describe("envoy OMP extension", () => {
           expect(natsState.controls.get(control)).toBe(first);
 
           for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+          for (const beat of plainIntervals()) beat();
           await until(
             "the heartbeat's open of the control subject",
             rowProbe(() => natsState.controls.get(control) !== first)
@@ -920,6 +922,7 @@ describe("envoy OMP extension", () => {
       heartbeat: () => {
         stillOn(ownRow, "ticking the relay-loss session's heartbeat");
         for (const { callback, intervalMs } of intervals) if (intervalMs === 45_000) callback();
+        for (const beat of plainIntervals()) beat();
       },
       follow: async (topic: string) => {
         stillOn(ownRow, `following ${topic}`);

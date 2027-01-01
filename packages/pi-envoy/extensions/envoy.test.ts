@@ -156,6 +156,7 @@ import {
   onTestClock,
   type PassClock,
   type PiFixture,
+  plainIntervals,
   rowLogSink,
   rowSessionShutdown,
   rowShutdown,
@@ -2685,7 +2686,7 @@ async function bootSessionPod(
     },
     heartbeat: async () => {
       const before = listener.registrations(manager.id);
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's registration",
         () => listener.registrations(manager.id) > before
@@ -2883,7 +2884,7 @@ async function bootAskNudge(
       return registration.promise;
     },
     heartbeat: async (awaiting?: Promise<unknown>) => {
-      for (const tick of intervals) tick();
+      for (const tick of [...intervals, ...plainIntervals()]) tick();
       await Promise.resolve();
       await Promise.resolve();
       if (awaiting !== undefined) await awaiting;
@@ -8396,7 +8397,7 @@ describe("envoy OMP extension", () => {
     };
     const titleFile = () => readSessionTitle(sessionDirectory(process.env, "ses_title"));
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     expect(titleFile()).toBeUndefined();
 
@@ -8420,7 +8421,7 @@ describe("envoy OMP extension", () => {
     };
     const titleFile = () => readSessionTitle(sessionDirectory(process.env, "ses_title"));
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     beat();
     expect(titleFile()).toBe("Saved carts");
@@ -8458,7 +8459,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     const toolCall = fixture.handlers.get("tool_call");
     if (toolCall === undefined) throw new Error("tool_call was not registered");
-    expect(heartbeats).toEqual([]);
+    expect([...heartbeats, ...plainIntervals()]).toEqual([]);
 
     await toolCall({ toolName: "read", toolCallId: "call-read", input: { path: "x" } }, context);
 
@@ -8486,7 +8487,7 @@ describe("envoy OMP extension", () => {
       setInterval: (callback) => heartbeats.push(callback),
     };
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     process.env.DISPATCH_SESSION_ID = "ses/title";
 
@@ -9647,7 +9648,7 @@ describe("envoy OMP extension", () => {
         });
       const registered = registrations.length;
       await until("a heartbeat's registration after the role's end", async () => {
-        for (const beat of heartbeats) beat();
+        for (const beat of [...heartbeats, ...plainIntervals()]) beat();
         await settle();
         return registrations.length > registered;
       });
@@ -10903,7 +10904,6 @@ describe("envoy OMP extension", () => {
       return send(message, options);
     };
     Object.assign(fixture.pi, { sendMessage: sendInto });
-    let heartbeat: (() => void) | undefined;
     const notifications: string[] = [];
     const host = (): SessionContext => {
       const base = sessionContext(sessionID);
@@ -10913,9 +10913,6 @@ describe("envoy OMP extension", () => {
           ...base.sessionManager,
           getSessionId: () => manager.id,
           getBranch: () => manager.branch(),
-        },
-        setInterval: (callback: () => void) => {
-          heartbeat = callback;
         },
         ui: { ...base.ui, notify: (message: string) => notifications.push(message) },
       };
@@ -10930,6 +10927,7 @@ describe("envoy OMP extension", () => {
     };
     const context = host();
     const tick = () => {
+      const heartbeat = plainIntervals()[0];
       if (heartbeat === undefined) throw new Error("no heartbeat was registered");
       heartbeat();
     };
@@ -14467,13 +14465,16 @@ describe("envoy OMP extension", () => {
 
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
-    expect(intervals).toHaveLength(1);
+    expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
     expect(registrations).toHaveLength(1);
     const roleTool = fixture.tools.find((tool) => tool.name === "envoy_role_set");
     if (roleTool === undefined) throw new Error("role tool was not registered");
     await roleTool.execute("", { role: "legion-controller" });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await heartbeatRegistration.promise;
     expect(registrations).toHaveLength(2);
     expect(registrations[1]).toMatchObject({
@@ -15181,7 +15182,7 @@ describe("envoy OMP extension", () => {
     ]);
 
     listenerHoldsClaim = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     expect(roleClaims).toEqual([
       roleClaimBody("ses_unsubscribe", role),
@@ -15375,7 +15376,7 @@ describe("envoy OMP extension", () => {
       topics.some((topic) => topic.startsWith(refusedRoot))
     );
     expect(refusedAt).toBeGreaterThanOrEqual(0);
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until(
       "the registrations after the refusal, the heartbeat's among them",
       () => registrations.length >= refusedAt + 3
@@ -15445,12 +15446,12 @@ describe("envoy OMP extension", () => {
 
       refusing = true;
       const refusedAt = registrations.length;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's refused registration and the one after it",
         () => registrations.length >= refusedAt + 2
       );
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until("the next heartbeat's registration", () => registrations.length >= refusedAt + 3);
       await settle();
 
@@ -15517,7 +15518,7 @@ describe("envoy OMP extension", () => {
       });
       await until("the tool's registration in flight", () => held.length === 1);
       const sentBefore = sends;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       for (const release of held.splice(0)) release();
       const subscribed = await subscribing;
       await until(
@@ -15576,7 +15577,7 @@ describe("envoy OMP extension", () => {
         topics: ["notifications.dispatch.issue.PRIV-2.>"],
       });
       await until("the first registration held", () => release !== undefined);
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settle();
       const subscribing = subscribeTool.execute("", { topics: [`${refusedRoot}.>`] });
       await settle();
@@ -15771,7 +15772,7 @@ describe("envoy OMP extension", () => {
     expect(roleClaims).toEqual([roleClaimBody("ses_reassert", role)]);
 
     listenerHoldsClaim = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     await until("the regain hook to hear the soft re-assertion", () => regained.length > 0);
 
@@ -15835,7 +15836,7 @@ describe("envoy OMP extension", () => {
     if (roleTool === undefined) throw new Error("role tool was not registered");
     await roleTool.execute("", { role });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     await regainFired.promise;
 
@@ -15889,7 +15890,7 @@ describe("envoy OMP extension", () => {
     expect(registrations).toBe(1);
 
     for (let tick = 1; tick <= 3; tick += 1) {
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         `heartbeat ${tick}'s registration and role read`,
         () => registrations === tick + 1 && roleReads === tick
@@ -15964,7 +15965,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await refused.promise;
     const settle = async () => {
       for (let step = 0; step < 20; step += 1) await new Promise<void>((r) => setImmediate(r));
@@ -15973,7 +15974,7 @@ describe("envoy OMP extension", () => {
     for (let tick = 0; tick < 4; tick += 1) {
       if (tick === 2) newerHolderLive = false;
       const before = registrations;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settle();
       expect(registrations).toBe(before + 1);
     }
@@ -16044,20 +16045,20 @@ describe("envoy OMP extension", () => {
     await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
     registryDown = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await warned.promise;
     await settle();
     expect(regained).toEqual([]);
 
     registryDown = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await hooked.promise;
     expect(regained).toEqual([{ role, reason: "reregistered" }]);
     expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
 
     await settle();
     const beforeQuiet = registrations;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until("the healthy tick's registration", () => registrations > beforeQuiet);
     await settle();
     expect(regained).toHaveLength(1);
@@ -16101,7 +16102,7 @@ describe("envoy OMP extension", () => {
         expect(registered).toEqual(["ses_stall_moved"]);
 
         wedgePass = true;
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until("the registration the pass parks in", () => registered.length === 2);
 
         void fixture.handlers
@@ -16113,7 +16114,7 @@ describe("envoy OMP extension", () => {
         await settle();
         const before = registered.length;
 
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await settle();
         expect(registered.slice(before)).toEqual([]);
 
@@ -16182,20 +16183,20 @@ describe("envoy OMP extension", () => {
       await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
       wedgeRegistration = true;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until("the pass abandoned at its deadline, said as a stall", () =>
         notifications.some((message) => message.includes("has stalled"))
       );
       await settle();
       expect(regained).toEqual([]);
 
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await hooked.promise;
       expect(regained).toEqual([{ role, reason: "reregistered" }]);
 
       await settle();
       const beforeQuiet = registrations;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until("the next tick's registration", () => registrations > beforeQuiet);
       await settle();
       expect(regained).toHaveLength(1);
@@ -16417,13 +16418,13 @@ describe("envoy OMP extension", () => {
     await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
     roleReadBroken = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await warned.promise;
     await settle();
 
     roleReadBroken = false;
     const readsBefore = roleReads;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until("the healthy tick's role read", () => roleReads > readsBefore);
     await settle();
     expect(regained).toEqual([]);
@@ -16489,26 +16490,26 @@ describe("envoy OMP extension", () => {
     expect(registrations).toBe(1);
 
     registryDown = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await warned.promise;
     await settle();
 
     registryDown = false;
     roleReadBroken = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until("the recovery tick's registration", () => registrations === 2);
     await settle();
     expect(registrations).toBe(2);
     expect(regained).toEqual([]);
 
     roleReadBroken = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await hooked.promise;
     await settle();
     expect(regained).toEqual([{ role, reason: "reregistered" }]);
     expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until("the further tick's registration", () => registrations === 4);
     await settle();
     expect(registrations).toBe(4);
@@ -23275,7 +23276,7 @@ describe("envoy OMP extension", () => {
         fixture.handlers.get("session_switch")?.({ reason: "resume" }, context)
       );
       await expect(switched).rejects.toThrow("the session store is closed");
-      for (const beat of beats) beat();
+      for (const beat of [...beats, ...plainIntervals()]) beat();
       await until("the stream of the session moved to opens", () =>
         natsState.controls.has("agentstream.ses_work_moved.control")
       );
@@ -24710,7 +24711,10 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
 
     expect(registrations).toHaveLength(1);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   function transcriptFixture() {
@@ -24779,7 +24783,10 @@ describe("envoy OMP extension", () => {
       );
 
       expect(registrations).toEqual(["ses_parent"]);
-      expect(heartbeats).toHaveLength(1);
+      expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+        counted: 0,
+        plain: 1,
+      });
       expect(natsState.connectedNames.length - connectsBefore).toBe(1);
       expect(natsState.subscriptions.has("notifications.agent.ses_child")).toBe(false);
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
@@ -25675,7 +25682,7 @@ describe("envoy OMP extension", () => {
               [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
             });
           await settle();
-          for (const beat of host.heartbeats) beat();
+          for (const beat of [...host.heartbeats, ...plainIntervals()]) beat();
           await settle();
           expect(order).not.toContain("parent removed");
         } else {
@@ -26729,7 +26736,10 @@ describe("envoy OMP extension", () => {
       );
 
       expect(registrations).toEqual(["ses_second"]);
-      expect(heartbeats).toHaveLength(1);
+      expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+        counted: 0,
+        plain: 1,
+      });
     } finally {
       fixture.remove();
     }
@@ -26761,7 +26771,10 @@ describe("envoy OMP extension", () => {
     );
 
     expect(registrations).toEqual(["ses_sql_parent"]);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   test("a task subagent of a --no-session parent registers nothing", async () => {
@@ -26795,7 +26808,10 @@ describe("envoy OMP extension", () => {
     );
 
     expect(registrations).toEqual(["ses_ephemeral"]);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   test("a task subagent without root history subscribes through its live roster parent", async () => {
@@ -26875,7 +26891,7 @@ describe("envoy OMP extension", () => {
     expect(subscribeTitles).toEqual([""]);
 
     sessionName = "fix envoy ps titles";
-    for (const tick of heartbeats) tick();
+    for (const tick of [...heartbeats, ...plainIntervals()]) tick();
     await heartbeatSubscribe.promise;
     expect(subscribeTitles).toEqual(["", "fix envoy ps titles"]);
   });
@@ -26944,7 +26960,7 @@ describe("envoy OMP extension", () => {
     expect(natsState.controls.get(base)?.active()).toBe(true);
     expect(natsState.controls.get(topic)?.active()).toBe(true);
 
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     expect(registrations.at(-1)?.topics).toEqual(["notifications.agent.ses_registry", base, topic]);
     const subscribed = await listTool.execute("", {});
     expect(subscribed.details.interests).toEqual([
@@ -27149,7 +27165,7 @@ describe("envoy OMP extension", () => {
       "envoy: Envoy's inbound messages are off: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL); the Envoy tools still work",
     ]);
     expect(natsState.connectedNames.length).toBe(0);
-    expect(intervals.length).toBe(0);
+    expect([...intervals, ...plainIntervals()]).toHaveLength(0);
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
   });
 
@@ -27178,7 +27194,7 @@ describe("envoy OMP extension", () => {
     ]);
     expect(notifications.join("\n")).not.toContain(missing);
     expect(natsState.connectedNames.length).toBe(0);
-    expect(intervals.length).toBe(0);
+    expect([...intervals, ...plainIntervals()]).toHaveLength(0);
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
@@ -28006,12 +28022,15 @@ describe("envoy OMP extension", () => {
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
     expect(notifications).toEqual([]);
-    expect(intervals.length).toBe(1);
+    expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
 
     registryDown = true;
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     await warned.promise;
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     await Promise.resolve();
 
     const warnings = notifications.filter((message) =>
@@ -28071,7 +28090,7 @@ describe("envoy OMP extension", () => {
     expect(registrations).toBe(1);
 
     registryDown = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await warned.promise;
     await settle();
     expect(scheduled).toHaveLength(1);
@@ -28094,7 +28113,7 @@ describe("envoy OMP extension", () => {
     registryDown = false;
     warned = Promise.withResolvers<void>();
     const beforeHealthy = attempted;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await afterAttempts(beforeHealthy + 1);
     expect(registrations).toBe(2);
     expect(scheduled).toHaveLength(1);
@@ -28103,7 +28122,7 @@ describe("envoy OMP extension", () => {
     ).toHaveLength(1);
 
     registryDown = true;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await warned.promise;
     await settle();
     expect(scheduled).toHaveLength(2);
@@ -28459,13 +28478,16 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     expect(registered).toEqual([]);
     expect(natsState.controls.has("notifications.agent.")).toBe(false);
-    expect(intervals).toHaveLength(1);
+    expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
 
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     expect(registered).toEqual([]);
 
     liveSessionID = "ses_created";
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     await until(
       "the registration under the live id and its agent subject",
       () =>

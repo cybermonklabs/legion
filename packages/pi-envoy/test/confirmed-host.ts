@@ -17,7 +17,13 @@ import type { PiApi } from "@legion/pi-shared/pi-types";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import type { EnvoyModule } from "./envoy-module";
-import { createPi, rowSessionShutdown, sessionContext, settle } from "./extension-harness";
+import {
+  createPi,
+  plainIntervals,
+  rowSessionShutdown,
+  sessionContext,
+  settle,
+} from "./extension-harness";
 import { natsState, response, rowCheck, standInFetch, stillOn } from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
@@ -681,7 +687,7 @@ export async function bootRecordedHost(
     },
     beat: async (): Promise<void> => {
       stillOn(ownRow, "ticking the heartbeat");
-      for (const interval of intervals) interval();
+      for (const interval of [...intervals, ...plainIntervals()]) interval();
       await settle();
     },
     shutDown: stop,

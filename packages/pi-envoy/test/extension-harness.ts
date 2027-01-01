@@ -324,7 +324,7 @@ async function tearDownRow(): Promise<void> {
     try {
       await runRowStops();
     } finally {
-      releasePlainTimers();
+      letPlainTimersRun();
       resetFileState();
     }
   }
@@ -532,7 +532,7 @@ const plainTimerSpies: { mockRestore(): void }[] = [];
 // to its own clock, as the stand-in context's own `setInterval` never runs its callback. Plain
 // timeouts run for real unless a row holds them with `holdPlainTimeouts`.
 function holdPlainTimers(): void {
-  releasePlainTimers();
+  letPlainTimersRun();
   plainTimerSpies.push(
     spyOn(plainTimers, "setInterval").mockImplementation((run, delayMs) => {
       const held: HeldPlainTimer = { run, delayMs, stopped: false };
@@ -556,7 +556,11 @@ function holdPlainTimers(): void {
   );
 }
 
-function releasePlainTimers(): void {
+/**
+ * Stops holding the plugin's plain timers for the rest of the row, so they run on whatever clock the
+ * row installed, such as a simulated process's.
+ */
+export function letPlainTimersRun(): void {
   for (const spy of plainTimerSpies.splice(0)) spy.mockRestore();
   heldPlainIntervals.length = 0;
   heldPlainTimeouts = undefined;

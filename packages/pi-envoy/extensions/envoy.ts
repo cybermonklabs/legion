@@ -8293,11 +8293,11 @@ function installReconcile(
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
   let cancelHeartbeat: (() => void) | undefined;
-  let heartbeatSession: string | undefined;
+  let followReports: (() => void) | undefined;
   const stopHeartbeat = (): void => {
     cancelHeartbeat?.();
     cancelHeartbeat = undefined;
-    heartbeatSession = undefined;
+    followReports = undefined;
     vars.extraTick = undefined;
   };
   const outages = new Map<string, RecordsOutage>();
@@ -8314,9 +8314,10 @@ function installReconcile(
   };
   const ensureHeartbeat = (context: SessionContext): void => {
     if (vars.shuttingDown) return;
-    const session = context.sessionManager.getSessionId();
-    if (cancelHeartbeat !== undefined && heartbeatSession === session) return;
-    stopHeartbeat();
+    if (followReports !== undefined) {
+      followReports();
+      return;
+    }
     let heartbeatOutageNotified = false;
     let stallNotified = false;
     let heldInOutage: string | undefined;
@@ -8423,32 +8424,31 @@ function installReconcile(
           healing = false;
         });
     };
-    let reportStore: TaskReportStore | undefined;
-    try {
-      reportStore = session === "" ? undefined : new TaskReportStore(process.env, session);
-    } catch (error) {
-      logger.warn("envoy: could not find the session's saved task reports", {
-        sessionID: session,
-        error: messageFor(error),
-      });
-    }
     const heartbeatMs = requireEnvoy().settings.heartbeatMs;
+    let reports:
+      | {
+          readonly session: string;
+          readonly store: TaskReportStore | undefined;
+          readonly unwatch: (() => void) | undefined;
+        }
+      | undefined;
     let cancelTick: (() => void) | undefined;
     let countsForReport: boolean | undefined;
     // The heartbeat keeps the registration fresh and owes nothing, so it runs on a plain timer that
-    // Oh My Pi's pendingWork() does not count. While a saved task report can be replayed, its tick is
-    // owed: the registration recovers the role whose regain replays the report, so it counts then.
+    // Oh My Pi's pendingWork() does not count. While a saved task report of the session can be
+    // replayed, its tick is owed: the registration recovers the role whose regain replays the
+    // report, so it counts then.
     const schedule = (pending: boolean): void => {
       if (countsForReport === pending) return;
       const beat = (): void => {
-        if (countsForReport) update();
+        update();
         tick(false);
       };
       const stop = pending
         ? countedInterval(context, beat, heartbeatMs)
         : passiveInterval(beat, heartbeatMs, (error) =>
             logger.warn("envoy: the registry heartbeat failed", {
-              sessionID: session,
+              sessionID: context.sessionManager.getSessionId(),
               error: messageFor(error),
             })
           );
@@ -8457,9 +8457,23 @@ function installReconcile(
       countsForReport = pending;
     };
     const update = (): void => {
+      const session = context.sessionManager.getSessionId();
+      if (reports?.session !== session) {
+        reports?.unwatch?.();
+        let store: TaskReportStore | undefined;
+        try {
+          store = session === "" ? undefined : new TaskReportStore(process.env, session);
+        } catch (error) {
+          logger.warn("envoy: could not find the session's saved task reports", {
+            sessionID: session,
+            error: messageFor(error),
+          });
+        }
+        reports = { session, store, unwatch: store?.onPendingChange(update) };
+      }
       let pending: boolean;
       try {
-        pending = reportStore?.hasReplayablePending() ?? false;
+        pending = reports.store?.hasReplayablePending() ?? false;
       } catch (error) {
         logger.warn("envoy: could not read pending task reports", {
           sessionID: session,
@@ -8470,12 +8484,11 @@ function installReconcile(
       schedule(pending);
     };
     update();
-    const unwatch = reportStore?.onPendingChange(update);
     cancelHeartbeat = () => {
-      unwatch?.();
+      reports?.unwatch?.();
       cancelTick?.();
     };
-    heartbeatSession = session;
+    followReports = update;
     vars.extraTick = () => tick(true);
   };
   later.ensureHeartbeat = ensureHeartbeat;
@@ -10429,7 +10442,6 @@ function installSessionLifecycle(
       continuedBy(host)
     );
     if (!inbound) return;
-    later.ensureHeartbeat(context);
     const { session } = registrations.visit();
     const releasing = Promise.withResolvers<void>();
     let released = false;
