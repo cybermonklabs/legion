@@ -929,10 +929,30 @@ func outsideSourceSnapshot(project string, source dispatch.WorkflowSnapshot) dis
 }
 
 func taskSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
+	slots := taskWorkSlots(snapshot)
 	if snapshot.PlanTask == nil {
-		return snapshot.Tasks
+		return slots
 	}
-	return append(slices.Clone(snapshot.Tasks), *snapshot.PlanTask)
+	return append(slices.Clone(slots), *snapshot.PlanTask)
+}
+
+func taskWorkSlots(snapshot dispatch.WorkflowSnapshot) []dispatch.WorkflowTaskSlot {
+	slots := snapshot.Tasks
+	cloned := false
+	for i, slot := range snapshot.Tasks {
+		if (!slot.Ready && !slot.LaunchReady) || !legacyProductionTask(slot.Key) {
+			continue
+		}
+		attempt, _ := taskAttemptOf(snapshot, slot.Attempt)
+		if len(attempt.Launches) != 0 {
+			continue
+		}
+		if !cloned {
+			slots, cloned = slices.Clone(slots), true
+		}
+		slots[i].Ready, slots[i].LaunchReady = false, false
+	}
+	return slots
 }
 
 func outsideAttemptMatches(project, source string, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) bool {
@@ -3208,7 +3228,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 	closed := snapshot.Status == "done"
 	stopped := taskIssueStopped(snapshot, local)
 	passedOver := passesOverOwnerPlan(snapshot, local)
-	taskSlots := snapshot.Tasks
+	taskSlots := taskWorkSlots(snapshot)
 	if passedOver {
 		taskSlots = nil
 	}
