@@ -73,7 +73,9 @@ func TestASideQuestionIsAnsweredByACopy(t *testing.T) {
 	message := fromPerson(t, "d1", "ana@example.com", "Which branch is this?")
 	comment := dispatchFrame(t, "mention, the API's send: PRIV's comment")
 	commentID := readDispatchEvent(comment.Payload).Payload.ID
-	post := dispatchFrame(t, "a direct post: a reply in the conversation")
+	post := changed(t, dispatchFrame(t, "a direct post: a reply in the conversation"), func(_, comment, _ map[string]any) {
+		comment["direct_session_id"] = hubSession
+	})
 	postID := readDispatchEvent(post.Payload).Payload.ID
 	for _, row := range []struct {
 		name  string

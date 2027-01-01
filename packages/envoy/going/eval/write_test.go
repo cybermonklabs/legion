@@ -444,7 +444,7 @@ func reopen(ctx context.Context, database *store.Store, service *docs.Service, k
 	if _, err := tx.Exec(ctx, `update issues set status = 'todo', closed_at = null where key = $1`, key); err != nil {
 		return err
 	}
-	versions, err := service.ClosedIssueVersions(joined, key)
+	versions, err := service.ClosedIssueVersions(joined, key, nil)
 	if err != nil {
 		return err
 	}

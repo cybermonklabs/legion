@@ -93,7 +93,7 @@ options and a recommendation, and it reaches your Inbox.
 
 No code is written until you approve.
 The approval is for that version of the spec: if the spec changes afterwards, you are asked again.
-(`gates.design` says which documents of the root issue a person approves: by default the spec, and also the issue's Verification document when the architect asks you to approve both in one request, and a deployment can add the issue's Verification document, approved the same way.
+(`gates.design` says which documents of the root issue a person approves: by default the spec, and a deployment can add the issue's Verification document, approved the same way.
 A deployment that sets `gates.design: []` turns the design gate off; then the work starts as soon as the spec is written, and nobody is asked.)
 
 If a phase gets stuck, or the architect hits something only a person can decide, it asks you the
@@ -121,8 +121,8 @@ later phases fill in their own lines:
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where
   one stands, a risk.
-- Each check that runs after the merge, in that same read. The read shows it with no result until
-  a result is recorded for it. A requirement observed as not met is a `fail`.
+- **Checks due after delivery** appear in that same read.
+  A check has no result until one is recorded, and a requirement observed as unmet is a `fail`.
 - Any line your repository's own instructions derive from the paths the change touches, such as a
   checklist named for each kind of path: after the task's last step, the retro recomputes it for
   the whole change, the way those instructions say.
@@ -147,12 +147,14 @@ Dispatch records a check failure after delivery as a defect for the next change 
 A change with no own pull request and only an external record corrected can use [independent recorded results](/legion/legion/concepts/#a-next-change-without-a-pull-request).
 Only a new version of the Verification document that you approve removes or rewords a check.
 Where the plan names architect acceptance, that task judges its assigned revisions against the goal, requirements and checks.
-After the merge the issue waits for the results of its checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
-Legion opens no production check and starts no look of one.
+For post-merge checks that still need a pass, Legion sends the close refusal to the architect.
+The architect can run the checks and record the results at each applicable delivering merge or assign the work to a task in the plan.
+The pull request's **Checks** line gives the `dispatch results` command to read the results.
+See the [rules for results at delivery](/legion/legion/concepts/#the-close).
 After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
 resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
 a re-admission makes them afresh.
-An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+An issue can keep its pod past verified close while its retro or a previously taken Dispatch production task finishes.
 
 ## Stop, park or rerun
 

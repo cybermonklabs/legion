@@ -427,7 +427,7 @@ func TestAPersonIsNamedOnlyForTheirOwnWordsToThisSession(t *testing.T) {
 		{"a post to many sessions", dispatchFrame(t, "a direct post: a broadcast's copy to the session"), "", "dispatch: comment.created by alice\n"},
 		{"a post to another session", toAnother, "", "dispatch: comment.created by alice\n"},
 		{"a post to the session that held the role before", handedOn, "person:alice", ""},
-		{"a post of no person", dispatchFrame(t, "a direct post: an Ask Rewrite side question"), "", "dispatch: comment.created by dispatch-reviewer\n"},
+		{"a post of no person", changed(t, dispatchFrame(t, "a direct post: an Ask Rewrite side question"), asDelivery("steer")), "", "dispatch: comment.created by dispatch-reviewer\n"},
 		{"a message on an issue", dispatchFrame(t, "targeted message: PRIV's issue's message"), "", "dispatch: message.created on PRIV-1 by alice\n"},
 		{"a program with the person's login", dispatchFrame(t, "a message that an agent wrote with a person's login"), "", "dispatch: message.created by a program with the login of alice\n"},
 		{"a comment of such a program", dispatchFrame(t, "a comment that an agent wrote with a person's login"), "", "dispatch: comment.created on PRIV-1 by a program with the login of alice\n"},

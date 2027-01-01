@@ -180,6 +180,9 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 		switch {
 		case reported != nil:
 			return exitedRoleCommand(command, exitOfStatus(*reported, generation))
+		case process.cmd.ProcessState != nil && process.cmd.ProcessState.Exited() &&
+			process.cmd.ProcessState.ExitCode() == RoleInitMissingCheckoutExit:
+			return exitedRoleCommand(command, shimwire.LauncherExit{Generation: generation, Code: shimwire.LauncherExitMissingCheckout})
 		case waitErr != nil:
 			return fmt.Errorf("%s for role %s: %w", command.Argv[0], m.role, waitErr)
 		}
