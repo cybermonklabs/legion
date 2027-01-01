@@ -3,7 +3,7 @@ import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import type { HostRecord } from "@legion/envoy-client/host/records";
 import { type SavedFollows, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
-import { savedLists } from "@legion/envoy-client/test/harness-invariants";
+import { savedLists, takenRemovals } from "@legion/envoy-client/test/harness-invariants";
 import {
   createScheduler,
   currentProcess,
@@ -44,6 +44,10 @@ export function savedIn(entries: readonly unknown[]): SavedFollows {
 
 export function savedListsIn(entries: readonly unknown[]): readonly LedgerState[] {
   return savedLists(recordsIn(entries));
+}
+
+export function takenRemovalsIn(entries: readonly unknown[]): readonly string[] {
+  return takenRemovals(recordsIn(entries));
 }
 
 function writtenLine(event: unknown): object {

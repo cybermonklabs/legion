@@ -1300,7 +1300,8 @@ So a removal of a wide form ends its base topic in the judge's reading only wher
 Each follow and unfollow also says how many entries the schedule had when it ended (`entriesAtEnd`).
 So another process's unfollow excuses a lost follow only where it was asked for after that follow, or was still open when the follow was asked for.
 A Dispatch removal has no such end, so one that another process got always excuses.
-A follow made at most 2 s after a Dispatch removal was stored may be ended by that removal, where its message reached the host only after the follow.
+A follow made at most 2 s after a Dispatch removal was stored may be ended by that removal, where the host took its message only after the follow.
+So each follow carries the removals that the host had saved when it was asked for (`taken`), and a call that the host sends again for one of those excuses nothing.
 The judge writes those 2 s itself and does not read the hosts' `FOLLOW_CLOCK_ALLOWANCE_MS`, so it finds a host that allows more.
 Oh My Pi's search leaves out one known loss, by its six exact steps and the judge's exact words: a topic that is followed a second time keeps the time of its first follow, and after a move a removal stored between the two ends it.
 A row in Pi's `harness-explore.test.ts` turns red once that loss is gone.

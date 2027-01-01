@@ -79,6 +79,7 @@ function act(
     readonly saves?: number;
     readonly named?: readonly string[];
     readonly entriesAtEnd?: number;
+    readonly taken?: readonly string[];
   } = {}
 ): ScheduleEntry {
   return {
@@ -88,6 +89,7 @@ function act(
     ...(options.saves === undefined ? {} : { saves: options.saves }),
     ...(options.named === undefined ? {} : { named: options.named }),
     ...(options.entriesAtEnd === undefined ? {} : { entriesAtEnd: options.entriesAtEnd }),
+    ...(options.taken === undefined ? {} : { taken: options.taken }),
     topics,
     at: options.at ?? 0,
     calls,
@@ -385,7 +387,7 @@ describe("a follow made while the message of an older removal still waits", () =
           process: "p1",
           session: parts.session ?? SESSION,
           topics: [],
-          message: { topics: parts.names ?? [T], storedAt: STORED_AT },
+          message: { eventId: "removal-1", topics: parts.names ?? [T], storedAt: STORED_AT },
           at: STORED_AT,
           calls: 1,
         },
@@ -404,6 +406,37 @@ describe("a follow made while the message of an older removal still waits", () =
     expect({ live: played(), restarted: played({ restarted: true }) }).toEqual({
       live: [],
       restarted: [],
+    });
+  });
+
+  test("is a violation where the host had taken the message before the follow, though it sent the removal's call again after it", () => {
+    const ended = (taken: readonly string[]) =>
+      found({
+        schedule: [
+          start("p1"),
+          act("follow", "p1", 0, [T]),
+          {
+            kind: "removal",
+            process: "p1",
+            session: SESSION,
+            topics: [T],
+            message: { eventId: "removal-1", topics: [T], storedAt: STORED_AT },
+            at: STORED_AT,
+            calls: 1,
+          },
+          act("follow", "p1", 2, [T], { at: STORED_AT, taken }),
+        ],
+        log: [
+          call(0, "p1", "subscribe", [T]),
+          call(1, "p1", "unsubscribe", [T]),
+          call(2, "p1", "subscribe", [T]),
+          call(3, "p1", "unsubscribe", [T]),
+        ],
+        row: { topics: [AGENT] },
+      });
+    expect({ taken: ended(["removal-1"]), other: ended(["removal-0"]) }).toEqual({
+      taken: LOST,
+      other: [],
     });
   });
 
