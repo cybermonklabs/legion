@@ -26,7 +26,7 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Parent: &root, Project: "LEGION", Title: "child",
 		Phase: phase.Testing, Generation: 1, Status: "in_progress", Rank: "V"}
-	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) record.Notice {
+	apply := func(t *testing.T, pool *pgxpool.Pool, role claim.Role, cause supervise.FailureCause) {
 		t.Helper()
 		failed := intake.ClaimFailed{Issue: child.Key, Role: role, Cause: cause, Reason: cyberPolicyFailure,
 			Budgets: supervise.Budgets{}, Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 5, PromptRetires: 2}}
@@ -37,11 +37,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 		if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "supervise", "worker-died-"+string(role), failed, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 			t.Fatalf("ApplyFact the %s's failed claim: %v", role, err)
 		}
-		notices := noticesOfKind(t, pool, child.Key, "worker-died")
-		if len(notices) != 1 {
-			t.Fatalf("worker-died notices = %+v, want one", notices)
-		}
-		return notices[0]
 	}
 	for _, cause := range []supervise.FailureCause{supervise.CauseCyberPolicy, supervise.CauseDied} {
 		for _, tc := range []struct {
@@ -49,13 +44,29 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 			role claim.Role
 		}{
 			{"a child's own architect", claim.RoleArchitect},
+			{"a role outside its issue's phase", claim.RoleReviewer},
 			{"the phase's worker", claim.RoleTester},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				pool := migratedPool(t)
 				seedAt(t, pool, liveRoot, liveRoot.Phase)
 				seedAt(t, pool, child, child.Phase)
-				notice := apply(t, pool, tc.role, cause)
+				apply(t, pool, tc.role, cause)
+				if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
+					t.Errorf("the child stands in %s with hold %+v, want testing with no hold", got.Phase, got.Hold)
+				}
+				starts := architectStartsOf(t, pool, child.Key)
+				notices := noticesOfKind(t, pool, child.Key, "worker-died")
+				if tc.role == claim.RoleReviewer {
+					if len(notices) != 0 || len(starts) != 0 {
+						t.Fatalf("the out-of-phase reviewer produced notices %+v and starts %+v, want neither", notices, starts)
+					}
+					return
+				}
+				if len(notices) != 1 {
+					t.Fatalf("worker-died notices = %+v, want one", notices)
+				}
+				notice := notices[0]
 				if notice.Role != tc.role || notice.Failure == nil || notice.Failure.Cause != string(cause) {
 					t.Fatalf("the failed %s's notice is %+v, want the failure with cause %s", tc.role, notice, cause)
 				}
@@ -65,10 +76,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				if tc.role == claim.RoleTester && notice.Reason != "" {
 					t.Errorf("the phase worker has a separate reason %q beside the recorded failure", notice.Reason)
 				}
-				if got := storedIssue(t, pool, child.Key); got.Phase != phase.Testing || got.Hold != nil {
-					t.Errorf("the child stands in %s with hold %+v, want testing with no hold", got.Phase, got.Hold)
-				}
-				starts := architectStartsOf(t, pool, child.Key)
 				if tc.role == claim.RoleArchitect {
 					if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != 1 ||
 						notice.ChildArchitectFailure == nil || notice.ChildArchitectFailure.Launch != 1 {

@@ -305,12 +305,12 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 	t.Parallel()
 	const root = "LEGION-208"
 	for _, tc := range []struct {
-		name     string
-		key      string
-		at       phase.Phase
-		child    bool
-		failures int
-		want     []record.OutboxPayload
+		name   string
+		key    string
+		at     phase.Phase
+		child  bool
+		events []string
+		want   []record.OutboxPayload
 	}{
 		{
 			name: "the tree's architect while its root stands at admitted", key: root, at: phase.Admitted,
@@ -324,9 +324,14 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 				ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}}},
 		},
 		{
-			name: "a replay of the child's failure while its retry is queued", key: "LEGION-209", at: phase.Accepting, child: true, failures: 2,
-			want: []record.OutboxPayload{record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
-				ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}}},
+			name: "a replay of the child's failure while its retry is queued", key: "LEGION-209", at: phase.Accepting, child: true,
+			events: []string{"architect-failed", "architect-failed", "architect-failed-again"},
+			want: []record.OutboxPayload{
+				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}},
+				record.Notice{Kind: "worker-died", Role: claim.RoleArchitect, Phase: phase.Accepting,
+					ChildArchitectFailure: &record.ChildArchitectFailure{Generation: 1, Launch: 1}},
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -347,10 +352,14 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 				failed.Launch = 1
 			}
 
-			for n := 0; n < max(tc.failures, 1); n++ {
-				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", "architect-failed", failed,
+			events := tc.events
+			if len(events) == 0 {
+				events = []string{"architect-failed"}
+			}
+			for _, event := range events {
+				if _, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "supervise", event, failed,
 					testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-					t.Fatalf("ApplyFact the architect's failed claim %d: %v", n, err)
+					t.Fatalf("ApplyFact the architect's failed claim from %s: %v", event, err)
 				}
 			}
 
@@ -364,7 +373,13 @@ func TestAnArchitectsClaimFailedHoldsNoIssueAndWritesNoHeldNotice(t *testing.T) 
 			}
 			got := noticeRows(t, pool)
 			if tc.child {
-				got = checkChildArchitectRetryNotice(t, tc.key, got)
+				starts := architectStartsOf(t, pool, tc.key)
+				if len(starts) != 1 || starts[0].RetryFailedLaunch == nil || *starts[0].RetryFailedLaunch != 1 {
+					t.Fatalf("the child's failed architect queued starts %+v, want one retry of launch 1", starts)
+				}
+				for i := range got {
+					got[i] = checkChildArchitectRetryNotice(t, tc.key, got[i:i+1])[0]
+				}
 			}
 			if !sameNotices(got, tc.want) {
 				t.Fatalf("notice rows = %+v, want %+v: no held notice is written for an architect", got, tc.want)
