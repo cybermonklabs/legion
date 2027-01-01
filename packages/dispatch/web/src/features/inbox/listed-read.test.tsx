@@ -69,40 +69,71 @@ function readState(
   return { data: undefined, dataUpdatedAt: 0, error: null, failureReason: null, ...part } as Read;
 }
 
+function hookOf(listed: AskRead, client = newClient()) {
+  return renderHook(({ read }) => useListedRead(read, listed), {
+    initialProps: { read: readState({}) },
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+}
+
+async function answerRead(client: QueryClient, answer: () => Promise<AskRead>): Promise<void> {
+  await act(() =>
+    client.fetchQuery({ ...askThreadQuery("ask-1"), queryFn: answer }).then(
+      () => undefined,
+      () => undefined
+    )
+  );
+}
+
 for (const status of [403, 404]) {
-  test(`the pane draws its own read, else the listed copy, and a ${status} keeps the copy away through later failures until a read lands`, () => {
+  test(`the pane draws its own read, else the listed copy, and a ${status} of the question's read in this client keeps the copy away, through later failures and in a pane drawn again, until a read lands`, async () => {
+    const client = newClient();
     const listed = readOf(openAsk());
-    const hook = renderHook(({ read }) => useListedRead(read, listed), {
-      initialProps: { read: readState({}) },
-    });
+    const hook = hookOf(listed, client);
     expect(hook.result.current.data).toBe(listed);
-    expect(hook.result.current.hold?.pressed).toBe(false);
     act(() => hook.result.current.hold?.press());
     expect(hook.result.current.hold?.pressed).toBe(true);
-    const refusal = new ApiError(status, { error: "refused" });
+    await answerRead(client, () => Promise.reject(new ApiError(status, { error: "refused" })));
     const failure = new ApiError(500, { error: "failed" });
-    for (const read of [
-      readState({ failureReason: refusal }),
-      readState({ failureReason: failure }),
-      readState({ error: failure, failureReason: failure }),
-      readState({}),
-    ]) {
+    await answerRead(client, () => Promise.reject(failure));
+    for (const read of [readState({ error: failure, failureReason: failure }), readState({})]) {
       hook.rerender({ read });
       expect(hook.result.current.data).toBeUndefined();
       expect(hook.result.current.hold).toBeUndefined();
     }
+    hook.unmount();
+    const again = hookOf(listed, client);
+    expect(again.result.current.data, "a pane drawn again").toBeUndefined();
     const own = readOf(openAsk({ question: "The pane's own read." }));
-    hook.rerender({ read: readState({ data: own, dataUpdatedAt: 5 }) });
-    expect(hook.result.current.data).toBe(own);
-    expect(hook.result.current.hold).toBeUndefined();
+    await answerRead(client, async () => own);
+    again.rerender({ read: readState({ data: own, dataUpdatedAt: 5 }) });
+    expect(again.result.current.data).toBe(own);
+    expect(hookOf(listed, client).result.current.data, "once a read has landed").toBe(listed);
   });
 }
 
+test("a refusal of another question's read keeps this copy, and a question refused before the first pane is still known", async () => {
+  const client = newClient();
+  await act(() =>
+    client
+      .fetchQuery({
+        ...askThreadQuery("ask-2"),
+        queryFn: () => Promise.reject(new ApiError(403, { error: "refused" })),
+      })
+      .catch(() => undefined)
+  );
+  await answerRead(client, () => Promise.reject(new ApiError(404, { error: "gone" })));
+  const listed = readOf(openAsk());
+  expect(hookOf(listed, client).result.current.data).toBeUndefined();
+  const other = readOf(openAsk({ id: "ask-3" }));
+  expect(hookOf(other, client).result.current.data).toBe(other);
+});
+
 test("a failure that is not a refusal keeps the copy, and a pressed hold goes when the read lands", () => {
   const listed = readOf(openAsk());
-  const hook = renderHook(({ read }) => useListedRead(read, listed), {
-    initialProps: { read: readState({}) },
-  });
+  const hook = hookOf(listed);
   act(() => hook.result.current.hold?.press());
   const failure = new NetworkError("/api/v1/asks/ask-1", new TypeError("Failed to fetch"));
   hook.rerender({ read: readState({ error: failure, failureReason: failure }) });
@@ -114,14 +145,10 @@ test("a failure that is not a refusal keeps the copy, and a pressed hold goes wh
 
 test("a read that brings another version counts one landing, and the same version none", () => {
   const listed = readOf(openAsk());
-  const same = renderHook(({ read }) => useListedRead(read, listed), {
-    initialProps: { read: readState({}) },
-  });
+  const same = hookOf(listed);
   same.rerender({ read: readState({ data: readOf(openAsk()), dataUpdatedAt: 5 }) });
   expect(same.result.current.landing).toBe(0);
-  const changed = renderHook(({ read }) => useListedRead(read, listed), {
-    initialProps: { read: readState({}) },
-  });
+  const changed = hookOf(listed);
   changed.rerender({
     read: readState({ data: readOf(openAsk({ options: [{ label: "Hold" }] })), dataUpdatedAt: 5 }),
   });

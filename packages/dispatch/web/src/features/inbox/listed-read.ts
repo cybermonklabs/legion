@@ -1,9 +1,10 @@
-import type { UseQueryResult } from "@tanstack/react-query";
+import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import { createContext, useMemo, useState } from "react";
 
 import { isMissingOrForbidden } from "../../api/client";
 import type { Ask, AskRead } from "../../api/types";
 import type { ReadHold } from "../writes/read-hold";
+import { refusedAsks } from "./ask-refusals";
 
 export interface ListedRead {
   readonly data: AskRead | undefined;
@@ -34,15 +35,16 @@ export function useListedRead(
   read: UseQueryResult<AskRead, Error>,
   listed: AskRead | undefined
 ): ListedRead {
-  const [refusedAt, setRefusedAt] = useState<number | undefined>(undefined);
+  const refusedIds = refusedAsks(useQueryClient());
   const [pressed, setPressed] = useState(false);
   const [landing, setLanding] = useState<{ count: number; from: string | undefined }>({
     count: 0,
     from: undefined,
   });
-  const refusing = isMissingOrForbidden(read.failureReason) || isMissingOrForbidden(read.error);
-  if (refusing && refusedAt !== read.dataUpdatedAt) setRefusedAt(read.dataUpdatedAt);
-  const refused = refusing || (refusedAt !== undefined && read.dataUpdatedAt <= refusedAt);
+  const refused =
+    isMissingOrForbidden(read.failureReason) ||
+    isMissingOrForbidden(read.error) ||
+    (listed !== undefined && refusedIds.has(listed.ask.id));
   const copy = read.data === undefined && !refused ? listed : undefined;
   const provisional = copy !== undefined;
   const from = copy === undefined ? undefined : askVersion(copy.ask);

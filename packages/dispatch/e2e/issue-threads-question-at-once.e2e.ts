@@ -549,6 +549,59 @@ for (const layout of BESIDE) {
   }
 }
 
+async function answerQuestionReads(page: Page, id: string, statuses: readonly number[]) {
+  const held = Promise.withResolvers<void>();
+  let count = 0;
+  await page.route(new RegExp(`/api/v1/asks/${id}(?:\\?.*)?$`), async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const status = statuses[count];
+    count += 1;
+    if (status === undefined) {
+      await held.promise;
+      return route.fallback();
+    }
+    return route.fulfill({
+      body: JSON.stringify({ code: REFUSAL_CODES[status], error: "refused" }),
+      contentType: "application/json",
+      status,
+    });
+  });
+  return { count: () => count, letThrough: () => held.resolve() };
+}
+
+for (const layout of BESIDE) {
+  test(`question at once: ${layout.name}, a read answered 403 and then twice 500 shows none of the card after j and k while the next read is out, and the read that lands draws it${layout.tag}`, async ({
+    page,
+  }) => {
+    const seeded = await seedQuestions();
+    const sends = watchSends(page);
+    const reads = await answerQuestionReads(page, seeded.first, [403, 500, 500]);
+    await openList(page, layout, seeded.key);
+    await takeRow(page, layout, seeded.first);
+    await expect(threadsOf(page).getByText("Could not load this thread.")).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(page.locator(`[data-ask-card="${seeded.first}"]`)).toHaveCount(0);
+    await page.keyboard.press("j");
+    await expect(rowOf(page, seeded.second)).toHaveAttribute("data-inbox-selected", "true");
+    await page.keyboard.press("k");
+    await expect(rowOf(page, seeded.first)).toHaveAttribute("data-inbox-selected", "true");
+    await expect.poll(reads.count, "the next read of the question is out").toBe(4);
+    await settleAfterRelease(page);
+    await expect(page.locator(`[data-ask-card="${seeded.first}"]`), "the card").toHaveCount(0);
+    await expect(
+      page.locator(`[data-ask-answer-form="${seeded.first}"]`),
+      "the answer box"
+    ).toHaveCount(0);
+    await expect(threadsOf(page).getByRole("radio", { name: /^Ship/ }), "the options").toHaveCount(
+      0
+    );
+    reads.letThrough();
+    await expect(cardOf(page, seeded.first)).toContainText(ASKED);
+    expect(sends.list(), "nothing is sent").toEqual([]);
+  });
+}
+
 for (const layout of BESIDE) {
   test(`question at once: ${layout.name}, an approval keeps its loading view and shows no Approve before its read${layout.tag}`, async ({
     page,
