@@ -230,7 +230,7 @@ func (f *Filling) rows(stores fillStores, sentAt []int64) []native.FanoutRow {
 }
 
 func (f *Filling) writeRows(ctx context.Context, states *state.State, rows []native.FanoutRow, order []int32, revisions []uint64) error {
-	ctx, stop := context.WithCancelCause(ctx)
+	sending, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
 	next := make(chan int32)
 	var wg sync.WaitGroup
@@ -248,14 +248,17 @@ func (f *Filling) writeRows(ctx context.Context, states *state.State, rows []nat
 		})
 	}
 	for _, i := range order {
+		if sending.Err() != nil {
+			break
+		}
 		select {
 		case next <- i:
-		case <-ctx.Done():
+		case <-sending.Done():
 		}
 	}
 	close(next)
 	wg.Wait()
-	return context.Cause(ctx)
+	return context.Cause(sending)
 }
 
 // ErrVoid is a filling during which a lead left the server that was to keep it.
