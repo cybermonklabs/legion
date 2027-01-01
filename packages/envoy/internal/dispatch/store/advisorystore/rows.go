@@ -157,6 +157,7 @@ const (
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
 	OwedIndexLockKey               int64 = 0x4F57454449445842
+	MessageDropKey                 int64 = 0x4D53475442445250
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
 	TextTreePartitionLockKey       int64 = 0x5454524550415254
@@ -265,6 +266,8 @@ const (
 	migrationRunUnlock       = `select pg_advisory_unlock_shared($1::bigint)`
 	owedIndexBuildSQL        = `select pg_try_advisory_lock($1)`
 	owedIndexBuildUnlock     = `select pg_advisory_unlock($1)`
+	messageDropSQL           = `select pg_try_advisory_lock($1)`
+	messageDropUnlock        = `select pg_advisory_unlock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`
@@ -640,6 +643,13 @@ var (
 		KeyCapturedAt: "bcd5cc64",
 		Statements:    []Statement{{Tried, Session, owedIndexBuildSQL}}, unlockSQL: owedIndexBuildUnlock,
 	}
+	MessageDrop = Row{
+		Name: "message-drop", Key: single(literal(MessageDropKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
+		Guards:        "The step that compares each message with its comment and then drops the message tables (store/messagedrop): each of its transactions, from the first comparison to the last check that it validates.",
+		Why:           "Every worker process runs the step. Two at once would take the same tables from requests twice as often, and one would compare what the other drops, so a process that finds the key held changes nothing.",
+		KeyCapturedAt: "30e0e88c9ed",
+		Statements:    []Statement{{Tried, Session, messageDropSQL}}, unlockSQL: messageDropUnlock,
+	}
 	RepositoryDefaultBranch = Row{
 		Name: "repository-default-branch", Key: single(extendedHash("dispatch.repository-default-branch:")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "A repository's recorded default branch against the finalization of its pull requests: a head write, and the walk of stored merged pull requests over the repositories it writes, hold the key shared before their pull requests' link-read locks while they finalize by the default branch they read, and a write of the default branch, from the repository's read or the merge window's, holds it exclusive while it records the branch and corrects the finalized pull requests the change reaches, so each finalization reads the branch wholly before or after that write. The key spells the repository in lower case, so every spelling of one repository meets at it.",
@@ -876,7 +886,7 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &MessageDrop, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

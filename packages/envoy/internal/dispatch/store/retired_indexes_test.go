@@ -117,7 +117,8 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order"}
+var listedRetiredIndexes = []string{retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight", "public.user_threads_unread", "public.user_threads_dismissed", "public.issues_rank_order",
+	"public.message_deliveries_session_taken", "public.messages_deleted", "public.message_block_refs_to_block_range"}
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()

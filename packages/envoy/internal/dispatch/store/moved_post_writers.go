@@ -26,10 +26,10 @@ func writerFactsDiffer(message, comment string) string {
 		"recipient_project": "recipient_decided", "recipient_person": "recipient_decided",
 	}
 	var differ []string
-	for _, column := range rowSecurityStoredColumns(RowSecurityClasses, "messages") {
+	for _, column := range rowSecurityStoredColumns(beforeMessagesLeft, "messages") {
 		if writerFact(column.Name) {
 			differ = append(differ, fmt.Sprintf("%[2]s.%[3]s is distinct from %[1]s.%[3]s and (%[1]s.%[4]s is not null or not (%[5]s))",
-				message, comment, column.Name, cmp.Or(lookedUp[column.Name], column.Name), RowSecurityClasses.unfilledRow("messages", message)))
+				message, comment, column.Name, cmp.Or(lookedUp[column.Name], column.Name), beforeMessagesLeft.unfilledRow("messages", message)))
 		}
 	}
 	return "(" + strings.Join(differ, " or ") + ")"

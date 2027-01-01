@@ -23,9 +23,11 @@ var relationshipRelations = []string{
 
 func init() {
 	for _, name := range relationshipRelations {
-		if table, found := RowSecurityClasses[name]; found {
-			table.Surface = "relationships"
-			RowSecurityClasses[name] = table
+		for _, classes := range []RowSecurityList{RowSecurityClasses, entriesBeforeMessagesLeft} {
+			if table, found := classes[name]; found {
+				table.Surface = "relationships"
+				classes[name] = table
+			}
 		}
 	}
 }

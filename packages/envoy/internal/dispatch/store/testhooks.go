@@ -40,12 +40,19 @@ func (s *Store) SetLockingDeadlineForTest(d clock.Deadline) { s.locking.Deadline
 
 func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
+// RetiredIndexRebuildsForTest builds each retired index again, but for those whose table is gone.
 func RetiredIndexRebuildsForTest() []string {
-	statements := make([]string, len(retiredIndexes))
-	for i, index := range retiredIndexes {
-		statements[i] = "create index concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
+	var statements []string
+	for _, index := range retiredIndexes {
+		if !slices.Contains(messageTables, index.table) {
+			statements = append(statements, index.rebuild())
+		}
 	}
 	return statements
+}
+
+func (r retiredIndex) rebuild() string {
+	return "create index concurrently if not exists " + pgx.Identifier{r.name}.Sanitize() + " on " + r.qualifiedTable() + " " + r.build
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }

@@ -98,6 +98,10 @@ func (r *workerAloneRig) seedKeyFill() {
 	r.exec(`update key_fill_control set duty = 1, paused = false`)
 }
 
+func (r *workerAloneRig) seedStepOfMessages() {
+	r.exec(`insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`)
+}
+
 func (r *workerAloneRig) seedSessionTuples() {
 	r.exec(`insert into key_fills (table_name, started_at, done_at) values ('graph_tuples', now(), now())`)
 	r.exec(`insert into session_tuple_marks (session_id) values ('alone-session')`)

@@ -9,21 +9,49 @@ _PARTS = {
         "TestTheReadPrintsNoWords",
     ],
     "messagedrop_compare_test": ["TestEachDifferenceIsFoundByItsMessage"],
+    "messagedrop_drop_test": [
+        "TestADropStopsAtOnePostThatDiffers",
+        "TestEveryTableTakesAWriteAfterTheDrop",
+        "TestNoLogLineHoldsTheWordsOfAPost",
+    ],
+    "messagedrop_fill_test": ["TestTheFillIsAsItWasOnceTheTablesAreGone"],
+    "messagedrop_locks_test": ["TestADropGivesItsLocksBackAtTheLimit"],
+    "messagedrop_schema_test": [
+        "TestANewDatabaseHasTheSchemaThatTheStepLeaves",
+        "TestNoDatabaseObjectNamesAMessageTable",
+        "TestNoIndexIsOwedOnATableThatIsGone",
+    ],
 }
 
 go_library(
     name = "messagedrop",
     srcs = [
         "compare.go",
+        "drop.go",
         "messagedrop.go",
+        "named.go",
+        "run.go",
     ],
     embedsrcs = [
         "compare.sql",
         "refusals.sql",
+        "drop.sql",
+        "free.sql",
+        "validate.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/messagedrop",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/processes",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/poolguard",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
 )
 
 go_test(
@@ -33,9 +61,13 @@ go_test(
     srcs = [
         "columns_test.go",
         "compare_test.go",
+        "drop_test.go",
+        "export_test.go",
         "main_test.go",
         "migration_test.go",
         "read_test.go",
+        "run_test.go",
+        "schema_test.go",
     ],
     args = [
         "-test.skip",
@@ -43,13 +75,18 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
+    embed = [":messagedrop"],
     services = ["postgres"],
     shared_inner = True,  # keep
     tags = ["cpu:3"],  # keep
     deps = [
-        ":messagedrop",
+        "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/dbcompare",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -71,6 +108,13 @@ go_test(
         services = ["postgres"],
         shared = True,
         tags = ["cpu:3"],
+        tools = ["postgresql"] if name == "messagedrop_schema_test" else [],
     )
     for name, tests in _PARTS.items()
 ]
+
+# keep
+exports_files(
+    ["testdata/fill_in_events.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

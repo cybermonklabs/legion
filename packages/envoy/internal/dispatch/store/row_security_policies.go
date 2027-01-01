@@ -131,7 +131,7 @@ var contentPolicies = tableStage{
 func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 	classes := contentFinalRegistry()
 	policies := map[string]string{}
-	for _, name := range contentSQLTables() {
+	for _, name := range classes.contentSQLTables() {
 		if classes[name].ClosedLater != "" || classes[name].Class == RowSecurityOpen {
 			continue
 		}

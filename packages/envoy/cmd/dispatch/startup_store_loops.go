@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/messagedrop"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -102,6 +103,9 @@ func (startup *startupState) startStoreLoops() {
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {
 		indexretirement.Run(ctx, database, indexretirement.RetryInterval, startup.serving)
+	})
+	runner.startJob(jobMessageDrop, func() {
+		messagedrop.Run(ctx, database, buildCommit, messagedrop.RetryInterval, wakes.agreed)
 	})
 	if !boot.skipsOwedIndexBuild() {
 		runner.startJob(jobOwedIndexBuild, func() {

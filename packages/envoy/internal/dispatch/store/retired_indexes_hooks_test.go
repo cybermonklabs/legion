@@ -50,27 +50,32 @@ func TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds(t *testing.T) {
 		}
 	}
 	for _, index := range retiredIndexes {
-		checkDefinition(index, index.name, index.definition)
+		if !slices.Contains(messageTables, index.table) {
+			checkDefinition(index, index.name, index.definition)
+		}
 	}
 }
 
 // Each index a landed migration drops is retired with that migration as its reason, and its
 // definition is the one its marked build gives it: for each entry of retiredIndexes with a
 // droppedBy, the embedded set holds that migration and the marked build of the index before it, and
-// on a migrated database, where the index is gone, the marked build's own statement makes an index
+// on a migrated database, where the index is gone, or on one that still has the table which that migration
+// drops, the marked build's own statement makes an index
 // whose pg_get_indexdef is the entry's definition, as does the entry's rebuild
 // (RetiredIndexRebuildsForTest). The control is an entry whose definition differs from its build's.
 func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openTestStore(t)
+	migrated, withMessageTables := openTestStore(t), openEmptyTestStore(t)
+	if err := withMessageTables.migrateThrough(ctx, migrationFiles, 20270101070002); err != nil {
+		t.Fatal(err)
+	}
 	set, err := embeddedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebuilds := RetiredIndexRebuildsForTest()
 	dropped := 0
-	for i, index := range retiredIndexes {
+	for _, index := range retiredIndexes {
 		if index.droppedBy == "" {
 			continue
 		}
@@ -88,7 +93,14 @@ func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) 
 			t.Errorf("%s is retired as dropped by %s, and no marked build of it on %s comes before that migration", index.name, index.droppedBy, index.table)
 			continue
 		}
-		for _, statement := range []string{set[built].SQL, rebuilds[i]} {
+		store := migrated
+		if slices.Contains(messageTables, index.table) {
+			store = withMessageTables
+			if _, err := store.Pool.Exec(ctx, "drop index "+pgx.Identifier{index.schema, index.name}.Sanitize()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, statement := range []string{set[built].SQL, index.rebuild()} {
 			if _, err := store.Pool.Exec(ctx, statement); err != nil {
 				t.Fatalf("build %s by %q: %v", index.name, statement, err)
 			}
@@ -105,8 +117,8 @@ func TestEachIndexALandedMigrationDropsIsRetiredWithItsDefinition(t *testing.T) 
 			}
 		}
 	}
-	if dropped != 4 {
-		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 4", dropped)
+	if dropped != 7 {
+		t.Errorf("retiredIndexes holds %d indexes a landed migration drops, want 7", dropped)
 	}
 }
 

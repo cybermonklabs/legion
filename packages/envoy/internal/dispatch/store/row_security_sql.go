@@ -338,7 +338,7 @@ func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
 		table.stampedLater = true
 		classes[name] = table
 	}
-	statements, err := rowSecuritySQL(classes, contentSQLTables())
+	statements, err := rowSecuritySQL(classes, classes.contentSQLTables())
 	if err != nil {
 		return nil, err
 	}

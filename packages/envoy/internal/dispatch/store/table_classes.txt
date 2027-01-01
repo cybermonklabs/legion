@@ -95,7 +95,6 @@ comment_acceptances link content
 comment_block_refs link repositories
 comment_block_state link content
 comment_block_texts link content
-comment_block_texts_owed server content
 comment_blocks link content
 comment_deliveries link content
 comment_fallback_copies link content
@@ -305,12 +304,6 @@ merge_window_repairs server repositories
 merge_window_repositories owned repositories
 merge_window_stack_lending link repositories
 merge_window_verdicts server repositories
-message_block_refs link repositories
-message_block_state link content
-message_blocks link content
-message_deliveries link content
-message_send_request_keys link content
-messages link content
 moved_posts_copy server content
 near_copy_checks project content
 new_issue_settings server issues
@@ -448,7 +441,6 @@ user_agent_pin owned content
 user_agent_read owned content
 user_agent_reply_read owned content
 user_agent_state owned content
-user_agent_thread_dismissed link content
 user_ask_snooze project content
 user_document_reads owned content
 user_issue_state project content

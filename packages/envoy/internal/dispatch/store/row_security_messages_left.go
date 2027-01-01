@@ -7,9 +7,10 @@ import (
 	"strings"
 )
 
-// messageTables hold the second record of a post. They keep their own classes, from which the older files are rendered, and
-// no other rule reads them.
+// messageTables held the second record of a post, and the block texts that its comment still owed. The files before
+// 20270101080000_message_tables_gone are rendered withMessages, which gives these tables their classes back.
 var messageTables = []string{
+	"comment_block_texts_owed",
 	"message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys", "messages", "user_agent_thread_dismissed",
 }
 
@@ -37,10 +38,11 @@ func targetOfMessage(comment string) string {
 // readCommentsOfMessages gives each rule that reads a message the comment of the same id, and each that reads an attempt of
 // a message the attempt of that comment. The files before 20270101070000_messages_left render withMessages.
 func readCommentsOfMessages(classes RowSecurityList) {
+	for _, name := range messageTables {
+		entriesBeforeMessagesLeft[name] = classes[name]
+		delete(classes, name)
+	}
 	for _, name := range slices.Sorted(maps.Keys(classes)) {
-		if slices.Contains(messageTables, name) {
-			continue
-		}
 		table := classes[name]
 		before := table
 		table.Parents, table.Targets, table.Changes = commentsIn(table.Parents), commentsIn(table.Targets), commentsIn(table.Changes)
@@ -95,8 +97,9 @@ func (t RowSecurityTable) readsMessage() bool {
 func withMessages(classes RowSecurityList) RowSecurityList {
 	earlier := cloneRowSecurityClasses(classes)
 	for name, table := range entriesBeforeMessagesLeft {
-		now := earlier[name]
-		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
+		if now, stands := earlier[name]; stands {
+			table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
+		}
 		earlier[name] = table
 	}
 	return earlier

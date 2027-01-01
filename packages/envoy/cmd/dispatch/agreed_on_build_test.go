@@ -31,8 +31,8 @@ func (tx *refusingTx) Begin(context.Context) (pgx.Tx, error) {
 // The announcer's transaction tries the requeue of the search items named with a '/' first. A
 // requeue that fails still leaves the transaction to the delivery-rank cutover, whose run after the
 // commit is answered, and its error wraps startup.ErrAgreedUndone, so the announcer commits and
-// passes again. Where neither queued a row nor answered a func, agreedOnBuild answers none. An error
-// of the cutover is answered as it is.
+// passes again. Each run after the commit also signals that the fleet agrees, which ends the rest of
+// the drop of the message tables. An error of the cutover is answered as it is, with nothing to run.
 func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *testing.T) {
 	tx := &refusingTx{}
 	ran, handed := false, false
@@ -43,7 +43,8 @@ func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *test
 		ran = true
 		return func() { handed = true }, nil
 	}
-	committed, err := agreedOnBuild("abc123", cutover)(context.Background(), tx)
+	agreed := make(chan struct{}, 1)
+	committed, err := agreedOnBuild("abc123", cutover, agreed)(context.Background(), tx)
 	if tx.savepoints != 1 {
 		t.Errorf("the requeue set %d savepoints, want 1", tx.savepoints)
 	}
@@ -51,17 +52,23 @@ func TestTheFleetsAgreementRequeuesSlashNamesThenCutsTheDeliveryRankOver(t *test
 		t.Fatalf("agreedOnBuild answered a func: %v, error %v, and ran the cutover: %v; want the cutover's func and an error that wraps startup.ErrAgreedUndone",
 			committed != nil, err, ran)
 	}
-	if committed(); !handed {
-		t.Error("what agreedOnBuild answers to run after the commit is not the cutover's")
+	if len(agreed) != 0 {
+		t.Error("agreedOnBuild signals the agreement before its commit")
+	}
+	if committed(); !handed || len(agreed) != 1 {
+		t.Errorf("what agreedOnBuild answers to run after the commit ran the cutover's: %v, and signalled the agreement %d times; want both, once", handed, len(agreed))
 	}
 
-	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil })(context.Background(), &refusingTx{})
-	if committed != nil || !errors.Is(err, startup.ErrAgreedUndone) {
-		t.Errorf("with no row queued and no cutover to hand, agreedOnBuild answered a func: %v, error %v; want no func", committed != nil, err)
+	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil }, agreed)(context.Background(), &refusingTx{})
+	if committed == nil || !errors.Is(err, startup.ErrAgreedUndone) {
+		t.Fatalf("with no row queued and no cutover to hand, agreedOnBuild answered a func: %v, error %v; want the one that signals the agreement", committed != nil, err)
+	}
+	if committed(); len(agreed) != 1 {
+		t.Errorf("a second signal beside one that nobody took leaves %d, want 1", len(agreed))
 	}
 
 	failed := errors.New("cutover failed")
-	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, failed })(context.Background(), &refusingTx{})
+	committed, err = agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, failed }, agreed)(context.Background(), &refusingTx{})
 	if committed != nil || !errors.Is(err, failed) || errors.Is(err, startup.ErrAgreedUndone) {
 		t.Errorf("with the cutover failing agreedOnBuild answered a func: %v, error %v; want no func and the cutover's error alone", committed != nil, err)
 	}
@@ -101,7 +108,7 @@ func TestTheSlashRequeueLogsOneLineWithItsCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	committed, err := agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil })(ctx, tx)
+	committed, err := agreedOnBuild("abc123", func(context.Context, pgx.Tx) (func(), error) { return nil, nil }, make(chan struct{}, 1))(ctx, tx)
 	if err != nil || committed == nil {
 		t.Fatalf("agreedOnBuild answered a func: %v, error %v; want a func and no error", committed != nil, err)
 	}

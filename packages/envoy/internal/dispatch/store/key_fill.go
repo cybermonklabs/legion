@@ -60,7 +60,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 	var add func(string)
 	add = func(name string) {
 		table, found := l[name]
-		if !found || seen[name] || !table.installed() || slices.Contains(messageTables, name) {
+		if !found || seen[name] || !table.installed() {
 			return
 		}
 		seen[name] = true

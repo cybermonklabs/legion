@@ -172,7 +172,7 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	if classes["refs"].Unkeyed {
 		t.Fatal("surface registration did not activate its canonical relation")
 	}
-	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {
+	if classes["comments"].Unkeyed != RowSecurityClasses["comments"].Unkeyed {
 		t.Fatal("registering another surface changed content activation")
 	}
 }
@@ -183,7 +183,7 @@ func TestInactiveBaselineParentPropagatesOnlyToInstalledChildren(t *testing.T) {
 	database := openTestStore(t)
 	ctx := context.Background()
 	for _, parent := range []string{"issues", "graph_nodes", "artifacts"} {
-		statement, err := classes.propagateSQL(parent, contentSQLTables())
+		statement, err := classes.propagateSQL(parent, classes.contentSQLTables())
 		if err != nil {
 			t.Fatal(err)
 		}
