@@ -154,7 +154,7 @@ func retryableIdentityRead(err error) bool {
 }
 
 func (c *SessionCredential) access(ctx context.Context) (*sessionAccess, error) {
-	waits, stop := context.WithTimeout(ctx, deviceLoginAttempt)
+	waits, stop := context.WithTimeout(ctx, deviceLoginAttempt/10)
 	defer stop()
 	if err := c.mu.LockContext(waits); err != nil {
 		return nil, attemptWaitError(ctx, err, "this process's other request for the session's broker token")
