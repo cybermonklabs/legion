@@ -39,9 +39,12 @@ func (p *plugin) askBazel(ctx context.Context, flags []string) {
 			one.Lock()
 			defer one.Unlock()
 			began := time.Now()
-			a, err := steps.Ask(ctx, p.root, t.label, []string{"bazel"}, flags)
+			a, err := steps.Ask(ctx, p.root, t.label, []string{"bazel"}, flags, filepath.Join(p.keep, "made"))
 			if err != nil {
 				return nil, err
+			}
+			if a.Doubt != "" {
+				fmt.Fprintf(os.Stderr, "gotests: an edit of what makes a file for %s counts, whatever it does to the file: %s\n", t.label, a.Doubt)
 			}
 			fmt.Fprintf(os.Stderr, "gotests: Bazel listed %d steps for %s in %.1f s, and %d more that compile its tests\n", len(a.Lines), t.label, time.Since(began).Seconds(), a.Code)
 			if err := p.sayNew(t.label, a.Lines); err != nil {

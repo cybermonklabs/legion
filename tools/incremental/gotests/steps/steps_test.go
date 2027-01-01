@@ -197,7 +197,7 @@ func TestOnlyWhatTheCodeOfTheTestDoesNotSayCounts(t *testing.T) {
 			find(all, "FileWrite", "//app/bus:bus_test_service").key = "k2"
 			return all
 		}},
-		{name: "a file of the test that another step reads too", files: map[string]string{"app/bus/testdata/words.txt": "new"}, steps: true, data: true, edit: func(all []step) []step {
+		{name: "a file of the test of which somebody makes another one", files: map[string]string{"app/bus/testdata/words.txt": "new"}, data: true, steps: true, edit: func(all []step) []step {
 			s := find(all, "GoLink", "//tools/names:names")
 			s.inputs = append(s.inputs, "app/bus/testdata/words.txt")
 			return all
@@ -244,8 +244,9 @@ const standIn = `#!/bin/sh
 case "$1" in
 info) echo "$BASE" ;;
 shutdown) rm -f "$LIST.broken" ;;
+build) [ ! -e "$LIST.fails" ] || { echo "it does not build" >&2; exit 1; }; echo "$*" >>"$LIST.builds" ;;
 aquery) [ ! -e "$LIST.broken" ] || { echo "Inconsistent filesystem operations. bazel is no longer an existing directory." >&2; exit 1; }; cat "$LIST" ;;
-cquery) cat "$LIST.given" ;;
+cquery) case "$*" in *--output=files*) echo bazel-out/bin/tools/names/names ;; *) cat "$LIST.given" ;; esac ;;
 esac
 `
 
@@ -266,9 +267,15 @@ func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
 	put(filepath.Join(tree.Root, ".bazelrc"), "# all\ntest --test_output=errors\n")
 	t.Setenv("LIST", list)
 	t.Setenv("BASE", tree.Base)
+	// Bazel says one directory for both of its questions here.
+	names := filepath.Join(tree.Base, "bazel-out", "bin", "tools", "names", "names")
+	if err := os.MkdirAll(filepath.Dir(names), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	put(names, "the program")
 	get := func() *Answer {
 		t.Helper()
-		a, err := Ask(t.Context(), tree.Root, test, []string{filepath.Join(at, "bazel")}, nil)
+		a, err := Ask(t.Context(), tree.Root, test, []string{filepath.Join(at, "bazel")}, nil, filepath.Join(at, "made"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -295,5 +302,26 @@ func TestTheAnswerHoldsTheVariablesAndTheSettingsToo(t *testing.T) {
 	put(list+".broken", "")
 	if now := get(); now.Steps != was.Steps || now.Data != was.Data {
 		t.Error("after Bazel was started anew it is another answer")
+	}
+	put(filepath.Join(tree.Root, "tools", "names", "names.go"), "another comment")
+	if now := get(); now.Steps != was.Steps || now.Doubt != "" {
+		t.Errorf("the program beside the test has other code and the same content, and it counts: %s", now.Doubt)
+	}
+	put(filepath.Join(tree.Root, "tools", "names", "names.go"), "another word")
+	put(names, "another program")
+	if now := get(); now.Steps == was.Steps {
+		t.Error("another program beside the test does not count")
+	}
+	builds, err := os.ReadFile(list + ".builds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(builds), "//tools/names:names"); n != 3 {
+		t.Errorf("Bazel was told to build %d times, want 3: %s", n, builds)
+	}
+	put(filepath.Join(tree.Root, "tools", "names", "names.go"), "a word too many")
+	put(list+".fails", "")
+	if now := get(); now.Steps == was.Steps || now.Doubt == "" {
+		t.Error("what does not build is not in doubt")
 	}
 }

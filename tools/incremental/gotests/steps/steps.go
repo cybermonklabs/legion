@@ -6,6 +6,9 @@
 // compile it only the way in which they do it counts. Everything else counts: what comes from outside, other programs that the test
 // is started by, servers, tools, scripts, and how the test is started.
 //
+// What a program of this repository makes for the tests, such as a prepared database, counts by its content, so that an edit of that program which
+// leaves it as it was starts nothing. Only Ask can tell, because somebody has to build it. Read takes what makes it.
+//
 // The files of the module that only the tests can read are a digest of their own. A process that says which files it opened rests on those, and
 // one that does not rests on all of them.
 package steps
@@ -34,6 +37,16 @@ type Answer struct {
 	// Files are the files of the tests, and Code how many steps compile the code of the test program.
 	Files []string
 	Code  int
+	// Made are the files beside the tests that programs of this repository make, and Doubt says why the content of some of them is not known.
+	Made  []Made
+	Doubt string
+}
+
+// Made is what one step makes for the tests. By is the digest of all that makes it, and line what stands for it in Lines.
+type Made struct {
+	Label, By string
+	Files     []string
+	line      string
 }
 
 // Tree says where the files are that a list names, and which of them the tests own.
@@ -111,11 +124,12 @@ type reader struct {
 	list    *list
 	makes   map[uint64]*action
 	content map[string]string
+	whole   map[*action]string
 }
 
 // Read reads a list for the target of this label.
 func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
-	r := &reader{tree: tree, label: label, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}}
+	r := &reader{tree: tree, label: label, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}}
 	if err := json.NewDecoder(from).Decode(r.list); err != nil {
 		return nil, fmt.Errorf("bazel's list of steps: %w", err)
 	}
@@ -280,15 +294,24 @@ func (r *reader) ofTest(a, program *action) bool {
 
 func (r *reader) answer(start, program *action) (*Answer, error) {
 	out := &Answer{}
-	around := r.reached(start, func(a *action) bool { return a != program })
+	isMade := func(a *action) bool {
+		return a != program && a != start && ours(a.label) && len(a.Args) > 0 && !slices.Contains(structure, a.Mnemonic)
+	}
+	around := r.reached(start, func(a *action) bool { return a != program && !isMade(a) })
 	// A file that only the tests can read is among the files beside the test and goes into no other step.
-	only, elsewhere := map[string]bool{}, map[string]bool{}
+	only, elsewhere, made := map[string]bool{}, map[string]bool{}, map[*action]map[string]bool{}
 	for _, a := range around {
-		if a == program {
+		if a == program || isMade(a) {
 			continue
 		}
 		for _, id := range r.inputs(a) {
 			file := r.names[id]
+			if by := r.makes[id]; by != nil && isMade(by) {
+				if made[by] == nil {
+					made[by] = map[string]bool{}
+				}
+				made[by][file] = true
+			}
 			if r.makes[id] != nil || outside(file) {
 				continue
 			}
@@ -305,6 +328,15 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	lines := map[string]bool{}
 	for _, a := range around {
 		if a == program {
+			continue
+		}
+		if isMade(a) {
+			m, err := r.made(a, slices.Sorted(maps.Keys(made[a])))
+			if err != nil {
+				return nil, err
+			}
+			out.Made = append(out.Made, m)
+			lines[m.line] = true
 			continue
 		}
 		line, err := r.line(a, only)
@@ -340,6 +372,30 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 	}
 	out.Data = digest(data...)
 	return out, nil
+}
+
+// made says what one step makes for the tests, and with what.
+func (r *reader) made(a *action, files []string) (Made, error) {
+	var by []string
+	for _, a := range r.reached(a, func(*action) bool { return true }) {
+		line, ok := r.whole[a]
+		if !ok {
+			var err error
+			if line, err = r.line(a, nil); err != nil {
+				return Made{}, err
+			}
+			r.whole[a] = line
+		}
+		by = append(by, line)
+	}
+	slices.Sort(by)
+	m := Made{Label: a.label, By: digest(by...), Files: files}
+	m.line = m.says(m.By)
+	return m, nil
+}
+
+func (m Made) says(held string) string {
+	return counted.ReplaceAllString("made by "+m.Label+" "+path.Base(strings.Join(m.Files, " ")), "+_repo_rules+") + " " + held
 }
 
 // line is all that a step is, but for the files that only the tests read.
