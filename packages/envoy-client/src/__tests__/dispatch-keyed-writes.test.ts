@@ -368,7 +368,7 @@ describe("DispatchClient's writes", () => {
     expect(keys.slice(5)).toEqual([undefined, undefined, undefined]);
   });
 
-  test("send a key of its call with each PUT and DELETE to /api/v2 whose route reads one, and none with another", async () => {
+  test("send a key of its call with each PUT and DELETE to /api/internal and to each of /api/v2 whose route reads one, and none with another", async () => {
     const calls: Record<ClientMethod, (client: DispatchClient) => Promise<unknown>> = {
       ...CALLS,
       sendRoute: (dispatch) =>
@@ -384,7 +384,7 @@ describe("DispatchClient's writes", () => {
       const recording = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const { pathname } = new URL(String(input));
         const { method = "GET" } = init ?? {};
-        if ((method === "PUT" || method === "DELETE") && pathname.startsWith("/api/v2/")) {
+        if ((method === "PUT" || method === "DELETE") && /^\/api\/(v2|internal)\//.test(pathname)) {
           const key = new Headers(init?.headers).get("Idempotency-Key");
           changes.push({ by, key, route: routeOf(method, pathname) });
         }
@@ -398,8 +398,11 @@ describe("DispatchClient's writes", () => {
         ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
       )
     ).toEqual([]);
-    expect(changes.filter(({ route }) => route === undefined).map(({ by }) => by)).toEqual([
+    const unlisted = changes.filter(({ route }) => route === undefined).map(({ by }) => by);
+    expect([...new Set(unlisted)].sort()).toEqual([
       "acceptCommentDelivery",
+      "reportUnsubscribeRequest",
+      "writePersonWait",
     ]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
@@ -412,7 +415,6 @@ describe("DispatchClient's writes", () => {
       "followAsk",
       "releaseIssueClaim",
       "reportUnsubscribeRequest",
-      "reportWorkflowRun",
       "resolveAsk",
       "retractResult",
       "sendRoute",

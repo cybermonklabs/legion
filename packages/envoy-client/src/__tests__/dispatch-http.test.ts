@@ -159,8 +159,8 @@ describe("DispatchClient", () => {
     const answer = await report();
     expect(requests).toHaveLength(6);
     const sent = requests.at(-1);
-    expect(sent?.url).toBe(`http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports`);
-    expect(sent?.init.method).toBe("PUT");
+    expect(sent?.url).toBe(`http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports`);
+    expect(sent?.init.method).toBe("POST");
     expect(keysOf(requests)).toEqual(Array.from({ length: 6 }, () => key));
     expect(sent && requestBody(sent)).toEqual(input);
     expect(answer).toEqual(receipt);
@@ -224,7 +224,7 @@ describe("DispatchClient", () => {
       }))
     ).toEqual(
       Array.from({ length: 3 }, () => ({
-        url: `http://dispatch.test/api/v2/issues/DSP-1/runs/${run}/reports/${id}`,
+        url: `http://dispatch.test/api/internal/issues/DSP-1/runs/${run}/reports/${id}`,
         method: "GET",
         authorization: "Bearer secret",
         key: null,
@@ -237,9 +237,9 @@ describe("DispatchClient", () => {
     "a report refuses a %s plural route without falling back",
     async (code) => {
       const run = "00000000-0000-4000-8000-000000000001";
-      const path = `/api/v2/issues/DSP-1/runs/${run}/reports`;
+      const path = `/api/internal/issues/DSP-1/runs/${run}/reports`;
       const { fetchImpl, requests } = fakeFetch([
-        jsonResponse({ code, error: `no route for PUT ${path}` }, 404),
+        jsonResponse({ code, error: `no route for POST ${path}` }, 404),
       ]);
       const client = new DispatchClient(
         "http://dispatch.test",
@@ -259,7 +259,7 @@ describe("DispatchClient", () => {
         )
       ).rejects.toThrow("Dispatch did not confirm its durable report capability.");
       expect(requests.map(({ url, init }) => [init.method, new URL(url).pathname])).toEqual([
-        ["PUT", path],
+        ["POST", path],
       ]);
     }
   );
@@ -2472,7 +2472,7 @@ describe("DispatchClient waits out Retry-After", () => {
     ).resolves.toEqual(receipt);
 
     expect(state.waits).toHaveLength(1);
-    expect(requests.map((request) => request.init.method)).toEqual(["PUT", "PUT"]);
+    expect(requests.map((request) => request.init.method)).toEqual(["POST", "POST"]);
     expect(keysOf(requests)).toEqual(["bound-report-attempt", "bound-report-attempt"]);
     expect(requests.map(requestBody)).toEqual([input, input]);
   });

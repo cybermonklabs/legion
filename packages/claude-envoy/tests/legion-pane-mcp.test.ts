@@ -348,7 +348,7 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
   const commit = "a".repeat(40)
   const report = JSON.stringify({ head: commit, note: "Reviewed the corrected change." })
   const summary = "Review passed."
-  const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
+  const reportPath = `/api/internal/issues/LEGION-208/runs/${run}/reports`
   const token = fixtureSecret("dsp")
   const receipt = {
     id: "00000000-0000-4000-8000-000000000104",
@@ -366,7 +366,7 @@ test("a restarted Claude Legion pane replays a bound report whose Dispatch reply
   let loseReply = true
   const answered: string[] = []
   const dispatch = createHttpServer((request, response) => {
-    if (request.method !== "PUT" || request.url !== reportPath) {
+    if (request.method !== "POST" || request.url !== reportPath) {
       response.writeHead(404).end()
       return
     }
@@ -493,7 +493,7 @@ test.each(["accepted", "refused"] as const)(
     const summary = "Finished the assigned step."
     const token = fixtureSecret("dsp")
     const issue = "LEGION-208"
-    const reportPath = `/api/v2/issues/${issue}/runs/${run}/reports`
+    const reportPath = `/api/internal/issues/${issue}/runs/${run}/reports`
     const refusal = { code: "RUN_REPORT_INPUT", error: "Correct the report input." }
     const refusalMessage = `${refusal.code}: ${refusal.error}`
     const receipt = {
@@ -512,7 +512,7 @@ test.each(["accepted", "refused"] as const)(
       port: 0,
       hostname: loopbackHost(),
       async fetch(request) {
-        if (request.method !== "PUT" || new URL(request.url).pathname !== reportPath) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== reportPath) {
           return new Response(null, { status: 404 })
         }
         if (request.headers.get("authorization") !== `Bearer ${token}`) {
@@ -788,7 +788,7 @@ test("a restarted Claude pane goes on with a report Dispatch cannot confirm, ans
     port: 0,
     hostname: loopbackHost(),
     async fetch(request) {
-      if (new URL(request.url).pathname !== `/api/v2/issues/LEGION-208/runs/${run}/reports`) {
+      if (new URL(request.url).pathname !== `/api/internal/issues/LEGION-208/runs/${run}/reports`) {
         return new Response(null, { status: 404 })
       }
       sent.push({ key: request.headers.get("idempotency-key"), body: await request.text() })

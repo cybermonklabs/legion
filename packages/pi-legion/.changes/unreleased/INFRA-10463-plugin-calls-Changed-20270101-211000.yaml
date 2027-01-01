@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The `legion` tool sends a task's report with `POST /api/internal/issues/{key}/runs/{run}/reports`, an architect's wait for a person with `PUT /api/internal/issues/{key}/waits/{id}`, and reads a merged pull request at `GET /api/internal/issues/{key}/workflow`.
+  It needs a Dispatch that serves these addresses: an older one leaves the report saved, and the tool sends it again until Dispatch takes it.
+time: 2027-01-01T21:10:00Z
+custom:
+  Issue: INFRA-10463

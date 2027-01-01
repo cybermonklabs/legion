@@ -418,8 +418,8 @@ test("Claude sends a bound review using the head in the report, not the review c
   expect(answer).toEqual(receipt)
   expect(sent).toEqual([
     {
-      method: "PUT",
-      path: `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/LEGION-208/runs/${run}/reports`,
       body: {
         launch: 2,
         binding_id: binding,
@@ -568,8 +568,8 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
   ).resolves.toEqual({ ...receipt, launch: 3 })
   expect(sent).toEqual([
     {
-      method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/${claim.issue}/runs/${run}/reports`,
       body: {
         launch: 2,
         binding_id: binding,
@@ -579,8 +579,8 @@ test("Claude completes a bound retro through Dispatch with its optional plan rat
       },
     },
     {
-      method: "PUT",
-      path: `/api/v2/issues/${claim.issue}/runs/${run}/reports`,
+      method: "POST",
+      path: `/api/internal/issues/${claim.issue}/runs/${run}/reports`,
       body: { launch: 3, binding_id: binding, summary: receipt.summary },
     },
   ])

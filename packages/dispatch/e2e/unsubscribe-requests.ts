@@ -54,10 +54,7 @@ export async function reportUnsubscribeRequest(sessionId: string): Promise<void>
   const open = await openUnsubscribeRequests(sessionId);
   expect(open, `the open unsubscribe requests of ${sessionId}`).toHaveLength(1);
   for (const { event_id } of open) {
-    const path = routeUrl("/api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report", {
-      event_id,
-      session_id: sessionId,
-    });
+    const path = `/api/internal/agents/${encodeURIComponent(sessionId)}/unsubscribe-requests/${encodeURIComponent(event_id)}/report`;
     const response = await fetch(new URL(path, baseUrl), {
       body: JSON.stringify({ actor: { id: sessionId, kind: "session" } }),
       headers: asProgram,

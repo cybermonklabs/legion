@@ -379,8 +379,8 @@ test.each(["pushed", "merged"] as const)(
     expect(result.details).toEqual(receipt);
     expect(posted).toEqual([
       [
-        "PUT",
-        `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+        "POST",
+        `/api/internal/issues/LEGION-208/runs/${run}/reports`,
         {
           launch: 1,
           binding_id: binding,
@@ -529,8 +529,8 @@ test("Oh My Pi completes a bound retro through Dispatch with its plan rating", a
   expect(result.details).toEqual(receipt);
   expect(posted).toEqual([
     [
-      "PUT",
-      `/api/v2/issues/LEGION-208/runs/${run}/reports`,
+      "POST",
+      `/api/internal/issues/LEGION-208/runs/${run}/reports`,
       {
         launch: 1,
         binding_id: binding,

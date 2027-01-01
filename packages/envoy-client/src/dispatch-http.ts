@@ -1371,6 +1371,8 @@ function isStoredKeyAnswer(status: number, code: string | undefined): boolean {
   );
 }
 
+export const NEWEST_REPORT = "latest";
+
 export const RUN_REPORT_PULL_IDENTITY_UNAVAILABLE = "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE";
 
 function storedNothing(status: number, code: string | undefined): boolean {
@@ -1544,6 +1546,7 @@ const UNKEYED_REQUESTS = {
   DELETE: { method: "DELETE", writes: true },
   deliveryRankAcross: { method: "POST", writes: false },
   deliveryRank: { method: "POST", writes: false },
+  runReport: { method: "POST", writes: true },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
 
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
@@ -3192,7 +3195,7 @@ export class DispatchClient {
     | { state: "unverified" }
     | undefined
   > {
-    const answer = await this.#json("GET", ["api", "v2", "issues", issue, "workflow"]);
+    const answer = await this.#json("GET", ["api", "internal", "issues", issue, "workflow"]);
     const records = legacyWorkflowMerges.parse(answer);
     if (records.issue !== issue) return { state: "unverified" };
     const [pull, ...duplicates] =
@@ -3225,7 +3228,15 @@ export class DispatchClient {
   }
 
   async reportUnsubscribeRequest(sessionID: string, eventID: string): Promise<void> {
-    const path = ["api", "v2", "agents", sessionID, "unsubscribe-requests", eventID, "report"];
+    const path = [
+      "api",
+      "internal",
+      "agents",
+      sessionID,
+      "unsubscribe-requests",
+      eventID,
+      "report",
+    ];
     await this.#write("PUT", path, UNREAD_ANSWER, {
       actor: { kind: "session", id: sessionID },
     });
@@ -3246,11 +3257,15 @@ export class DispatchClient {
       | (WorkflowWaitAcknowledgement & { disposition: "received" }),
     signal?: AbortSignal
   ): Promise<WorkflowWait> {
-    const path = ["api", "v2", "issues", issue, "workflow", "waits", id];
-    if ("disposition" in input) path.push("acknowledgement");
-    const wait = await this.#write<WorkflowWait>("PUT", path, WRITE_ROWS.writePersonWait, input, {
-      signal,
-    });
+    const path = ["api", "internal", "issues", issue, "waits", id];
+    const state = "disposition" in input ? "ended" : "declared";
+    const wait = await this.#write<WorkflowWait>(
+      "PUT",
+      path,
+      WRITE_ROWS.writePersonWait,
+      { state, ...input },
+      { signal }
+    );
     if (
       wait?.id !== id ||
       !wait.declared?.event_id ||
@@ -3283,7 +3298,9 @@ export class DispatchClient {
   async readWorkflowRunReportReceipt(
     issue: string,
     run: string,
-    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & { readonly receiptId: string },
+    input: Pick<WorkflowRunReportInput, "launch" | "binding_id"> & {
+      readonly receiptId: string | typeof NEWEST_REPORT;
+    },
     signal?: AbortSignal
   ): Promise<WorkflowRunReportReceipt> {
     const { receiptId, ...report } = input;
@@ -3298,7 +3315,7 @@ export class DispatchClient {
     signal: AbortSignal | undefined
   ): Promise<WorkflowRunReportReceipt> {
     const runId = run.toLowerCase();
-    const path = ["api", "v2", "issues", issue, "runs", runId, "reports"];
+    const path = ["api", "internal", "issues", issue, "runs", runId, "reports"];
     const receiptId = "receiptId" in request ? request.receiptId.toLowerCase() : undefined;
     const retryWords =
       receiptId === undefined
@@ -3310,7 +3327,7 @@ export class DispatchClient {
       answer =
         "requestKey" in request
           ? await this.#json(
-              "PUT",
+              "runReport",
               path,
               input,
               undefined,
@@ -3333,6 +3350,7 @@ export class DispatchClient {
           "Dispatch did not confirm its durable report capability. Send the same handoff_complete call again."
         );
       }
+      if (error instanceof DispatchWriteLandedError) throw error;
       if (
         error instanceof DispatchServiceError &&
         error.fromDispatch &&
@@ -3353,7 +3371,7 @@ export class DispatchClient {
       parsed.data.launch !== input.launch ||
       (receiptId === undefined
         ? parsed.data.status !== "accepted" && parsed.data.status !== "historical"
-        : parsed.data.id !== receiptId)
+        : receiptId !== NEWEST_REPORT && parsed.data.id !== receiptId)
     ) {
       throw new Error(`Dispatch did not return a receipt for this task report. ${retryWords}`);
     }

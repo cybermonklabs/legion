@@ -7,10 +7,13 @@ import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import {
   type DispatchClient,
   DispatchServiceError,
+  DispatchWriteLandedError,
+  NEWEST_REPORT,
   RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
 } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
@@ -84,6 +87,13 @@ const REPORT_CONFLICT = {
   error:
     "Dispatch holds a different report for this launch. This report was not taken. No further report is needed.",
 } as const;
+
+const REFUSED_REPORT_CODES: ReadonlySet<string> = new Set([
+  "RUN_REPORT_INPUT",
+  "DECISION_BLOCK_IN_BODY",
+  "CAP_EXCEEDED",
+  "INVALID_INPUT",
+]);
 
 interface Unconfirmed {
   readonly commit: string | undefined;
@@ -210,6 +220,43 @@ function savedReportFor(
     .get(identity);
   if (unknownInput !== null) throw new Error(TASK_REPORT_CONFIRMATION_REQUIRED);
   return undefined;
+}
+
+async function committedReceipt(
+  dispatch: DispatchClient,
+  {
+    issue,
+    run,
+    session,
+    submission,
+  }: {
+    readonly issue: string;
+    readonly run: string;
+    readonly session: string;
+    readonly submission: WorkflowRunReportInput;
+  },
+  signal: AbortSignal | undefined
+): Promise<WorkflowRunReportReceipt | undefined> {
+  const { launch, binding_id, after_receipt } = submission;
+  let newest: WorkflowRunReportReceipt;
+  try {
+    newest = await dispatch.readWorkflowRunReportReceipt(
+      issue,
+      run,
+      { launch, binding_id, receiptId: NEWEST_REPORT },
+      signal
+    );
+  } catch {
+    return undefined;
+  }
+  const lines = (text: string | undefined): string => (text ?? "").replaceAll(/\r\n?/g, "\n");
+  return newest.session === session &&
+    newest.id !== after_receipt &&
+    lines(newest.summary) === lines(submission.summary) &&
+    (newest.commit ?? "") === (submission.commit ?? "") &&
+    (newest.verdict ?? "") === (submission.verdict ?? "")
+    ? newest
+    : undefined;
 }
 
 export class TaskReportStore {
@@ -362,6 +409,7 @@ export class TaskReportStore {
     let { signal } = options;
     let retryDelay = 1_000;
     let noticeInFlight: Promise<void> | undefined;
+    let isCommitted = false;
     const pause = async (): Promise<void> => {
       await (options.sleep?.(retryDelay, signal) ??
         wait(retryDelay, undefined, { signal, ref: agentWaits }));
@@ -374,7 +422,10 @@ export class TaskReportStore {
         const dispatch = await options.dispatch?.();
         if (settled === 0 && !this.#isPending(report)) return REPORT_REPLACED;
         if (dispatch === undefined) return { receipt: undefined };
-        receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key);
+        receipt =
+          (isCommitted
+            ? await committedReceipt(dispatch, { issue, run, session, submission }, signal)
+            : undefined) ?? (await dispatch.reportWorkflowRun(issue, run, submission, signal, key));
       } catch (error) {
         signal?.throwIfAborted();
         const answer =
@@ -401,9 +452,14 @@ export class TaskReportStore {
           return REPORT_CONFLICT;
         }
         if (settled === 0 && !this.#isPending(report)) return REPORT_REPLACED;
+        isCommitted = error instanceof DispatchWriteLandedError;
+        const keyIsHeld =
+          isCommitted || (answer?.status === 409 && answer.code === IDEMPOTENCY_KEY_IN_FLIGHT);
         const refusal =
           answer !== undefined &&
           answer.status < 500 &&
+          !keyIsHeld &&
+          answer.code !== "API_ROUTE_ENDED" &&
           (agentWaits || (answer.status !== 401 && answer.status !== 429))
             ? answer
             : undefined;
@@ -418,15 +474,13 @@ export class TaskReportStore {
           } else if (
             settled === 0 &&
             refusal.status === 400 &&
-            (refusal.code === "RUN_REPORT_INPUT" ||
-              refusal.code === "DECISION_BLOCK_IN_BODY" ||
-              refusal.code === "CAP_EXCEEDED")
+            REFUSED_REPORT_CODES.has(refusal.code)
           ) {
             this.#settle(report, refusedInput);
           }
           throw error;
         }
-        goesOn ||= pullUnavailable;
+        goesOn ||= pullUnavailable || keyIsHeld;
         if (!goesOn) throw error;
         if (agentWaits && now() + retryDelay > answerBy) {
           agentWaits = false;

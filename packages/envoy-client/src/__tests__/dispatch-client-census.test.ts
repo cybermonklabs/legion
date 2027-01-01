@@ -58,10 +58,11 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         readonly key: string | null;
         readonly body: unknown;
       }[] = [];
-      const isAnswered = (method: string) =>
-        method === "POST" ||
-        method === "PATCH" ||
-        (method === "PUT" && ANSWERED_PUTS.includes(name));
+      const isAnswered = (method: string, path: string) =>
+        !path.startsWith("/api/internal/") &&
+        (method === "POST" ||
+          method === "PATCH" ||
+          (method === "PUT" && ANSWERED_PUTS.includes(name)));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
         const path = new URL(String(url)).pathname;
@@ -74,7 +75,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
               ? JSON.parse(init.body)
               : undefined,
         });
-        const written = isAnswered(method)
+        const written = isAnswered(method, path)
           ? leastAnswerFor(method, path, STATUS_CHANGES.includes(name) ? 1 : 0)
           : undefined;
         return written === undefined
@@ -92,7 +93,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         () => undefined,
         (thrown: unknown) => (thrown instanceof Error ? thrown.message : String(thrown))
       );
-      const wrote = requests.some(({ method }) => isAnswered(method));
+      const wrote = requests.some(({ method, path }) => isAnswered(method, path));
       if (wrote && error !== undefined) unanswered.push({ name, error });
 
       expect({ name, requested: requests.length > 0 }).toEqual({ name, requested: true });

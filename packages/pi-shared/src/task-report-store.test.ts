@@ -72,6 +72,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     DISPATCH_STATE_DIR: stateDirectory(),
   };
   const sent: Array<{ key: string | null; body: string }> = [];
+  const calls: string[] = [];
   const waits: number[] = [];
   const told: string[] = [];
   const warned: string[] = [];
@@ -81,16 +82,19 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
   let holding = Promise.withResolvers<void>();
   const receipt = receiptFor(session);
   const dispatch = async () =>
-    new DispatchClient("http://dispatch.test", bearerCredential("session-token"), (async (
-      _input,
-      init
-    ) => {
-      sent.push({
-        key: new Headers(init?.headers).get("Idempotency-Key"),
-        body: String(init?.body),
-      });
-      return answer();
-    }) as typeof fetch);
+    new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("session-token"),
+      (async (input, init) => {
+        calls.push(`${init?.method} ${new URL(String(input)).pathname}`);
+        sent.push({
+          key: new Headers(init?.headers).get("Idempotency-Key"),
+          body: String(init?.body),
+        });
+        return answer();
+      }) as typeof fetch,
+      { retryNoRoute: false }
+    );
   const sleep = async (ms: number) => {
     waits.push(ms);
     clock += ms;
@@ -130,6 +134,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
   };
   return {
     sent,
+    calls,
     waits,
     told,
     warned,
@@ -221,6 +226,95 @@ test("a report Dispatch cannot confirm answers its call within a minute, and one
   expect(session.told).toEqual([]);
   expect(await session.report()).toEqual(session.receipt);
 });
+
+const REPORTS = `/api/internal/issues/LEGION-208/runs/${run}/reports`;
+const heldKey = (code: string) => () =>
+  Response.json({ code, error: "the first request under this key decides" }, { status: 409 });
+
+test("a report whose first send still runs is sent again under its key", async () => {
+  const session = reporting("ses_key_in_flight");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_IN_FLIGHT")() : Response.json(session.receipt)
+  );
+
+  expect(await session.report()).toEqual(session.receipt);
+
+  expect(session.calls).toEqual([`POST ${REPORTS}`, `POST ${REPORTS}`]);
+  expect(session.sent[1]).toEqual(session.sent[0]);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("refused_reports")).toBe(0);
+});
+
+test("a report that Dispatch took without an answer gets its receipt from the run's newest report", async () => {
+  const session = reporting("ses_key_committed");
+  session.answers(() =>
+    session.sent.length === 1 ? heldKey("KEY_COMMITTED")() : Response.json(session.receipt)
+  );
+
+  expect(await session.report()).toEqual(session.receipt);
+
+  expect(session.calls).toEqual([`POST ${REPORTS}`, `GET ${REPORTS}/latest`]);
+  expect(session.rows("settled_reports")).toBe(1);
+});
+
+for (const [name, newest] of [
+  [
+    "has no report",
+    () => Response.json({ code: "RUN_HAS_NO_REPORT", error: "no report" }, { status: 404 }),
+  ],
+  [
+    "holds another report of the launch",
+    (receipt: object) => Response.json({ ...receipt, summary: "An earlier report." }),
+  ],
+  [
+    "holds a report of another session",
+    (receipt: object) => Response.json({ ...receipt, session: "ses_before" }),
+  ],
+] as const) {
+  test(`a report that Dispatch took without an answer is sent again where the run ${name}`, async () => {
+    const session = reporting(`ses_key_committed_${name.replaceAll(" ", "_")}`);
+    session.answers(() => {
+      if (session.sent.length === 1) return heldKey("KEY_COMMITTED")();
+      return session.sent.length === 2 ? newest(session.receipt) : Response.json(session.receipt);
+    });
+
+    expect(await session.report()).toEqual(session.receipt);
+
+    expect(session.calls).toEqual([`POST ${REPORTS}`, `GET ${REPORTS}/latest`, `POST ${REPORTS}`]);
+    expect(session.sent[2]).toEqual(session.sent[0]);
+  });
+}
+
+for (const [name, notServed] of [
+  [
+    "a Dispatch that does not know the route yet",
+    () =>
+      Response.json({ code: "NOT_FOUND", error: `no route for POST ${REPORTS}` }, { status: 404 }),
+  ],
+  [
+    "a Dispatch whose route has ended",
+    () => Response.json({ code: "API_ROUTE_ENDED", error: "this route ended" }, { status: 410 }),
+  ],
+] as const) {
+  test(`a report to ${name} is kept and sent again`, async () => {
+    const session = reporting(`ses_not_served_${notServed().status}`);
+    session.answers(notServed);
+
+    await expect(session.report()).rejects.toThrow();
+    expect(session.rows("pending_reports")).toBe(1);
+
+    const replay = session.replay();
+    await session.holding();
+    expect(session.told).toEqual([]);
+    session.answers(() => Response.json(session.receipt));
+    session.wake();
+    await until("the receipt to be kept", () => session.rows("settled_reports") === 1);
+    await replay;
+
+    expect(session.rows("pending_reports")).toBe(0);
+    expect(new Set(session.sent.map((request) => JSON.stringify(request))).size).toBe(1);
+  });
+}
 
 test("an agent call publishes a notice for a pull request inherited from its launch", async () => {
   const notices: Parameters<TaskReportWaitPublisher>[0][] = [];

@@ -467,7 +467,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_
       body,
       status: "accepted",
     }
-    const reportPath = `/api/v2/issues/LEGION-208/runs/${run}/reports`
+    const reportPath = `/api/internal/issues/LEGION-208/runs/${run}/reports`
     const calls: string[] = []
     let submitted: unknown
     let loseReply = false
@@ -521,7 +521,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_
               credential_id: "fixture-broker-credential",
             })
           }
-          case `PUT ${reportPath}`:
+          case `POST ${reportPath}`:
             if (
               request.headers.get("Authorization") !== `DPoP ${brokerToken}` ||
               !request.headers.has("DPoP")
@@ -732,7 +732,7 @@ Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_
       const reply = Array.isArray(content) ? content[0] : undefined
       if (typeof reply?.text !== "string") throw new Error("Expected a task report receipt")
       expect(JSON.parse(reply.text)).toEqual(receipt)
-      expect(calls).toEqual([`POST ${TOKEN_PATH}`, `PUT ${reportPath}`])
+      expect(calls).toEqual([`POST ${TOKEN_PATH}`, `POST ${reportPath}`])
       expect(submitted).toEqual({
         launch,
         binding_id: binding,
