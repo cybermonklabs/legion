@@ -3011,6 +3011,81 @@ describe("the saved time of a follow", () => {
     }
   });
 
+  test("a person's removal ends a topic that the agent followed again before it, though the clock was set back before that follow", async () => {
+    const sessionID = "ses_rows_clock_back";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 175 });
+    const { scheduler } = processes;
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries: [],
+    });
+    const follow = (what: string) =>
+      acted(scheduler, host, what, () => host.tool("envoy_subscribe", { topics: [topic] }));
+    try {
+      await follow("follow");
+      await scheduler.lag(host.process, -2_000);
+      await follow("follow-again");
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-clock-back", 9, host.process.now(), [topic])
+      );
+      await takeEveryFrame(scheduler, host);
+      await scheduler.settle();
+      const followed = await scheduler.settled("p1's followed topics", host.followed());
+      expect({
+        followed: followed.includes(topic),
+        row: registered(listener, sessionID, topic),
+      }).toEqual({ followed: false, row: false });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test.each([
+    ["clearly older", -3_000, true],
+    ["clearly newer", 3_000, false],
+  ] as const)(
+    "a topic that a process with a clock a little ahead saved and this one follows again stands against an older removal and not against a newer one: %s",
+    async (_what, after, stays) => {
+      const sessionID = `ses_rows_clock_ahead_${stays}`;
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 176 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const ahead = await opened(processes, processes.start("p1", { offset: 1_500 }), {
+        sessionID,
+        entries,
+      });
+      await acted(scheduler, ahead, "follow", () =>
+        ahead.tool("envoy_subscribe", { topics: [topic] })
+      );
+      processes.kill(ahead.process);
+      const host = await opened(processes, processes.start("p2", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        await acted(scheduler, host, "follow-again", () =>
+          host.tool("envoy_subscribe", { topics: [topic] })
+        );
+        const removalAt = host.process.now() + after;
+        await scheduler.advance(Math.max(after, 0));
+        await scheduler.inject("p2:removal", () =>
+          dispatchRemoval(host, "rows-clock-ahead", 9, removalAt, [topic])
+        );
+        await takeEveryFrame(scheduler, host);
+        await scheduler.settle();
+        const followed = await scheduler.settled("p2's followed topics", host.followed());
+        expect({
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+        }).toEqual({ followed: stays, row: stays });
+      } finally {
+        await scheduler.settled("p2's shutdown", host.shutdown());
+      }
+    }
+  );
+
   test("a follow keeps its own saved time when the process comes back to its session, so an older removal does not end it", async () => {
     const sessionID = "ses_rows_returned_time";
     const listener = createListenerModel();

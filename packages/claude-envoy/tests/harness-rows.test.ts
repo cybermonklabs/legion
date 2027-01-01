@@ -379,6 +379,31 @@ describe("what a Claude session follows, at the listener and across a restart", 
     }
   })
 
+  test("a person's removal ends a topic that the agent followed again before it, though the clock was set back before that follow", async () => {
+    const sessionID = "ses_rows_clock_back"
+    const topic = "notifications.dispatch.issue.INFRA-35"
+    const listener = createListenerModel()
+    const { scheduler, start } = scheduledClaude(listener, { seed: 68, product })
+    const claude = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, claude, scratchState(), sessionID)
+    try {
+      await acted(scheduler, claude, "follow", () => session.follow([topic]))
+      await scheduler.lag(claude.process, -2_000)
+      await acted(scheduler, claude, "follow-again", () => session.follow([topic]))
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(claude, sessionID, "removal", claude.process.now(), [topic]),
+      )
+      await takeFrame(scheduler, claude)
+      await scheduler.settle()
+      expect({
+        followed: session.topics().includes(topic),
+        row: listener.row(sessionID)?.topics.includes(topic),
+      }).toEqual({ followed: false, row: false })
+    } finally {
+      await stopped(scheduler, claude, session)
+    }
+  })
+
   test("a Dispatch removal of a wildcard removes the wildcard and its base topic, and a restart follows neither again", async () => {
     const sessionID = "ses_rows_wildcard_removed"
     const wildcard = "notifications.dispatch.issue.INFRA-13.>"

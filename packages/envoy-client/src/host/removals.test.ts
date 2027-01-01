@@ -1677,6 +1677,33 @@ describe("the time of a follow", () => {
     ).toBe(true);
   });
 
+  test("is the time of the newest follow where the clock was set back since the one before", () => {
+    const clock = { now: FOLLOWED_AT };
+    const turns = createTopicTurns(() => clock.now);
+    turns.follow([TOPIC]);
+    clock.now -= 3_000;
+    turns.follow([TOPIC]);
+    expect(
+      [0, FOLLOW_CLOCK_ALLOWANCE_MS + 1].map((ms) => turns.isFollowedAfter(TOPIC, clock.now - ms))
+    ).toEqual([false, true]);
+  });
+
+  test.each([
+    ["without a time", 0],
+    ["with an earlier time", FOLLOWED_AT - MINUTE_MS],
+  ])(
+    "of a topic that another clock put a little ahead is not lost to its other spelling, restored %s",
+    (_what, at) => {
+      const turns = createTopicTurns(() => FOLLOWED_AT);
+      turns.follow([ISSUE], FOLLOWED_AT + 500);
+      turns.follow([OTHER_ISSUE], at);
+      expect([-3_000, 3_000].map((ms) => turns.isFollowedAfter(ISSUE, FOLLOWED_AT + ms))).toEqual([
+        true,
+        false,
+      ]);
+    }
+  );
+
   test("is forgotten with the session that made it, and its number and the wait for a late call stay", () => {
     let now = FOLLOWED_AT;
     const turns = createTopicTurns(() => now);

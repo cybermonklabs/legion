@@ -285,7 +285,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
         open.wishes.set(interestOf(topic), {
           followed: turn,
           removed,
-          followedAt: Math.max(followedAt, at),
+          followedAt: Math.max(Math.min(followedAt, now()), at),
         });
       }
     },
