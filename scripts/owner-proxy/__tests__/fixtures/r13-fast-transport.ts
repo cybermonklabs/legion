@@ -32,7 +32,11 @@ async function dispatchApi(
       body: method === "POST" ? await readInput() : undefined,
       signal,
     });
-    return { code: response.ok ? 0 : 1, stdout: `${await response.text()}\n`, stderr: "" };
+    return {
+      code: response.ok ? 0 : 1,
+      stdout: `${await response.text()}\n`,
+      stderr: !response.ok && method === "GET" ? `dispatch: status: ${response.status}\n` : "",
+    };
   } catch (error) {
     return { code: 1, stdout: "", stderr: `${error}\n` };
   }

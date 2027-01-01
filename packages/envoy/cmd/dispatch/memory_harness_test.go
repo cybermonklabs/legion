@@ -279,20 +279,20 @@ func (h *memoryHarness) readOwed(t *testing.T) owedBeforeStart {
 
 func (h *memoryHarness) drainBeforeStart(t *testing.T, origin string) {
 	t.Helper()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, nil)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index before start (%s): indexed %d documents, %d items, %d item blocks, %d texts; owed %d",
 		t.Name(), documents, items, itemBlocks, texts, 0)
 }
 
-func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string, documentIndexSlot chan struct{}) {
+func (h *memoryHarness) drainAfterSnapshotBuild(t *testing.T, origin string) {
 	t.Helper()
 	began := time.Now()
-	documents, items, itemBlocks, texts := h.drainOwed(t, origin, documentIndexSlot)
+	documents, items, itemBlocks, texts := h.drainOwed(t, origin)
 	t.Logf("block index after a snapshot build (%s): indexed %d documents, %d items, %d item blocks, %d texts in %s",
 		t.Name(), documents, items, itemBlocks, texts, time.Since(began))
 }
 
-func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) drainOwed(t *testing.T, origin string) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	owed := h.readOwed(t)
 	if owed.settlements+owed.documents+owed.items+owed.itemBlocks+owed.texts == 0 {
@@ -308,10 +308,7 @@ func (h *memoryHarness) drainOwed(t *testing.T, origin string, documentIndexSlot
 		h.settleOwed(t, service)
 	}
 	if owed.documents+owed.items+owed.itemBlocks+owed.texts > 0 {
-		if owed.documents == 0 {
-			documentIndexSlot = nil
-		}
-		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service, documentIndexSlot)
+		documents, items, itemBlocks, texts = h.writeOwedBlockIndex(t, service)
 	}
 	left := h.readOwed(t)
 	remaining := left.settlements + left.documents + left.items + left.itemBlocks + left.texts
@@ -381,19 +378,9 @@ func (h *memoryHarness) pendingSettlements(t *testing.T) []string {
 	return pending
 }
 
-func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service, documentIndexSlot chan struct{}) (documents, items, itemBlocks, texts int) {
+func (h *memoryHarness) writeOwedBlockIndex(t *testing.T, service *docs.Service) (documents, items, itemBlocks, texts int) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
-	if documentIndexSlot != nil {
-		queued := time.Now()
-		testwait.Receive(t, "the owed document block index slot", documentIndexSlot)
-		began := time.Now()
-		defer func() {
-			t.Logf("owed document block index ended after %s", time.Since(began))
-			documentIndexSlot <- struct{}{}
-		}()
-		t.Logf("owed document block index started after %s waiting for the slot", began.Sub(queued))
-	}
 	var cursors docs.BlockIndexCursors
 	liveAheadTicks := 0
 	owed := lazyText(func() string {

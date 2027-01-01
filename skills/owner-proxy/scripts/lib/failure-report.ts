@@ -15,7 +15,11 @@ import {
   REPORT_ISSUE,
   reportFilePath,
 } from "./report-destination.ts";
-import { deliverReportDocument, type ReportDocument } from "./report-document.ts";
+import {
+  deliverReportDocument,
+  reconcilePriorReportDocuments,
+  type ReportDocument,
+} from "./report-document.ts";
 import { relocateReportDocument, reportDocumentURL } from "./report-document-markdown.ts";
 import { reportDocumentByteLimit } from "./report-notice.ts";
 import { reportFields, writeFailureCheckpoint, writeNamedReport } from "./report-records.ts";
@@ -55,7 +59,7 @@ export interface ReportDelivery {
   body: string;
   notice?: { key: string; at: string };
   replacementIssue?: string;
-  prepareReplacement?(issue: string): Promise<string>;
+  prepareBody?(issue: string): Promise<string>;
 }
 
 export const reportTargets = ["owner", "session", "role"] as const;
@@ -149,41 +153,32 @@ export async function deliverFailure(
   }
   if (!delivery) return attempt;
   const fullList = previous?.fullList;
-  if (fullList && typeof fullList !== "string") {
-    const problem = await deliverReportDocument(
-      config,
-      destination,
-      fullList,
-      delivery.key,
-      failure.at
-    );
-    if (problem) return { ...attempt, ...problem, ownerUnknown: undefined };
-  }
-  let replacementDocumentProblem: Awaited<ReturnType<typeof deliverReportDocument>>;
-  const prepareReplacement =
+  let documentProblem: Awaited<ReturnType<typeof deliverReportDocument>>;
+  const prepareBody =
     fullList && typeof fullList !== "string"
       ? async (issue: string) => {
-          if (issue === destination) return delivery.body;
-          const relocated = relocateReportDocument(
-            fullList,
-            destination,
-            issue,
-            reportDocumentByteLimit()
-          );
-          const body = replaceFullListLink(
+          const document =
+            issue === destination
+              ? fullList
+              : relocateReportDocument(fullList, destination, issue, reportDocumentByteLimit());
+          const body =
+            issue === destination
+              ? delivery.body
+              : replaceFullListLink(
+                  config,
+                  delivery,
+                  reportDocumentURL(destination, fullList.slug),
+                  reportDocumentURL(issue, document.slug)
+                );
+          await reconcilePriorReportDocuments(config, issue, fullList.name);
+          documentProblem = await deliverReportDocument(
             config,
-            delivery,
-            reportDocumentURL(destination, fullList.slug),
-            reportDocumentURL(issue, relocated.slug)
-          );
-          replacementDocumentProblem = await deliverReportDocument(
-            config,
             issue,
-            relocated,
+            document,
             delivery.key,
             failure.at
           );
-          if (replacementDocumentProblem) throw new Error(replacementDocumentProblem.errors[0]);
+          if (documentProblem) throw new Error(documentProblem.errors[0]);
           return body;
         }
       : undefined;
@@ -194,7 +189,7 @@ export async function deliverFailure(
       {
         ...delivery,
         replacementIssue,
-        prepareReplacement,
+        prepareBody,
       },
       () => reserveWakeReportSlot(config)
     );
@@ -207,8 +202,7 @@ export async function deliverFailure(
     };
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
-    if (replacementDocumentProblem)
-      return { ...attempt, ...replacementDocumentProblem, ownerUnknown: undefined };
+    if (documentProblem) return { ...attempt, ...documentProblem, ownerUnknown: undefined };
     if (error instanceof DispatchCreateRefused) {
       return {
         ...attempt,
@@ -218,7 +212,7 @@ export async function deliverFailure(
       };
     }
     if (error instanceof DispatchCreateUnknown) {
-      const target = [destination, failure.item].filter(Boolean).join(" for ");
+      const target = [error.destination, failure.item].filter(Boolean).join(" for ");
       const errors = [error.message];
       const committed = error instanceof DispatchCreateCommittedUnattributed;
       try {
@@ -229,7 +223,7 @@ export async function deliverFailure(
             state: "committed_unattributed",
             failure_type: "dispatch_committed_unattributed",
             failure_key: delivery.key,
-            failure_item: failure.item ?? destination,
+            failure_item: failure.item ?? error.destination,
             write_operation: "failure_comment",
           });
         }

@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
-const heldGroups = 4
+const heldGroups = 6
 
 // Every /api/v2 row in the problem form is held to its policy (routeRefusalPolicy) by the
 // requests that reach it: each step's own request and the refusals the tour draws of each step (a
