@@ -62,7 +62,7 @@ func newOwnMail(s *Session, mail SessionMail, host SessionMailHost) *ownMail {
 		lists: map[uint64]context.CancelFunc{}, calls: map[string]context.CancelFunc{}, ids: map[uint64]string{}, judged: map[string]*mailFault{},
 		watched: newMailWatch(), pace: newMailPace(),
 	}
-	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked, replaced: mail.Replaced, toldLeftOut: mail.LeftOut}
+	saved := followRecord{followed: followed{path: mail.PathChangeSaved}, wasAsked: mail.ListWasAsked, replaced: withPrevious(mail.Replaced, s.cfg.PreviousSession), toldLeftOut: mail.LeftOut}
 	if l := mail.List; l != nil {
 		saved.topics, saved.leaves, saved.takenOff, saved.cameBy = slices.Clone(l.Topics), maps.Clone(l.LeavesOut), maps.Clone(l.TakenOff), l.At.CameBy
 		saved.untold = slices.Clone(l.Untold)
@@ -327,7 +327,9 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 		}
 		if p := a.Result; p != nil {
 			m.pace.settled = p.RetryAfterMs != 0
-			m.pace.reaches("the reading of "+p.MailboxID, p.Through[m.s.cfg.Session].Seq)
+			for session, through := range p.Through {
+				m.pace.reaches("the reading of "+boxStore(p.MailboxID, session), through.Seq)
+			}
 			for _, c := range p.Copies {
 				m.pace.brings(c.MessageID)
 				if after, isNamed := r.After[c.Session]; isNamed && c.Seq <= after {
@@ -340,7 +342,7 @@ func (m *ownMail) reads(r native.SessionMailRequest) {
 			}
 		}
 		m.hears(native.SessionCallVerbMail, a.Refusal, b.read.beat)
-		if b.reading == readingStands && a.Refusal == nil && (len(b.items) > items || b.number.Seq > m.watched.reached[b.store] || !b.rests()) {
+		if b.isAnyRead() && a.Refusal == nil && (len(b.items) > items || b.anyBox(m.watched.hasMoved) || b.reading == readingStands && !b.rests()) {
 			m.watched.moves(native.SessionCallVerbMail)
 		}
 	}))
@@ -356,13 +358,20 @@ func (m *ownMail) confirms(r native.SessionReceiptRequest) {
 		if a == nil || b.receipt.number != number {
 			return
 		}
-		before := b.stands
+		before := map[string]spot{}
+		for box := range b.boxes() {
+			before[box.session] = box.stands
+		}
 		b.receipted(number, a, m.now())
-		if b.stands != before {
-			m.watched.answeredMovedAt = m.now()
+		for box := range b.boxes() {
+			if box.stands != before[box.session] {
+				m.watched.answeredMovedAt[box.session] = m.now()
+			}
 		}
 		if p := a.Result; p != nil && p.MailboxID == r.MailboxID {
-			m.pace.reaches("the place in "+p.MailboxID, p.Places[m.s.cfg.Session].Seq)
+			for session, place := range p.Places {
+				m.pace.reaches("the place in "+boxStore(p.MailboxID, session), place.Seq)
+			}
 		}
 		m.hears(native.SessionCallVerbReceipt, a.Refusal, b.receipt.beat)
 		if isAnswer(a.Refusal, r.MailboxID) {
@@ -514,14 +523,14 @@ func (m *ownMail) logsWhatNobodyIsAsked() {
 	clear(m.judged)
 }
 
-type mailBeat struct{ answers, saves, receipts uint64 }
+type mailBeat struct{ answers, saves, receipts, words uint64 }
 
 func (m *ownMail) beat() (*native.HeartbeatMailRequest, mailBeat) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r := &native.HeartbeatMailRequest{}
-	if m.report.atHost != 0 {
-		r.MailboxID, r.AtHost = m.report.store, map[string]uint64{m.s.cfg.Session: m.report.atHost}
+	if len(m.report.atHost) != 0 {
+		r.MailboxID, r.AtHost = m.report.store, maps.Clone(m.report.atHost)
 	}
 	return r, m.report.beat
 }
@@ -546,7 +555,9 @@ func (m *ownMail) beaten(l *link, at time.Time, was mailBeat, mail *native.Heart
 		m.core.beats(followBeat{
 			list: list, takenOff: mail.TakenOff, names: mail.ReplacesWanted, answers: was.answers, write: mail.ListWrite, listRead: mail.ListRead,
 			gaps: mail.Gaps, saves: was.saves, sent: at,
-		}, boxBeat{at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], gaps: mail.Gaps, receipts: was.receipts}, m.now())
+		}, boxBeat{
+			at: at, store: mail.MailboxID, newest: mail.Newest[m.s.cfg.Session], others: mail.Newest, words: was.words, gaps: mail.Gaps, receipts: was.receipts,
+		}, m.now())
 	})
 }
 

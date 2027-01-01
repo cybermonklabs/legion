@@ -97,13 +97,6 @@ Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows 
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
 
-The startup announcer queues each issue whose title holds a `/` and each document whose name or slug holds one, once, in the transaction it runs when every live server process serves one build (`startup.Deps.Agreed`), so the worker writes their names as `store.SearchNameWords` splits them now; no worker of a build that kept a `/` in a name word is left to write the old names again.
-A `release_pass_receipts` row under `search-names-split-at-slash` makes each later pass read one key.
-The requeue runs in a savepoint with one 1 s bound for all its statements, inside the announcer's 3 s bound on its transaction, so a requeue that fails leaves the announcement and the delivery-rank cutover to commit, and the announcer tries it again 5 s later.
-Its queue rows send no write stamp; the announcer logs one line with their count after its commit.
-A write committed after it waits behind those rows once: about three minutes for 7,000 rows, worked out from 1,165 rows that the worker wrote in 32 s on a test database; a scratch database of 30,293 issues held 7,049 titles with a `/`, and production holds about 6,000 such rows of 1.4 million.
-For those minutes a create in a project with many queued open issues may go in with the note that no near-copy check was made (`advice.suggestions.near_copy_check`), since the check builds the search vector of each queued open issue of its project: on a loaded test database its read took a median of 0.07 s with none queued, 0.6 s with 1,250 issues of short specs and 2.0 s with 5,000, against its bound of 2 s.
-
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
 Do not replace a missing search index with an unrestricted scan: reading a kind's newest rows can exceed the search bound at production scale, and took 60.4 s on a copy of that scale with 701,617 items.
@@ -565,7 +558,8 @@ Nor is a search whose every word is a key written with its hyphen, in any case, 
 Nor is a search of a bare run ID, one number of at least 10 digits with no kind named, since it lists the items that hold that number first; with a kind named, it keeps the fused order and can be reranked.
 A word such as `SAIL 1`, `sail1`, `sha256` or `phase 2` is no key, and neither is `SHA-256` where no project `SHA` exists or `PRIV-1` for a caller who cannot read `PRIV`: a project hidden from the caller reads as one that does not exist.
 An issue search (`kind=issue` alone) is the exception: there `SAIL 1` and `sail1` name the issue `SAIL-1`, as `SAIL-1` does, when its caller can read `SAIL`, and the search answers from that key before the reranker is asked, so it is not reranked either.
-The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so the test adds no statement.
+The statement that reads the search's query tests the keys' projects, and only for a search that could be reranked and whose every word has a key's form, so that test adds no statement of its own.
+Where it finds a key whose project the caller cannot read, the transaction that answers the search sends one more small statement, which tests the keys' projects again as that transaction sees them: a project given to the caller between the two reads makes the search one of keys alone, and it is not reranked.
 Hits that score alike are ordered by recency and id, so that consecutive offsets walk one ranking once while neither the corpus nor its ranking changes.
 A reranked search is the exception: each page makes its own reranker call, so when one call fails or orders the hits otherwise, an item can stand on two pages or on none.
 A page that another reading answers, such as keywords alone, has another ranking, so a hit can repeat or be missed between it and the next.

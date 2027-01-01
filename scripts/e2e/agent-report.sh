@@ -43,10 +43,6 @@ work_of() {
       facts: (.report | if . then [.summary, .body, .commit, .pull_request.number] | map(. // "") else null end)}]' "$1"
 }
 
-# judge CASE DIR reads before.json, during.json, after.json and later.json (the work), disk-before.json, disk-during.json,
-# disk-after.json and disk-end.json (the pod), seen.json (each report that any reading saw, with its answer),
-# matched.json (the requests that the fault met), held.json and told.json. It prints one line for each observation
-# that is missing, else one for each thing that is wrong.
 judge() {
   local file files=()
   for file in before during after later disk-before disk-during disk-after disk-end seen matched held told; do
@@ -57,6 +53,14 @@ judge() {
     def id: type == "string" and . != "";
     # The plan has one task for the implementer, so each further attempt is an agent that started again.
     def more: map(.id) != ($before[0] | map(.id));
+    def reason:
+      if type == "object" and (.code | id) and (.error | id) then [.code, .error] else null end;
+    def told_reason:
+      [split("\n")[]
+        | select(startswith("dispatch report: refused ") or startswith("A report that you saved was refused."))
+        | (capture("^(?:dispatch report: refused [(][45][0-9]{2}[)]|A report that you saved was refused[.] The answer has the status [45][0-9]{2}): (?<body>.*)$")
+        | .body) // null] |
+      if length == 1 then try (.[0] | fromjson | reason) catch null else null end;
     ($during[0]) as $d | ($after[0]) as $a | ($later[0]) as $l | ($told[0]) as $t |
     ($disk_before[0]) as $old | ($disk_during[0]) as $disk | ($disk_after[0]) as $answered | ($disk_end[0]) as $end |
     ($old.pod) as $pod |
@@ -69,9 +73,11 @@ judge() {
         then "a report did not count, or an agent started again" else empty end
     else
     ($case == "lost-answer") as $counted |
+    [($d + $a + $l)[] | select(.receipt != null)] as $observed |
     [$old.reports[]? | select(.answer == null and (.key // "") != "" and (.attempt | IN($d[].id)))] as $waits |
     ([$waits[] | select(IN($disk.reports[]?))] | first) as $saved |
-    [$seen[0][]? | select(.answer != null) | . + {said: (.answer | fromjson? // {})}] as $answers |
+    ([$seen[0][]?] | unique) as $history |
+    [$history[] | select(.answer != null) | . + {said: (.answer | fromjson? // {})}] as $answers |
     [$answers[] | select(.said.code? != null)] as $refusals |
     ([$refusals[] | select(which == ($saved | which)) | .said] | first) as $reason |
     any($waits[] | which; IN($disk.reports[]? | which)) as $kept |
@@ -92,8 +98,12 @@ judge() {
       (if $disk.pod != $pod then "UNKNOWN the pod changed during the fault" else empty end),
       (if ($counted | not) and any($d[]; .receipt != null) then "UNKNOWN the fault did not keep the report from Dispatch"
       elif $counted and all($d[]; .receipt == null) then "UNKNOWN Dispatch did not take the report during the fault" else empty end),
-      (if any(($a + $l)[]; .receipt != null and (.status == null or .from == null))
+      (if any($observed[]; .status == null or .from == null)
         then "UNKNOWN the status or the launch of a receipt is missing" else empty end),
+      (if any($observed[]; (.id | id | not) or (.receipt | id | not))
+        then "UNKNOWN the attempt or receipt ID is missing" else empty end),
+      (if any(($saved, $observed[], $answers[]); (.facts | type) != "array" or .facts == [])
+        then "UNKNOWN the facts of a saved report or receipt are missing" else empty end),
       (if $case == "killed" and $disk.agent != false then "UNKNOWN the agent program did not end during the fault" else empty end),
       (if $case == "replaced" then
         (if $held[0].pod != $pod
@@ -103,27 +113,32 @@ judge() {
         (if ($end.pod | id | not) or ($end.reports | type) != "array"
           then "UNKNOWN the pod after the answer, or its list of reports, is missing" else empty end)
       else empty end),
-      (if $case == "refused" and $reason == null then "UNKNOWN nobody saw why Dispatch refused the report" else empty end),
+      (if $case == "refused" and ($reason == null or any($refusals[]; (.said | reason) == null)) then "UNKNOWN nobody saw why Dispatch refused the report" else empty end),
       (if $case == "refused" and ($t.worker | type) != "array" then "UNKNOWN what the worker was told is missing" else empty end)
     ] as $missing |
-    if $early != [] then $early[] elif $missing != [] then $missing[] else
+    if $early != [] then $early[]
+    elif any($history | group_by(.key)[]; (map({attempt, launch, facts}) | unique | length) > 1
+        or (map(.answer | select(. != null)) | unique | length) > 1)
+      then "the attempt, launch, facts or answer of a saved report changed on disk"
+    elif $missing != [] then $missing[]
+    else
     (if any($answered.reports[]; .answer == null) then "a report still has no answer" else empty end),
     (if $case == "replaced" and $end.pod == $pod then "the pod was not replaced after its report had an answer" else empty end),
     (if any($end.reports[]?; which == ($saved | which) and .answer == null) then "the report has no answer on the new pod" else empty end),
     if $case == "refused" then
       (if ($t.worker | length) != ($refusals | length)
         then "the worker was told \($t.worker | length) times of \($refusals | length) refused reports, want once for each" else empty end),
-      (if all($t.worker[]; . as $text | any($refusals[].said; . as $why | $text | contains($why.code) and contains($why.error | tojson[1:-1]))) | not
-        then "a text about the refusal does not give Dispatch\u0027s reason, \($reason.code)" else empty end)
+      (if ([$refusals[].said | reason] | sort) != ([$t.worker[] | told_reason] | sort)
+        then "a text about the refusal does not give Dispatch\u0027s reason, expected codes \([$refusals[].said.code] | join(", "))" else empty end)
     else
       (if $reason != null then "the disk has a refusal of the report, \($reason.code)" else empty end),
       ($a | map(select(.receipt != null))) as $receipts |
       (if ($receipts | length) != 1 then "Dispatch has \($receipts | length) reports, want one" else empty end),
-      (if any($receipts[]; . as $r | any($answers[]; .said.id? == $r.receipt and .facts != $r.facts))
+      (if any($observed[]; .facts != $saved.facts) or any($answers[]; which == ($saved | which) and .facts != $saved.facts)
         then "Dispatch has other facts than the report that was saved" else empty end),
       (if $counted and $matched[0].report < 2 and all($answers[]; which != ($saved | which))
         then "the report was not sent again after its answer was lost" else empty end),
-      ($receipts[], ($l[] | select(.receipt != null)) |
+      ($observed[] |
         (if .status | IN("accepted", "applied") | not then "Dispatch has the report as \(.status)" else empty end),
         (if .id != $saved.attempt or .from != $saved.launch
           then "the receipt is from launch \(.from) of \(.id), and the report from another" else empty end)),
@@ -169,7 +184,7 @@ self_test() {
       refused)
         put after later "$unsent"
         put seen "[$(report k "$no")]"
-        put told "$(jq -cn --arg no "$no" '{worker: ["refused: \($no)"]}')"
+        put told "$(jq -cn --arg no "$no" '{worker: ["dispatch report: refused (400): \($no)"]}')"
         ;;
       replaced)
         put held '{"pod":"p","reason":"reportOwed: \"implementer a\""}'
@@ -192,6 +207,48 @@ self_test() {
       faults=1
     fi
   }
+  local no2='{"code":"REPORT_DENIED","error":"wrong repository"}'
+  local longer='{"code":"REPORT_INVALID","error":"no head on branch"}'
+  local punct='{"code":"REPORT_INVALID","error":"bad } branch\n\"one\""}'
+  local why="does not give Dispatch's reason" first='dispatch report: refused (400): '
+  local prompt='A report that you saved was refused. The answer has the status 400: '
+  told() { jq -cn --args '{worker: $ARGS.positional}' "$@"; }
+  local both
+  both="[$(report k "$no"),$(report l "$no2")]"
+  expect refused "$why" told.json "$(told "$first$no"$'\n'"dispatch report: refused (unknown): $no2")"
+  local changed during
+  for changed in '.facts = ["other"]' '.launch = 2' '.attempt = "b"'; do
+    during=$(jq -c "$changed" <<<"$waits")
+    expect killed "changed on disk" disk-during.json '{"pod":"p","agent":false,"reports":['"$during"']}' seen.json "[$waits,$during]"
+  done
+  expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.launch = 2')]"
+  expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.attempt = "b"')]"
+  expect killed "changed on disk" seen.json "[$waits,$(report k "$taken" | jq -c '.facts = ["other"]')]"
+  expect refused "changed on disk" seen.json "[$(report k "$no"),$(report k "$no2")]"
+  expect refused "" seen.json "[$waits,$(report k "$no"),$(report k "$no")]"
+  expect lost-answer "" seen.json "[$waits,$(report k "$taken")]"
+  expect refused "" seen.json "$both" told.json "$(told "$prompt$no2" "$first$no")"
+  expect refused "$why" seen.json "$both" told.json "$(told "$first$no" "$prompt$no")"
+  expect refused "$why" seen.json "$both" told.json "$(told "$prompt$no2" "$first$no2")"
+  expect refused "$why" seen.json "[$(report k "$no"),$(report l "$longer")]" told.json "$(told "$first$longer" "$prompt$longer")"
+  expect refused "" seen.json "[$(report k "$punct")]" told.json "$(told "$prompt$punct"$'\n\nThe report is still in the file `x`. Do not do the work again.')"
+  expect refused "" told.json "$(told $'{"saved":true}\n'"$first$no"$'\n')"
+  expect refused "$why" told.json "$(told "$first$no2"$'\n'"$no")"
+  expect refused "$why" told.json "$(told "$first"'not JSON'"$no")"
+  expect refused "$why" told.json "$(told "$first$no$no2")"
+  expect refused "$why" told.json "$(told "$first$no2"$'\n'"$first$no")"
+  expect refused "$why" told.json "$(told "dispatch report: refused (unknown): $no")"
+  expect refused "$why" told.json "$(told "$first"'{"code":"no head","error":"REPORT_INVALID"}')"
+  expect refused "$why" told.json "$(told "$first"'{"code":"REPORT_INVALID","error":"unexpected","context":"no head"}')"
+  expect killed "Dispatch has other facts" after.json "${counts/'"facts":["k"]'/'"facts":["wrong"]'}" later.json "${counts/'"facts":["k"]'/'"facts":["wrong"]'}"
+  expect killed "Dispatch has other facts" later.json "${counts/'"facts":["k"]'/'"facts":["changed"]'}"
+  expect lost-answer "Dispatch has other facts" during.json "${counts/'"facts":["k"]'/'"facts":["earlier"]'}"
+  expect lost-answer "from launch 2" during.json "${counts/'"from":1'/'"from":2'}"
+  expect lost-answer "as historical" during.json "${counts/applied/historical}"
+  expect lost-answer "UNKNOWN the status" during.json "$(jq -c 'del(.[0].from)' <<<"$counts")"
+  expect lost-answer "UNKNOWN the status" during.json "$(jq -c 'del(.[0].status)' <<<"$counts")"
+  expect lost-answer "UNKNOWN the facts" during.json "$(jq -c 'del(.[0].facts)' <<<"$counts")"
+  expect killed "UNKNOWN the facts" later.json "$(jq -c 'del(.[0].facts)' <<<"$counts")"
   for each in through other lost-answer killed refused replaced; do
     expect "$each" ""
     expect "$each" "UNKNOWN the fault met no request" matched.json '{"pod":2,"report":0}'
@@ -230,7 +287,7 @@ self_test() {
   expect replaced "was not replaced after" disk-end.json '{"pod":"p","reports":[]}'
   expect replaced "no answer on the new pod" disk-end.json '{"pod":"q","reports":['"$waits"']}'
   expect refused "worker was told 0 times of 1" told.json '{"worker":[]}'
-  expect refused "" seen.json "[$(report k "$no"),$(report l "$no")]" told.json "$(jq -cn --arg no "$no" '{worker: [$no, $no]}')"
+  expect refused "" seen.json "[$(report k "$no"),$(report l "$no")]" told.json "$(told "$first$no" "$prompt$no")"
   expect refused "does not give Dispatch's reason" told.json '{"worker":["REPORT_INVALID"]}'
   expect refused "does not give Dispatch's reason" told.json '{"worker":["no head"]}'
   expect killed "the disk has a refusal" seen.json "[$(report k "$no")]"
@@ -308,7 +365,7 @@ runs() { read_program=$(fault program | jq -r '. // empty') && [ "$read_program"
 began() { fault tasks | jq -e '. > 0' >/dev/null; }
 # look NAME: reads the pod's disk. A report leaves it when nobody needs it any more, so seen.json keeps each one.
 look() {
-  fault disk >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | group_by(.key) | map((map(select(.answer != null)) + .)[0])' \
+  fault disk >"$dir/disk-$1.json" && jq -s '[.[0][]?, .[1].reports[]] | unique' \
     "$dir/seen.json" "$dir/disk-$1.json" >"$dir/seen-now.json" && mv "$dir/seen-now.json" "$dir/seen.json"
 }
 saved() { look before && jq -e 'any(.reports[]; .answer == null)' "$dir/disk-before.json" >/dev/null; }
