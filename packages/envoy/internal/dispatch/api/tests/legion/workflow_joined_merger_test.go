@@ -77,43 +77,45 @@ func TestNativeJoinedDeliveryUsesVerificationAtProtectedWrite(t *testing.T) {
 func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBot, verificationTiming bool) {
 	t.Helper()
 	cases := []struct {
-		name                   string
-		joinRunner             bool
-		changeRunner           bool
-		advanceBase            bool
-		pendingTester          bool
-		relaunch               string
-		stalePlan              bool
-		promotedMerge          bool
-		group                  joinedCases
-		headChange             string
-		editVerification       string
-		editBeforeWrite        bool
-		legacyApproval         bool
-		ciVerification         bool
-		liveVerification       bool
-		concurrentReview       string
-		wantDelivered          bool
-		wantFailing            []string
-		wantCarries            int
-		intermediate           bool
-		reuse                  bool
-		land                   string
-		mainMovesBeforeMerge   bool
-		mergeLacksWork         bool
-		mergeKeepsHead         bool
-		landHeld               string
-		approveAtMovedBase     bool
-		reviewAddedBeforeMerge string
-		recordedLate           bool
-		mergedAfterRetraction  bool
-		mergeMovedBase         bool
+		name                        string
+		joinRunner                  bool
+		changeRunner                bool
+		advanceBase                 bool
+		pendingTester               bool
+		relaunch                    string
+		stalePlan                   bool
+		promotedMerge               bool
+		group                       joinedCases
+		headChange                  string
+		editVerification            string
+		editBeforeWrite             bool
+		legacyApproval              bool
+		ciVerification              bool
+		liveVerification            bool
+		concurrentReview            string
+		wantDelivered               bool
+		wantFailing                 []string
+		wantCarries                 int
+		intermediate                bool
+		reuse                       bool
+		land                        string
+		mainMovesBeforeMerge        bool
+		mergeLacksWork              bool
+		mergeKeepsHead              bool
+		landHeld                    string
+		approveAtMovedBase          bool
+		reviewAddedBeforeMerge      string
+		recordedLate                bool
+		mergedAfterRetraction       bool
+		mergeMovedBase              bool
+		mergedInTheRetractionSecond bool
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_recorded_late_after_approvals_at_two_bases_retracted", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
 		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
@@ -1789,15 +1791,38 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							}
 						}
 						if tc.land == "after carry retracted" || tc.land == "after base moved and carry retracted" {
-							if tc.recordedLate {
-								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&mergedAt); err != nil {
+							databaseNow := func() time.Time {
+								t.Helper()
+								var now time.Time
+								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
 									t.Fatal(err)
 								}
+								return now
+							}
+							if tc.recordedLate {
+								mergedAt = databaseNow()
+							}
+							if tc.mergedInTheRetractionSecond {
+								second := databaseNow().Truncate(time.Second).Add(time.Second)
+								for databaseNow().Before(second) {
+									time.Sleep(10 * time.Millisecond)
+								}
+								mergedAt = second
 							}
 							retract(carried)
 							if tc.mergedAfterRetraction {
-								if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&mergedAt); err != nil {
+								mergedAt = databaseNow()
+							}
+							if tc.mergedInTheRetractionSecond {
+								var retractedAt time.Time
+								if err := pool.QueryRow(ctx, `select created_at from check_result_retractions where result_id = $1::uuid`, carried).Scan(&retractedAt); err != nil {
 									t.Fatal(err)
+								}
+								if retractedAt.Before(mergedAt) || !retractedAt.Before(mergedAt.Add(time.Second)) {
+									t.Fatalf("the retraction at %v is outside the merge's recorded second %v, so the row measures nothing", retractedAt, mergedAt)
+								}
+								for databaseNow().Before(mergedAt.Add(time.Second)) {
+									time.Sleep(10 * time.Millisecond)
 								}
 							}
 						}

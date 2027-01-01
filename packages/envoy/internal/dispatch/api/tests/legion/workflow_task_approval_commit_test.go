@@ -470,14 +470,17 @@ func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
 	t.Parallel()
 	other := map[string]any{"id": "other", "role": "implementer", "merges": false}
 	for _, row := range []struct {
-		name        string
-		storedInput bool
-		next        []map[string]any
-		wantKept    int64
+		name           string
+		storedInput    bool
+		inputDelivered bool
+		next           []map[string]any
+		wantKept       int64
 	}{
-		{"a review added to a join by its stored input", true, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
-		{"a review added to a delivery of one task", false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
-		{"a plan that makes the delivery's task need other", false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
+		{"a review added to a join by its stored input", true, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
+		{"a review added to the stored input alone", true, false, []map[string]any{apitest.JoinedTask(), {"id": "other-review", "role": "reviewer", "attests": []string{"other"}}}, 0},
+		{"a review added to a delivery of one task", false, false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
+		{"a review added to a delivery of one task whose stored input was delivered", true, true, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
+		{"a plan that makes the delivery's task need other", false, false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -503,6 +506,23 @@ func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
 			}
 			if row.storedInput {
 				input := f.Take(t, "other", f.Team)
+				if row.inputDelivered {
+					const otherPull = apitest.SettlementPull + 1
+					repo, otherHead := mergewindowtest.Repo, r.git(t, "rev-parse", r.reported+"^")
+					f.ServeTaskPullIdentity(repo, otherPull)
+					apitest.WriteHead(t, f.Database, repo, otherPull, otherHead, "open", f.Issue.Key)
+					apitest.VerifyFixturePullRepository(t, f.Database, repo, otherPull)
+					worker, binding := f.Worker(t, "session-approval-other"), uuid.NewString()
+					apitest.WantStatus(t, "other launches on its own pull request", f.Call(t, http.MethodPut, "/runs/"+input+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+						TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: binding, Repository: repo, PullRequest: otherPull,
+						Revision: otherHead, ReadinessRevision: f.LaunchRevision(t, input)}), http.StatusOK)
+					f.ReportFor(t, input, binding, worker, report.Facts{Summary: "Finished other", Verdict: "pass", Commit: otherHead, Body: "{}"})
+					apitest.WriteKnownMergeOnBase(t, f.Database, repo, otherPull, otherHead, f.Issue.Key, "main", apitest.MergeCommit)
+					apitest.VerifyFixturePullRepository(t, f.Database, repo, otherPull)
+					if a := apitest.TaskAttemptIn(t, f.Workflow(t), input); !a.Delivered {
+						t.Fatalf("other's attempt %s is not delivered after the protected merge of %s#%d: %+v", input, repo, otherPull, a)
+					}
+				}
 				r.h.Exec(`insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, true)`,
 					f.Issue.Key, r.join, input)
 			}
