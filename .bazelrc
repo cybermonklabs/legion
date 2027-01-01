@@ -37,6 +37,7 @@ build:ci --rewind_lost_inputs
 build:ci --nobuild_runfile_links
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
+build:ci --loading_phase_threads=HOST_CPUS*2
 build:ci --local_resources=memory=HOST_RAM*0.5
 test:ci --config=ci-test-env
 test:ci --experimental_ui_max_stdouterr_bytes=-1
