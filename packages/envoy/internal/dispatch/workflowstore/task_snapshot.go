@@ -627,88 +627,6 @@ func (w *TaskWorkflow) TaskResultAttempt(slot *TaskSlot) *TaskAttempt {
 	return w.Attempt(w.byTaskKey[slot.Key].resultAttempt)
 }
 
-// TaskForLaunch returns the definition used to judge evidence from one launch.
-func (w *TaskWorkflow) TaskForLaunch(a *TaskAttempt, number int64) PlanTask {
-	task := PlanTask(a.Definition)
-	if launch := attemptLaunch(a, number); launch != nil {
-		return task.WithLaunchRoleType(launch.RoleType)
-	}
-	return task
-}
-
-func attemptLaunch(a *TaskAttempt, number int64) *AttemptLaunch {
-	for i := range a.Launches {
-		if a.Launches[i].Number == number {
-			return &a.Launches[i]
-		}
-	}
-	return nil
-}
-
-func attemptEvidenceLaunch(a *TaskAttempt) *AttemptLaunch {
-	if a.Report != nil {
-		return attemptLaunch(a, int64(a.Report.Launch))
-	}
-	return a.LatestLaunch()
-}
-
-// AttemptTask judges a report by the launch that made it, even if a later launch exists.
-func (w *TaskWorkflow) AttemptTask(a *TaskAttempt) PlanTask {
-	task := PlanTask(a.Definition)
-	if launch := attemptEvidenceLaunch(a); launch != nil {
-		return task.WithLaunchRoleType(launch.RoleType)
-	}
-	return task
-}
-
-func (w *TaskWorkflow) taskOnSelectedPlan(a *TaskAttempt) (PlanTask, bool) {
-	task := w.Plan.TaskByKey(a.TaskKey)
-	if task == nil || task.Role != a.Definition.Role {
-		return PlanTask{}, false
-	}
-	if launch := attemptEvidenceLaunch(a); launch != nil {
-		return task.WithLaunchRoleType(launch.RoleType), true
-	}
-	return *task, true
-}
-
-// MergePlan reads the selected plan's task relationships with the roles of its results.
-// Owner acceptance is a duty of the selected plan.
-// The authored plan stays on w.Plan so a new attempt can resolve its own role.
-func (w *TaskWorkflow) MergePlan() *Plan {
-	plan := w.Plan
-	if !plan.TaskForm() {
-		return plan
-	}
-	for i, task := range w.Plan.Tasks {
-		attempt := w.TaskResultAttempt(w.Slot(task.TaskKey()))
-		if attempt == nil {
-			continue
-		}
-		effective := w.AttemptTask(attempt)
-		if attempt.Report == nil {
-			launch := attempt.LatestLaunch()
-			if launch == nil || effective.Role != task.Role {
-				continue
-			}
-			effective = task.WithLaunchRoleType(launch.RoleType)
-		}
-		if effective.Role != task.Role && (effective.Role == RoleAcceptance || task.Role == RoleAcceptance) {
-			continue
-		}
-		if effective.Role == task.Role && effective.Type == task.Type {
-			continue
-		}
-		if plan == w.Plan {
-			copy := *plan
-			copy.Tasks = slices.Clone(plan.Tasks)
-			plan = &copy
-		}
-		plan.Tasks[i].Role, plan.Tasks[i].Type = effective.Role, effective.Type
-	}
-	return plan
-}
-
 func (w *TaskWorkflow) setSlotResultAttempt(slot *TaskSlot, attempt string) {
 	state, ok := w.byTaskKey[slot.Key]
 	if !ok && slot.Key == PlanningTaskKey {
@@ -1317,7 +1235,7 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 			known = false
 			continue
 		}
-		if !w.AttemptTask(input).ProducesWork() {
+		if !PlanTask(input.Definition).ProducesWork() {
 			continue
 		}
 		hasProducer = true
@@ -1359,7 +1277,7 @@ func (w *TaskWorkflow) ReviewInputPull(review *TaskAttempt, placement *report.Pl
 		if source == nil {
 			return nil
 		}
-		if !w.AttemptTask(source).ProducesWork() {
+		if !PlanTask(source.Definition).ProducesWork() {
 			continue
 		}
 		receipt := source.Report
@@ -1894,7 +1812,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
 		pull := w.DeliveryPull(a)
 		_, generated := generatedTaskOf(a.TaskKey)
-		a.Delivered = !generated && w.AttemptTask(a).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
+		a.Delivered = !generated && PlanTask(a.Definition).ProducesWork() && pull != nil && w.DeliveryMerge(pull) != "" &&
 			(w.pullHoldsReport(pull, a.Report) || w.mergeInclusions[w.mergeInclusionOf(a, pull)]) && !w.JoinedDeliveryOwed(pull, a.Report)
 	}
 	w.holdJoinedDeliveries()
@@ -1911,7 +1829,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = report.TaskWaiting
 			continue
 		}
-		if a.Report == nil || !w.AttemptTask(a).Testing() || state.decision != report.TaskPass {
+		if a.Report == nil || !PlanTask(a.Definition).Testing() || state.decision != report.TaskPass {
 			continue
 		}
 		if a.CheckSerial > 0 && !w.testingInputsMatchPlan(a) {
@@ -1937,7 +1855,7 @@ func (w *TaskWorkflow) deriveAttempts() {
 		a := &w.Attempts[i]
 		a.Independent = a.Independent[:0]
 		a.PassStands = w.attemptPassStands(a)
-		if !a.PassStands || !w.AttemptTask(a).Checking() {
+		if !a.PassStands {
 			continue
 		}
 		for _, edge := range a.Inputs {
@@ -1960,19 +1878,14 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 }
 
 func reviewsExistingPull(task PlanTask) bool {
-	return task.ReviewsWork() || task.Role == RoleAcceptance
+	return task.Role == "reviewer" || task.Role == "acceptance"
 }
 
 func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
-	if !reviewsExistingPull(w.AttemptTask(a)) || !a.PassStands || a.Report.Commit == "" {
+	if !reviewsExistingPull(PlanTask(a.Definition)) || !a.PassStands || a.Report.Commit == "" {
 		return nil
 	}
-	plan := w.MergePlan()
-	authored := w.Plan.TaskByKey(a.TaskKey)
-	if authored == nil || authored.Role != a.Definition.Role {
-		return nil
-	}
-	task := plan.TaskByKey(a.TaskKey)
+	task := w.Plan.TaskByKey(a.TaskKey)
 	if task == nil || task.ChildIssue != "" || !reviewsExistingPull(*task) ||
 		task.Merges == nil || !*task.Merges || task.PullRequest <= 0 {
 		return nil
@@ -1984,12 +1897,12 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 		!w.checkStandsAtPull(a, *task, pull, true) {
 		return nil
 	}
-	contributions, plannedChecks := mergePlanTasks(plan, *task)
+	contributions, plannedChecks := mergePlanTasks(w.Plan, *task)
 	if slices.ContainsFunc(contributions, PlanTask.ProducesWork) {
 		return nil
 	}
 	basis := []*TaskAttempt{a}
-	for _, other := range plan.Tasks {
+	for _, other := range w.Plan.Tasks {
 		if other.TaskKey() == task.TaskKey() {
 			continue
 		}
@@ -2003,7 +1916,7 @@ func (w *TaskWorkflow) checkedPullDeliveryBasis(a *TaskAttempt) []*TaskAttempt {
 			ref := ResultPullRequest(check)
 			bound = bound || ref != nil && ref.Number == pull.Number && strings.EqualFold(ref.Repository, pull.Repository)
 		}
-		if bound && plan.SeparatelyMerges(other) {
+		if bound && w.SeparatelyMerges(other) {
 			return nil
 		}
 		required := slices.ContainsFunc(plannedChecks, func(planned PlanTask) bool {
@@ -2057,7 +1970,7 @@ func (w *TaskWorkflow) taskBindsRepository(task PlanTask, repo string) bool {
 
 func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *TaskPull, bound bool) bool {
 	if a == nil || !a.PassStands || a.Report.Verdict == "fail" && !task.Testing() || checkedCommit(a) != pull.Head ||
-		!w.localDeliveryBasisMatches(a) {
+		!w.localDeliveryBasisMatches(a, task) {
 		return false
 	}
 	launch := a.LatestLaunch()
@@ -2070,17 +1983,16 @@ func (w *TaskWorkflow) checkStandsAtPull(a *TaskAttempt, task PlanTask, pull *Ta
 		(placement.PullRequest == pull.Number || !bound && placement.PullRequest == 0)
 }
 
-func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt) bool {
+func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt, task PlanTask) bool {
 	checked := make(map[string]bool)
-	var matches func(*TaskAttempt) bool
-	matches = func(attempt *TaskAttempt) bool {
+	var matches func(*TaskAttempt, PlanTask) bool
+	matches = func(attempt *TaskAttempt, task PlanTask) bool {
 		if checked[attempt.ID] {
 			return true
 		}
 		checked[attempt.ID] = true
-		task, ok := w.taskOnSelectedPlan(attempt)
-		definition := w.AttemptTask(attempt)
-		if !ok || definition.Agent != task.Agent || definition.Type != task.Type ||
+		definition := attempt.Definition
+		if definition.Role != task.Role || definition.Agent != task.Agent || definition.Type != task.Type ||
 			!w.localInputsMatchPlan(attempt, task) {
 			return false
 		}
@@ -2090,10 +2002,7 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt) bool {
 			if selected == nil {
 				return false
 			}
-			if effective, ok := w.taskOnSelectedPlan(input); ok {
-				selected = &effective
-			}
-			if w.AttemptTask(input).ProducesWork() {
+			if PlanTask(input.Definition).ProducesWork() {
 				if !w.SeparatelyMerges(*selected) {
 					return false
 				}
@@ -2101,13 +2010,13 @@ func (w *TaskWorkflow) localDeliveryBasisMatches(attempt *TaskAttempt) bool {
 					continue
 				}
 			}
-			if !matches(input) {
+			if !matches(input, *selected) {
 				return false
 			}
 		}
 		return true
 	}
-	return matches(attempt)
+	return matches(attempt, task)
 }
 
 func (w *TaskWorkflow) derive() {
@@ -2279,7 +2188,7 @@ func (w *TaskWorkflow) IndependentOf(check, contribution *TaskAttempt) bool {
 	agent := canonicalTaskAgent(launch.Agent)
 	for i := range w.Attempts {
 		a := &w.Attempts[i]
-		if a.TaskKey == contribution.TaskKey && w.AttemptTask(a).ProducesWork() && a.Report != nil {
+		if a.TaskKey == contribution.TaskKey && PlanTask(a.Definition).ProducesWork() && a.Report != nil {
 			if source := a.LatestLaunch(); source == nil || source.Agent == "" ||
 				canonicalTaskAgent(source.Agent) == agent || source.Session == launch.Session {
 				return false
@@ -2296,55 +2205,19 @@ func canonicalTaskAgent(agent string) string {
 	return agent
 }
 
-// WithLaunchRoleType uses the recorded launch kind for authored work.
-// Generated duties keep their assigned kind. A retro uses a review profile to run.
-func (task PlanTask) WithLaunchRoleType(kind string) PlanTask {
-	if _, generated := generatedTaskOf(task.TaskKey()); generated {
-		return task
-	}
-	if kind != "" {
-		task.Type = kind
-	}
-	return task
-}
-
-func (task PlanTask) roleType() string {
-	switch task.Type {
-	case "design", "planning", "implementation", "testing", "review", "reviewing", "joining":
-		return task.Type
-	}
-	switch task.Role {
-	case "planner":
-		return "planning"
-	case "implementer":
-		return "implementation"
-	case "tester":
-		return "testing"
-	case "reviewer", RoleAcceptance:
-		return "review"
-	case "joiner":
-		return "joining"
-	case "architect", "merger", "retro", "controller", "sub-owner":
-		return task.Role
-	default:
-		return ""
-	}
-}
-
 func (task PlanTask) Testing() bool {
 	duty, generated := generatedTaskOf(task.TaskKey())
-	return !(generated && duty.role == generatedProduction) && task.roleType() == "testing"
+	return !(generated && duty.role == generatedProduction) && (task.Role == "tester" || task.Type == "testing")
 }
 
 func (task PlanTask) Checking() bool {
-	return task.roleType() != "implementation" &&
-		(task.Testing() || task.ReviewsWork() || task.Role == RoleAcceptance || len(task.Attests) > 0)
+	return task.Testing() || task.Role == "reviewer" || task.Role == RoleAcceptance || task.Type == "reviewing" || len(task.Attests) > 0
 }
 
-func (task PlanTask) Joins() bool { return task.roleType() == "joining" }
+func (task PlanTask) Joins() bool { return task.Role == "joiner" || task.Type == "joining" }
 
 func (task PlanTask) ProducesWork() bool {
-	return task.roleType() == "implementation" || task.Joins()
+	return task.Role == "implementer" || task.Type == "implementation" || task.Joins()
 }
 
 func (w *TaskWorkflow) SeparatelyMerges(task PlanTask) bool {

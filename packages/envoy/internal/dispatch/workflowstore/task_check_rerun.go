@@ -21,11 +21,11 @@ func (w *TaskWorkflow) DecidedCheckSerial(a *TaskAttempt, placement *report.Plac
 }
 
 func (w *TaskWorkflow) reviewDecidesChecks(a *TaskAttempt) bool {
-	task := w.AttemptTask(a)
+	task := PlanTask(a.Definition)
 	if !task.ReviewsWork() || w.Plan == nil {
 		return false
 	}
-	return !slices.ContainsFunc(w.MergePlan().Tasks, func(other PlanTask) bool {
+	return !slices.ContainsFunc(w.Plan.Tasks, func(other PlanTask) bool {
 		return other.Testing() && (len(other.Attests) == 0 || slices.ContainsFunc(other.Attests, func(id string) bool { return slices.Contains(task.Attests, id) }))
 	})
 }
@@ -44,7 +44,7 @@ func (w *TaskWorkflow) changedCheckAwaitsRun(a *TaskAttempt) bool {
 		latest == nil || latest.Placement == nil || uint64(latest.Number) != a.Report.Launch {
 		return false
 	}
-	if w.AttemptTask(a).Testing() {
+	if PlanTask(a.Definition).Testing() {
 		return w.checkAwaitsRun(a, latest.Placement, testedHead(a, latest.Placement))
 	}
 	return w.reviewCheckRunOwed(a)

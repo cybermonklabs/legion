@@ -363,16 +363,10 @@ type statesAppGroup struct {
 	Members []struct {
 		Number int    `json:"number"`
 		Head   string `json:"head"`
-		Rank   struct {
-			IssueKey string `json:"issue_key"`
-		} `json:"rank"`
 	} `json:"members"`
 	LeftOut []struct {
 		Number int    `json:"number"`
 		Head   string `json:"head"`
-		Rank   struct {
-			IssueKey string `json:"issue_key"`
-		} `json:"rank"`
 		Reason string `json:"reason"`
 		Check  string `json:"check"`
 		Fact   string `json:"fact"`
