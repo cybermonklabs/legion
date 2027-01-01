@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.UnreadableRowCaller {
@@ -24,7 +25,7 @@ func (rig *PrivateProjectRig) UnreadableRowSession(session string) apitest.Unrea
 
 func (rig *PrivateProjectRig) HandlerWithNoGate(t *testing.T, route core.ApiRouteForTest) http.Handler {
 	t.Helper()
-	route.Sight = core.SightFilteredForTest
+	route.Sight = routing.SightFiltered
 	if api.ServerHeldByTheHiddenTargetCheckForTest(rig.Served, route) {
 		ids := *route.IDs
 		ids.Kind = ""

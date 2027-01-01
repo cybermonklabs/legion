@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type ciReconcilePassesV2Query struct {
@@ -30,5 +31,5 @@ func (s *Server) listCIReconcilePassesV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.PageOf(passes, query.PageQuery))
 }

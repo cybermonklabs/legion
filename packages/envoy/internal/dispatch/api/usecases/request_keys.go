@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -40,7 +41,7 @@ func KeyedMethod(route core.ApiRoute) bool {
 
 func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
-	wildcards := core.PatternWildcards(pattern)
+	wildcards := routing.PatternWildcards(pattern)
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	run := apiplatform.Of(s.Server).Slowed(handler)
 	base := mounted.Keyed()

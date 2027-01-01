@@ -10,18 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func madeUpGadgetRows() []core.RouteRowForTest {
 	put, remove, create := testserver.MadeUpRow(), testserver.MadeUpRow(), testserver.MadeUpRow()
-	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", core.KindItemForTest, "gadgets"
-	put.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
-	remove.Method, remove.Pattern, remove.Kind, remove.Resource = http.MethodDelete, "/gadgets/{id}", core.KindItemForTest, "gadgets"
+	put.Method, put.Pattern, put.Kind, put.Resource = http.MethodPut, "/gadgets/{id}", routing.KindItem, "gadgets"
+	put.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
+	remove.Method, remove.Pattern, remove.Kind, remove.Resource = http.MethodDelete, "/gadgets/{id}", routing.KindItem, "gadgets"
 	create.Method, create.Pattern, create.Resource = http.MethodPost, "/gadgets", "gadgets"
-	create.Body = core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: apitest.WidgetBody{}}
+	create.Body = routing.RequestBody{Kind: routing.BodyJSON, Type: apitest.WidgetBody{}}
 	rows := []core.RouteRowForTest{put, remove, create}
 	for index := range rows {
-		rows[index].Scope = core.ScopeDeploymentForTest
+		rows[index].Scope = routing.ScopeDeployment
 	}
 	return rows
 }

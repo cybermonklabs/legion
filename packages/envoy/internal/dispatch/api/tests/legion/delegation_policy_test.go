@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var delegationOperationRows = map[string]bool{
@@ -55,7 +56,7 @@ var delegationComputationRows = map[string]bool{
 
 func delegationInventoryRead(route core.ApiRouteForTest) bool {
 	read := testserver.DeclaredClass(route)
-	return route.Method == http.MethodGet && read.Writes == core.ReadWritesNothingForTest
+	return route.Method == http.MethodGet && read.Writes == routing.ReadWritesNothing
 }
 
 func delegationInventoryNeedsScope(route core.ApiRouteForTest) bool {
@@ -158,20 +159,20 @@ func TestDelegationPolicyInventory(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}
 			switch route.Caller.Kind {
-			case core.CallerBrowserForTest, core.CallerBrowserSignInForTest:
+			case routing.CallerBrowser, routing.CallerBrowserSignIn:
 				if admitted {
 					callerRefusal = core.CallerRuleRefusalCodeForTest(route.Caller)
 				}
-			case core.CallerProjectRepositoryReaderForTest, core.CallerServiceAloneForTest, core.CallerUnscopedForTest, core.CallerExclusionRosterReaderForTest,
-				core.CallerAccessAccountForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest, core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerReportSessionForTest, core.CallerWorkflowWaitSessionForTest,
-				core.CallerReportDaemonForTest, core.CallerNamedSessionForTest:
+			case routing.CallerProjectRepositoryReader, routing.CallerServiceAlone, routing.CallerUnscoped, routing.CallerExclusionRosterReader,
+				routing.CallerAccessAccount, routing.CallerSessionMoveConsumer, routing.CallerBoxSession, routing.CallerProvenSession, routing.CallerPrivacyStore, routing.CallerReportSession, routing.CallerWorkflowWaitSession,
+				routing.CallerReportDaemon, routing.CallerNamedSession:
 				if admitted && !outsideRoster {
-					probeRoute.Caller = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}
+					probeRoute.Caller = routing.Caller{Kind: routing.CallerSignedIn}
 				}
-			case core.CallerAdminForTest:
-				probeRoute.Caller = core.CallerRuleForTest{Kind: core.CallerPersonForTest}
-			case core.CallerAdminApproveForTest:
-				probeRoute.Caller = core.CallerRuleForTest{Kind: core.CallerPersonApproveForTest}
+			case routing.CallerAdmin:
+				probeRoute.Caller = routing.Caller{Kind: routing.CallerPerson}
+			case routing.CallerAdminApprove:
+				probeRoute.Caller = routing.Caller{Kind: routing.CallerPersonApprove}
 			}
 			if outsideRoster {
 				callerRefusal = apicode.RunReportForbidden
@@ -249,7 +250,7 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 		}
 		return mounted
 	}
-	rank := core.RouteRowForTest{Method: http.MethodPost, Pattern: "/widget-ranks", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, Resource: "widget-ranks", Kind: core.KindComputationForTest}
+	rank := core.RouteRowForTest{Method: http.MethodPost, Pattern: "/widget-ranks", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Resource: "widget-ranks", Kind: routing.KindComputation}
 	t.Run("a computation at both versions", func(t *testing.T) {
 		table := marked(rank)
 		if faults := access.DelegationPolicyFaults(table); len(faults) != 0 {
@@ -263,9 +264,9 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 	})
 
 	collection := rank
-	collection.Pattern, collection.Resource, collection.Kind, collection.Versions = "/widgets", "widgets", core.KindCollectionForTest, core.OnlyV2ForTest
+	collection.Pattern, collection.Resource, collection.Kind, collection.Versions = "/widgets", "widgets", routing.KindCollection, routing.OnlyV2
 	state := rank
-	state.Method, state.Pattern, state.Kind, state.Versions = http.MethodPut, "/widgets/{id}/state", core.KindStateForTest, core.OnlyV2ForTest
+	state.Method, state.Pattern, state.Kind, state.Versions = http.MethodPut, "/widgets/{id}/state", routing.KindState, routing.OnlyV2
 	for _, refused := range []struct {
 		name, route string
 		table       []core.ApiRouteForTest
@@ -287,16 +288,16 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 	const comments, state, routeFile = "POST /api/v2/widgets/{id}/comments", "PUT /api/v2/widgets/{id}/state", "POST /api/v1/widgets/{id}/comment"
 	mounted := func(change func(*core.RouteRowForTest)) core.ApiRouteForTest {
 		row := core.RouteRowForTest{
-			Method: http.MethodPost, Pattern: "/widgets/{id}/comments", Versions: core.OnlyV2ForTest, Delegation: core.DelegationIssueCommentForTest,
-			Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest},
+			Method: http.MethodPost, Pattern: "/widgets/{id}/comments", Versions: routing.OnlyV2, Delegation: routing.DelegationIssueComment,
+			Body: routing.RequestBody{Kind: routing.BodyJSON},
 		}
 		change(&row)
 		return requestkit.MountRowForTest(row)[0]
 	}
 	resolving := func(change func(*core.RouteRowForTest)) core.ApiRouteForTest {
 		return mounted(func(row *core.RouteRowForTest) {
-			row.Method, row.Pattern, row.Delegation, row.DelegationState = http.MethodPut, "/widgets/{id}/state", core.DelegationResolveForTest, "resolved"
-			row.Body = core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"open": reflect.TypeFor[struct{}](), "resolved": reflect.TypeFor[struct{}]()}}
+			row.Method, row.Pattern, row.Delegation, row.DelegationState = http.MethodPut, "/widgets/{id}/state", routing.DelegationResolve, "resolved"
+			row.Body = routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"open": reflect.TypeFor[struct{}](), "resolved": reflect.TypeFor[struct{}]()}}
 			change(row)
 		})
 	}
@@ -312,16 +313,16 @@ func TestTheDelegationPolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 	}{
 		{"a text answer", "", mounted(asStated)},
 		{"a state of several", "", resolving(asStated)},
-		{"a route file's text answer", "", ofRouteFile(func(route *core.ApiRouteForTest) { route.Delegation = core.DelegationIssueCommentForTest })},
+		{"a route file's text answer", "", ofRouteFile(func(route *core.ApiRouteForTest) { route.Delegation = routing.DelegationIssueComment })},
 		{"a route file's computation read", "", ofRouteFile(func(route *core.ApiRouteForTest) { route.DelegationRead, route.StoresNothing = true, true })},
 		{"an operation the gate does not know", comments, mounted(func(row *core.RouteRowForTest) { row.Delegation = "widget-comment" })},
 		{"a state with no operation", state, resolving(func(row *core.RouteRowForTest) { row.Delegation = "" })},
-		{"a write that states a read too", comments, mounted(func(row *core.RouteRowForTest) { row.Kind, row.DelegationRead = core.KindComputationForTest, true })},
-		{"a row the decoder does not read", comments, mounted(func(row *core.RouteRowForTest) { row.OfINFRA979 = true })},
+		{"a write that states a read too", comments, mounted(func(row *core.RouteRowForTest) { row.Kind, row.DelegationRead = routing.KindComputation, true })},
+		{"a row the decoder does not read", comments, mounted(func(row *core.RouteRowForTest) { row.Undecoded = true })},
 		{"no state for a route that takes several", state, resolving(func(row *core.RouteRowForTest) { row.DelegationState = "" })},
 		{"a state the route does not declare", state, resolving(func(row *core.RouteRowForTest) { row.DelegationState = "settled" })},
 		{"a state for a route that takes none", comments, mounted(func(row *core.RouteRowForTest) { row.DelegationState = "resolved" })},
-		{"a route with no JSON body", comments, mounted(func(row *core.RouteRowForTest) { row.Body = core.RequestBodyForTest{} })},
+		{"a route with no JSON body", comments, mounted(func(row *core.RouteRowForTest) { row.Body = routing.RequestBody{} })},
 		{"a route file's operation the gate does not know", routeFile, ofRouteFile(func(route *core.ApiRouteForTest) { route.Delegation = "widget-comment" })},
 		{"a route file's read of what stores something", routeFile, ofRouteFile(func(route *core.ApiRouteForTest) { route.DelegationRead = true })},
 	} {
@@ -348,7 +349,7 @@ func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *tes
 		t.Fatal(err)
 	}
 	for range 100 {
-		err := usecases.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
+		err := usecases.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: routing.DelegationIssueComment}, members, data)
 		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
 			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
 		}

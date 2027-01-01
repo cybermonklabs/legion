@@ -15,8 +15,6 @@ var AllowedStepForTest = AllowedStep
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-const BodyNoneForTest = BodyNone
-
 var CallerRuleAuthForTest = CallerRuleAuth
 
 var CallerRuleScopesForTest = CallerRuleScopes

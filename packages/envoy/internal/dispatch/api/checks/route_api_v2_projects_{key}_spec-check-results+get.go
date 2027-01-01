@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Every result of a check of the spec files at ?commit= (required, " + commitid.Words + ", else 400 " +
 			"INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or " +
@@ -20,10 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/projects/{key}/spec-check-run-reads lists the reads of CI-results runs at the commit. 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist. A results token is refused it.",
 		Handler:  (&Server{Server: s}).listSpecCheckResultsV2,
-		Resource: "spec-check-results", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "spec-check-results", Kind: routing.KindCollection, Key: "{id}",
 		Query:       specCheckResultsV2Query{},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.SpecCheckResult]{}},
 		Refusals:    core.ListRefusals(core.ProjectMissingRefusal, specReadCommitInvalidRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

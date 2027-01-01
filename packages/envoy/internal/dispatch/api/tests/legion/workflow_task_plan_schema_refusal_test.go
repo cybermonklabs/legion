@@ -14,8 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // A plan write binds its tasks to the blocks of the document it selects, and a task's first launch
@@ -67,7 +67,7 @@ func TestATaskPlanOutsideTheSchemaIsRefusedToItsPlanAndLaunchWrites(t *testing.T
 	for _, write := range writes {
 		response := write.send()
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusConflict || code != "DOC_SCHEMA" ||
-			response.Header().Get("Content-Type") != apirefusal.ProblemContentType {
+			response.Header().Get("Content-Type") != refusalform.ProblemContentType {
 			t.Errorf("%s: %d %s %s, want a 409 DOC_SCHEMA problem", write.name, response.Code, response.Header().Get("Content-Type"), response.Body)
 		}
 	}
