@@ -66,7 +66,8 @@ create trigger embeddings_write_counts_elsewhere before insert on public.embeddi
 `
 
 // hotFlag counts the statement's HOT updates, which this transaction's statistics hold, as the
-// updates that keep the vector and every other update as one that changes it.
+// updates that keep the vector and every other update as one that changes it. An update of model is
+// never HOT, because the index embeddings_vector_model reads that column.
 const hotFlag = `  else
     declare
       v_hot bigint := pg_catalog.pg_stat_get_xact_tuples_hot_updated(tg_relid)
@@ -152,19 +153,19 @@ var wrongBuilds = []wrongBuild{
 		old:    writeCountsIndex,
 		new:    writeCountsIndex + elsewhere,
 	}}},
-	{"embedded-at", "a", []string{"a/settle"}, []string{"a/update_vector_null"}, []change{
+	{"embedded-at", "a", []string{"a/upsert_update"}, []string{"a/update_vector_null"}, []change{
 		{source: baselineSource, old: "                   when " + keptByToastValue + " then 'update_keep'\n", new: ""},
 		{source: baselineSource, old: "when o.embedding is distinct from n.embedding then 'update_vector'", new: "when o.embedded_at is distinct from n.embedded_at then 'update_vector'"},
 	}},
 	{"first-vector-as-vector", "a", []string{"a/update_embed"}, nil, []change{{
 		source: baselineSource, old: "                   when o.embedding is null and n.embedding is not null then 'update_embed'\n", new: "",
 	}}},
-	{"hot-flag", "a", []string{"a/update_keep", "a/settle", "a/upsert_update", "a/enqueue_update"}, []string{"a/update_embed"}, []change{{
+	{"hot-flag", "a", []string{"a/update_keep", "a/upsert_update"}, []string{"a/update_embed"}, []change{{
 		source:  baselineSource,
 		new:     hotFlag,
 		between: [2]string{"  else\n    insert into public.embeddings_write_counts (class, n)\n", "    group by w.class;\n  end if;"},
 	}}},
-	{"no-insert-trigger", "a", []string{"a/insert", "a/upsert_insert", "a/enqueue_insert"}, nil, []change{{
+	{"no-insert-trigger", "a", []string{"a/insert", "a/upsert_insert"}, nil, []change{{
 		source: triggersSource, old: insertTrigger, new: "",
 	}}},
 	{"write-time", "c", []string{"c/first_transaction", "c/second_transaction", "c/hourly", "d/delete"}, nil, []change{{

@@ -22,6 +22,7 @@ type retiredIndex struct {
 	definition            string
 	build                 string
 	meaningGraph          bool
+	olderUpkeep           bool
 }
 
 var retiredIndexes = []retiredIndex{{
@@ -78,6 +79,34 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C") INCLUDE (project_key, status)`,
 	definition:            `CREATE INDEX %I ON public.issues USING btree (rank, created_at, key COLLATE "C")`,
 	build:                 `(rank, created_at, key collate "C")`,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_pending",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (next_attempt_at, kind, id) WHERE ((embedded_hash IS DISTINCT FROM content_hash) AND (NOT dead))",
+	build:       "(next_attempt_at, kind, id) where embedded_hash is distinct from content_hash and not dead",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_window_unembedded_since",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)))",
+	build:       "(kind, dead, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and (embedding is null or embedded_hash is distinct from content_hash)",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_window_embedded_since",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
+	build:       "(kind, dead, model, pending_since) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
+	olderUpkeep: true,
+}, {
+	schema:      "public",
+	table:       "embeddings",
+	name:        "embeddings_dead_model",
+	definition:  "CREATE INDEX %I ON public.embeddings USING btree (dead_model) WHERE ((kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text])) AND dead)",
+	build:       "(dead_model) where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead",
+	olderUpkeep: true,
 }}
 
 type retiredPartitionIndex struct {
@@ -138,6 +167,10 @@ func RetiredIndexes() []string {
 	return names
 }
 
+func retiredUpkeepIndexes() []retiredIndex {
+	return slices.DeleteFunc(slices.Clone(retiredIndexes), func(index retiredIndex) bool { return !index.olderUpkeep })
+}
+
 func IndexRetired(qualifiedName string) bool {
 	if slices.Contains(RetiredIndexes(), qualifiedName) {
 		return true
@@ -170,13 +203,14 @@ const deleteRetiredDeclarationsSQL = `delete from public.index_build_declaration
 	using unnest($1::text[], $2::text[]) r (schema, index_name)
 	where d.schema = r.schema and d.index_name = r.index_name`
 
-func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(retiredIndexes) }
+func (s *Store) retiredIndexes() []retiredIndex { return s.retiredFor(slices.Clone(retiredIndexes)) }
 
 // RetireIndexes deletes the rows of index_build_declarations of the indexes the store retires
 // (RetiredIndexes), keyed by each one's schema and name, and then drops each of
 // those indexes that stands, with the leftovers of its concurrent rebuilds, under
 // IndexRetirementLockKey (store/README.md, "Retired indexes"). It answers each index it dropped, as
-// schema.name.
+// schema.name. It leaves the older search upkeep's indexes, which coverage reads until the database
+// switches, to RetireSearchUpkeep.
 func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error) {
 	retired := s.retiredIndexes()
 	schemas, names := make([]string, len(retired)), make([]string, len(retired))
@@ -186,7 +220,8 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	if _, err := s.Pool.Exec(ctx, deleteRetiredDeclarationsSQL, schemas, names); err != nil {
 		return nil, fmt.Errorf("delete the declarations of the retired indexes: %w", err)
 	}
-	owed, err := s.indexRetirementOwed(ctx)
+	retired = slices.DeleteFunc(retired, func(index retiredIndex) bool { return index.olderUpkeep })
+	owed, err := s.indexRetirementOwed(ctx, retired)
 	if err != nil || !owed {
 		return nil, err
 	}
@@ -197,18 +232,20 @@ func (s *Store) RetireIndexes(ctx context.Context) (dropped []string, err error)
 	defer func() {
 		err = s.finishIndexBuildSession(ctx, pooled, IndexRetirementLockKey, indexRetirementKeyName, err)
 	}()
-	conn := pooled.Conn()
-	locking := s.locking
-	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
-	retiring := s.retiredIndexes()
 	for _, index := range retiredPartitionIndexes {
-		owed, err := index.owed(ctx, conn.Query)
+		owed, err := index.owed(ctx, pooled.Conn().Query)
 		if err != nil {
 			return nil, err
 		}
-		retiring = append(retiring, owed...)
+		retired = append(retired, owed...)
 	}
-	for _, index := range retiring {
+	return s.retireIndexesOn(ctx, pooled.Conn(), retired)
+}
+
+func (s *Store) retireIndexesOn(ctx context.Context, conn *pgx.Conn, retired []retiredIndex) (dropped []string, err error) {
+	locking := s.locking
+	locking.WatchConn = s.indexBuildWatchConn(s.Pool)
+	for _, index := range retired {
 		gone, err := s.retireIndex(ctx, conn, locking, index)
 		dropped = append(dropped, gone...)
 		if err != nil {
@@ -224,8 +261,8 @@ const indexRetirementOwedSQL = `select exists (
 	  and (c.relname = $2
 	    or (not (` + searchIndexReadable + `) and pg_get_indexdef(i.indexrelid) = format($3, c.relname))))`
 
-func (s *Store) indexRetirementOwed(ctx context.Context) (bool, error) {
-	for _, index := range s.retiredIndexes() {
+func (s *Store) indexRetirementOwed(ctx context.Context, retired []retiredIndex) (bool, error) {
+	for _, index := range retired {
 		var owed bool
 		if err := s.Pool.QueryRow(ctx, indexRetirementOwedSQL, index.qualifiedTable(), index.name, index.definition).Scan(&owed); err != nil {
 			return false, fmt.Errorf("read whether the retired index %s stands: %w", index.qualified(index.name), err)
