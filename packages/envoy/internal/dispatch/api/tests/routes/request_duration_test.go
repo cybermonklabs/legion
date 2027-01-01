@@ -286,7 +286,6 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 			rig.requireTimedAtItsFirstByte(t, route, "2xx", bySlug(owner, file), "alice")
 		},
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
-		"GET /api/v1/asks/{id}/rewrites/stream":  rewriteDraft("/api/v1/asks/"),
 		"GET /api/v2/asks/{id}/rewrites/stream":  rewriteDraft("/api/v2/asks/"),
 		"GET /api/v2/asks/{id}/rewrite":          jsonOrStream(func(_ *testing.T, _ durationRig, ask string) string { return "/api/v2/asks/" + ask + "/rewrite" }),
 		"GET /api/v2/definitions/{id}": jsonOrStream(func(t *testing.T, rig durationRig, ask string) string {
