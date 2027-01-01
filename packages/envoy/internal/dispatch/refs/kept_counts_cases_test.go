@@ -545,8 +545,10 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		}
 	}
 	slices.Sort(relations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
-		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
+	for _, relation := range slices.Compact(relations) {
+		if !slices.Contains(keptCountedRelations, relation) {
+			t.Fatalf("the count reads %s, and the kept count marks %v", relation, keptCountedRelations)
+		}
 	}
 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)

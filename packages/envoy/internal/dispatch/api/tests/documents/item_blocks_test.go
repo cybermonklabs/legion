@@ -375,6 +375,9 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	source := apitest.CreateInteractionIssue(t, handler, "TEST", "Where the links stand", "before")
 	target := apitest.CreateInteractionIssue(t, handler, "CITED", "What they name", "before")
+	uncited := apitest.DecodeBody[struct {
+		ReferencedByCount int `json:"referenced_by_count"`
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+target.Key, nil, "alice")).ReferencedByCount
 	cites := "cites dispatch://" + target.Key + "."
 	body := map[string]any{"body": "One.\n\nTwo " + cites}
 
@@ -423,11 +426,11 @@ func TestALinkGoesWithTheBlockThatHeldIt(t *testing.T) {
 			}
 		}},
 	}
-	apitest.RequireIssueBacklinkCount(t, handler, target.Key, len(writes))
+	apitest.RequireIssueBacklinkCount(t, handler, target.Key, uncited+len(writes))
 	for index, write := range writes {
 		write.run()
 		t.Logf("%s takes its link, so %d are left", write.what, len(writes)-index-1)
-		apitest.RequireIssueBacklinkCount(t, handler, target.Key, len(writes)-index-1)
+		apitest.RequireIssueBacklinkCount(t, handler, target.Key, uncited+len(writes)-index-1)
 	}
 }
 
