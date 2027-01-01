@@ -1587,8 +1587,9 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 }
 
 type moveReadMissing struct {
-	text string
-	body any
+	text   string
+	body   any
+	status int
 }
 
 func missingMoveRead(text string) *moveReadMissing {
@@ -1604,6 +1605,8 @@ func writeMoveRead(w http.ResponseWriter, answer any, missing *moveReadMissing, 
 	switch {
 	case err != nil:
 		writeBusUnavailable(w, err)
+	case missing != nil && missing.status != 0:
+		writeJSON(w, missing.status, missing.body)
 	case missing != nil:
 		writeJSON(w, http.StatusNotFound, missing.body)
 	default:
@@ -1707,7 +1710,9 @@ func stoppedMoveRegistration(ctx context.Context, d *listenerDeps, sessionID str
 }
 
 // stoppedMoveSession reads whether sessionID still has a registration, since a stopped move read
-// answers only for a session with none. Nil and nil mean the read may answer.
+// answers only for a session with none: one that has an entry, live, unresponsive or gone but not
+// yet removed, is a 409 with the code listenerwire.CodeStillRegistered. Nil and nil mean the read
+// may answer.
 func stoppedMoveSession(ctx context.Context, d *listenerDeps, sessionID string) (*moveReadMissing, error) {
 	_, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	switch {
@@ -1718,7 +1723,8 @@ func stoppedMoveSession(ctx context.Context, d *listenerDeps, sessionID string) 
 	case err != nil:
 		return nil, err
 	}
-	return missingMoveRead("the session still has a registration"), nil
+	const text = "the session still has a registration"
+	return &moveReadMissing{text: text, body: listenerwire.APIError{Code: listenerwire.CodeStillRegistered, Error: text}, status: http.StatusConflict}, nil
 }
 
 func writeUnshownSession(ctx context.Context, w http.ResponseWriter, scope *edgeScope, sessions *session.SessionRegistry, sessionID string, entry session.SessionEntry) (written bool) {
@@ -3291,6 +3297,9 @@ func (d *listenerDeps) registerPass(
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written.Revision {
 		registered.entry = stored
 	}
+	if outcome.relayed() {
+		d.consumers.failed.forgetOwed(body.SessionID)
+	}
 	if outcome.relayed() && !outcome.creating {
 		confirmCtx, cancel := withoutCancel(locked, d.clk(), budgetEnds)
 		repair := d.consumers.confirmRegistered(confirmCtx, d, body.SessionID, repairFloor{seq: outcome.ackFloor, created: outcome.consumerCreatedAt}, &unlock)
@@ -3423,7 +3432,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		warnings = append(warnings, d.registry.LegacyTopicWarnings(body.SessionID, stored)...)
 		warnings = append(warnings, delivery.warnings...)
-		if delivery.relayed() && !delivery.creating {
+		if delivery.relayed() && (!delivery.creating || delivery.createLate) {
 			d.consumers.relay.registered(body.SessionID, registered.epochChanged, delivery.heard, delivery.floor)
 		}
 		renewal := renewRoles(ctx, body, hold.roleRule(), registered.row, registered.registeredAt, registrationLogLevel(registered.unchanged), stated)

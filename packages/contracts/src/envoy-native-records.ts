@@ -1,18 +1,11 @@
 import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { textDigest } from "./envoy-native-digest";
 import { isStreamId, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { encodeRecord, RecordReader } from "./envoy-native-record-reader";
 import {
   ENVOY_CLIENT_INSTANCE_ID_MAX_BYTES,
-  ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
-  isContextId,
-  isLegacySessionId,
   isNativeSessionId,
-  JETSTREAM_DIRECT_GET_PREFIX,
-  KV_STREAM_PREFIX,
-  parseSessionMailboxSubject,
 } from "./envoy-native-subjects";
 import {
   BASE64URL_ALPHABET,
@@ -26,26 +19,9 @@ import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const ENVOY_PRESENCE_PROTOCOL = 1;
-export const ENVOY_POSITION_PROTOCOL = 1;
 export const ENVOY_TRANSFER_VERSION = 2;
 
 export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
-export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
-export const ENVOY_NATIVE_POSITION_KEY_TOKEN = "n" as const;
-export const ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN = "p" as const;
-export const ENVOY_POSITION_KEY_TAG = "envoy-position-key-v1" as const;
-export const ENVOY_PREDECESSOR_PROGRESS_KEY_TAG = "envoy-pred-progress-v1" as const;
-
-export const ENVOY_POSITION_OUTCOMES = [
-  "handled",
-  "repeat",
-  "refused",
-  "gap",
-  "transfer",
-  "registered",
-  "accounted",
-] as const;
-export type EnvoyPositionOutcome = (typeof ENVOY_POSITION_OUTCOMES)[number];
 
 export const ENVOY_TRANSFER_STATES = ["open", "closed", "unknown"] as const;
 export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
@@ -107,11 +83,6 @@ function sessionId(sid: string): string {
     throw new Error(`not a session id of the native path: ${JSON.stringify(sid)}`);
   }
   return sid;
-}
-
-function contextId(ctx: string): string {
-  if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
-  return ctx;
 }
 
 export interface EnvoyTmuxPlace {
@@ -347,168 +318,9 @@ export function encodeEnvoyPresence(presence: EnvoyPresence): string {
   return text;
 }
 
-export interface EnvoyLegacyPosition {
-  readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
-  readonly source_stream_id: string;
-  readonly source_seq: number;
-}
-
-export interface EnvoyNativePosition {
-  readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
-  readonly mailbox_stream_id: string;
-  readonly mailbox_subject: string;
-  readonly mailbox_seq: number;
-  readonly registration_seq: number;
-  readonly registration_stream: string;
-  readonly read_seq: number;
-  readonly source_stream_id: string;
-  readonly source_seq: number;
-  readonly accounted_seq: number;
-  readonly accounted_at?: string;
-  readonly outcome: EnvoyPositionOutcome;
-  readonly repeats: number;
-}
-
-export function envoyLegacyPositionKey(sid: string): string {
-  if (!isLegacySessionId(sid)) {
-    throw new Error(`not a session id of the legacy path: ${JSON.stringify(sid)}`);
-  }
-  return `${sid}.${ENVOY_LEGACY_POSITION_TOKEN}`;
-}
-
-export function envoyNativePositionKey(sid: string, ctx: string): string {
-  const pkey = textDigest(ENVOY_POSITION_KEY_TAG, [sessionId(sid), contextId(ctx)]);
-  return `${ENVOY_NATIVE_POSITION_KEY_TOKEN}.${pkey}`;
-}
-
-export function envoyPredecessorProgressKey(sid: string, ctx: string, predecessor: string): string {
-  const pred = textDigest(ENVOY_PREDECESSOR_PROGRESS_KEY_TAG, [
-    sessionId(sid),
-    contextId(ctx),
-    sessionId(predecessor),
-  ]);
-  return `${ENVOY_PREDECESSOR_PROGRESS_KEY_TOKEN}.${pred}`;
-}
-
-export function legacyPositionKeySubject(sid: string): string {
-  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyLegacyPositionKey(sid)}`;
-}
-
-export function nativePositionKeySubject(sid: string, ctx: string): string {
-  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyNativePositionKey(sid, ctx)}`;
-}
-
-export function nativePositionDirectGetSubject(sid: string, ctx: string): string {
-  return `${JETSTREAM_DIRECT_GET_PREFIX}${KV_STREAM_PREFIX}${ENVOY_POSITIONS_BUCKET}.${nativePositionKeySubject(sid, ctx)}`;
-}
-
-export function predecessorProgressKeySubject(
-  sid: string,
-  ctx: string,
-  predecessor: string
-): string {
-  return `$KV.${ENVOY_POSITIONS_BUCKET}.${envoyPredecessorProgressKey(sid, ctx, predecessor)}`;
-}
-
 export function registrationStream(identity: string): string {
   if (!isStreamId(identity)) throw new Error(`not a stream identity: ${JSON.stringify(identity)}`);
   return sha256Hex(textBytes(identity));
-}
-
-export function decodeEnvoyLegacyPosition(body: string | Uint8Array): EnvoyLegacyPosition {
-  const reader = RecordReader.parse("legacy position", body).keys([
-    "protocol",
-    "source_stream_id",
-    "source_seq",
-  ]);
-  reader.protocol(ENVOY_POSITION_PROTOCOL);
-  return {
-    protocol: ENVOY_POSITION_PROTOCOL,
-    source_stream_id: reader.streamIdentity("source_stream_id"),
-    source_seq: reader.integer("source_seq"),
-  };
-}
-
-export function decodeEnvoyNativePosition(body: string | Uint8Array): EnvoyNativePosition {
-  const reader: RecordReader = RecordReader.parse("native position", body).keys(
-    [
-      "protocol",
-      "mailbox_stream_id",
-      "mailbox_subject",
-      "mailbox_seq",
-      "registration_seq",
-      "registration_stream",
-      "read_seq",
-      "source_stream_id",
-      "source_seq",
-      "accounted_seq",
-      "outcome",
-      "repeats",
-    ],
-    ["accounted_at"]
-  );
-  reader.protocol(ENVOY_POSITION_PROTOCOL);
-  const mailbox = reader.matching(
-    "mailbox_subject",
-    (value) => parseSessionMailboxSubject(value) !== undefined,
-    "a session context's mailbox"
-  );
-  const outcome = reader.oneOf("outcome", ENVOY_POSITION_OUTCOMES);
-  const accountedSeq = reader.integer("accounted_seq");
-  const accountedAt = reader.has("accounted_at") ? reader.time("accounted_at") : undefined;
-  if (accountedSeq > 0 && accountedAt === undefined) {
-    reader.fail("accounted_seq is above 0 with no accounted_at");
-  }
-  const sourceStreamId = reader.matching(
-    "source_stream_id",
-    (value) => value === "" || isStreamId(value),
-    "a stream identity or empty"
-  );
-  const sourceSeq = reader.integer("source_seq");
-  if ((sourceStreamId === "") !== (sourceSeq === 0)) {
-    reader.fail(
-      "source_stream_id is empty exactly when source_seq is 0, for a context that has handled no copy yet"
-    );
-  }
-  return {
-    protocol: ENVOY_POSITION_PROTOCOL,
-    mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
-    mailbox_subject: mailbox,
-    mailbox_seq: reader.integer("mailbox_seq"),
-    registration_seq: reader.integer("registration_seq"),
-    registration_stream: reader.matching(
-      "registration_stream",
-      isDigestHex,
-      "a SHA-256 digest of 64 lowercase hexadecimal characters"
-    ),
-    read_seq: reader.integer("read_seq"),
-    source_stream_id: sourceStreamId,
-    source_seq: sourceSeq,
-    accounted_seq: accountedSeq,
-    ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
-    outcome,
-    repeats: reader.integer("repeats"),
-  };
-}
-
-export function encodeEnvoyNativePosition(position: EnvoyNativePosition): string {
-  const text = encodeRecord({
-    protocol: position.protocol,
-    mailbox_stream_id: position.mailbox_stream_id,
-    mailbox_subject: position.mailbox_subject,
-    mailbox_seq: position.mailbox_seq,
-    registration_seq: position.registration_seq,
-    registration_stream: position.registration_stream,
-    read_seq: position.read_seq,
-    source_stream_id: position.source_stream_id,
-    source_seq: position.source_seq,
-    accounted_seq: position.accounted_seq,
-    accounted_at: position.accounted_at === "" ? undefined : position.accounted_at,
-    outcome: position.outcome,
-    repeats: position.repeats,
-  });
-  decodeEnvoyNativePosition(text);
-  return text;
 }
 
 export interface EnvoyTransferRequest {

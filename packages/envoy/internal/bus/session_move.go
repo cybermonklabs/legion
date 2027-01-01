@@ -126,7 +126,15 @@ func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID strin
 	return deleted, nil
 }
 
+// forgetStart also takes the start from a create that can still be made: once that create is lost, its
+// start would be the pending one again, and the session would come back to mail that it has handled.
 func (s *SessionConsumers) forgetStart(name string) {
-	s.setPendingStart(name, 0)
+	s.pendingMu.Lock()
+	s.setPendingStartLocked(name, 0)
+	if sent, underWay := s.creating[name]; underWay {
+		sent.start.StartSeq = 0
+		s.creating[name] = sent
+	}
+	s.pendingMu.Unlock()
 	s.forgetRestartRecord(name)
 }

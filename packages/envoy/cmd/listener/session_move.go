@@ -160,6 +160,18 @@ func (m *sessionDelivery) prepareFor(ctx context.Context, d *listenerDeps, sessi
 	return start, create, err
 }
 
+// startsElsewhere refuses a registration that waits for a create sent before it: the session can have moved
+// since, and this listener must not tell it then that its consumer starts here.
+func (m *sessionDelivery) startsElsewhere(ctx context.Context, d *listenerDeps, sessionID string, topics []string, asked sessionAsked) *deliveryRefusal {
+	switch side := m.askSide(ctx, sessionID, &asked.told); {
+	case side.Side == sessionpath.NotOld:
+		return asked.refusal(sessionID, errServedElsewhere)
+	case side.Side == sessionpath.NotKnown && !registeredAs(d, sessionID, topics):
+		return asked.refusal(sessionID, &sideNotKnownError{lack: side.Lack})
+	}
+	return nil
+}
+
 func (m *sessionDelivery) standing(ctx context.Context, d *listenerDeps, sessionID string, topics, filter []string) (bus.SessionConsumerStart, error) {
 	if !registeredAs(d, sessionID, topics) {
 		return bus.SessionConsumerStart{}, errNothingStands

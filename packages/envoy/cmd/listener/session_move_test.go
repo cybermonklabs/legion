@@ -357,6 +357,24 @@ func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
 	}
 }
 
+func TestAMoveEndsTheWaitForACreateThatGotNoAnswer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_moves_while_starting"
+	var records *moveRecords
+	r := startUnansweredCreate(t, session, func(rig *sessionConsumerRig) { records = followMoves(t, rig) })
+	look := r.unsent.Add(firstCreateLook(session))
+	r.fake.AwaitArmedAt(t, "the relay's first look for the consumer", look)
+	records.put(t, session, moveOpen)
+	r.fake.Set(look)
+	if !r.relays.runs.wait(testwait.Context(t)) {
+		t.Fatal("the relay still looks for the consumer of a session that another path serves")
+	}
+	r.refusedSubscribe(t, consumerRegistration(session, "epoch-1")).requireRefused(t, http.StatusServiceUnavailable, "path_elsewhere")
+	if !r.deps.consumers.consumers.CreateUnderWay(session) {
+		t.Fatal("the create is settled, want it under way: nothing above was asked beside it")
+	}
+}
+
 func TestTheConsumerGoesOnceTheRecordPermitsIt(t *testing.T) {
 	t.Parallel()
 	const session = "ses_consumer_goes"

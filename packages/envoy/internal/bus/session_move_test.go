@@ -295,6 +295,22 @@ func TestTheDeleteAfterAMoveWritesNoNote(t *testing.T) {
 	}
 }
 
+func TestACreateThatIsLostAfterAMoveLeavesNoStart(t *testing.T) {
+	t.Parallel()
+	c := newUnansweredCreate(t, "ses_move_lost_create")
+	ctx := testwait.Context(t)
+	if _, err := c.consumers.DeleteHandedOver(ctx, c.session); err != nil {
+		t.Fatal(err)
+	}
+	c.fake.Set(c.sent.Add(unansweredCreateSettles))
+	if _, err := c.consumers.Info(ctx, c.session); !errors.Is(err, ErrSessionConsumerNotFound) || c.consumers.CreateUnderWay(c.session) {
+		t.Fatalf("the read that finds the create lost = %v, under way %t; want no consumer and no create", err, c.consumers.CreateUnderWay(c.session))
+	}
+	if c.consumers.HoldsStart(c.session) {
+		t.Fatal("the lost create left its start to a session whose place the record of its move holds")
+	}
+}
+
 func TestADoubtAboutTheEndGoesWithTheConsumerOfASessionThatMoved(t *testing.T) {
 	t.Parallel()
 	eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
