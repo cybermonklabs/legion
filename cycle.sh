@@ -278,7 +278,7 @@ trycommit() { rm -f $S/pair; local f=$1 w=/work/tmp/trials/now/$1.commit d=packa
   [ -n "$ok" ] || { echo "NAMED TRY $f | REFUSED: $c does not build, serve or answer"; tail -30 $O/try-$f-tree.log | cut -c1-300 | sed "s/^/NAMED TRY $f | /"; }
   down; rc=0; [ -z "$logged" ] || { explaining off && echo "NAMED TRY $f | EXPLAINED until $(date -u +%FT%TZ)" || echo "PROVES NOTHING: the database's own log of plans is still on after $f"; }; [ -z "$stays" ] || { touch $S/dirty; rm -f $S/functions-before; echo "NAMED TRY $f | its change stays, so the next trial must say fresh"; return 0; }; [ ! -e $S/functions-before ] || { changed $f $undo; w1=$(functions); if [ -n "$w1" ] && [ "$w1" = "$(cat $S/functions-before)" ]; then rm $S/functions-before; echo "NAMED TRY $f | $undo has put them back, and they are the same as before: $w1"; else echo "PROVES NOTHING: after $undo of $f the functions are not the same as before: $w1"; fi; }
   [ -n "$b" ] || stand landhead || echo "PROVES NOTHING: the database does not stand at the head again after $f"; echo "NAMED TRY $f | is over $(date -u +%T)"; }
-. $L/ends.sh; . $L/pairs.sh; . $L/vectors.sh; . $L/saves.sh; . $L/fills.sh; . $L/locks.sh
+. $L/ends.sh; . $L/pairs.sh; . $L/vectors.sh; . $L/own.sh; . $L/saves.sh; . $L/fills.sh; . $L/locks.sh
 # A copy of the loaded database, made before a later head's migrations. A trial that says "fresh" starts from it.
 STATE="forward standing left-head history"
 # The full-size load. The database is copied before it, so a load that misses a limit costs neither the database nor the Job: it holds, and a newer kit either mends it (a file mend.sql) or loads anew from the copy.
@@ -299,12 +299,13 @@ fresh() { local t0=$SECONDS f; rm -f $S/pair; [ -e $S/at-copy/done ] || { echo '
 do_tries() { local h= k f t now=/work/tmp/trials/now done=/work/tmp/trials/done b=${TRIALBRANCH:-infra-7377-search-trials}; mkdir -p $done; joined || return 1; echo "NAMED TRIES are open $(date -u +%T): push <name>.try.py, <name>.plan.sql or <name>.commit to $b"; [ -e $S/history ] || { q z_kept_$N -F ' ' -f $L/history.sql 2>&1 | sed 's/^/NAMED TRIES /' && touch $S/history; }
   while [ $SECONDS -lt $((LIVE - 300)) ]; do t=$(tip $KITREF); [ ${#t} = 40 ] && [ "$t" != "$KITSHA" ] && { echo "NAMED TRIES pause for kit $t $(date -u +%T)"; exit 0; }
     k=$(tip $b); if [ ${#k} = 40 ] && [ "$k" != "$h" ]; then git fetch -q --no-tags $URL $k && rm -rf $now && mkdir -p $now && git archive $k | tar x -C $now || { sleep 4; continue; }; h=$k
-      for f in $(cd $now && ls *.try.py *.plan.sql *.commit *.ends *.pair *.vectors *.save 2>/dev/null); do cmp -s $now/$f $done/$f && continue; [ ! -e $S/left-head ] || [ "${f##*.}" = ends ] || [ "${f##*.}" = pair ] || [ "${f##*.}" = vectors ] || [ "${f##*.}" = save ] || grep -qs "^beside " $now/$f || { echo "NAMED TRY $f | NOT RUN: the database has left the head"; continue; }; cp $now/$f $done/$f; echo "NAMED TRY $f of $k starts $(date -u +%T)"
+      for f in $(cd $now && ls *.try.py *.plan.sql *.commit *.ends *.pair *.own *.vectors *.save 2>/dev/null); do cmp -s $now/$f $done/$f && continue; [ ! -e $S/left-head ] || [ "${f##*.}" = ends ] || [ "${f##*.}" = pair ] || [ "${f##*.}" = own ] || [ "${f##*.}" = vectors ] || [ "${f##*.}" = save ] || grep -qs "^beside " $now/$f || { echo "NAMED TRY $f | NOT RUN: the database has left the head"; continue; }; cp $now/$f $done/$f; echo "NAMED TRY $f of $k starts $(date -u +%T)"
         case $f in *.try.py) serve landhead landhead 18203 $R && timeout 3000 python3 $L/rt.py tries $RP $O/try-${f%.try.py}.jsonl 18203 $now/$f 2>&1 | cut -c1-900 | sed 's/^/NAMED /'; down; rc=0; emit $O/try-${f%.try.py}.jsonl; case $f in *-b-*) for t in $O/try-${f%%-b-*}-a-*.jsonl; do [ ! -s $t ] || python3 $L/rt.py agree $t $O/try-${f%.try.py}.jsonl 2>&1 | cut -c1-420 | sed 's/^/NAMED TRY /'; done;; esac;;
           *.plan.sql) PGOPTIONS='-c default_transaction_read_only=on -c statement_timeout=900s' timeout 1200 psql "$(dsn)" -X -v ON_ERROR_STOP=1 -f $now/$f > $O/try-${f%.sql}.txt 2>&1; echo "NAMED TRY $f | psql ends $?, $(wc -l < $O/try-${f%.sql}.txt) lines"; cut -c1-400 $O/try-${f%.sql}.txt | head -400 | sed "s/^/PLAN ${f%.plan.sql} | /"; emit $O/try-${f%.sql}.txt;;
           *.commit) trycommit ${f%.commit};;
           *.ends) tryends ${f%.ends};;
           *.pair) trypair ${f%.pair};;
+          *.own) tryown ${f%.own};;
           *.vectors) tryvectors ${f%.vectors};;
           *.save) trysave ${f%.save};;
         esac; done; fi; sleep 5; done; echo "NAMED TRIES are over $(date -u +%T)"; }
