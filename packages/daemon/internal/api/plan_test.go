@@ -744,11 +744,16 @@ func TestRegisterPlanTakesARoleARepositorysFileDefines(t *testing.T) {
 		}
 	})
 	grant := newLiveClaim(t, h, typedPlanIssue, claim.RoleArchitect).grant(t)
-	d.giveAuthoredPlan(planDoc, 1, authoredPlanBlock("a", "fuzzer"))
-	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "a")
+	work := authoredPlanBlock("build", "implementer")
+	check := authoredPlanBlock("check", "fuzzer")
+	check.Attributes["needs"] = "dispatch://" + typedPlanIssue + "/artifact/plan-md#b-build"
+	check.Attributes["attests"] = check.Attributes["needs"]
+	d.giveAuthoredPlan(planDoc, 1, work, check)
+	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 1), 1, "build", "check")
 	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
-	if reads != 0 || len(selected.Tasks) != 1 || selected.Tasks[0].Role != "fuzzer" || selected.Tasks[0].Type != "" {
-		t.Fatalf("selection read role files %d times and stored %+v, want unresolved fuzzer for launch", reads, selected.Tasks)
+	if reads != 0 || len(selected.Tasks) != 2 || selected.Tasks[1].Role != "fuzzer" || selected.Tasks[1].Type != "" ||
+		!slices.Equal(selected.Tasks[1].Needs, []string{"build"}) || !slices.Equal(selected.Tasks[1].Attests, []string{"build"}) {
+		t.Fatalf("selection read role files %d times and stored %+v, want the unresolved fuzzer to check build at launch", reads, selected.Tasks)
 	}
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
 }
