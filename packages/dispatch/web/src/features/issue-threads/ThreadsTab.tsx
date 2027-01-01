@@ -399,6 +399,7 @@ function threadsRowFacts(row: ThreadsRow): RowFacts {
 function threadsAddress({
   composing,
   entry,
+  here,
   issueKey,
   named,
   navigate,
@@ -410,6 +411,7 @@ function threadsAddress({
 }: {
   readonly composing: boolean;
   readonly entry: InboxEntryState;
+  readonly here: string;
   readonly issueKey: string;
   readonly named: string | undefined;
   readonly navigate: NavigateFunction;
@@ -426,9 +428,9 @@ function threadsAddress({
     item: composing ? NEW_THREAD : named === undefined ? undefined : (rowIdOf(named) ?? named),
     overList: entry.inboxOverList === true,
     write: (id, how) => {
-      setComposing(id === NEW_THREAD);
+      if (composing !== (id === NEW_THREAD)) setComposing(id === NEW_THREAD);
       if (id === NEW_THREAD) {
-        if (named !== undefined) navigate(pathOf(undefined), { replace: true });
+        if (here !== pathOf(undefined)) navigate(pathOf(undefined), { replace: true });
         return;
       }
       const record = id === undefined ? undefined : (recordOf(id) ?? id);
@@ -439,7 +441,7 @@ function threadsAddress({
             ? {}
             : pickEntry(how === "column-default", viewer, entry.inboxOverList);
       if (
-        record === named &&
+        pathOf(record) === here &&
         written.inboxDefaultPick === entry.inboxDefaultPick &&
         written.inboxDefaultPickFor === entry.inboxDefaultPickFor &&
         written.inboxOverList === entry.inboxOverList
@@ -887,6 +889,7 @@ export default function ThreadsTab({
             address={threadsAddress({
               composing,
               entry: mark,
+              here: `${location.pathname}${location.search}`,
               issueKey,
               named,
               navigate,
