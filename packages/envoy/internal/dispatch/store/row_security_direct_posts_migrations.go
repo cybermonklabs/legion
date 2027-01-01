@@ -50,21 +50,25 @@ func contentBeforeDirectPosts() RowSecurityList {
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
-// never loads the function that works out a writer for a row that has a parent.
+// never loads the function that works out a writer for a row that has a parent. Only such a row takes the table's own mark for
+// readers of every project.
 func (l RowSecurityList) stampsByWriterSQL(name string) (string, error) {
 	table := l[name]
 	parented := table
-	parented.Class, parented.EachTarget, parented.Targets, parented.CopyChanges = RowSecurityOwned, false, nil, nil
+	parented.Class, parented.EachTarget, parented.Targets, parented.CopyChanges, parented.EveryProjectWhen = RowSecurityOwned, false, nil, nil, ""
 	parented.Writer, parented.WriterWhen, parented.WriterActor, parented.WriterFactsFrom, parented.Recipient, parented.Owner = false, "", "", "", "", ""
 	parented.Answered = RowSecurityParent{}
 	written := table
-	written.Parents, written.WriterWhen, written.GenericPlanStamp = nil, "", false
+	written.Parents, written.WriterWhen, written.GenericPlanStamp, written.EveryProjectWhen = nil, "", false, ""
 	var fixed strings.Builder
 	for _, column := range rowSecurityStoredColumns(l, name) {
 		switch column.Name {
 		case table.KeyColumn(), table.OwnerColumn(), table.PartiesColumn():
 		case table.TargetColumn():
 			fmt.Fprintf(&fixed, "new.%[1]s := case when new.%[2]s = '%[3]s' then '{%[3]s}' else '{}' end;\n", column.Name, table.KeyColumn(), NobodyTarget)
+			if table.EveryProjectWhen != "" {
+				fmt.Fprintf(&fixed, "if %s then\n  new.%s := '{%s}';\nend if;\n", table.EveryProjectWhen, column.Name, EveryProjectTarget)
+			}
 		default:
 			fmt.Fprintf(&fixed, "new.%s := %s;\n", column.Name, cmp.Or(defaultsOfAWholeRow[column.Name], "null"))
 		}

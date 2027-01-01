@@ -1095,6 +1095,10 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 				faults = append(faults, OwnerFunctionFault{Function: name, Table: table, Refused: fmt.Errorf("%s reads the table, which the catalogue calls unread: %s", call.SQL, why)})
 			}
 			if whole, _, _ := judgeReads(read, rows.held, nil); whole {
+				// required holds the tables that the function's text names, and no table that only a viewer's function names.
+				if !slices.Contains(required, table) && wholeReaderBeside(viewerFunctions, name, table, catalog) {
+					continue
+				}
 				callWhole = true
 				wholeOnTable[table] = true
 				faults = append(faults, OwnerFunctionFault{Function: name, Table: table, Call: call.SQL, Whole: true})
