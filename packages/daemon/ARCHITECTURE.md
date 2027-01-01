@@ -189,6 +189,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - When an agent can take news of the approved design again, the daemon looks at the news of its tree again, and the transaction that writes that change queues the look: an agent takes its typed task or the task is withdrawn, a claim leaves a state that is gone, or a person's stop of it is lifted.
   A start of news lifts no stop: for a typed agent whose stop holds it ends without acting, and the lift queues the look.
   A start of news keeps such a look from its agent only until the start has begun, because it reads the news when it begins.
+- A start that waits for an architect when a person or the controller stops it ends without acting, and by the retry no row is left of it.
+  So the transaction that lifts the stop queues the start of the architect's step again, if the issue is still at that step, the agent was never given it, and no start brings it (`workflow.ArchitectStoppedEntry`).
+  Nothing looks at an idle architect for a step that it may have lost: a start outlives every other end of a session, because its row stays in the outbox.
 
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
