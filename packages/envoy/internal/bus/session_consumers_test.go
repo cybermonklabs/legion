@@ -3954,6 +3954,7 @@ func TestGitHubWildcardNarrowingNamesPatternsThatLoseCoverage(t *testing.T) {
 	withoutStream := []string{
 		prefix + ".body", prefix + ".body.>",
 		prefix + ".ci", ci,
+		prefix + ".pr_workflow", prefix + ".pr_workflow.>",
 		prefix + ".readiness", prefix + ".readiness.>",
 	}
 	allNamed := append(slices.Clone(withoutStream), prefix+".stream", eventStream)

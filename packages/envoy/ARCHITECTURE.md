@@ -162,14 +162,19 @@ The four share one module, which pins their dependency versions, and one image; 
 - The packages of the read service that keep the sessions' lists and give out their mail are cut by what each may know.
   The brackets name which of the others a package may import.
   `internal/catchup/mailrules` (none of the others) decides, and imports no store, connection or clock.
-  One rule stays in `lists`: a list that fan-out has passed over is written again at most once an hour, by the time at which the log stored it.
-  Another stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
+  The waits that rest on what the stores have answered stay in `lists`.
+  It writes a list that fan-out has passed over again at most once an hour, by the time at which the log stored it.
+  It finishes a writing that another call began only once that call has had 5 seconds for it.
+  It takes a number at which the log's leader finds nothing for empty only 10 minutes after it first looked there.
+  One rule stays in `calls`: whether a number of a mailbox has ended unread, by the 71 hours of the store and the ten minutes for which it is asked, and since when mail is missing then.
   `internal/catchup/forms` (`stores`, `mailrules`, `listentry`, `jsonobject`) turns stored values into those of the rules and back.
   `internal/catchup/topics` (`stores`, `mailrules`) judges what a session may follow, by its rights and the private projects, whose list `internal/privatelist` keeps for each connection to the log's servers; a topic that cannot be judged now waits, and is never refused for that.
   `internal/catchup/lists` (`forms`, `stores`, `mailrules`, `listentry`) keeps one session's list right across the log, its copy and fan-out's row.
   It also follows the handovers from one session to the next, and notes in the reader's record the sessions whose mail comes to it.
   `internal/catchup/copies` (none of the others) reads one stored entry of a mailbox, and says what of it a session may get.
   `internal/catchup/chains` (`copies`, `stores`, `mailrules`) reads what a session lacks of one mailbox, and gives out only copies that fit without a doubt.
+  `internal/catchup/backlog` (none of the others) decides which old copies to read next, and what a session hears of them.
+  `internal/catchup/oldmail` (`backlog`, `chains`, `copies`, `lists`, `stores`) brings those copies from the servers.
   `internal/catchup/duties` (`lists`, `stores`) does what one replica at a time does for all sessions.
   `internal/catchup/calls` (`lists`, `topics`, `chains`, `copies`, `forms`, `stores`, `mailrules`, `listentry`) answers what a session asks, and knows no subject of a call, no login and no metric.
   A page of mail and a refusal take the list of private projects after they have read the last copy, so a project that became private while they read is hidden.
@@ -226,11 +231,30 @@ The four share one module, which pins their dependency versions, and one image; 
   A refusal stands in the session's record first, then in the log with the notice to the sender, and only then is the number marked as told: until that mark the copy comes again, and a repeat writes the same two messages.
 
 - A replica reads a copy by its number at the leader while fewer than 100,000 newer ones stand in the mailboxes.
-  Older copies, and all that the chain does not prove, belong to a reader of old copies, and `chains.Old` is the one place where it joins.
+  Older copies, all that the chain does not prove, and each one that the leader lacks or cannot read belong to a reader of old copies, and `chains.Old` is the one place where it joins.
   What a replica cannot read it never calls lost; only that reader's answer does.
-  No reader stands there yet, so a page that needs it ends before that copy and says when to ask again.
 
-- Three duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
+- The reader of old copies (`internal/catchup/oldmail`) reads through the one consumer that the topology step declares, `catchup-old-mail`, which any of the three servers can lead.
+  Two readers would move that consumer under each other, so only the replica that holds the duty `backlog` reads, and only one that has been told how much memory it may use takes that duty.
+  Every other one hands a call that needs old mail on to it, by a subject that only the answering login may publish and hear and with the rights of the session's own call in it.
+  The replica that reads judges the call as if the session had asked it, and sends the page to the session itself.
+  Back comes one word, that it has answered or when to ask again, and never a text; without a word within 5 seconds the session hears when to ask again.
+  It goes through the mailboxes once for all sessions that wait, from the lowest number that one of them lacks.
+  It resets the consumer only while no pull of its own is open, and takes a copy only if its delivery number is one above the last, beginning with 1 after a reset.
+  The first copy that does not fit ends the stretch: that one and all after it are dropped, and the next stretch begins with a reset.
+  A place where five stretches in a row have ended so is read once more and taken as it comes, so that a session cannot wait there without end; what the chain does not prove is then read one by one, as everywhere.
+  A stretch that ends before the mailboxes do moves the lead to the next server by name, so that each of the three has it in turn.
+  A jump in the numbers of the copies means nothing by itself, since the mailboxes end each copy after its own time.
+  A server lacks a copy only by proof: it leads the consumer, the consumer is set to that number, the first delivery after that is another copy, and the server has led without a break since before the reset.
+  A server whose lead has no start, or that led for only a part of that, counts as not asked.
+  So does one that has nothing from that number on.
+  A server answers at once behind the last copy that it has, and says that it has none only when the time of the pull is over: 0.3 seconds for a number, and 2 for a stretch.
+  So a question asks each server from its lowest number up, the first answer without a copy ends that server's turn, and what it has shown before that still counts.
+  A question ends 0.3 seconds before its asker goes, so that what it has found by then still reaches the session.
+  A copy is lost without a wait where all three servers have shown that; where one has not been asked it waits for ten minutes.
+  A number that was told as missing is asked for once a minute at most, when its session asks for mail, and never by a heartbeat: a copy that a server brings back goes out again with the time at which it came, and one that all three lack is asked for no more.
+
+- Four duties of the read service run in one replica at a time, which holds each by a key of its own in `envoy_session_records`.
   It writes the key every 5 seconds and stops its work 8 seconds after the last write that was confirmed; another replica takes the duty once the key has stood still for 10 seconds, so two never work at once.
   `duty.renewal` writes each list again every 6 hours while its session is present, and once more after the session has gone, since what the log and the records hold ends after 72 hours.
   It goes by the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
@@ -244,6 +268,7 @@ The four share one module, which pins their dependency versions, and one image; 
   `duty.looks` goes once a minute through the open requests for the mail of replaced sessions, `look.<session>`, and hands the mail over once the replaced session is gone.
   A takeover closes the names of the session that it replaces, so that none comes in that it has not taken along.
   Where its handover never came, the duty opens them again before it puts a name in: once the session's own list still is its last entry a minute after the names were last written, which is longer than any takeover runs.
+  `duty.backlog` reads the old mail of all sessions.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`), on each set of NATS servers that it signs in to:
 
@@ -1199,6 +1224,11 @@ The four share one module, which pins their dependency versions, and one image; 
 - A route is one route file, in its subject's package under `internal/dispatch/api` or in `api` itself, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, or a `route_api_internal_` file where the call stands under `/api/internal` alone, and only a test hook is a new `/api/v1` file.
   Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
+  Where a package of tests has `module_<subject>.go` or `module_<subject>_test.go` files, the route's rows in that package's lists stand in the file of its subject, and the rows of its request types in `testdata/issue_key_census/<subject>.txt`.
+  A small case table of one test keeps the rows of every subject.
+  A subject is not a route module, which is `api` or `v1legacy` alone.
+  To find it, search the `module_` files for the longest part of the new route's path that they hold: a `/api/v2/broadcasts` route is one of `posts`.
+  Where the files of several subjects hold it, as they do for `/api/v2/issues/{key}/`, choose the subject of what the route reads or writes.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   The file of a route that goes moves to `testdata/v1-ended/`.
   `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not.
@@ -1336,6 +1366,16 @@ The four share one module, which pins their dependency versions, and one image; 
   A repeat reads its caller's access again before it shows a kept answer, because the access the gates read can end before the key's answer is read.
   A route that declares none, such as a reply, a delivery or a follower, is not held to this rule.
   The handler asks for itself whether its caller reads the row (`RequireCallerReads`), before any rule about what the row holds, because the gates let some callers past a row they may not read.
+
+- One address of `/api/v2` may answer for several kinds of a thing: its row states `Cases` in place of a handler, and each case is an entry, a whole row with the caller's rule, the sight, the limit of a body and the kept answers of that kind (`internal/dispatch/api/core/route_cases.go`).
+  A right stands on the entry and never beside `Cases`, so no kind takes the rule of another.
+  An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
+  Of a rule that is a function, it compares only whether both rows state one.
+  The switch asks the gates of the cases before it looks anything up or reads the body.
+  Where the choice of the case looks a thing up, it sees what the caller sees, and for a write by a results token or a delegated one the project of that token alone.
+  A delegated token keeps the caller's view where a case that the request can reach states `DelegationRead`.
+  A limited token that only some cases admit gets one refusal for each thing that is not for it, whether the thing is missing, hidden or of another kind.
+  The limits are those of `RefuseLimitedToken`: a caller whom another rule refuses gets the refusal of that rule once the case is known.
 
 - Dispatch judges the answer and the reason of a check's `pass_stands` on every result, for every reader, and takes the roles, the results and the commit that it names from the results the reader is shown.
   So a yes can come with no result named.
@@ -1658,12 +1698,14 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
   No Dispatch process builds one yet.
-  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its list `meant` holds each call whose answers differ.
+  `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
-  It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
+  It asks the endpoint, which probes the session, about each single session that its presence does not call live: a listener writes the presence record of each session that registers with it, so with no listener there every session at work would read as unresponsive, and Dispatch takes the claims of a session that is unresponsive for long.
   Its two lists, `Sessions` and `SessionsByID`, take the presence records as they are and do not probe these sessions.
-  The endpoint that `Sessions` asks for the roles probes each session that has no registration.
+  The endpoint that `Sessions` asks for the roles names every registered session once, and probes each one that has no registration.
+  Its answer is one NATS message, so `Sessions` fails as a whole, and says so, past the sessions that fit into 1 MiB.
+  `Sessions` asks about a registered session that the records leave out, and fails where that question gets no answer, so that a presence write that failed hides no agent.
   An outage reads as an outage that passes (`ErrUnreachable`), so a delivery tries again, and a refusal of the request does not.
 
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
@@ -4026,6 +4068,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It takes a refusal only if that names the stream of the write or no stream, and it sends no write whose stream it does not know.
   Any other answer leaves it unknown whether the write was stored, as no answer does.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive and which delivery modes it takes, so a failed write is logged and counted but refuses no registration.
+  The read service writes the records of the sessions on Envoy's native path, which no listener knows.
   Dispatch's NATS user may read the records and write none.
   `presence.ReadSession` and `ReadSessions` read named sessions from the stream's leader, and only their answer without an error says that a session has no record; `ListSessions` reads every session that has not gone, from any copy of the stream, for a list that may be a moment behind.
   `presence.StopIf` reads the one process's record at the leader before conditionally deleting it.

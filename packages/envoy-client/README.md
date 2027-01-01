@@ -159,11 +159,12 @@ export function openMail(
 function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly text: string } {
   switch (item.kind) {
     case "message": {
-      const { message_id: id } = item.mail;
-      return {
-        id: item.givenAgain ? `${id} ${item.givenAt}` : id,
-        text: item.envelope.payload_summary,
-      };
+      const { ciWithoutText: ci, envelope, givenAgain, givenAt, mail } = item;
+      const text =
+        ci === undefined
+          ? envelope.payload_summary
+          : `CI event ${ci.kind} ${ci.action} in ${ci.repository} at ${ci.commit}, without its text: ${ci.reason}`;
+      return { id: givenAgain ? `${mail.message_id} ${givenAt}` : mail.message_id, text };
     }
     case "copy":
       return { id: item.mail.copy, text: item.envelope.payload_summary };
@@ -182,6 +183,11 @@ function read(item: RoleGiven | SessionGiven): { readonly id: string; readonly t
   }
 }
 ```
+
+A CI event comes with its text, as any other message.
+Where the library cannot have that text, the message has `ciWithoutText`: what the event is, and a `reason`.
+With `ended` the text is no longer stored, with `too_large` it is too large to be sent, and with `unavailable` its store did not answer in time.
+Then `mail.body` and `envelope` hold only Envoy's reference to the event, so show the fields of `ciWithoutText` instead, and answer as for any message.
 
 A message with `givenAgain` is one that an operator gives again, or that a server brought late.
 The host shows it although it knows the message, once for each `givenAt`, so it keeps the two together.
