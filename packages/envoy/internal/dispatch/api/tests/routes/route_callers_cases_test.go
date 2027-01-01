@@ -50,8 +50,8 @@ func (mount callerMount) servedBy(routes []core.ApiRouteForTest) (callerMount, b
 	for _, route := range routes {
 		for _, served := range callerMountsOf(route) {
 			if served.Name() == mount.Name() {
-				served.hook = mount.hook
-				return served, true
+				mount.route, mount.at = served.route, served.at
+				return mount, true
 			}
 		}
 	}
@@ -191,12 +191,13 @@ func callerTableAt(cases []callerMount) (whole map[callerRow]callerAnswer, about
 			}
 		}
 	}
-	first := callerPart{test: TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, lane: 1, lanes: 1}
 	var dealt []callerDealt
 	for _, server := range callerServers {
-		first.server = server
-		if sent := first.sends(cases); len(sent) > 0 {
-			dealt = append(dealt, callerDealt{first, sent})
+		for _, deal := range []callerDeal{callerReadsTogether, callerReadsAlone, callerWritesAlone} {
+			part := callerPart{TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit, server, deal, 1, 1}
+			if sent := part.sends(cases); len(sent) > 0 {
+				dealt = append(dealt, callerDealt{part, sent})
+			}
 		}
 	}
 	return whole, func(want map[callerRow]callerAnswer) []string {

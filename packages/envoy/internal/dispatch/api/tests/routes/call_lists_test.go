@@ -315,9 +315,9 @@ func TestTheServerStartsWithNoListThatNamesAnUnservedCall(t *testing.T) {
 		} {
 			tc.row.Path = map[string]string{}
 			table := maps.Clone(goingtools.WritesV2())
-			table["dispatch_state"] = []goingtools.Route{tc.row}
+			table["dispatch_claim"] = []goingtools.Route{tc.row}
 			_, err := going.BuildGoingCatalogueWithForTest(routes, table)
-			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), "dispatch_state: "+tc.want)) {
+			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), "dispatch_claim: "+tc.want)) {
 				t.Errorf("a catalogue with %s was built with %v, want %q", tc.row.Address(), err, tc.want)
 			}
 		}
