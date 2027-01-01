@@ -245,7 +245,7 @@ func restoreFixture(t *testing.T, s *server, fixture string) {
 		s.exec(t, "default", "", statement)
 	}
 	for _, grant := range boot.Grants {
-		if !strings.Contains(grant+" ", " TO "+eventstore.SchemaUser+" ") {
+		if !strings.Contains(grant+" ", " TO "+eventstore.SchemaUser+" ") && !strings.Contains(grant+" ", " TO "+telemetry.RoleReader+" ") {
 			s.exec(t, "default", "", grant)
 		}
 	}
