@@ -27,6 +27,9 @@ type CreateMessageInput struct {
 	ReturnPending  bool                                        `json:"-" dispatch:"private"`
 	MentionPeople  *[]string                                   `json:"-" dispatch:"private"`
 	RecordWith     func(b *store.WriteBatch, messageID string) `json:"-" dispatch:"private"`
+	// Committed runs once the transaction that stores the message has committed, before its first
+	// delivery attempt, and on no other path.
+	Committed func() `json:"-" dispatch:"private"`
 }
 
 type MessageRecovery struct {

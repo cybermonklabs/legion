@@ -53,7 +53,7 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 		stored("the upload of a new document whose task a spells "+row.written, id, `{#a size="`+row.stored+`"}`, "{#b}")
 	}
 	refused := apitest.PostUpload(t, handler, issue.Key, map[string]any{"name": "new-1d.md", "content": sizeRoutesPlan(`size="1d"`, "")})
-	apitest.ExpectRefusal(t, "the upload of a new document whose task a spells 1d", refused, http.StatusBadRequest, "INVALID_MARKDOWN")
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN")
 
 	held := testserver.SeedUploadedDocument(t, handler, issue.Key, "held.md", sizeRoutesPlan(`size="90m"`, ""))
 	replaced := apitest.PostUpload(t, handler, issue.Key, map[string]any{
