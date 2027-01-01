@@ -19,6 +19,7 @@ import {
 import { recorderActor } from "./issue-page-g";
 import { daemonOf, putPlan, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test } from "./test";
@@ -182,13 +183,14 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
-  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(docs.getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await expect(page).toHaveURL(`/issues/${issue.key}/plan?task=t2#runs`);
 
-  const otherRuns = plan.getByText("Other task runs", { exact: true });
-  const other = plan.locator("details").filter({
-    has: page.getByText("Other task runs", { exact: true }),
-  });
+  const otherRuns = plan.getByRole("button", { exact: true, name: "Other task runs" });
+  const other = otherRuns.locator("../..");
   const otherEmpty = other.getByRole("region", { name: "Other task runs empty state" });
   await otherRuns.click();
   await expect(otherEmpty).toBeVisible();
@@ -221,7 +223,10 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await failure.getByRole("button", { name: "Retry" }).click();
   await expect(failure).toHaveCount(0);
   await expect(table).toBeVisible();
-  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(docs.getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
 
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toBeVisible();
@@ -939,16 +944,66 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   await expect(old.locator("tbody tr")).toHaveCount(1);
   await expect(old.locator("tbody tr")).toContainText("passed");
   await expect(old.locator("time").first()).toHaveAttribute("datetime", "2026-11-16T09:00:00Z");
-  const history = plan.locator("details[open]").filter({
-    has: page.locator("summary").filter({ hasText: /^Other task runs$/ }),
-  });
+  const history = plan
+    .getByRole("button", { exact: true, expanded: true, name: "Other task runs" })
+    .locator("../..");
   const saved = history.getByRole("table", { name: "Steps of task old-task" });
   const editor = plan.getByRole("article", { name: "Document", exact: true });
   await expect(editor).toContainText("No answered ask is drawn");
   await expect(saved.locator("tbody tr").getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   await expect(current).toBeHidden();
-  await expect(plan.locator("[data-plan-task] details[open]")).toHaveCount(0);
+  await expect(
+    plan.locator("[data-plan-task]").getByRole("button", { expanded: true, name: "Steps and runs" })
+  ).toHaveCount(0);
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): a plan with an older task's run, its folds read on both issue pages and in Artifacts.
+  test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    const { issue, run } = await historicalTask();
+    await putStep(issue.key, crypto.randomUUID(), { ...run, task: "t1" });
+    const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+    await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+    await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      for (const [path, names] of [
+        [`/issues/${issue.key}/plan`, /^(Steps and runs|Other task runs)/],
+        [`/issues/${issue.key}/plan?issue_page=new`, /^(Steps and runs|Other task runs)/],
+        [`/issues/${issue.key}/artifacts`, /^(References|Referenced by) \(1\)$/],
+      ] as const) {
+        await page.goto(path);
+        const folds = page.getByTestId("main-content").getByRole("button", { name: names });
+        await expect.poll(() => folds.count(), `the folds of ${path}`).toBeGreaterThan(1);
+        const closed = await folds.count();
+        for (const turn of ["none", "90deg"]) {
+          await expect(folds, `the folds of ${path}`).toHaveCount(closed);
+          for (const fold of await folds.all()) {
+            const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
+            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
+            const face = await fold.boundingBox();
+            const mark = await fold.locator("svg").boundingBox();
+            expect(face?.height, where).toBe(height);
+            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBe(0);
+          }
+          await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
+          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+        }
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const action of ["scrolls away", "goes Back to Plan"]) {
   // SLOW(>=2s): Hold the document until the saved run opens and the reader leaves it.

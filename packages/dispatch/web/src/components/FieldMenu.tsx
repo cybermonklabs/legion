@@ -138,9 +138,7 @@ function FieldRow({
         label={field.label}
         value={field.kind === "many" && shown === undefined ? field.none : shown}
       >
-        <span className={open ? "rotate-180" : undefined}>
-          <Icon name="chevron-down" />
-        </span>
+        <Icon name="chevron-down" turned={open} />
       </Face>
     </ListboxAction>
   );

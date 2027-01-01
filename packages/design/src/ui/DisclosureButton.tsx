@@ -1,5 +1,6 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
 import { CONTROL_TARGET } from "./control-size";
+import { ICONS } from "./icons";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
 
@@ -36,9 +37,9 @@ export function DisclosureButton({
         aria-hidden="true"
         className={`size-2.5 shrink-0 ${dense ? "" : "text-text-disabled group-hover:text-text-muted"} ${open ? "rotate-90" : ""}`}
         fill="currentColor"
-        viewBox="0 0 10 10"
+        viewBox="3 3 10 10"
       >
-        <path d="M2 1l6 4-6 4z" />
+        <path d={ICONS["triangle-right"][0]} />
       </svg>
       {children}
     </button>

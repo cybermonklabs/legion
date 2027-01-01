@@ -661,7 +661,9 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this instanceof HTMLDetailsElement) landed.push(this.closest("[hidden]") === null);
+    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
+      landed.push(this.closest("[hidden]") === null);
+    }
   });
   try {
     await planWords(openPlan(`/issues/${KEY}/plan?task=t1`));

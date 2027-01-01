@@ -223,9 +223,7 @@ export function SplitButton({
         title={tooltips ? "More actions" : undefined}
         type="button"
       >
-        <span className={menuOpen ? "rotate-180" : undefined}>
-          <Icon name="chevron-down" />
-        </span>
+        <Icon name="chevron-down" turned={menuOpen} />
       </button>
       {menuOpen ? (
         <AnchoredPanel

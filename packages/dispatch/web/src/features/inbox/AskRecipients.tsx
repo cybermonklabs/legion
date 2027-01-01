@@ -362,9 +362,7 @@ export function AskRecipients({
               }
             />
           </span>
-          <span className={opened ? "rotate-180" : undefined}>
-            <Icon name="chevron-down" />
-          </span>
+          <Icon name="chevron-down" turned={opened} />
         </button>
       ) : (
         <h3 className={`text-xs font-semibold ${textMutedOnSurface}`}>{heading}</h3>

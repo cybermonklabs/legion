@@ -458,7 +458,7 @@ describe("the pills", () => {
   test("the arrow points to where the list opens, and back down while it is open", async () => {
     render(pillsPage({ plan: PLAN }));
     const pill = screen.getByRole("button", { name: /1\/4 done/u });
-    const arrow = pill.querySelector("svg:not([data-pill-mark])")?.parentElement;
+    const arrow = pill.querySelector("svg:not([data-pill-mark])");
     expect(arrow).toHaveClass("rotate-180");
     await userEvent.click(pill);
     await screen.findByRole("dialog", { name: "To-do" });
