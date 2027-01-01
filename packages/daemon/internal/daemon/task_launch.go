@@ -2405,7 +2405,10 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		}
 	}
 	for _, former := range launches {
-		w.formerWaits.Delete(former.TaskLaunch)
+		// The check before the start of worker's own process clears the waits of worker's launches.
+		if former.Claim != worker {
+			w.formerWaits.Delete(former.TaskLaunch)
+		}
 	}
 	return true, nil
 }
