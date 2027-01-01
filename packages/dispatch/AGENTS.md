@@ -8,6 +8,16 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 `e2e/stub/README.md` has the stubbed layer.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page design, editor boundary, and build and release.
 
+## One version of each thing
+
+Before you write a component, hook, helper or test, look for the one that does this already: in `web/src/components/`, `web/src/hooks/`, `web/src/lib/` and `packages/design`, and by a search for the words it shows or the request it sends.
+Use it, or extend it for your case.
+This holds for whole pages too: a redesign changes the page that exists and puts no second one beside it.
+
+Where the code you touch has two versions of one thing, leave one in the same pull request.
+Move the callers to the version that stays, make its tests cover what the other did, then delete the other with the tests that described only it.
+The pull request says which version stays and what it deleted.
+
 ## Code (paths under `web/src/`)
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
