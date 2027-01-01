@@ -185,9 +185,14 @@ func TestTheLastSaveOfARunSaysThatItsConversationIsNotSaved(t *testing.T) {
 
 func TestTheLauncherTellsOfAnUnsavedConversationAfterAMinuteAndOfItsEnd(t *testing.T) {
 	t.Parallel()
+	r := newRunKeeperRig(t)
+	keeper := r.keeper("")
+	file := r.file(claudeSession)
+	began := time.Now().UTC()
+	write(t, file, "{\"n\":1}\n", began)
 	out := &lockedBuffer{}
 	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
-	m.child = &child{generation: 9, pid: 42}
+	m.child = &child{generation: 9, pid: 42, keeper: keeper}
 	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
 	states := 0
 	next := func(what string) *shimwire.LauncherUnsaved {
@@ -200,39 +205,55 @@ func TestTheLauncherTellsOfAnUnsavedConversationAfterAMinuteAndOfItsEnd(t *testi
 		}
 		return last.Agent.Unsaved
 	}
-	misses := func(missed error, at time.Time, tells bool) {
+	saveAt := func(at time.Time, tells bool) {
 		t.Helper()
 		before := m.child.agentRun
-		m.conversationMissed(m.child, missed, at)
+		keeper.told = func(err error) { m.conversationMissed(m.child, err, at) }
+		r.save(keeper)
 		if told := m.child.agentRun != before; told != tells {
 			t.Fatalf("at %s the launcher tells of a change = %t, want %t", at.Format(time.TimeOnly), told, tells)
 		}
 	}
-	daemon.Changed(agentrun.State{Conversation: "ses-1"})
+	daemon.Changed(agentrun.State{Conversation: claudeSession})
 	if unsaved := next("the state of the open conversation"); unsaved != nil {
 		t.Fatalf("a saved conversation is told as unsaved: %+v", unsaved)
 	}
-	began := time.Date(2026, 12, 31, 19, 0, 0, 0, time.UTC)
-	refused := errors.New("the database takes no write")
-	misses(refused, began, false)
-	misses(refused, began.Add(30*time.Second), false)
-	misses(nil, began.Add(31*time.Second), false)
-
-	began = began.Add(time.Minute)
-	misses(errors.New("the first word of the store"), began, false)
-	misses(errors.New("the first word of the store"), began.Add(59*time.Second), false)
-	misses(refused, began.Add(time.Minute), true)
-	unsaved := next("the state after a minute of refusals")
-	if unsaved == nil || !unsaved.Since.Equal(began) || unsaved.Error != refused.Error() {
-		t.Fatalf("after a minute the state says %+v, want refusals since %s with %q", unsaved, began, refused)
+	saveAt(began, false)
+	r.wantRow(file, "{\"n\":1}\n", "before taking storage away")
+	dsn := keeper.sessions.dsnFile
+	away := filepath.Join(t.TempDir(), "unavailable-session-dsn")
+	failSaves := func() {
+		keeper.sessions.dsnFile = away
+		closeSessions(keeper.conn)
 	}
-	misses(refused, began.Add(2*time.Minute), false)
-	daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-2"})
+	appendTo(t, file, "{\"n\":2}\n")
+	failSaves()
+	began = began.Add(time.Minute)
+	saveAt(began, false)
+	saveAt(began.Add(59*time.Second), false)
+	saveAt(began.Add(time.Minute), true)
+	unsaved := next("the state after a minute of refusals")
+	if unsaved == nil || !unsaved.Since.Equal(began) || !strings.Contains(unsaved.Error, "read the database URL file: it does not exist") {
+		t.Fatalf("after a minute the state says %+v, want the save error since %s", unsaved, began)
+	}
+	saveAt(began.Add(2*time.Minute), false)
+	daemon.Changed(agentrun.State{Conversation: claudeSession, Turn: "turn-2"})
 	if again := next("the state of the next turn"); again == nil || !again.Since.Equal(began) {
 		t.Fatalf("the state of the next turn says %+v, want the same refusals since %s", again, began)
 	}
-	misses(nil, began.Add(3*time.Minute), true)
+	keeper.sessions.dsnFile = dsn
+	saveAt(began.Add(3*time.Minute), true)
 	if saved := next("the state once the conversation is saved"); saved != nil {
 		t.Fatalf("the conversation is saved, and the state says %+v", saved)
+	}
+	r.wantRow(file, "{\"n\":1}\n{\"n\":2}\n", "after restoring storage")
+
+	appendTo(t, file, "{\"n\":3}\n")
+	failSaves()
+	began = began.Add(4 * time.Minute)
+	saveAt(began, false)
+	saveAt(began.Add(time.Minute), true)
+	if again := next("the state after a second outage"); again == nil || !again.Since.Equal(began) {
+		t.Fatalf("the state after the second outage says %+v, want refusals since %s", again, began)
 	}
 }
