@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -306,17 +307,14 @@ func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (
 	return handoff, nil
 }
 
-func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
-	if keyed == "" {
-		return nil, false
-	}
-	lane := bus.ExceptionTopicPrefix + item.Topic
+func lookUpKeyed(ctx context.Context, d *listenerDeps, logger *logging.Logger, topic, keyed string, unseen bool) (bus.StoredAck, error) {
+	lane := bus.ExceptionTopicPrefix + topic
 	if d.client.UndeployedRefusal(ctx, lane) != nil {
 		if d.lookupLaneWarnings.first(lane) {
-			record.logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
+			logger.Warn("listener skipped a keyed send lookup because the deployed stream does not capture its lane",
 				slog.String("lane", lane))
 		}
-		return nil, false
+		return bus.StoredAck{}, nil
 	}
 	lookup := func() (bus.StoredAck, error) {
 		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
@@ -332,7 +330,18 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 		ack, err = publishPastInProcess(ctx, clock.Real(), lookup)
 	}
 	if err != nil {
-		record.refuseBusUnavailable(w, fmt.Errorf("%w: %w", errKeyedLookupFailed, err))
+		return bus.StoredAck{}, fmt.Errorf("%w: %w", errKeyedLookupFailed, err)
+	}
+	return ack, nil
+}
+
+func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, keyed string, unseen bool) (repeat *keyedRepeat, answered bool) {
+	if keyed == "" {
+		return nil, false
+	}
+	ack, err := lookUpKeyed(ctx, d, record.logger, item.Topic, keyed, unseen)
+	if err != nil {
+		record.refuseBusUnavailable(w, err)
 		return nil, true
 	}
 	if !ack.Duplicate || unseen {

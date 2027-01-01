@@ -184,7 +184,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, &target, sendDuty{
 				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload), read: &read,
-				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
+				handOff: legionHandOff(rig.deps, &target, item.Topic, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(row.sessionID)), item, &read),
 			})
 			if err != nil || got != row.want {
 				t.Fatalf("a send to %s is decided %+v (%v), want %+v", row.sessionID, got, err, row.want)
