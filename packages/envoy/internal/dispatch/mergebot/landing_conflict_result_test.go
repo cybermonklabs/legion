@@ -413,6 +413,33 @@ func TestALandingChecksGitAgainAfterA405(t *testing.T) {
 	}
 }
 
+func TestALandingWaitsForAValidGitWorkerAnswer(t *testing.T) {
+	for name, answer := range map[string]conflicts.StageAnswer{
+		"empty tree":           {},
+		"unrelated conflict": {Conflict: &conflicts.StageConflict{Number: 99, Files: []string{"another-member"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWaitingLanding(t, 1)
+			builder := w.b.Builder
+			w.b.Builder = landingWorkerHook{builder, func(context.Context, conflicts.StageRequest) (conflicts.StageAnswer, error) {
+				return answer, nil
+			}}
+			w.step(t)
+			w.requireMerges(t, "after the malformed response")
+			w.requireOpen(t, "after the malformed response")
+			if got := w.g.posts(); len(got) != 0 {
+				t.Fatalf("posted %v after a malformed Git worker response", got)
+			}
+			w.b.Builder = builder
+			w.step(t)
+			w.requireMerges(t, "after a valid response", "merge #1 head-1")
+			if !landed(t, w.stagingRig) || len(w.all(t)) != 1 {
+				t.Fatal("the original staging did not finish")
+			}
+		})
+	}
+}
+
 // The journal holds the refusals with their times, so a bot that restarts after one calls again a
 // minute after that refusal, and counts the call as the second.
 func TestALandingCountsARefusalAcrossARestart(t *testing.T) {
