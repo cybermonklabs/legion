@@ -28,6 +28,13 @@
 -- changes, because a plan may take search_text_versions_item_start for it. Without the start that index finds every version
 -- of the item.
 --
+-- A save can hold a stored version whose end the trigger writes, and then wait for a row that the insert's transaction
+-- holds. So the trigger waits for a row for 250 ms at most: the insert fails before the server looks for a deadlock, which
+-- could end the save instead. That assumes the default deadlock_timeout of one second. The fill of this release sets the
+-- same wait for the rest of its batch and runs a batch again that ended so. The fill of the release before waits five
+-- seconds elsewhere. Its pass fails, logs the error and starts again after a second, and then after longer waits. No event
+-- is lost, because its cursor rolls back with the batch. No save runs the trigger, since only the fill inserts.
+--
 -- The fill factor leaves room in a page for the row whose end is written. An update that finds no room in its page moves the
 -- row, and then writes all the row's words into search_text_versions_search again.
 --
@@ -88,6 +95,7 @@ $$;
 
 create function public.search_text_versions_inserted() returns trigger
 language plpgsql
+set lock_timeout = '250ms'
 set search_path = pg_catalog
 as $$
 declare
@@ -106,6 +114,8 @@ begin
   return new;
 end
 $$;
+
+revoke execute on function public.search_text_versions_inserted() from public;
 
 create trigger search_text_versions_inserted
   before insert on public.search_text_versions

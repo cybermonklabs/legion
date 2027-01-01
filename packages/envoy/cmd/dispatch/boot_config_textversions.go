@@ -3,16 +3,16 @@ package main
 import (
 	"cmp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
 
-var defaultTextFillEndsPacing = search.FillPacing{Duty: 0.5, WALBytesPerSecond: search.DefaultMeaningVectorsPacing.WALBytesPerSecond}
+var defaultTextFillEndsPacing = duty.FillPacing{Duty: 0.5, WALBytesPerSecond: 2 << 20}
 
 type textversionsBootConfig struct {
 	SearchFillOff         bool
 	TextFillPauseBackends int
-	TextFillEndsPacing    search.FillPacing
+	TextFillEndsPacing    duty.FillPacing
 }
 
 func collectBootTextversionsCore(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {

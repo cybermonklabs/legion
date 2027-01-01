@@ -636,6 +636,71 @@ func TestASearchAtACutTestsNoAskOrMessageItsTextsDoNotReach(t *testing.T) {
 	})
 }
 
+const documentsOfAnotherProject = `
+	with document as (
+		insert into artifacts (project_key, slug, name, kind, created_by, created_at)
+		select $1, 'log-' || n, 'log-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}', $4 from generate_series(1, $2::int + $3::int) n returning id, slug
+	)
+	insert into artifact_versions (artifact_id, number, markdown, created_at)
+	select document.id, 1, case when substr(document.slug, 5)::int <= $2 then 'The locker holds a marlinspike. ' || words.of_many else 'A quiet watch.' end, $4
+	from document cross join (select string_agg(md5(g::text), ' ') as of_many from generate_series(1, 8000) g) words`
+
+func TestASearchOfOneProjectAtACutSeeksItsPhraseInNoDocumentOfAnother(t *testing.T) {
+	t.Parallel()
+	statements := &apitest.StatementCounter{}
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: cutRoutedStatementBound}, "ASPH", "Stow the rigging", "The stowage notes.")
+	apitest.CreateTestProject(t, w.handler, "ASPO")
+	document := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "rigging.md", "The marlinspike locker lies aft.\n").ID
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	apitest.AwaitDatabasePast(t, w.database, cut.Time().Add(time.Millisecond))
+	const others, shorts = 20, 1500
+	apitest.SeedExec(t, w.database, "the documents of another project", documentsOfAnotherProject, "ASPO", others, shorts, cut.Time().Add(-10*time.Minute))
+	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, `vacuum (analyze)`); err != nil {
+		t.Fatal(err)
+	}
+	var wordBlocks float64
+	if err := w.database.Pool.QueryRow(t.Context(), `select sum(pg_column_size(d.search)) / 8192.0 from document_search d
+		join artifacts a on a.id = d.artifact_id where a.project_key = 'ASPO' and d.search @@ 'locker & marlinspik'`).Scan(&wordBlocks); err != nil {
+		t.Fatal(err)
+	}
+	query := apitest.Keywords(`"marlinspike locker"`)
+	query.Set("project", "ASPH")
+	sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
+		func(sql string) bool { return strings.Contains(sql, core.SearchAsOfDocumentWordsForTest) },
+		func(answer displaymodel.SearchResponse) string {
+			if len(answer.Results) != 1 || answer.Results[0].ID != document {
+				return fmt.Sprintf("finds %+v, want the document %s alone", answer.Results, document)
+			}
+			return ""
+		})
+	everywhere := sent
+	everywhere.SQL = strings.ReplaceAll(sent.SQL, core.SearchAsOfDocumentWordsForTest, "q.tsq")
+	blocksRead := func(statement explaintest.Statement) (blocks float64, scans []string) {
+		t.Helper()
+		plan := searchPlanAtTheCut(t, w.database, statement, *core.SearchKeywordScanForTest, "analyze, buffers")
+		var whole struct {
+			Hit  float64 `json:"Shared Hit Blocks"`
+			Read float64 `json:"Shared Read Blocks"`
+		}
+		if err := json.Unmarshal(plan, &whole); err != nil {
+			t.Fatalf("read the plan: %v", err)
+		}
+		for _, read := range explaintest.ScanReads(t, plan) {
+			if read.Relation == "document_search" {
+				scans = append(scans, fmt.Sprintf("%s, %.0f blocks", read, read.Node.SharedHitBlocks+read.Node.SharedReadBlocks))
+			}
+		}
+		return whole.Hit + whole.Read, scans
+	}
+	inOne, scans := blocksRead(sent)
+	inAll, allScans := blocksRead(everywhere)
+	if wordBlocks < 20*others || inAll-inOne < wordBlocks/2 {
+		t.Errorf("a search of ASPH for a phrase reads %.0f blocks, and %.0f where it seeks the phrase in every project, whose %d other documents have %.0f blocks of words; want at least half of those less:\n%s\nin every project:\n%s",
+			inOne, inAll, others, wordBlocks, strings.Join(scans, "\n"), strings.Join(allScans, "\n"))
+	}
+}
+
 const changedDocuments = `
 	with owner as (
 		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
