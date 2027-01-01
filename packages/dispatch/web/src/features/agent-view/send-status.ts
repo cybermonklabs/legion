@@ -10,14 +10,18 @@ import {
   KEPT_FOR_ROLE_WINDOW_MS,
   keptForRole,
   queuedAttemptParts,
+  unacceptedParts,
   unknownReadFact,
   unknownReadText,
 } from "../conversation/delivery";
+import { failedText } from "../conversation/delivery-headline";
 import type { DispatchMarks } from "./dispatch-marks";
 
 const THIS_SESSION = "this session";
 
 const SESSION_CLOCK_MARGIN_MS = 60_000;
+
+const UNACCEPTED_LINE_AFTER_MS = 30_000;
 
 export interface SendStatusContext {
   readonly listed: boolean | undefined;
@@ -34,20 +38,41 @@ function latestAttempt(source: Message, sessionId: string): MessageDelivery | un
     .at(-1);
 }
 
-export function queuedLineEnd(source: Message, sessionId: string): number | undefined {
-  const latest = latestAttempt(source, sessionId);
+interface UnacceptedWait {
+  readonly end: number;
+  readonly kept: boolean;
+  readonly start: number | undefined;
+}
+
+function unacceptedWait(source: Message, latest: MessageDelivery): UnacceptedWait | undefined {
   if (
-    latest === undefined ||
     latest.withdrawn_at != null ||
     latest.accepted_as === "user_turn" ||
-    latest.state !== "queued"
+    latest.state === "failed"
   ) {
     return undefined;
   }
   const opened = Date.parse(latest.created_at);
   if (!Number.isFinite(opened)) return undefined;
   const kept = keptForRole(source.target, latest.session_id);
-  return opened + (kept ? KEPT_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS);
+  const acceptable =
+    source.author.kind === "user" &&
+    latest.delivery !== "btw" &&
+    latest.duplicate !== true &&
+    latest.reply_id == null;
+  if (latest.state !== "queued" && !acceptable) return undefined;
+  return {
+    end: opened + (kept ? KEPT_FOR_ROLE_WINDOW_MS : DELIVERY_DUPLICATE_WINDOW_MS),
+    kept,
+    start: acceptable && !kept ? opened + UNACCEPTED_LINE_AFTER_MS : undefined,
+  };
+}
+
+export function sendStatusTimes(source: Message, sessionId: string): readonly number[] {
+  const latest = latestAttempt(source, sessionId);
+  const wait = latest === undefined ? undefined : unacceptedWait(source, latest);
+  if (wait === undefined) return [];
+  return wait.start === undefined ? [wait.end] : [wait.start, wait.end];
 }
 
 function rowsReachBack(rowsSince: number | undefined, source: Message): boolean {
@@ -62,12 +87,23 @@ export function sendStatusMarks(
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined || latest.withdrawn_at != null) return {};
+  const seen = watched || rowsReachBack(rowsSince, source);
+  const mode = deliveryMode(latest.delivery);
   if (latest.accepted_as !== "user_turn") {
-    const end = queuedLineEnd(source, sessionId);
-    if (end === undefined || listed !== false || now >= end) return {};
-    const kept = keptForRole(source.target, latest.session_id);
-    const recipient = kept ? (source.target ?? THIS_SESSION) : THIS_SESSION;
-    return { sendStatus: queuedAttemptParts(recipient, kept).join("") };
+    if (latest.state === "failed") {
+      if (source.author.kind !== "user" || latest.reply_id != null) return {};
+      const { error, first_tried_at: firstTriedAt, stopped_at: stoppedAt } = latest;
+      return { sendStatus: failedText({ error, firstTriedAt, stoppedAt }) };
+    }
+    const wait = unacceptedWait(source, latest);
+    if (wait === undefined || now >= wait.end) return {};
+    if (latest.state === "queued" && listed === false) {
+      const recipient = wait.kept ? (source.target ?? THIS_SESSION) : THIS_SESSION;
+      return { sendStatus: queuedAttemptParts(recipient, wait.kept).join("") };
+    }
+    if (!seen || mode === undefined || wait.start === undefined || now < wait.start) return {};
+    const state = latest.state === "pending" ? "pending" : "sent";
+    return { sendStatus: unacceptedParts(THIS_SESSION, mode, state).join("") };
   }
   const failure = acceptedAttemptFailure(latest);
   if (failure !== undefined) return { sendStatus: failure };
@@ -77,13 +113,11 @@ export function sendStatusMarks(
     if (!moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
-  const seen = watched || rowsReachBack(rowsSince, source);
   if (listed === false) {
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
       : { sendStatus: unknownReadFact };
   }
   if (!seen) return {};
-  const mode = deliveryMode(latest.delivery);
   return mode === undefined ? {} : { sendStatus: acceptedParts(THIS_SESSION, mode).join("") };
 }

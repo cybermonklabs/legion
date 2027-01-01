@@ -13,6 +13,7 @@ import {
   failureGuidance,
   MODE_LABELS,
   queuedAttemptParts,
+  unacceptedParts,
   withdrawnText,
   withGuidance,
 } from "./delivery";
@@ -72,7 +73,7 @@ export function deliveryHeadline(
   }
   const mode = delivery?.delivery ?? "steer";
   if (delivery?.state === "pending")
-    return { parts: ["Sending to ", targetName, ` (${MODE_LABELS[mode]})`], asking: false };
+    return { parts: unacceptedParts(targetName, mode, "pending"), asking: false };
   if (mode === "btw") {
     return { parts: ["Asking ", targetName, ` (${MODE_LABELS.btw}) ·`], asking: true };
   }

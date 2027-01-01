@@ -229,6 +229,16 @@ export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
 
+export function unacceptedParts(
+  session: AgentPart,
+  mode: MessageDeliveryMode,
+  state: "pending" | "sent"
+): AgentPart[] {
+  return state === "pending"
+    ? ["Sending to ", session, ` (${MODE_LABELS[mode]})`]
+    : ["Sent to ", session, ` (${MODE_LABELS[mode]}), not yet accepted`];
+}
+
 export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
   return [
     "Accepted by ",
