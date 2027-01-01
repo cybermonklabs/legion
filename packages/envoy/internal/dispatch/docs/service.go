@@ -178,7 +178,6 @@ type Service struct {
 	formsDutyIdle       time.Duration
 	horizonOnce         sync.Once
 	eventHorizon        *events.Horizon
-	objectPassFinished  atomic.Int64
 	maxPendingItems     int
 	historySizeLimit    time.Duration
 	roomItemLimit       int
@@ -204,6 +203,8 @@ type Service struct {
 	settleIssueWait     time.Duration
 	serving             context.Context
 	leave               context.CancelFunc
+	spaceWaits          context.Context
+	endSpaceWaits       context.CancelFunc
 	suppressMu          sync.Mutex
 	suppressed          map[string][]*suppressSlot
 	serviceOrigins      sync.Map
@@ -634,6 +635,7 @@ func New(deps Deps) *Service {
 		historySizeLimit:  historySizeLimit,
 	}
 	service.serving, service.leave = context.WithCancel(context.Background())
+	service.spaceWaits, service.endSpaceWaits = context.WithCancel(context.Background())
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"open_documents_limit_bytes", roomLimit, "open_documents_limit_set", deps.OpenDocumentsLimit > 0,
 		"max_doc_connections", connectionCap)
@@ -877,6 +879,7 @@ const (
 
 func (s *Service) Shutdown(ctx context.Context) error {
 	defer s.giveUpRooms(ctx)
+	s.EndWaitsForSpace()
 	drainClock := s.clock
 	if !s.shutdownDrain.IsZero() {
 		drainClock = clock.Real()
@@ -1714,7 +1717,6 @@ func (s *Service) stopAccepting() {
 	s.refusals.Stop()
 	s.busy.stop()
 	s.gateMu.Unlock()
-	s.endWaitsForSpace()
 	s.stopIdlePass()
 }
 
