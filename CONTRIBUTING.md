@@ -26,7 +26,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
   A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
-  See [Which tests a CI job ran](docs/testing/which-tests-a-ci-job-ran.md) for how to rename the Gazelle or architecture notes test.
   A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
   Each other changed path still selects its own package.
   A mapped package need not exist yet.
@@ -48,9 +47,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   When one of the checks that the selector adds to every pull request fails on `main`, take it out in a change that only adds its label to `KNOWN_FAILURES` and changes nothing else: for such a change, the selector also reads that list from the tested merge, so the change passes without the check.
   While `KNOWN_FAILURES` lists such a check, a change that removes or renames it, or turns it into a rule that is not a test, fails the check: first merge a selector that no longer adds it to every pull request.
 
-- When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing or is not a small, non-manual test.
-  An entry in `DEMOTION_EXCEPTIONS` does not exempt either label from that check.
-  To rename one of these tests on purpose, use two merges: the first adds the new test beside the old one and changes `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`, and the second removes the old one.
+- The selector requires a small, non-manual test at the Gazelle and architecture notes labels when it selects them.
+  It also refuses to remove or demote an existing small test at either label when its own package changes.
+  An entry in `DEMOTION_EXCEPTIONS` does not exempt either test, and an entry in `KNOWN_FAILURES` omits it from the run without removing this protection.
+  To rename one, first add the new test beside the old one and change `GAZELLE_TEST` or `NOTE_CHECK` in `.github/scripts/ci-required.py`.
+  For a Gazelle rename, update the failure log reader in `packages/envoy/cmd/merge-bot-check/failed_target_records.go` in that first merge to read the new label as well as the old one.
+  Remove the old test in the second merge.
 
 - A pull request from a branch of this repository, other than Dependabot's, runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
   Without the build service, as when the `BUILD_SERVICE` secret is gone, `ci` runs all of those tests on its runner.
