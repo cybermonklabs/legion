@@ -440,46 +440,9 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
 		return mark.isComment(refreshing.decidedComment) || refreshing.decidedAlone && !refreshing.settled.decides(mark)
 	})
-	found, ids, err := placesOfAnchors(tree, anchors, refreshing.settled)
+	changed, err := movedAnchors(ctx, artifactID, tree, anchors, refreshing)
 	if err != nil {
-		return fmt.Errorf("find the places of the anchored marks of %s: %w", artifactID, err)
-	}
-	live := joinedLiveWrite(ctx, artifactID)
-	var changed []changedAnchor
-	for index, mark := range anchors {
-		refreshed := mark.anchor
-		place := found[index]
-		doubtful := refreshing.settled.leftInDoubt(mark) && !place.found
-		var record markRecord
-		if live != nil {
-			record, _ = live.markRecordOf(mark)
-		}
-		switch {
-		case place.found && !place.blockStays:
-			record = markRecord{kind: markFound, at: place.at, quote: place.quote}
-		case place.marked || doubtful:
-			record = markRecord{kind: markUnknown}
-		}
-		if !mark.closed && !refreshing.decidedAlone {
-			refreshed.Orphaned = doubtful || !place.marked
-			if place.found && !place.quoteStays && !refreshing.quoteStays {
-				refreshed.Quote = place.quote
-			}
-		}
-		if mark.closed && (doubtful || place.found) {
-			refreshed.Orphaned = doubtful
-		}
-		if record.kind == markRemoved && record.quote != mark.anchor.Quote {
-			record = markRecord{kind: markUnknown}
-		}
-		if !mark.unplaced {
-			refreshed.BlockID = anchorBlockAfter(record, mark.closed, refreshing.settled.blockNamedBy(mark), ids)
-		}
-		refresh, moved := model.AnchorRefreshOf(mark.anchor, refreshed)
-		if !moved {
-			continue
-		}
-		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments"})
+		return err
 	}
 	s.serviceSeams.runAfterAnchorRefresh(artifactID, len(changed))
 	ledger := queueFor(ctx, tx)
@@ -608,6 +571,77 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 		}
 		return queue()
 	})
+}
+
+func movedAnchors(ctx context.Context, artifactID string, tree *pmdoc.Node, anchors []anchoredMark, refreshing anchorRefreshing) ([]changedAnchor, error) {
+	found, ids, err := placesOfAnchors(tree, anchors, refreshing.settled)
+	if err != nil {
+		return nil, fmt.Errorf("find the places of the anchored marks of %s: %w", artifactID, err)
+	}
+	live := joinedLiveWrite(ctx, artifactID)
+	var changed []changedAnchor
+	for index, mark := range anchors {
+		refreshed := mark.anchor
+		place := found[index]
+		doubtful := refreshing.settled.leftInDoubt(mark) && !place.found
+		var record markRecord
+		if live != nil {
+			record, _ = live.markRecordOf(mark)
+		}
+		switch {
+		case place.found && !place.blockStays:
+			record = markRecord{kind: markFound, at: place.at, quote: place.quote}
+		case place.marked || doubtful:
+			record = markRecord{kind: markUnknown}
+		}
+		if !mark.closed && !refreshing.decidedAlone {
+			refreshed.Orphaned = doubtful || !place.marked
+			if place.found && !place.quoteStays && !refreshing.quoteStays {
+				refreshed.Quote = place.quote
+			}
+		}
+		if mark.closed && (doubtful || place.found) {
+			refreshed.Orphaned = doubtful
+		}
+		if record.kind == markRemoved && record.quote != mark.anchor.Quote {
+			record = markRecord{kind: markUnknown}
+		}
+		if !mark.unplaced {
+			refreshed.BlockID = anchorBlockAfter(record, mark.closed, refreshing.settled.blockNamedBy(mark), ids)
+		}
+		refresh, moved := model.AnchorRefreshOf(mark.anchor, refreshed)
+		if !moved {
+			continue
+		}
+		changed = append(changed, changedAnchor{mark: mark, refresh: refresh, comment: anchorTable(mark.markType) == "comments"})
+	}
+	return changed, nil
+}
+
+// RefreshPendingAnchor moves the anchor that the transaction's ledger holds for the open row id to where its mark stands
+// in the document that the transaction writes. SnapshotVersion refreshes no anchor where it writes no version, so a row
+// that no other document write of its transaction refreshes keeps a place that its mark has left.
+func (s *Service) RefreshPendingAnchor(ctx context.Context, artifactID, id string) error {
+	row := pendingAnchor(pendingAnchorsOf(ctx, artifactID), id)
+	if row == nil {
+		return nil
+	}
+	ctx = commentMarkOperation(ctx)
+	tree, err := s.docTree(ctx, artifactID)
+	if err != nil {
+		return err
+	}
+	mark := anchoredMark{id: row.ID, markType: string(row.Kind), anchor: row.Anchor, pending: row}
+	moved, err := movedAnchors(ctx, artifactID, tree, []anchoredMark{mark}, anchorRefreshing{})
+	if err != nil {
+		return err
+	}
+	for _, anchor := range moved {
+		left := *row
+		left.Anchor = anchor.refresh.Anchor
+		ledgerFrom(ctx).RegisterPendingAnchor(left)
+	}
+	return nil
 }
 
 func (anchor changedAnchor) commentEvent(comments map[string]model.CommentEventPayload, actor model.Actor) (model.Event, error) {

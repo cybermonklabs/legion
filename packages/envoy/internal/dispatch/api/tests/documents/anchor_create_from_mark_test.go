@@ -41,6 +41,14 @@ func (g *markReadGate) VerifyMark(ctx context.Context, artifactID string, kind d
 
 const browserMarkID = "m-browser"
 
+func latestDocumentVersion(t *testing.T, rig *testserver.AnchorRig) (latest int) {
+	t.Helper()
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(number) from artifact_versions where artifact_id = $1`, rig.Spec).Scan(&latest); err != nil {
+		t.Fatalf("read the document's latest version: %v", err)
+	}
+	return latest
+}
+
 type markWritten struct {
 	ID     string        `json:"id"`
 	Anchor *model.Anchor `json:"anchor"`
@@ -56,6 +64,13 @@ func createFromABrowserMark(
 	}, "beta")
 	held := rig.BlockID(t, "Alpha beta.")
 	peer := rig.Peer(t)
+	return rig, peer, held, createWhileAPeerEdits(t, rig, world, peer, route, body, peerEdit)
+}
+
+func createWhileAPeerEdits(
+	t *testing.T, rig *testserver.AnchorRig, world *testserver.AsOfThreadWorld, peer *apitest.SyncedPeer, route string, body map[string]any, peerEdit func(*pmdoc.Node) error,
+) markWritten {
+	t.Helper()
 	gate := &markReadGate{API: api.ServerDepsForTest(world.Served).Docs, read: make(chan struct{}), release: make(chan struct{})}
 	release := sync.OnceFunc(func() { close(gate.release) })
 	testcleanup.Add(t, release)
@@ -71,7 +86,7 @@ func createFromABrowserMark(
 	if answer.Code != http.StatusCreated {
 		t.Fatalf("POST %s from the browser's mark: status=%d body=%s", target, answer.Code, answer.Body.String())
 	}
-	return rig, peer, held, apitest.DecodeBody[markWritten](t, answer)
+	return apitest.DecodeBody[markWritten](t, answer)
 }
 
 func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
@@ -127,6 +142,52 @@ func TestACreateFromAMarkIDTakesTheBlockAPeerMovedTheMarkTo(t *testing.T) {
 			t.Errorf("the comment's events record the clears %v, want one of %q", cleared, held)
 		}
 	})
+
+	for _, create := range []struct {
+		name, table, event, refreshed string
+		kind                          docs.MarkKind
+		body                          map[string]any
+	}{
+		{"a comment", "comments", "comment.created", "comment.anchor_refreshed", docs.MarkComment, map[string]any{"body": "On it.", "anchor": anchor}},
+		{"an ask", "asks", "ask.opened", "ask.anchor_refreshed", docs.MarkAsk, map[string]any{"question": "Is it right?", "anchor": anchor}},
+	} {
+		t.Run(create.name+" whose block is in no version and which the peer deleted", func(t *testing.T) {
+			const added = "added-block"
+			rig, world := newAnchorEventRig(t, testserver.TestServerOptions{Settle: time.Hour, DocumentSocket: true}, apitest.AnchorEventSpec)
+			peer := rig.Peer(t)
+			peer.Edit(t, func(tree *pmdoc.Node) error {
+				parsed, err := pmdoc.Parse("Added by the browser.\n")
+				if err != nil {
+					return err
+				}
+				block := parsed.Children[0]
+				block.SetID(added)
+				block.Children[0].Marks = []pmdoc.Mark{{Type: string(create.kind), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{
+					ID: pmdoc.Some(browserMarkID), By: pmdoc.Some("user:alice"),
+				}}}}
+				tree.Children = append(tree.Children, block)
+				return nil
+			})
+			peer.Barrier(t)
+			versions := latestDocumentVersion(t, rig)
+			written := createWhileAPeerEdits(t, rig, world, peer, create.table, create.body,
+				func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Added by") })
+
+			if now := latestDocumentVersion(t, rig); now != versions {
+				t.Fatalf("control: the create took the document from version %d to %d, want no new version", versions, now)
+			}
+			if row, holds := rowAnchor(t, rig.Database, create.table, written.ID); !holds || row.BlockID != nil || !row.Orphaned {
+				t.Errorf("the %s row holds %s, want it orphaned and naming no block", create.table, row)
+			}
+			rig.RequireCleared(t, "after the create whose refresh cleared the block id", create.table, written.ID, added)
+			requireAnswerCarriesTheRowsAnchor(t, rig.Database, "the 201 answer", create.table, written.ID, written.Anchor)
+			requireEventCarriesTheRowsAnchor(t, rig.Database, create.event, anchoredEventWrite{table: create.table, id: written.ID})
+			requireAppendedBefore(t, rig.Database, written.ID, create.event, create.refreshed)
+			if create.kind == docs.MarkAsk {
+				rig.RequireRefreshNamesItsOpenedEvent(t, written.ID)
+			}
+		})
+	}
 
 	t.Run("an ask whose block the peer deleted, closed before the block comes back", func(t *testing.T) {
 		var deleted *pmdoc.Node
