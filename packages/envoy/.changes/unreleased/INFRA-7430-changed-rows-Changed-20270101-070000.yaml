@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  An agent's edit of a table row or of a part of a typed block reads back only what it changes, where
+  it read the whole block. An edit of a document that has footnotes, or that is one block, no longer
+  reads the whole text. After a write that stores no reading beside its version, such as a person's
+  typing, an accepted suggestion or a reworded question, the server reads the stored text back once in
+  the background, with the document free for others, so that the next edit need not. An edit that comes
+  before that still reads the whole text once.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-7430
