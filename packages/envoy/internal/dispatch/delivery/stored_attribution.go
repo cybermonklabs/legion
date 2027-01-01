@@ -82,9 +82,7 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 	if err != nil {
 		return 0, 0, false, err
 	}
-	for _, event := range recorded {
-		broker.Publish(event)
-	}
+	broker.Publish(recorded...)
 	return len(judged), changed, more, nil
 }
 

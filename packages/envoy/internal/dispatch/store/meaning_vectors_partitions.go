@@ -21,7 +21,8 @@ const meaningVectorProjectHasPartition = `exists (
 
 const meaningVectorUncheckedSuffix = "_unchecked"
 
-const meaningVectorPartitionOwed = `(not ` + meaningVectorProjectHasPartition + `
+// MeaningPartitionOwedSQL is the condition under which the project p still waits for its partition of meaning_vectors.
+const MeaningPartitionOwedSQL = `(not ` + meaningVectorProjectHasPartition + `
 	or to_regclass('public.' || public.meaning_vectors_partition_name(p.key) || '` + meaningVectorUncheckedSuffix + `') is not null) and not ` + HiddenProjectSQL
 
 const (
@@ -126,7 +127,7 @@ func (pass *meaningVectorPass) stop(key string) {
 }
 
 func (pass *meaningVectorPass) dropHidden(ctx context.Context) (unfinished bool, err error) {
-	rows, err := pass.store.Pool.Query(ctx, `select p.key from public.projects p where `+meaningVectorPartitionMustGo+` order by p.key`)
+	rows, err := pass.store.Pool.Query(ctx, `select p.key from public.projects p where `+MeaningPartitionMustGoSQL+` order by p.key`)
 	if err != nil {
 		return false, fmt.Errorf("list the meaning vector partitions of hidden projects: %w", err)
 	}
@@ -167,7 +168,7 @@ func (pass *meaningVectorPass) dropHidden(ctx context.Context) (unfinished bool,
 
 func (pass *meaningVectorPass) attachMissing(ctx context.Context) (unfinished bool, err error) {
 	rows, err := pass.store.Pool.Query(ctx, `select p.key, `+meaningVectorPartitionStands+`, `+meaningVectorProjectHasPartition+`
-		from public.projects p where `+meaningVectorPartitionOwed+` order by p.key`)
+		from public.projects p where `+MeaningPartitionOwedSQL+` order by p.key`)
 	if err != nil {
 		return false, fmt.Errorf("list missing meaning vector partitions: %w", err)
 	}

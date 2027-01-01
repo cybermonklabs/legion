@@ -95,7 +95,9 @@ var ErrPoison = errors.New("cievents: a CI-lane message no retry can apply")
 var ErrNoHandler = errors.New("cievents: no handler for the message's kind in this build")
 
 // RetryLater hands the message back with a 1-minute delay; for a replayed row it leaves the row
-// parked until its backoff passes. A handler may wrap it to say why.
+// parked until its backoff passes. A handler may wrap it to say why. The intake keeps its
+// hand-backs in memory alone: after a new bind, the loss of one that expires in the stream is
+// recorded as no gap. So a handler of a GitHub event stores the event before it answers RetryLater.
 var RetryLater = errors.New("cievents: hold the message later")
 
 // Registry holds the handlers of each kind. The intake applies a message with every handler of its

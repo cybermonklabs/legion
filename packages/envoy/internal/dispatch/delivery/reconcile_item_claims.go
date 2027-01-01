@@ -401,8 +401,6 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	for _, event := range written.moved {
-		r.events.Publish(event)
-	}
+	r.events.Publish(written.moved...)
 	return nil
 }
