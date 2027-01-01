@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -709,7 +710,7 @@ See [link](https://example.com/) for details.
 	if len(list) != 1 || list[0] != "carried after" {
 		t.Fatalf("the room holds futureList %v, want the value changed in place", list)
 	}
-	token, err := pmdoc.EncodeTokenJSON(after, nil)
+	token, err := pmdoctest.EncodeTokenJSON(after, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
