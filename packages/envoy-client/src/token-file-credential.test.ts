@@ -314,6 +314,7 @@ interface FileConnection {
   readonly credential: SessionNatsCredential;
   readonly connection: NatsConnection;
   readonly warnings: readonly string[];
+  readonly logs: readonly string[];
   readonly until: (what: string, done: () => boolean) => Promise<void>;
 }
 
@@ -353,15 +354,16 @@ function onFileConnection(
           reconnectDelayHandler: brokerRedialDelays(credential, () => 0),
         });
         const warnings: string[] = [];
+        const logs: string[] = [];
         stopKeeping = keepNatsCredential(
           connection,
           credential,
           (warning) => warnings.push(warning),
-          () => {}
+          (line) => logs.push(line)
         );
         const until = (what: string, done: () => boolean) =>
           turnsUntil(what, done, whileRedialSleeps);
-        await run({ env, replace, hub, credential, connection, warnings, until });
+        await run({ env, replace, hub, credential, connection, warnings, logs, until });
       } finally {
         try {
           stopKeeping?.();
@@ -378,7 +380,7 @@ function onFileConnection(
 
 test(
   "an admitted NATS connection retries local file refusals without sending CONNECT",
-  onFileConnection(async ({ env, replace, hub, connection, warnings, until }) => {
+  onFileConnection(async ({ env, replace, hub, connection, warnings, logs, until }) => {
     const statuses = connection.status();
     const connectsAtRefusal: number[] = [];
     let recovered = false;
@@ -411,8 +413,10 @@ test(
     expect(connection.isClosed()).toBe(false);
     expect(hub.connects()).toBe(2);
     expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
-    expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
-    expect(warnings[0]).not.toContain(env["CIPHER_TOKEN_FILE"] ?? "");
+    expect(warnings).toEqual([]);
+    expect(logs.filter((line) => line.includes("CIPHER_TOKEN_FILE"))).toHaveLength(2);
+    expect(logs.join("\n")).not.toContain(env["CIPHER_TOKEN_FILE"] ?? "");
+    expect(logs.at(-1)).toContain("recovered after 2");
   }, FILE_REDIAL_GUARD_MS),
   FILE_REDIAL_GUARD_MS
 );
@@ -425,14 +429,14 @@ const ANOTHER_LIST = {
 
 test(
   "a file whose token comes to be of another list leaves the running connection, and the refusals after its end name the parts that differ",
-  onFileConnection(async ({ replace, hub, credential, connection, warnings, until }) => {
+  onFileConnection(async ({ replace, hub, credential, connection, warnings, logs, until }) => {
     await replace("another-list-token", "session-one", ANOTHER_LIST);
     await connection.flush();
     expect(hub.connects()).toBe(1);
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();
     await until("two refusals of the file's token", () => hub.answered.length === 3);
-    await until("the keeper's warning", () => warnings.length > 0);
+    await until("both list refusals logged", () => logs.length >= 2);
     expect(credential.listDiffers()).toBe("projects identity");
     hub.admit();
     await until("the admission of the file's token", () => credential.admissions().count === 1);
@@ -442,15 +446,20 @@ test(
       [2, false],
       [2, true],
     ]);
-    expect(warnings).toEqual([expect.stringContaining("projects, identity")]);
+    expect(warnings).toEqual([]);
+    expect(logs.filter((line) => line.includes("projects, identity"))).toHaveLength(2);
+    expect(logs.at(-1)).toContain("recovered after 2");
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();
     await until("a refusal of the token admitted before", () => hub.answered.length === 5);
     expect(credential.listDiffers()).toBeUndefined();
     await replace("next-list-token", "session-one", ANOTHER_LIST);
-    await until("the keeper's warning of the next token", () => warnings.length > 1);
+    await until(
+      "another list refusal logged",
+      () => logs.filter((line) => line.includes("projects, identity")).length === 3
+    );
     expect(credential.listDiffers()).toBe("projects identity");
-    expect(warnings[1]).toBe(warnings[0]);
+    expect(warnings).toEqual([]);
   })
 );
 

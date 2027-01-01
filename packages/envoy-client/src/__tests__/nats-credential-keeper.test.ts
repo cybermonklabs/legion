@@ -149,7 +149,7 @@ describe("keepNatsCredential", () => {
     expect(fake.reconnects).toEqual([]);
   });
 
-  test("successive renewal failures within WARN_AGAIN_MS are each logged, recovery is logged, no warnings", async () => {
+  test("successive renewal failures within half an hour are each logged, recovery is logged, no warnings", async () => {
     const broker = stubBroker(2);
 
     let inFlight = 0;
@@ -184,8 +184,10 @@ describe("keepNatsCredential", () => {
         for (const one of broker.state.minted) expect(logged[0]).not.toContain(one.value);
 
         jest.advanceTimersByTime(2_000);
-        await turnsUntil("second failure logged", () => logged.length >= 2);
-        expect(logged[1]).toContain("2 renewals failed since");
+        await turnsUntil("second failure logged", () =>
+          logged.some((line) => line.includes("2 renewals failed since"))
+        );
+        expect(logged.filter((line) => line.includes("token expired"))).toHaveLength(1);
 
         broker.state.down = false;
         await turnsUntil(
@@ -354,7 +356,7 @@ describe("keepNatsCredential", () => {
     }
   });
 
-  test("control: a terminal refusal reaches warn, not log", async () => {
+  test("a terminal refusal logs its cause and warns the operator once", async () => {
     const expiresAt = Date.now() + 60_000;
     const credential = standIn({
       ready: async () => {},
@@ -381,7 +383,7 @@ describe("keepNatsCredential", () => {
       jest.advanceTimersByTime(30_000);
       await turnsUntil("terminal warned", () => warnings.length >= 1);
       expect(warnings[0]).toContain("no renewal cures it");
-      expect(logged).toEqual([]);
+      expect(logged).toEqual([expect.stringContaining("HTTP 403 access_denied")]);
     } finally {
       stop();
     }
@@ -1024,14 +1026,15 @@ describe("keepNatsCredential with a refused live token", () => {
       fake.push("reconnect");
       await readerAtRest(fake);
       expect(warnings).toEqual([]);
-      expect(logged).toHaveLength(2);
+      expect(logged).toHaveLength(3);
+      expect(logged[2]).toContain("recovered after 2 server refusals");
 
       fake.push("error", VIOLATION);
       await readerAtRest(fake);
       expect(warnings).toEqual([]);
-      expect(logged).toHaveLength(3);
-      expect(logged[2]).toContain("(Authorization Violation)");
-      expect(logged[2]).toContain("at the second refusal the token is dropped");
+      expect(logged).toHaveLength(4);
+      expect(logged[3]).toContain("(Authorization Violation)");
+      expect(logged[3]).toContain("at the second refusal the token is dropped");
     } finally {
       stop();
     }

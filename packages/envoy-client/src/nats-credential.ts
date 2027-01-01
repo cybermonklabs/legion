@@ -471,7 +471,6 @@ function tokenFileNatsCredential(
 const RETRY_FIRST_MS = 2_000;
 const RETRY_LAST_MS = 60_000;
 const RETRY_LEAST_MS = 1_000;
-const WARN_AGAIN_MS = 30 * 60_000;
 const REFUSALS_BEFORE_DROP = 2;
 const REFUSAL_OF_THE_CREDENTIAL: NatsRefusal = "Authorization Violation";
 
@@ -544,28 +543,20 @@ export function brokerTokenRefusals(token: RefusalCountedToken): {
   };
 }
 
-function warnedEvery(
-  warn: (text: string) => void,
-  options: { readonly newTextAtOnce?: boolean } = {}
-): {
-  readonly warn: (text: string) => boolean;
-  readonly reset: () => void;
-} {
-  let warnedAt: number | undefined;
-  let warnedText: string | undefined;
+function refusalLog(log: (text: string) => void) {
+  let serverRefusals = 0;
   return {
-    warn: (text) => {
-      const now = Date.now();
-      const held = options.newTextAtOnce !== true || text === warnedText;
-      if (held && warnedAt !== undefined && now - warnedAt < WARN_AGAIN_MS) return false;
-      warnedAt = now;
-      warnedText = text;
-      warn(text);
-      return true;
+    log: (text: string): void => {
+      serverRefusals += 1;
+      log(text);
     },
-    reset: () => {
-      warnedAt = undefined;
-      warnedText = undefined;
+    reset: (): void => {
+      if (serverRefusals > 0) {
+        log(
+          `the NATS connection recovered after ${serverRefusals} server refusal${serverRefusals === 1 ? "" : "s"}`
+        );
+      }
+      serverRefusals = 0;
     },
   };
 }
@@ -583,7 +574,7 @@ export function keepNatsCredential(
   warn: (text: string) => void,
   log: (text: string) => void = () => {}
 ): () => void {
-  if (credential.file) return watchFileCredential(connection, credential, warn);
+  if (credential.file) return watchFileCredential(connection, credential, warn, log);
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retries = 0;
@@ -610,32 +601,13 @@ export function keepNatsCredential(
       renewalFailures = 0;
     },
   };
-  const ended = warnedEvery(
-    (why) =>
-      warn(
-        `the NATS connection's broker token ${why}; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts`
-      ),
-    { newTextAtOnce: true }
-  );
-  let serverRefusals = 0;
-  const serverRefusal = {
-    log: (text: string): void => {
-      serverRefusals += 1;
-      log(text);
-    },
-    reset: (): void => {
-      if (serverRefusals > 0) {
-        log(
-          `the NATS connection recovered after ${serverRefusals} server refusal${serverRefusals === 1 ? "" : "s"}`
-        );
-      }
-      serverRefusals = 0;
-    },
-  };
-  const listHeld = warnedEvery(warn, { newTextAtOnce: true });
+  let finalCause: string | undefined;
+  const serverRefusal = refusalLog(log);
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => {
     stopped = true;
+    clearTimeout(expiryTimer);
     clearTimeout(timer);
     timer = undefined;
     statuses.stop?.();
@@ -662,11 +634,28 @@ export function keepNatsCredential(
     generation: credential.tokenGeneration(),
   });
   let scheduledFor = tokenInHand();
+  const watchExpiry = () => {
+    clearTimeout(expiryTimer);
+    const remaining = scheduledFor.expiry - Date.now();
+    if (scheduledFor.expiry <= 0 || !Number.isFinite(remaining)) return;
+    expiryTimer = setTimeout(
+      () => {
+        if (stopped || !sameToken()) return;
+        if (scheduledFor.expiry > Date.now()) return watchExpiry();
+        log(
+          `the NATS connection's broker token expired at ${new Date(scheduledFor.expiry).toISOString()}`
+        );
+      },
+      Math.min(Math.max(remaining, 0), 2_147_483_647)
+    );
+    expiryTimer.unref?.();
+  };
   const scheduleInHand = (landed: number): void => {
     scheduledFor = tokenInHand();
     retries = 0;
     renewal.reset();
-    ended.reset();
+    finalCause = undefined;
+    watchExpiry();
     schedule(untilRenewal(landed));
   };
   const sameToken = (): boolean =>
@@ -693,10 +682,12 @@ export function keepNatsCredential(
         return;
       }
       const why = `could not be renewed (${tradeFailureReason(error)})`;
-      if (isFinalRefusal(error)) {
-        ended.warn(why);
-      } else {
-        renewal.log(why);
+      renewal.log(why);
+      if (isFinalRefusal(error) && finalCause !== why) {
+        finalCause = why;
+        warn(
+          `the NATS connection's broker token ${why}; no renewal cures it, so once the token in hand lapses the NATS server refuses each redial of the connection while the refusal lasts`
+        );
       }
       retry();
       return;
@@ -737,20 +728,19 @@ export function keepNatsCredential(
       if (status.type === "reconnect") {
         credential.admitted();
         serverRefusal.reset();
-        listHeld.reset();
         continue;
       }
       if (status.type !== "error") continue;
       const counted = credential.refused(status.error);
       if (counted === undefined) continue;
       if (counted.asksAgain === true) {
-        log(
+        serverRefusal.log(
           `the NATS server refused the connection's broker token (${natsRefusal(status.error)}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
         );
         continue;
       }
       if (counted.listDiffers !== undefined) {
-        listHeld.warn(listHeldWarning(counted.listDiffers));
+        serverRefusal.log(listHeldWarning(counted.listDiffers));
       } else {
         serverRefusal.log(
           `the NATS server refused the connection's live broker token (${natsRefusal(status.error)}): the auth service is away, or the token was revoked; the connection keeps redialling, and ${
@@ -769,6 +759,7 @@ export function keepNatsCredential(
     if (!stopped) warn(`the NATS connection's status reader failed: ${natsFailureReason(error)}`);
   });
   connection.closed().then(stop, stop);
+  watchExpiry();
   schedule(untilRenewal(Date.now()));
   return stop;
 }
@@ -776,27 +767,27 @@ export function keepNatsCredential(
 function watchFileCredential(
   connection: Pick<NatsConnection, "closed" | "status">,
   credential: FileNatsCredential,
-  warn: (text: string) => void
+  warn: (text: string) => void,
+  log: (text: string) => void
 ): () => void {
   const statuses: AsyncIterable<Status> & { stop?: () => void } = connection.status();
   const stop = () => statuses.stop?.();
-  let warned = false;
-  const listHeld = warnedEvery(warn, { newTextAtOnce: true });
+  const serverRefusal = refusalLog(log);
   void (async () => {
     for await (const status of statuses) {
       if (status.type === "reconnect") {
         credential.admitted();
-        warned = false;
-        listHeld.reset();
+        serverRefusal.reset();
         continue;
       }
       if (status.type !== "error") continue;
       const listDiffers = credential.refused(status.error)?.listDiffers;
       if (listDiffers !== undefined) {
-        listHeld.warn(listHeldWarning(listDiffers));
-      } else if (status.error instanceof NatsTokenUnavailableError && !warned) {
-        warned = true;
-        warn(status.error.message);
+        serverRefusal.log(listHeldWarning(listDiffers));
+      } else if (status.error instanceof NatsTokenUnavailableError) {
+        serverRefusal.log(status.error.message);
+      } else if (natsRefusal(status.error) === REFUSAL_OF_THE_CREDENTIAL) {
+        serverRefusal.log("the NATS server refused the connection's file token");
       }
     }
   })().catch((error: unknown) => {

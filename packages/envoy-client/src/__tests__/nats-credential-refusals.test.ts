@@ -572,6 +572,12 @@ describe("a broker token to try again", () => {
         return fake.reconnects.length > 0;
       });
       expect(broker.state.trades).toBe(2);
+      fake.push("reconnect");
+      await readerAtRest(fake);
+      expect(logged.filter((text) => text.includes("mail path"))).toHaveLength(4);
+      expect(
+        logged.filter((text) => text.includes("recovered after 4 server refusals"))
+      ).toHaveLength(1);
     } finally {
       stop();
     }
@@ -868,7 +874,8 @@ describe("a broker token of another list of projects", () => {
       fake.push("disconnect");
       await redialRefused();
       expect(dropped).toEqual([]);
-      expect(warnings).toEqual([LIST_HELD]);
+      expect(warnings).toEqual([]);
+      expect(logged).toContainEqual(LIST_HELD);
       await redialRefused();
       expect(dropped.length).toBe(1);
       expect(credential.expiresAt().getTime()).toBe(0);
@@ -882,7 +889,8 @@ describe("a broker token of another list of projects", () => {
       expect(dropped.length).toBe(1);
       expect(broker.state.trades).toBe(3);
       expect(fake.reconnects).toEqual([]);
-      expect(warnings).toEqual([LIST_HELD]);
+      expect(warnings).toEqual([]);
+      expect(logged).toContainEqual(LIST_HELD);
       expect(credential.authenticator("nonce-free")).toMatchObject({
         auth_token: broker.state.minted[2]?.value,
       });
@@ -890,20 +898,21 @@ describe("a broker token of another list of projects", () => {
       await readerAtRest(fake);
       expect(credential.listDiffers()).toBeUndefined();
       await redialRefused();
-      expect(warnings.slice(1)).toEqual([]);
+      expect(warnings).toEqual([]);
       expect(logged).toContainEqual(
         expect.stringContaining("the auth service is away, or the token was revoked")
       );
       jest.advanceTimersByTime(240_000);
       await turnsUntil("the next token in hand", () => credential.tokenGeneration() === 4);
       await redialRefused();
-      expect(warnings.slice(1)).toEqual([LIST_HELD]);
+      expect(warnings).toEqual([]);
+      expect(logged.at(-1)).toEqual(LIST_HELD);
     } finally {
       stop();
     }
   });
 
-  test("the parts that differ are warned of at once after another refusal's warning, and again where they change", async () => {
+  test("the log names each part that differs at each refusal, including changes", async () => {
     const kept = await keptConnection();
     const { broker, credential, warnings, logged, stop, redialRefused, tokenInHand } = kept;
     try {
@@ -914,7 +923,8 @@ describe("a broker token of another list of projects", () => {
       expect(logged).toContainEqual(
         expect.stringContaining("the auth service is away, or the token was revoked")
       );
-      expect(warnings).toEqual([LIST_HELD]);
+      expect(warnings).toEqual([]);
+      expect(logged).toContainEqual(LIST_HELD);
       broker.state.listDiffers = "identity";
       jest.advanceTimersByTime(300_000);
       await turnsUntil("the renewed token in hand", () => credential.tokenGeneration() === 3);
@@ -925,10 +935,13 @@ describe("a broker token of another list of projects", () => {
       await turnsUntil("the token after it in hand", () => credential.tokenGeneration() === 4);
       await redialRefused();
       await redialRefused();
-      expect(warnings.slice(1)).toEqual([
-        expect.stringContaining("which differs in: identity;"),
-        expect.stringContaining("holds another list of projects; the connection keeps redialling"),
-      ]);
+      expect(warnings).toEqual([]);
+      expect(logged.filter((line) => line.includes("which differs in: identity;"))).toHaveLength(2);
+      expect(
+        logged.filter((line) =>
+          line.includes("holds another list of projects; the connection keeps redialling")
+        )
+      ).toHaveLength(2);
     } finally {
       stop();
     }

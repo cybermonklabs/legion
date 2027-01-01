@@ -120,29 +120,6 @@ export async function writeSessionNotice(file: string, text: string): Promise<vo
   await writeAtomicStateFile(`${file}${NOTICE_SEP}${uniqueSuffix()}${PENDING_SUFFIX}`, text)
 }
 
-export function readSessionNoticeSync(file: string): string | undefined {
-  try {
-    const content = readFileSync(file, "utf8")
-    if (content.length > 0) return content
-  } catch {}
-  const dir = dirname(file)
-  const ownPrefix = `${basename(file)}${NOTICE_SEP}`
-  try {
-    const entries = readdirSync(dir).filter(
-      (entry) =>
-        entry.startsWith(ownPrefix) &&
-        (entry.endsWith(PENDING_SUFFIX) || entry.endsWith(RETRY_SUFFIX)),
-    )
-    for (const entry of entries.sort()) {
-      try {
-        const content = readFileSync(join(dir, entry), "utf8")
-        if (content.length > 0) return content
-      } catch {}
-    }
-  } catch {}
-  return undefined
-}
-
 export async function removeSessionNotice(file: string): Promise<void> {
   await rm(file, { force: true })
 }

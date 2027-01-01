@@ -54,7 +54,7 @@ const UNAVAILABLE_NOTICES: Record<
   github_withheld: {
     notice: "Envoy GitHub topics withheld",
     detail:
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
+      "The listener could not read the repositories of this session's projects. Some GitHub messages may be missing. Check GitHub for updates to the repositories you follow. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat.",
   },
   refused: NO_CONSUMER_NOTICE,
   unreached: NO_CONSUMER_NOTICE,
@@ -89,35 +89,15 @@ const RESTORED_NOTICES: Record<
 const unreachedDetail = (retrying: string) =>
   `The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works; ${retrying}; what the stream stored meanwhile arrives once a registration is accepted.`;
 
-type OutageFamily = "inbound" | "github";
-
-const OUTAGE_FAMILY: Record<InboundOutageKind, OutageFamily> = {
-  unrecorded: "inbound",
-  github_withheld: "github",
-  refused: "inbound",
-  unreached: "inbound",
-  no_relay: "inbound",
-};
-
-const COUNTED: Record<OutageFamily, string> = {
-  inbound: "Inbound was unavailable",
-  github: "The listener withheld this session's GitHub topics",
-};
-
 export function inboundUnavailableNoticeText(
   { kind, why }: InboundOutage,
-  retrying = UNREACHED_RETRY_TEXT,
-  telling?: InboundOutageTelling
+  retrying = UNREACHED_RETRY_TEXT
 ): string {
   const { notice, detail } = UNAVAILABLE_NOTICES[kind];
-  const kindDetail = kind === "unreached" ? unreachedDetail(retrying) : detail;
   return envoyNoticeText({
     notice,
     error: why,
-    detail:
-      telling === undefined || telling.count < 2
-        ? kindDetail
-        : `${kindDetail} ${COUNTED[OUTAGE_FAMILY[kind]]} ${telling.count} times since ${new Date(telling.since).toISOString().slice(0, 16)}Z; each one is logged, and a later card comes only where none came in the hour before or the outage worsened.`,
+    detail: kind === "unreached" ? unreachedDetail(retrying) : detail,
   });
 }
 
@@ -128,12 +108,7 @@ export function inboundRestoredNoticeText(kind: InboundOutageKind): string {
 
 export const INBOUND_FIRST_OPEN_BOUND_MS = 120_000;
 
-export const INBOUND_CARD_AGAIN_MS = 60 * 60_000;
-
 export interface InboundOutageTelling {
-  readonly count: number;
-  readonly since: number;
-  readonly writes: boolean;
   readonly rearm: () => void;
 }
 
@@ -147,22 +122,9 @@ export interface InboundUnavailable {
 export interface InboundUnavailableOptions {
   readonly now?: () => number;
   readonly firstOpenBoundMs?: number;
-  readonly restored?: (told: InboundOutage, telling: InboundOutageTelling) => void;
+  readonly restored?: (told: InboundOutage) => void;
   readonly held?: (relayMissing: string | undefined) => void;
   readonly stopping?: () => boolean;
-}
-
-interface FamilyTellings {
-  count: number;
-  since: number;
-  written: number | undefined;
-}
-
-interface CurrentOutage {
-  told: InboundOutage;
-  written: boolean;
-  refreshed: boolean;
-  counted: Set<OutageFamily>;
 }
 
 export function inboundUnavailable(
@@ -175,66 +137,24 @@ export function inboundUnavailable(
     stopping = () => false,
   }: InboundUnavailableOptions = {}
 ): InboundUnavailable {
-  let current: CurrentOutage | undefined;
+  let current: InboundOutage | undefined;
+  let retryDisplay = false;
   let everAccepted = false;
   let heldSince: number | undefined;
   let unansweredSince: number | undefined;
-  const fresh = (): FamilyTellings => ({
-    count: 0,
-    since: 0,
-    written: undefined,
-  });
-  const families: Record<OutageFamily, FamilyTellings> = {
-    inbound: fresh(),
-    github: fresh(),
-  };
-  const telling = (outage: CurrentOutage, writes: boolean): InboundOutageTelling => {
-    const told = outage.told;
-    const family = OUTAGE_FAMILY[told.kind];
-    const { count, since } = families[family];
-    return {
-      count,
-      since,
-      writes,
-      rearm: () => {
-        if (current === outage && outage.told === told) {
-          outage.written = false;
-          families[family].written = undefined;
-        }
-      },
-    };
-  };
-  const due = (kind: InboundOutageKind, at: number): boolean => {
-    const { written } = families[OUTAGE_FAMILY[kind]];
-    return written === undefined || at - written >= INBOUND_CARD_AGAIN_MS;
-  };
-  const write = (outage: CurrentOutage, writes: boolean, at: number) => {
-    if (writes) {
-      families[OUTAGE_FAMILY[outage.told.kind]].written = at;
-      outage.written = true;
-    }
-    tell(outage.told, telling(outage, writes));
-  };
   const say = (kind: InboundOutageKind, error: unknown) => {
     if (stopping()) return;
-    const at = now();
-    if (current !== undefined && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[current.told.kind]) {
-      current.refreshed = true;
-      if (!current.written && due(current.told.kind, at)) write(current, true, at);
-      return;
+    if (current && OUTAGE_DEPTH[kind] <= OUTAGE_DEPTH[current.kind]) {
+      if (!retryDisplay || current.kind !== kind) return;
     }
-    const writtenBefore = current?.written === true;
-    const told = { kind, why: messageFor(error) };
-    current ??= { told, written: false, refreshed: true, counted: new Set() };
-    current.told = told;
-    current.refreshed = true;
-    const family = OUTAGE_FAMILY[kind];
-    if (!current.counted.has(family)) {
-      current.counted.add(family);
-      families[family].count += 1;
-      if (families[family].count === 1) families[family].since = at;
-    }
-    write(current, writtenBefore || due(kind, at), at);
+    const outage = { kind, why: messageFor(error) };
+    current = outage;
+    retryDisplay = false;
+    tell(outage, {
+      rearm: () => {
+        if (current === outage) retryDisplay = true;
+      },
+    });
   };
   return {
     noRelay(error, relayMissing) {
@@ -264,20 +184,11 @@ export function inboundUnavailable(
       const last = current;
       if (last === undefined || stopping()) return;
       current = undefined;
-      if (last.refreshed) restored?.(last.told, telling(last, last.written));
+      restored?.(last);
     },
     sessionChanged() {
-      families.inbound = fresh();
-      families.github = fresh();
-      if (current === undefined) return;
-      const family = OUTAGE_FAMILY[current.told.kind];
-      current = {
-        told: current.told,
-        written: false,
-        refreshed: false,
-        counted: new Set([family]),
-      };
-      families[family] = { count: 1, since: now(), written: undefined };
+      current = undefined;
+      unansweredSince = undefined;
     },
   };
 }
@@ -286,41 +197,21 @@ export function inboundUnavailableWithTopics(
   tell: (outage: InboundOutage, telling: InboundOutageTelling) => void,
   options: InboundUnavailableOptions = {}
 ): InboundUnavailable {
-  let withheld: InboundOutage | undefined;
-  let ended: { outage: InboundOutage; telling: InboundOutageTelling }[] = [];
-  const tracker = inboundUnavailable(tell, {
-    ...options,
-    restored: (outage, telling) => {
-      ended.push({ outage, telling });
-    },
-  });
+  const inbound = inboundUnavailable(tell, options);
+  const github = inboundUnavailable(tell, options);
   return {
-    noRelay: tracker.noRelay,
-    sessionChanged() {
-      withheld = undefined;
-      ended = [];
-      tracker.sessionChanged();
-    },
+    noRelay: inbound.noRelay,
     refused(error) {
-      if (refusalKind(error) === "github_withheld") {
-        withheld = { kind: "github_withheld", why: messageFor(error) };
-      }
+      const tracker = refusalKind(error) === "github_withheld" ? github : inbound;
       tracker.refused(error);
     },
     accepted() {
-      ended = [];
-      tracker.accepted();
-      const github = withheld;
-      withheld = undefined;
-      const lastTelling = ended.at(-1)?.telling;
-      if (
-        github !== undefined &&
-        ended.length > 0 &&
-        !ended.some(({ outage }) => outage.kind === github.kind)
-      ) {
-        ended.push({ outage: github, telling: lastTelling! });
-      }
-      for (const { outage, telling } of ended) options.restored?.(outage, telling);
+      inbound.accepted();
+      github.accepted();
+    },
+    sessionChanged() {
+      inbound.sessionChanged();
+      github.sessionChanged();
     },
   };
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -156,7 +157,7 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.Until != nil {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	core.WriteJSON(w, http.StatusOK, searchResultsV2{
+	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		RerankFallback: response.RerankFallback,

@@ -2,10 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger";
 import { recordsOutage } from "@legion/envoy-client/host/records-outage";
 import {
-  type InboundOutageTelling,
   inboundRestoredNoticeText,
   inboundUnavailableNoticeText,
-  UNREACHED_RETRY_TEXT,
 } from "@legion/envoy-client/inbound-outage";
 import { REPLAY_NOTICE_ENTRY, replayNotices } from "../src/missed-messages";
 
@@ -45,15 +43,6 @@ function producerOnClock() {
     at(ms: number) {
       clock = ms;
     },
-  };
-}
-
-function telling(count: number): InboundOutageTelling {
-  return {
-    count,
-    since: Date.now() - count * 60_000,
-    writes: true,
-    rearm() {},
   };
 }
 
@@ -228,69 +217,6 @@ describe("replay filter with real producer output", () => {
   });
 });
 
-describe("counted connection notices are filtered", () => {
-  test("refused with telling count is filtered", () => {
-    const counted = inboundUnavailableNoticeText(
-      { kind: "refused", why: "consumer_error" },
-      UNREACHED_RETRY_TEXT,
-      telling(5)
-    );
-    const entries = [pending("ct-1", counted)];
-    expect(entries[0]!.data.content.length).toBeGreaterThan(0);
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-
-  test("unrecorded with telling count is filtered", () => {
-    const counted = inboundUnavailableNoticeText(
-      { kind: "unrecorded", why: "timeout" },
-      UNREACHED_RETRY_TEXT,
-      telling(3)
-    );
-    const entries = [pending("ct-2", counted)];
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-
-  test("unreached with telling count is filtered", () => {
-    const counted = inboundUnavailableNoticeText(
-      { kind: "unreached", why: "timeout" },
-      UNREACHED_RETRY_TEXT,
-      telling(7)
-    );
-    const entries = [pending("ct-3", counted)];
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-
-  test("unreached with alternate retry and telling count is filtered", () => {
-    const counted = inboundUnavailableNoticeText(
-      { kind: "unreached", why: "timeout" },
-      "retrying once in 3 s, then every heartbeat",
-      telling(4)
-    );
-    const entries = [pending("ct-3b", counted)];
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-
-  test("no_relay with telling count is filtered", () => {
-    const counted = inboundUnavailableNoticeText(
-      { kind: "no_relay", why: "relay_down" },
-      UNREACHED_RETRY_TEXT,
-      telling(2)
-    );
-    const entries = [pending("ct-4", counted)];
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-
-  test("telling count 1 produces base detail and is filtered", () => {
-    const single = inboundUnavailableNoticeText(
-      { kind: "refused", why: "consumer_error" },
-      UNREACHED_RETRY_TEXT,
-      telling(1)
-    );
-    const entries = [pending("ct-5", single)];
-    expect(replayNotices(entries).held).toHaveLength(0);
-  });
-});
-
 describe("wrong title vs detail pairings are preserved", () => {
   test("restored heading with unavailable connection detail", () => {
     const wrongPair = envoyNoticeText({
@@ -407,28 +333,6 @@ describe("actionable lookalikes are preserved", () => {
         "The listener gave this session no durable consumer. This is a new failure mode or the outage worsened.",
     });
     const entries = [pending("al-7", lookalike)];
-    expect(replayNotices(entries).held).toHaveLength(1);
-  });
-
-  test("valid base with instruction injected as timestamp is preserved", () => {
-    const injected = envoyNoticeText({
-      notice: "Envoy inbound unavailable",
-      error: "consumer_error",
-      detail:
-        "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted. Inbound was unavailable 5 times since restart the serviceZ; each one is logged, and a later card comes only where none came in the hour before or the outage worsened.",
-    });
-    const entries = [pending("al-8", injected)];
-    expect(replayNotices(entries).held).toHaveLength(1);
-  });
-
-  test("valid base with empty text before Z in telling position is preserved", () => {
-    const empty = envoyNoticeText({
-      notice: "Envoy inbound unavailable",
-      error: "consumer_error",
-      detail:
-        "The listener gave this session no durable consumer, which is the only path an Envoy message reaches it by, so it receives none. Everything else works, and the session registers again at every heartbeat; what the stream stored meanwhile arrives once a registration is accepted. Inbound was unavailable 5 times since Z; each one is logged, and a later card comes only where none came in the hour before or the outage worsened.",
-    });
-    const entries = [pending("al-9", empty)];
     expect(replayNotices(entries).held).toHaveLength(1);
   });
 });

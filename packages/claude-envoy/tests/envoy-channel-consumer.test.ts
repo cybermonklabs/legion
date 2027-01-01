@@ -36,12 +36,7 @@ import { type ModSession, modSession } from "../src/mod-session"
 import { takeWithdrawn } from "../src/recorded-user-turns"
 import { readReplayState, replayStateFile } from "../src/replay-state"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
-import {
-  claimSessionNotice,
-  readSessionNoticeSync,
-  removeSessionNotice,
-  sessionNoticeFile,
-} from "../src/session-state"
+import { claimSessionNotice, removeSessionNotice, sessionNoticeFile } from "../src/session-state"
 import {
   createUserTurnRouter,
   type TellSession,
@@ -66,6 +61,7 @@ import {
 import { storedRow } from "./claude-stored-rows"
 import { NO_TRANSCRIPT } from "./no-transcript"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { readSessionNoticeSync } from "./read-session-notice"
 
 isolatePaneEnvironment()
 
@@ -1480,7 +1476,7 @@ test("a 503 repositories_unknown writes a notice file and stderr as GitHub topic
   }
 })
 
-test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is silent, a new refusal after recovery writes one new notice file, and a write failure re-arms", async () => {
+test("a refusal before GitHub loss still writes one notice per interruption to the affected session", async () => {
   const directory = scratchState()
   const nats = new FakeNats()
   const notifier = heldNotifier()
@@ -1495,7 +1491,7 @@ test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is s
       status: 503,
       responseBody: JSON.stringify({
         error: "the repositories of PRIV's issues could not be read",
-        reason: "repositories_unknown",
+        reason: refusalCount === 1 ? "no_grant" : "repositories_unknown",
       }),
     })
   })
@@ -1520,6 +1516,8 @@ test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is s
     )
     const content = readSessionNoticeSync(noticeFile)
     expect(content).toContain("Envoy GitHub topics withheld")
+    expect(content).toContain("Check GitHub")
+    expect(refusalCount).toBeGreaterThanOrEqual(2)
 
     refusing = false
     await waitFor(async () => {
@@ -1540,7 +1538,7 @@ test("sendGithubWithheldOnce writes the withheld notice to a file, recovery is s
     )
     const secondContent = readSessionNoticeSync(noticeFile)
     expect(secondContent).toContain("Envoy GitHub topics withheld")
-    expect(refusalCount).toBeGreaterThanOrEqual(1)
+    expect(refusalCount).toBeGreaterThanOrEqual(2)
   } finally {
     for (const write of notifier.pending) write.resolve()
     await session.shutdown()
@@ -1644,6 +1642,9 @@ test("githubWithheldViaNotifier delivers through the notifier and writes no noti
     const notices = notifier.written.filter((n) => n.eventId === undefined)
     expect(notices).toHaveLength(1)
     expect(notices[0]?.content).toContain("Envoy GitHub topics withheld")
+    expect(notices[0]?.status).toBe(true)
+    expect(notices[0]?.githubWithheld).toBe(true)
+    expect(notices[0]?.session).toBe(SESSION)
     const noticeFile = sessionNoticeFile(directory, SESSION)
     expect(readSessionNoticeSync(noticeFile)).toBeUndefined()
 
@@ -2319,7 +2320,11 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
       ["github_withheld", "refused"],
       ["refused", "github_withheld"],
     ],
-    [[refuse, withhold], ["refused"], ["refused", "github_withheld"]],
+    [
+      [refuse, withhold],
+      ["refused", "github_withheld"],
+      ["refused", "github_withheld"],
+    ],
     [[withhold], ["github_withheld"], ["github_withheld"]],
     [[refuse], ["refused"], ["refused"]],
   ] as const) {
@@ -2355,30 +2360,4 @@ it("GitHub topics withheld before or after a deeper outage are told as followed 
     outage.accepted()
     expect(told.splice(0)).toEqual(["refused", "refused ended"])
   }
-})
-
-it("an outage of the listener has one number, which a deeper refusal and its end keep, and the next outage and the next session have another", () => {
-  let clock = 0
-  const told: string[] = []
-  const outage = inboundUnavailableWithTopics(
-    ({ kind }, telling) => told.push(`${kind} ${telling.since}`),
-    {
-      now: () => clock,
-      restored: ({ kind }, telling) => told.push(`${kind} ${telling.since} ended`),
-    },
-  )
-  const steps = [withhold, refuse, () => outage.accepted(), refuse, () => outage.sessionChanged()]
-  for (const step of [...steps, refuse, () => outage.accepted()]) {
-    clock += 1
-    step(outage)
-  }
-  expect(told).toEqual([
-    "github_withheld 1",
-    "refused 2",
-    "refused 2 ended",
-    "github_withheld 2 ended",
-    "refused 2",
-    "refused 5",
-    "refused 5 ended",
-  ])
 })

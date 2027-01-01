@@ -3,7 +3,7 @@
 package searchkit
 
 import (
-	apicontext "context"
+	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -15,11 +15,11 @@ func RelatedEmbeddingDoneForTest(v *RelatedEmbedding) chan struct{} { return v.d
 
 func RelatedEmbeddingErrForTest(v *RelatedEmbedding) error { return v.err }
 
-var ServerRetryRecordForTest = func(s *core.Server, request apicontext.Context, err error, write func(apicontext.Context) error, message string, attrs ...any) {
+var ServerRetryRecordForTest = func(s *core.Server, request context.Context, err error, write func(context.Context) error, message string, attrs ...any) {
 	Of(s).RetryRecord(request, err, write, message, attrs...)
 }
 
-var ServerStartRelatedEmbeddingForTest = func(s *core.Server, ctx apicontext.Context, text string) *RelatedEmbedding {
+var ServerStartRelatedEmbeddingForTest = func(s *core.Server, ctx context.Context, text string) *RelatedEmbedding {
 	return Of(s).StartRelatedEmbedding(ctx, text)
 }
 

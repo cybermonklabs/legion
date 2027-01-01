@@ -28,7 +28,12 @@ import {
 } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
 import { completionsIn } from "../test/stored-records";
-import { UPGRADE_FRESH, UPGRADE_KEEP, upgradeKeptIDs, upgradeReplayEntries } from "./upgrade-notices";
+import {
+  UPGRADE_FRESH,
+  UPGRADE_KEEP,
+  upgradeKeptIDs,
+  upgradeReplayEntries,
+} from "../test/upgrade-notices";
 
 useExtensionHarness();
 
@@ -572,15 +577,22 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
       expect(delivered()).toEqual(UPGRADE_KEEP);
       await s.input("Go on again.");
       expect(delivered()).toEqual(UPGRADE_KEEP);
-      const handedIDs = s.entries()
+      const handedIDs = s
+        .entries()
         .filter((e: any) => e.customType === REPLAY_NOTICE_ENTRY && e.data?.handed === true)
         .map((e: any) => String(e.data.id));
       for (const id of upgradeKeptIDs()) {
         expect(handedIDs).toContain(id);
       }
 
-      const fresh = { type: "custom", customType: REPLAY_NOTICE_ENTRY, data: { id: "fresh-1", content: UPGRADE_FRESH } };
-      const resumed = await boot("old-plugin-held-resumed", standIn, { entries: [...s.entries(), fresh] });
+      const fresh = {
+        type: "custom",
+        customType: REPLAY_NOTICE_ENTRY,
+        data: { id: "fresh-1", content: UPGRADE_FRESH },
+      };
+      const resumed = await boot("old-plugin-held-resumed", standIn, {
+        entries: [...s.entries(), fresh],
+      });
       expect(resumed.fixture.deliveries).toHaveLength(0);
       await resumed.input("One more.");
       expect(resumed.fixture.deliveries.map((d) => d.content)).toEqual([UPGRADE_FRESH]);

@@ -561,179 +561,15 @@ describe("one registration", () => {
     const notice = report.notices[0] ?? "";
     expect(noticeName(notice)).toBe("Envoy GitHub topics withheld");
     expect(notice).toContain(WITHHELD);
-    expect(notice).toContain(
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat."
-    );
+    expect(notice).toContain("GitHub messages may be missing");
+    expect(notice).toContain("Check GitHub");
     expect(notice).not.toContain("Envoy inbound unavailable");
+    expect(notice).toContain("kept that registration and the session's consumer");
+    expect(notice).toContain("receives the messages of every other topic");
+    expect(notice).toContain("If the listener held no registration");
     expect(notice).not.toContain("no durable consumer");
     expect(notice).not.toContain("receives none");
     expect(report.kinds).toEqual(["github_withheld"]);
-  });
-
-  function cardsOnClock() {
-    let clock = 0;
-    const told: string[] = [];
-    const cards: string[] = [];
-    const written: string[] = [];
-    const outage = inboundUnavailable(
-      (unavailable, telling) => {
-        told.push(`unavailable at ${clock}`);
-        if (!telling.writes) return;
-        cards.push(inboundUnavailableNoticeText(unavailable, undefined, telling));
-        written.push(`unavailable ${unavailable.kind}`);
-      },
-      {
-        now: () => clock,
-        restored: ({ kind }, telling) => {
-          told.push(`restored at ${clock}`);
-          if (!telling.writes) return;
-          cards.push(inboundRestoredNoticeText(kind));
-          written.push(`restored ${kind}`);
-        },
-      }
-    );
-    const at = (minute: number) => {
-      clock = minute * 60_000;
-    };
-    const flap = (minute: number, error: Error = new Error("no_grant")) => {
-      at(minute);
-      outage.refused(error);
-      clock += 30_000;
-      outage.accepted();
-    };
-    return { outage, told, cards, written, at, flap };
-  }
-
-  test("of a flapping listener's outages the first unavailable and restored pair is written for the model, the rest of the hour's are told but not written, and the next card after the hour counts every outage since the first", () => {
-    const report = cardsOnClock();
-
-    for (const minute of [0, 10, 30, 59, 60]) report.flap(minute);
-
-    expect(report.told).toHaveLength(10);
-    expect(report.cards.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-    ]);
-    expect(report.cards[0]).not.toContain("times since");
-    expect(report.cards[2]).toContain("Inbound was unavailable 5 times since 1970-01-01T00:00Z");
-  });
-
-  test("an outage that begins inside the hour and outlasts it is written for the model once the hour is out, and its restore with it", () => {
-    const report = cardsOnClock();
-    report.flap(0);
-
-    for (let minute = 30; minute <= 210; minute += 1.5) {
-      report.at(minute);
-      report.outage.refused(new Error("no_grant"));
-    }
-    report.outage.accepted();
-
-    expect(report.cards.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-    ]);
-    expect(report.cards[2]).toContain("Inbound was unavailable 2 times since 1970-01-01T00:00Z");
-    expect(report.told).toEqual([
-      "unavailable at 0",
-      "restored at 30000",
-      "unavailable at 1800000",
-      "unavailable at 3600000",
-      "restored at 12600000",
-    ]);
-  });
-
-  test("an outage whose card was written and that worsens has its worse state written at once, counted as the same outage, and the restore names the worse state", () => {
-    const report = cardsOnClock();
-    report.at(0);
-    report.outage.refused(unrecorded());
-    report.at(3);
-    report.outage.refused(unrecorded());
-    report.at(5);
-    report.outage.refused(noGrant());
-    report.at(6);
-    report.outage.accepted();
-
-    expect(report.written).toEqual([
-      "unavailable unrecorded",
-      "unavailable refused",
-      "restored refused",
-    ]);
-    expect(report.cards[1]).not.toContain("times since");
-  });
-
-  test("one outage that passes through GitHub topics withheld on its way to a refusal is counted once in each family", () => {
-    const report = cardsOnClock();
-    report.at(0);
-    report.outage.refused(unrecorded());
-    report.at(3);
-    report.outage.refused(unrecorded());
-    report.at(4);
-    report.outage.refused(repositoriesUnknown());
-    report.at(5);
-    report.outage.refused(noGrant());
-
-    expect(report.written).toEqual([
-      "unavailable unrecorded",
-      "unavailable github_withheld",
-      "unavailable refused",
-    ]);
-    for (const card of report.cards) expect(card).not.toContain("times since");
-  });
-
-  test("GitHub topics withheld inside the hour of an inbound card get a card of their own, and a count of their own", () => {
-    const report = cardsOnClock();
-    report.flap(0);
-    report.flap(15, repositoriesUnknown());
-    report.flap(20, repositoriesUnknown());
-    report.flap(80, repositoriesUnknown());
-
-    expect(report.cards.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-      "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
-      "Envoy GitHub topics withheld",
-      "Envoy GitHub topics followed again",
-    ]);
-    expect(report.cards[2]).not.toContain("times since");
-    expect(report.cards[4]).toContain(
-      "The listener withheld this session's GitHub topics 3 times since 1970-01-01T00:15Z"
-    );
-  });
-
-  test("a new session is written its first outage whatever the session before was written, and an outage that goes on into it is written at its next refusal", () => {
-    const report = cardsOnClock();
-    report.flap(0);
-    report.flap(5);
-    report.at(6);
-    report.outage.sessionChanged();
-    report.flap(10);
-    expect(report.cards.map(noticeName)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-    ]);
-    expect(report.cards[2]).not.toContain("times since");
-
-    report.at(20);
-    report.outage.refused(new Error("no_grant"));
-    report.at(21);
-    report.outage.sessionChanged();
-    expect(report.cards).toHaveLength(4);
-    report.at(22);
-    report.outage.refused(new Error("no_grant"));
-    report.at(23);
-    report.outage.accepted();
-    expect(report.cards.map(noticeName).slice(4)).toEqual([
-      "Envoy inbound unavailable",
-      "Envoy inbound restored",
-    ]);
-    expect(report.cards[4]).not.toContain("times since");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -980,11 +816,11 @@ describe("display failure re-arm", () => {
 
   test("a consumer that calls rearm after a failed display receives tell again on the next same-depth refusal", () => {
     let clock = 0;
-    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const told: InboundOutageKind[] = [];
     let lastRearm: (() => void) | undefined;
     const outage = inboundUnavailable(
       (o, telling) => {
-        told.push({ kind: o.kind, writes: telling.writes });
+        told.push(o.kind);
         lastRearm = telling.rearm;
       },
       { now: () => clock, firstOpenBoundMs: 0 }
@@ -992,7 +828,7 @@ describe("display failure re-arm", () => {
 
     outage.refused(repositoriesUnknown());
     expect(told).toHaveLength(1);
-    expect(told[0]!.writes).toBe(true);
+
     const rearm = lastRearm!;
     expect(rearm).toBeFunction();
 
@@ -1001,17 +837,16 @@ describe("display failure re-arm", () => {
     clock += 1;
     outage.refused(repositoriesUnknown());
     expect(told).toHaveLength(2);
-    expect(told[1]!.writes).toBe(true);
   });
 
   test("rearm after recovery has no effect: the outage was already cleared", () => {
     let clock = 0;
-    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const told: InboundOutageKind[] = [];
     let lastRearm: (() => void) | undefined;
     const restored: InboundOutageKind[] = [];
     const outage = inboundUnavailable(
       (o, telling) => {
-        told.push({ kind: o.kind, writes: telling.writes });
+        told.push(o.kind);
         lastRearm = telling.rearm;
       },
       {
@@ -1033,7 +868,6 @@ describe("display failure re-arm", () => {
     clock += 60 * 60_000 + 1;
     outage.refused(repositoriesUnknown());
     expect(told).toHaveLength(2);
-    expect(told[1]!.writes).toBe(true);
   });
 
   test("red control: without rearm, repeated same-depth refusal does not call tell again", () => {
@@ -1052,33 +886,13 @@ describe("display failure re-arm", () => {
     expect(told).toEqual(["github_withheld"]);
   });
 
-  test("recovery is silent: restored callback fires but writes is the written state, no display notice", () => {
-    const clock = 0;
-    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
-    const restored: { kind: InboundOutageKind; written: boolean }[] = [];
-    const outage = inboundUnavailable(
-      (o, telling) => told.push({ kind: o.kind, writes: telling.writes }),
-      {
-        now: () => clock,
-        firstOpenBoundMs: 0,
-        restored: (o, telling) => restored.push({ kind: o.kind, written: telling.writes }),
-      }
-    );
-
-    outage.refused(repositoriesUnknown());
-    expect(told).toHaveLength(1);
-    outage.accepted();
-    expect(restored).toHaveLength(1);
-    expect(restored[0]!.kind).toBe("github_withheld");
-  });
-
   test("stale rearm from pre-escalation telling does not corrupt the escalated episode", () => {
     let clock = 0;
-    const told: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const told: InboundOutageKind[] = [];
     const rearms: (() => void)[] = [];
     const outage = inboundUnavailable(
       (o, telling) => {
-        told.push({ kind: o.kind, writes: telling.writes });
+        told.push(o.kind);
         rearms.push(telling.rearm);
       },
       { now: () => clock, firstOpenBoundMs: 0 }
@@ -1086,8 +900,8 @@ describe("display failure re-arm", () => {
 
     outage.refused(repositoriesUnknown());
     expect(told).toHaveLength(1);
-    expect(told[0]!.kind).toBe("github_withheld");
-    expect(told[0]!.writes).toBe(true);
+    expect(told[0]).toBe("github_withheld");
+
     const preEscalationRearm = rearms[0]!;
 
     clock += 1;
@@ -1103,8 +917,7 @@ describe("display failure re-arm", () => {
       })
     );
     expect(told).toHaveLength(2);
-    expect(told[1]!.kind).toBe("refused");
-    expect(told[1]!.writes).toBe(true);
+    expect(told[1]).toBe("refused");
 
     preEscalationRearm();
 
@@ -1125,11 +938,11 @@ describe("display failure re-arm", () => {
 
   test("failed display during continued idle outage is retried on next same-depth refusal without unrelated message", () => {
     let clock = 0;
-    const toldHistory: { kind: InboundOutageKind; writes: boolean }[] = [];
+    const toldHistory: InboundOutageKind[] = [];
     let currentRearm: (() => void) | undefined;
     const outage = inboundUnavailable(
       (o, telling) => {
-        toldHistory.push({ kind: o.kind, writes: telling.writes });
+        toldHistory.push(o.kind);
         currentRearm = telling.rearm;
       },
       { now: () => clock, firstOpenBoundMs: 0 }
@@ -1137,14 +950,12 @@ describe("display failure re-arm", () => {
 
     outage.refused(repositoriesUnknown());
     expect(toldHistory).toHaveLength(1);
-    expect(toldHistory[0]!.writes).toBe(true);
 
     currentRearm!();
 
     clock += 1;
     outage.refused(repositoriesUnknown());
     expect(toldHistory).toHaveLength(2);
-    expect(toldHistory[1]!.writes).toBe(true);
 
     clock += 2;
     outage.refused(repositoriesUnknown());
@@ -1155,6 +966,5 @@ describe("display failure re-arm", () => {
     clock += 3;
     outage.refused(repositoriesUnknown());
     expect(toldHistory).toHaveLength(3);
-    expect(toldHistory[2]!.writes).toBe(true);
   });
 });

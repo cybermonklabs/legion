@@ -4,12 +4,12 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import {
   claimSessionNotice,
-  readSessionNoticeSync,
   releaseSessionNotice,
   removeSessionNotice,
   sessionNoticeFile,
   writeSessionNotice,
 } from "../src/session-state"
+import { readSessionNoticeSync } from "./read-session-notice"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "prompt-notice-hook.ts")

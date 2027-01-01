@@ -91,9 +91,6 @@ const UNREACHED_SHAPE_SUFFIX =
 const UNREACHED_RETRY_ONCE_PREFIX = "retrying once in ";
 const UNREACHED_RETRY_ONCE_SUFFIX = " s, then every heartbeat";
 
-const TELLING_SUFFIX_PATTERN =
-  /^ Inbound was unavailable (\d+) times since (\d{4}-\d{2}-\d{2}T\d{2}:\d{2})Z; each one is logged, and a later card comes only where none came in the hour before or the outage worsened\.$/;
-
 function isKnownRetrying(retrying: string): boolean {
   if (retrying === UNREACHED_RETRY_TEXT) return true;
   if (
@@ -109,28 +106,13 @@ function isKnownRetrying(retrying: string): boolean {
   return false;
 }
 
-function isKnownTellingSuffix(suffix: string): boolean {
-  const match = TELLING_SUFFIX_PATTERN.exec(suffix);
-  return match !== null && parseInt(match[1]!, 10) >= 2;
-}
-
 function isAutomaticUnavailableDetail(detail: string): boolean {
-  for (const base of KNOWN_CONNECTION_BASE_DETAILS) {
-    if (detail === base) return true;
-    if (detail.startsWith(base) && isKnownTellingSuffix(detail.slice(base.length))) return true;
-  }
-  if (detail.startsWith(UNREACHED_SHAPE_PREFIX)) {
-    const rest = detail.slice(UNREACHED_SHAPE_PREFIX.length);
-    const suffixStart = rest.indexOf(UNREACHED_SHAPE_SUFFIX);
-    if (suffixStart >= 0) {
-      const retrying = rest.slice(0, suffixStart);
-      const afterBase = rest.slice(suffixStart + UNREACHED_SHAPE_SUFFIX.length);
-      if (isKnownRetrying(retrying)) {
-        return afterBase === "" || isKnownTellingSuffix(afterBase);
-      }
-    }
-  }
-  return false;
+  if (KNOWN_CONNECTION_BASE_DETAILS.has(detail)) return true;
+  if (!detail.startsWith(UNREACHED_SHAPE_PREFIX) || !detail.endsWith(UNREACHED_SHAPE_SUFFIX))
+    return false;
+  return isKnownRetrying(
+    detail.slice(UNREACHED_SHAPE_PREFIX.length, -UNREACHED_SHAPE_SUFFIX.length)
+  );
 }
 
 function isObsoleteConnectionNotice(content: string): boolean {

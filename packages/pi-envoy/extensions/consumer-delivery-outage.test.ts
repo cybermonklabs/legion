@@ -567,7 +567,7 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "deep-first: refused then github_withheld — recovery is silent, and the flag resets for the next episode",
+    "GitHub loss is reported after a consumer failure and reported again only after recovery",
     inRow(async () => {
       const error = "the repositories of PRIV's issues could not be read";
       const logged: string[] = [];
@@ -599,12 +599,13 @@ describe("consumer delivery", () => {
           60_000,
           100
         );
-        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
-
+        const first = session.cards("Envoy GitHub topics withheld");
+        expect(first).toHaveLength(1);
+        expect(first[0]?.content).toContain("Check GitHub");
         session.accept();
         await session.tick(clock);
         expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
-        expect(session.cards("Envoy GitHub topics withheld")).toEqual([]);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
 
         logBefore = logged.length;
         session.refuse({ status: 503, reason: "repositories_unknown", error });
@@ -615,7 +616,7 @@ describe("consumer delivery", () => {
           60_000,
           100
         );
-        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
         await session.stop();
       });
     })
@@ -674,7 +675,7 @@ describe("consumer delivery", () => {
   );
 
   test(
-    "deep-first: recovery is silent, next episode's refusal card is not affected",
+    "a missing grant before withheld GitHub topics still gives one warning per interruption",
     inRow(async () => {
       const error = "the repositories of PRIV's issues could not be read";
       const logged: string[] = [];
@@ -682,15 +683,15 @@ describe("consumer delivery", () => {
         if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
       });
       await onPassClock(async (clock) => {
-        const session = await bootConsumer("consumer-deep-first-display-rejection", {
+        const session = await bootConsumer("consumer-no-grant-before-github", {
           clock,
         });
 
         let logBefore = logged.length;
-        session.refuse({ status: 503, reason: "consumer_error" });
+        session.refuse({ status: 503, reason: "no_grant" });
         await session.tick(clock);
         await clock.steppingUntil(
-          "the consumer_error refusal logged",
+          "the missing grant logged",
           () => logged.length > logBefore,
           60_000,
           100
@@ -706,6 +707,7 @@ describe("consumer delivery", () => {
           100
         );
 
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
         session.accept();
         await session.tick(clock);
         expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
@@ -719,7 +721,7 @@ describe("consumer delivery", () => {
           60_000,
           100
         );
-        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(2);
         await session.stop();
       });
     })

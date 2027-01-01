@@ -304,6 +304,7 @@ export function codexCardNotifier(
       ...(dispatchMessageId === undefined ? {} : { cardDispatchMessageId: dispatchMessageId }),
       ...(identity === undefined ? {} : { cardIdentity: identity }),
       ...(status === true ? { status } : {}),
+      ...(notification.githubWithheld === true ? { githubWithheld: true } : {}),
       ...(line === undefined ? {} : { line }),
       ...(cameBy === undefined ? {} : { cameBy }),
     }
@@ -1701,7 +1702,6 @@ function startCodexThreadRuntime(
     const leftSessions = new Set<string>()
     const nativeSessions = new Set<string>()
     const hadRecords = new Map<string, boolean>()
-    const rolloutOf = new Map<string, string>()
     let storeSteps: Parameters<OpenHostRecords>[0]["steps"] | undefined
     const recordsOpen = Promise.withResolvers<void>()
     let recordRuntime: ClaudeRecordRuntime | undefined
@@ -1716,7 +1716,6 @@ function startCodexThreadRuntime(
       const { sessionId } = binding
       const isKnown = hadRecords.get(sessionId) ?? hasCodexHostRecords(stateDirectory, sessionId)
       hadRecords.set(sessionId, isKnown)
-      rolloutOf.set(sessionId, target.transcript_path)
       const store =
         recordStores.get(binding.sessionId) ??
         createCodexHostRecords({
@@ -2242,6 +2241,8 @@ function startCodexThreadRuntime(
         deliveryModes: () => ({ kind: "known", takes: CODEX_CAPABILITIES }),
         harness: codexMailHarness({
           delivery: codexDelivery,
+          takeFromQueue: (identity, cameLate) =>
+            takes.takeBack(runningSession(), identity, cameLate),
           mayHaveSeen: (identity) => takes.mayHaveSeen(runningSession(), identity),
           isLost: (identity, signal) => takes.isLost(runningSession(), identity, signal),
         }),
@@ -2258,8 +2259,10 @@ function startCodexThreadRuntime(
           const isOver =
             turn !== undefined && turn.state !== "running" && turn.at > 0 && turn.at <= began
           if (!isOver) return false
-          const rollout = rolloutOf.get(previous)
-          return rollout !== undefined && !(await lastTurnNames(rollout, next).catch(() => true))
+          const isNamed = findTranscript(served.codex_home, previous).then(
+            (newest) => newest === null || lastTurnNames(newest, next),
+          )
+          return !(await isNamed.catch(() => true))
         },
       }
     }
