@@ -1938,8 +1938,9 @@ func createUnanswered(err error) bool {
 }
 
 type sentCreate struct {
-	at    time.Time
-	start SessionConsumerStart
+	at       time.Time
+	start    SessionConsumerStart
+	fromOpen bool
 }
 
 func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) (sent sentCreate, ok bool) {
@@ -1949,6 +1950,9 @@ func (s *SessionConsumers) beginCreate(name string, start SessionConsumerStart) 
 	if _, underWay := s.creating[name]; underWay {
 		return sentCreate{}, false
 	}
+	_, held := s.restartRecords[name]
+	_, pending := s.pending[name]
+	sent.fromOpen = held && !pending
 	if s.creating == nil {
 		s.creating = map[string]sentCreate{}
 	}
@@ -1978,7 +1982,7 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 		return
 	}
 	delete(s.creating, name)
-	if !s.pendingPastEnd[name] {
+	if !s.pendingPastEnd[name] && !sent.fromOpen {
 		s.setPendingStartLocked(name, sent.start.StartSeq)
 	}
 }
@@ -1994,7 +1998,10 @@ func (s *SessionConsumers) loseCreate(name string, sent sentCreate) {
 // A read settles the create that finds the consumer, or that finds none 60 s or more after the create
 // was sent. In the second case the create was lost, and its start becomes the pending start at which the
 // next RestartAtFloor or registration makes the consumer. A pending start past the stream's end stays,
-// so that the next create too answers Clamped. A younger "not found" proves nothing:
+// so that the next create too answers Clamped. A start read from the resume record that another
+// listener's restart left open does not become pending: the next restart reads that record again, as
+// after a create that fails, and makes no consumer once a deregistration has closed the record.
+// A younger "not found" proves nothing:
 // nats-server also answers it for a consumer that it is still making, for a create that its meta group
 // has still to apply, and from a new meta leader that has still to catch up.
 //

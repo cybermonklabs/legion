@@ -554,6 +554,47 @@ func TestALostCreateAfterALossIsMadeAgainAsAStartAfterALoss(t *testing.T) {
 	}
 }
 
+func TestAStartReadFromAnotherListenersRecordIsNotKeptWhenItsCreateIsLost(t *testing.T) {
+	t.Parallel()
+	const session = "ses_open_record_create_lost"
+	_, stopping, filters, held := heldRestartSession(t, session)
+	ctx := testwait.Context(t)
+	if _, err := stopping.recordResumeFloorAt(ctx, session, held, time.Time{}); err != nil {
+		t.Fatalf("record the floor the restart covers: %v", err)
+	}
+	next := append(filters, "notifications.github.o.r.push")
+	term, stop := context.WithCancel(ctx)
+	defer stop()
+	stopping.SetDeleteAnswerFault(func(string) error { stop(); return nil })
+	if _, err := stopping.RestartAtFloor(term, session, next); !errors.Is(err, context.Canceled) {
+		t.Fatalf("control: the restart cut at its delete's answer = %v; want its term's cancellation", err)
+	}
+	stopping.Close()
+
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), consumerAPI("CREATE", fixedName(t, session)))
+	fake := clocktest.New(time.Now())
+	following := sessionConsumersOn(relayedClient(t, relay, WithClock(fake), withLossAtOnce()), 0, nil)
+	following.ackWait, following.pastEndWait = stopping.ackWait, -1
+	relay.Arm(1)
+	began := fake.Now()
+	bound, cancel := clock.WithShownTimeout(fake, ctx, restartTimeLimit)
+	defer cancel()
+	lost := runCall(func() (SessionConsumerStart, error) { return following.RestartAtFloor(bound, session, next) })
+	awaitSent(t, relay, 1, "the create from the other listener's record, which no server answers")
+	moveTo(t, fake, began.Add(restartTimeLimit), "the restart's bound")
+	if start, err := lost.await(t, "the restart to end at its bound"); !errors.Is(err, context.DeadlineExceeded) || !following.CreateUnderWay(session) {
+		t.Fatalf("control: the restart, whose create no server answers, = %+v, %v, under way %t; want its deadline and the create under way", start, err, following.CreateUnderWay(session))
+	}
+
+	if _, err := anotherListener(t).Delete(ctx, session, nil); err != nil {
+		t.Fatalf("the deregistration at another listener: %v", err)
+	}
+	fake.Set(fake.Now().Add(unansweredCreateSettles))
+	if start, err := following.RestartAtFloor(ctx, session, next); !errors.Is(err, ErrSessionConsumerNotFound) {
+		t.Fatalf("the next restart at the listener whose create was lost = %+v, %v; want no consumer made again after the deregistration", start, err)
+	}
+}
+
 func TestARestartThatCannotRecordItsFloorDeletesNothing(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
