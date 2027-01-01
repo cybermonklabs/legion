@@ -5,16 +5,37 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+const requestKeyRefusalDetail = "request key test refused its row"
+
+type requestKeyRefusalTrace struct{ seen atomic.Bool }
+
+func (*requestKeyRefusalTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (trace *requestKeyRefusalTrace) TraceQueryEnd(_ context.Context, _ *pgx.Conn, query pgx.TraceQueryEndData) {
+	if requestKeyRefused(query.Err) {
+		trace.seen.Store(true)
+	}
+}
+
+func requestKeyRefused(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == pgerrcode.QueryCanceled && pg.Detail == requestKeyRefusalDetail
+}
 
 func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 	t.Parallel()
@@ -187,7 +208,6 @@ func TestTheKeyFillNamesARowThatItPassesOverUntilTheRowIsFilled(t *testing.T) {
 // dispatch_reader reads what the fill waits for.
 func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 	t.Parallel()
-	const refusalMarker = "request key test refused its row"
 	const replayKey = "the-replay-key-of-carol"
 	const request = `insert into request_keys (login, idempotency_key, request_digest, method, path) values ('carol', '` + replayKey + `', 'digest', 'POST', '/api/v2/messages')`
 	for _, passed := range []struct{ table, stored, named string }{
@@ -197,7 +217,7 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 	} {
 		t.Run(passed.table, func(t *testing.T) {
 			t.Parallel()
-			trace := &tracedStatements{}
+			trace := &requestKeyRefusalTrace{}
 			database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 				config.ConnConfig.Tracer = trace
 			})
@@ -206,23 +226,18 @@ func TestTheKeyFillNamesNoReplayKeyOfARowThatItPassesOver(t *testing.T) {
 			changeRow(t, database, `set session_replication_role = replica; `+passed.stored+`; reset session_replication_role`)
 			changeRow(t, database, `create function refuse_row() returns trigger language plpgsql as $$
 				begin
-					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral(refusalMarker)+`;
+					raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled', detail = `+QuoteLiteral(requestKeyRefusalDetail)+`;
 				end $$;
 				create trigger refuse_row after update on `+passed.table+` for each row execute function refuse_row()`)
 			paced := database.inTurn(clock, database.pausedAndPaced(clock, func(float64, int64, time.Duration, int64) time.Duration { return 0 }))
 			fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != passed.table })
-			trace.take()
+			trace.seen.Store(false)
 			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, inBackground(fills, database.keyFillTurn(), paced))
-			_, failures := trace.take()
-			refused := func(err error) bool {
-				var pg *pgconn.PgError
-				return errors.As(err, &pg) && pg.Code == pgerrcode.QueryCanceled && pg.Detail == refusalMarker
-			}
-			if !slices.ContainsFunc(failures, refused) {
+			if !trace.seen.Load() {
 				t.Fatalf("the fill answers %v without executing the row's refusal trigger", err)
 			}
 			var timeout *pgconn.PgError
-			if !refused(err) && !(errors.As(err, &timeout) && timeout.Code == TransactionTimeout && timeout.Severity == "FATAL") {
+			if !requestKeyRefused(err) && !(errors.As(err, &timeout) && timeout.Code == TransactionTimeout && timeout.Severity == "FATAL") {
 				t.Fatalf("the fill answers %v, want the row's refusal or a transaction timeout after refusal", err)
 			}
 			var waitsFor string
