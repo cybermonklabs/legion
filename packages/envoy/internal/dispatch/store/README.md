@@ -375,6 +375,7 @@ One step runs at a time over all the indexes and all the processes, under the le
 PostgreSQL ends the session of a step that sits idle inside its transaction for 15 seconds, as it does each session of the store (`store.IdleTransactionTimeout`), and a session whose statement still runs is not idle.
 So a process that freezes between two statements of a step keeps the lease for about 15 seconds, and one that freezes while a statement runs keeps it until 15 seconds after that statement ends, up to about 20 minutes and 15 seconds in all, and longer by the clean-up of a step that its `statement_timeout` ended.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
+A write-out between two steps has that name too, and `envoy-dispatch end-search-index-step` leaves it alone and says that there is no step to end.
 Add nothing to a step's transaction that writes a row, because the reads that wait for the open transactions of all clients, or count them, pass over a session with that name and that lease (`store.WritingClientBackend`), and the owner repair of the meaning vectors passes over one with that name (`store.MaintenanceBackend`).
 
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
