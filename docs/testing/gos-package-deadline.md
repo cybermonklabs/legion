@@ -34,6 +34,8 @@ Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`,
 the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
 `docs` runs under `-race` as `docs_test` and its numbered shards, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
+A run that must fail, such as a control with a planted fault, is the exception: give it a `-timeout` of a few times what the passing run takes.
+A broken hold often waits instead of failing, and `testwait` gives up only shortly before the binary's deadline, so the tests after it then fail for want of time and not for the fault.
 On a small machine, run one whole Postgres-backed package of the module at a time (`-p 1` with a pattern):
 together they share one database service and the machine's CPU, and there the API's tests and those of `docs` each overran the default (`docs/solutions/testing/the-dispatch-servers-go-suites-in-an-issue-pod-run-api-and-docs-alone-with-a-timeout-and-read-the-c-collation-docker-and-bun-failures-as-the-environment-LEGION-752.md`).
 
@@ -54,9 +56,10 @@ send the label of that group's target instead, which `packages/envoy/internal/di
 Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
 A name filter that matches no test of the target fails rather than returning a pass.
 
-Most tests of the capability check in `rest` run in three such groups, because together with the package's other tests they fill `rest_test`'s limit.
+The write matrices of `rest` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `rest_test`'s limit.
 A new test in one of the files below needs its empty file in that file's group, or it runs in `rest_test`:
-`capability_matrix_posts` for `capability_matrix_{asks,comments,documents,messages}_test.go`, `capability_matrix_issues` for every other `capability_matrix_*_test.go`, and `capability_checks` for every other `capability_*_test.go` and `unreadable_states_test.go`.
+`write_matrix` for `write_matrix_*_test.go`, and `write_rows` for every other `write_*_test.go` and each other file that has a test in `test_membership/write_rows/`.
+The exception is `write_check_test.go`, whose tests run in `rest_test`.
 
 `packages/envoy/internal/dispatch/legion`, the Legion state intake, waits rather than computes:
 while its tests waited on the real clock, the whole package used 2 % of one core over the 913 s it took alone on a four-CPU CI runner (`/usr/bin/time -v`, job 140689032093).
