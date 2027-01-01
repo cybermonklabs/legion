@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type ReactNode,
@@ -14,7 +14,7 @@ import {
 import { Link, useNavigate } from "react-router-dom";
 
 import { roleDocument } from "../../../api/issue-cache";
-import { artifactBlocksQuery } from "../../../api/queries";
+import { artifactBlocksQuery, issueTimelineQuery } from "../../../api/queries";
 import type { ArtifactBlock, IssueDetails, TimelineTask } from "../../../api/types";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { pageMutedText, pressClearance } from "../../../theme/shell-classes";
@@ -211,7 +211,15 @@ export function PlanFilterBody({
     })),
     ...namesLine,
   ];
-  const saysEmpty = empty && drawsRows && emptyLine !== undefined;
+  const timelineTasks = useQuery({
+    ...issueTimelineQuery(issue.key),
+    enabled: empty && drawsRows && !filtered,
+  }).data?.tasks;
+  const saysEmpty =
+    empty &&
+    drawsRows &&
+    emptyLine !== undefined &&
+    (filtered || timelineTasks?.some((task) => task.in_plan) === false);
   const emptyLineId = useId();
   const leaves = useContext(FailedLineLeaves);
   const treeBox = useCallback(

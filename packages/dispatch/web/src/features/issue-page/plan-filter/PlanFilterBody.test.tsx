@@ -548,16 +548,18 @@ test("a plan task's row puts its task in Details by a key or a press and Enter o
 
 test("a row of the timeline under the empty line puts the issue's own facts back in Details", async () => {
   setViewport(1440);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const outOfPlan = timelineTask("default", {
+    estimate_minutes: null,
+    in_plan: false,
+    label: "Run",
+    runs: [timelineRun("implement", -1, null)],
+  });
   const view = renderBody(issue([task("t1")]), {
-    timeline: timelineRead([
-      timelineTask("t1"),
-      timelineTask("default", {
-        estimate_minutes: null,
-        in_plan: false,
-        label: "Run",
-        runs: [timelineRun("implement", -1, null)],
-      }),
-    ]),
+    client,
+    timeline: timelineRead([timelineTask("t1"), outOfPlan]),
     written: ["t1"],
   });
   try {
@@ -567,6 +569,7 @@ test("a row of the timeline under the empty line puts the issue's own facts back
       view.container.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
     act(() => row("t1")?.focus());
     expect(focused()).toBe(D("t1"));
+    act(() => client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead([outOfPlan])));
     view.redraw(issue([]), ANSWERED);
     await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
     act(() => row("default")?.focus());
@@ -1908,6 +1911,55 @@ test("an issue with no plan task draws the empty line, and under it the timeline
   } finally {
     view.unmount();
     names.mockRestore();
+  }
+});
+
+// The one task Legion made for an issue with no plan is in the plan, so the view draws its row
+// and no empty line.
+test("an issue whose one task Legion made is in the plan draws its row and no empty line", async () => {
+  setViewport(1440);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      timeline: timelineRead([
+        timelineTask("legion", {
+          label: "Ship the launch notes",
+          runs: [timelineRun("implement", -1, null)],
+        }),
+      ]),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["legion"]));
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    names.mockRestore();
+  }
+});
+
+// While the timeline read is out the view cannot tell whether the issue has a task in the plan,
+// so it draws no empty line; once the read answers with none, the line is drawn.
+test("an issue with no plan task draws the empty line only once the timeline read answers with no task in the plan", async () => {
+  setViewport(1440);
+  const answer = Promise.withResolvers<IssueTimeline>();
+  const read = spyOn(api, "getIssueTimeline").mockReturnValue(answer.promise as never);
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const view = renderBody(issue([]), { client });
+  try {
+    act(() => client.removeQueries({ queryKey: issueTimelineQuery(KEY).queryKey }));
+    view.redraw(issue([]), ANSWERED);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+    await act(async () => answer.resolve(timelineRead()));
+    await waitFor(() => expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan));
+  } finally {
+    view.unmount();
+    read.mockRestore();
   }
 });
 
