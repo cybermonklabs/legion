@@ -1055,8 +1055,11 @@ A member leaves:
   later group;
 - after the first merge, where the checks of its issue are no longer the ones that the staging proved. It
   leaves as `not_ready`, and the next group that takes it is tested with the new ones;
-- at GitHub's second refusal of its merge. A refusal is a 4xx answer that is not a rate limit, a 429
-  or the airlock proxy's 407, or a stack merge that GitHub failed. After the first one the bot takes
+- at GitHub's second refusal of its merge. A refusal is GitHub's answer 405, 409 or 422 to the merge
+  call, or a stack merge that GitHub failed. An answer 401, 403 or 404 that is not a rate limit is no
+  refusal but the wait `GitHub denied access to the merge API`: the member stays, and the bot calls
+  again each minute for as long as GitHub gives that answer. Any other failed answer, a rate limit
+  included, leaves the outcome of the call unknown (see "Waits"). After the first refusal the bot takes
   its `merge-bot` success back, with GitHub's words on the check, waits one minute
   (`mergebot.MergeCallWait`), reads the member again and calls once more. After the second one it takes
   the success back too, and the member leaves at the next step, once GitHub shows that it did not merge.
