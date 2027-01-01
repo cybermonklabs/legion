@@ -160,7 +160,13 @@ func (mp *copyMultiplier) buildIndexesLeft(ctx context.Context, logger *log.Logg
 	return nil
 }
 
+// useLimits sets a build's memory and workers for its transaction. The build also reads its table from the first
+// block on: a scan of a large table can start where another one stands, and a BM25 index that is built from
+// the middle of its table can lose words.
 func (s copyIndexSet) useLimits(ctx context.Context, tx pgx.Tx) (memory, workers string, err error) {
+	if _, err := tx.Exec(ctx, `set local synchronize_seqscans = off`); err != nil {
+		return "", "", fmt.Errorf("have the build read its table from the first block: %w", err)
+	}
 	if err := tx.QueryRow(ctx, `select set_config('maintenance_work_mem', $1, true), set_config('max_parallel_maintenance_workers', $2, true)`,
 		fmt.Sprintf("%dGB", s.memoryGiB), strconv.Itoa(s.workers)).Scan(&memory, &workers); err != nil {
 		return "", "", fmt.Errorf("set the session's memory and workers: %w", err)

@@ -257,14 +257,15 @@ func multiplierWithIndexesDropped(t *testing.T, ctx context.Context, database *s
 
 // TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable adds to each recorded definition a
 // statement that writes down the settings in force, so the session that builds the index reads
-// them back itself: graph_tuples' indexes take the options' memory and workers, embeddings' and
-// the partitions' of meaning_vectors the options' memory and no worker, and the server's own
-// settings are as they were.
+// them back itself: graph_tuples' indexes and the BM25 indexes of search_items take the options'
+// memory and workers, embeddings' and the partitions' of meaning_vectors the options' memory and no
+// worker. Each build reads its table from the first block on, and the server's own settings are as
+// they were.
 func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
-	const served = `select current_setting('maintenance_work_mem') || ' ' || current_setting('max_parallel_maintenance_workers')`
+	const served = `select concat_ws(' ', current_setting('maintenance_work_mem'), current_setting('max_parallel_maintenance_workers'), current_setting('synchronize_seqscans'))`
 	var before, after string
 	if err := database.Pool.QueryRow(ctx, served).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -274,14 +275,15 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 	}
 	opts := copyOptions{TupleIndexMemoryGiB: 2, TupleIndexWorkers: 1, VectorIndexMemoryGiB: 3}
 	tuples, vectors := copyIndexSets(opts)
-	partitions := copyPartitionIndexSet(opts)
-	mp := multiplierWithIndexesDropped(t, ctx, database, "index-settings", tuples, vectors, partitions)
+	partitions, search := copyPartitionIndexSet(opts), copySearchIndexSet(opts)
+	mp := multiplierWithIndexesDropped(t, ctx, database, "index-settings", tuples, vectors, partitions, search)
 	if _, err := database.Pool.Exec(ctx, `create table loadtest_copy.builds (indexed text, used text)`); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{}
 	for _, set := range []struct{ kept, table, used string }{
-		{"graph_tuples_indexes", "graph_tuples", "2GB 1"}, {"hnsw_indexes", "embeddings", "3GB 0"}, {"meaning_vectors_indexes", "meaning_vectors", "3GB 0"},
+		{"graph_tuples_indexes", "graph_tuples", "2GB 1 off"}, {"hnsw_indexes", "embeddings", "3GB 0 off"}, {"meaning_vectors_indexes", "meaning_vectors", "3GB 0 off"},
+		{"search_items_indexes", "search_items", "2GB 1 off"},
 	} {
 		rows, err := database.Pool.Query(ctx, `update loadtest_copy.`+set.kept+`
 			set definition = definition || '; insert into loadtest_copy.builds select ' || quote_literal(name) || ', x.used from (`+strings.ReplaceAll(served, "'", "''")+` as used) x'
@@ -297,8 +299,11 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 			want[name] = set.used
 		}
 	}
+	if _, bm25 := want["search_items_bm25"]; !bm25 || !strings.HasSuffix(before, " on") {
+		t.Fatalf("premise: the drop recorded the indexes %v and a session of the server has the settings %q, want search_items_bm25 among them and on", slices.Sorted(maps.Keys(want)), before)
+	}
 	mp.stopper = &copyStopper{left: len(want)}
-	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, tuples, vectors, partitions); !errors.Is(err, errCopyStopped) {
+	if err := mp.buildIndexes(ctx, newLogger("copy"), time.Time{}, tuples, vectors, partitions, search); !errors.Is(err, errCopyStopped) {
 		t.Fatalf("the builds ended with %v, want errCopyStopped after the last one", err)
 	}
 	rows, err := database.Pool.Query(ctx, `select indexed, used from loadtest_copy.builds`)
@@ -314,13 +319,13 @@ func TestEachIndexIsBuiltWithTheMemoryAndWorkersOfItsTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !maps.Equal(built, want) {
-		t.Errorf("the building sessions held the memory and workers %v, want %v", built, want)
+		t.Errorf("the building sessions held the settings %v, want %v", built, want)
 	}
 	if err := database.Pool.QueryRow(ctx, served).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before {
-		t.Errorf("a session of the server holds the memory and workers %q after the builds, want %q as before them", after, before)
+		t.Errorf("a session of the server holds the settings %q after the builds, want %q as before them", after, before)
 	}
 }
 
