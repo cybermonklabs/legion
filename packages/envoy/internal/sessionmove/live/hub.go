@@ -93,14 +93,7 @@ func (h *Hub) Close() {
 }
 
 func (h *Hub) definite(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	if h.life.Err() != nil {
-		return nil, nats.ErrConnectionClosed
-	}
-	closed, answered, err := bus.Bounded(ctx, nil, func() (bool, error) { return h.conn.IsClosed(), nil })
-	if !answered {
-		return nil, err
-	}
-	if closed {
+	if h.life.Err() != nil || h.conn.IsClosed() {
 		return nil, nats.ErrConnectionClosed
 	}
 	ctx, cancel := context.WithCancel(ctx)
