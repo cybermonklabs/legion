@@ -941,7 +941,7 @@ bun_test(
     bun_args = ["scripts/contributions.test.ts"],
     data = glob(
         ["web/scripts/contributions/**/*.ts"],
-        exclude = ["**/*.test.ts"],
+        exclude = ["**/*.test.ts"] + _GENERATED,
     ) + ["web/src/route-data.ts"],
     script = "test:harness",
 )

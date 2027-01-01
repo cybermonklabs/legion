@@ -55,16 +55,34 @@ export function contributionsIndex(): Plugin {
       const script = join(scriptDir(), "render.ts");
       const ownFiles = `${scriptDir()}${sep}`;
       const isOwnFile = (path: string): boolean => resolve(path).startsWith(ownFiles);
-      let watch: Promise<WatchTriggers> = loadRender().then(async ({ loadKinds, watchTriggers }) =>
-        watchTriggers(await loadKinds())
-      );
+      const fail = (what: string, error: unknown): void => {
+        const message = error instanceof Error ? error.message : String(error);
+        logger.error(`contributions: ${what}: ${message}`, { timestamp: true });
+      };
+      // Vite watches its root; a file a kind reads may lie outside it, so the plugin adds each.
+      const watchReads = (next: WatchTriggers): WatchTriggers => {
+        if (next.reads.length > 0) server.watcher.add([...next.reads]);
+        return next;
+      };
+      let watch: Promise<WatchTriggers> = loadRender()
+        .then(async ({ loadKinds, watchTriggers }) => watchReads(watchTriggers(await loadKinds())))
+        .catch((error: unknown) => {
+          fail("the kinds did not load, so no file but the script's makes a render", error);
+          return { anyScript: false, reads: [], suffixes: [] };
+        });
       const refreshTriggers = async (): Promise<void> => {
         const run = await runScript(script, ["--triggers"]);
         if (run.failed) {
           logger.error(run.stderr, { timestamp: true });
           return;
         }
-        watch = Promise.resolve(JSON.parse(run.stdout) as WatchTriggers);
+        // The triggers are the last line: a kind may print lines of its own as it loads.
+        const last = run.stdout.trimEnd().split("\n").at(-1) ?? "";
+        try {
+          watch = Promise.resolve(watchReads(JSON.parse(last) as WatchTriggers));
+        } catch (error) {
+          fail("render.ts --triggers gave no triggers; the earlier ones stay", error);
+        }
       };
       const renderOnce = async (scriptChanged: boolean): Promise<void> => {
         if (scriptChanged) await refreshTriggers();
@@ -75,7 +93,7 @@ export function contributionsIndex(): Plugin {
         if (run.failed) logger.error(run.stderr, { timestamp: true });
       };
       // One render at a time, then one more for the changes made while it ran, so that an older
-      // render cannot write after a newer one.
+      // render cannot write after a newer one. A failed render does not stop the next one.
       let running = false;
       let again = false;
       let scriptChanged = false;
@@ -85,13 +103,20 @@ export function contributionsIndex(): Plugin {
           return;
         }
         running = true;
-        do {
-          again = false;
-          const changed = scriptChanged;
-          scriptChanged = false;
-          await renderOnce(changed);
-        } while (again);
-        running = false;
+        try {
+          do {
+            again = false;
+            const changed = scriptChanged;
+            scriptChanged = false;
+            try {
+              await renderOnce(changed);
+            } catch (error) {
+              fail("the render failed", error);
+            }
+          } while (again);
+        } finally {
+          running = false;
+        }
       };
       const onChange = async (path: string): Promise<void> => {
         const { triggers } = await loadRender();
@@ -103,7 +128,9 @@ export function contributionsIndex(): Plugin {
         }
       };
       for (const event of ["add", "change", "unlink"] as const) {
-        server.watcher.on(event, (path: string) => void onChange(path));
+        server.watcher.on(event, (path: string) => {
+          onChange(path).catch((error: unknown) => fail(`a change to ${path}`, error));
+        });
       }
     },
   };

@@ -17,6 +17,7 @@ import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
 import {
   ContributionErrors,
   cleanGenerated,
+  HEADER,
   printSets,
   renderContributions,
   renderIndex,
@@ -276,10 +277,11 @@ describe("writing the modules", () => {
     expect(() => statSync(join(root, "web/src/ids.generated.ts"))).toThrow();
   });
 
-  test("removes a generated module that no kind writes any more", async () => {
+  test("removes a module it wrote that no kind writes any more, and no other file", async () => {
     const root = tree({
       "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
       "web/src/keep.ts": "",
+      "web/src/other.generated.ts": "export const OTHER = 1;\n",
     });
     expect(await renderContributions({ kinds: [scope], packageDir: root })).toEqual([
       "web/src/ids.generated.ts",
@@ -289,6 +291,40 @@ describe("writing the modules", () => {
     ]);
     expect(() => statSync(join(root, "web/src/ids.generated.ts"))).toThrow();
     expect(() => statSync(join(root, "web/src/keep.ts"))).not.toThrow();
+    expect(readFileSync(join(root, "web/src/other.generated.ts"), "utf8")).toBe(
+      "export const OTHER = 1;\n"
+    );
+  });
+
+  test("keeps a module that its kind names with another spelling of the path, here and in another directory", async () => {
+    const dotted: ContributionKind = {
+      ...scope,
+      render: (contributions) =>
+        (scope.render?.(contributions) ?? []).map((part) => ({
+          ...part,
+          module: "./web/src/../src/ids.generated.ts",
+        })),
+    };
+    const root = tree({
+      "web/src/features/a/a.scope.ts": 'export const contribution = { id: "a", label: "A" };\n',
+    });
+    const outDir = mkdtempSync(join(tmpdir(), "contributions-out-"));
+    made.push(outDir);
+    for (const options of [{ packageDir: root }, { outDir, packageDir: root }]) {
+      const dir = options.outDir ?? root;
+      expect(await renderContributions({ kinds: [dotted], ...options })).toEqual([
+        "web/src/ids.generated.ts",
+      ]);
+      expect(await renderContributions({ kinds: [dotted], ...options })).toEqual([]);
+      expect(readFileSync(join(dir, "web/src/ids.generated.ts"), "utf8")).toContain('["a"]');
+    }
+    const outside: ContributionKind = {
+      ...scope,
+      render: () => [{ body: "", imports: [], module: "web/../../x.generated.ts" }],
+    };
+    expect(await errorsOf(renderContributions({ kinds: [outside], packageDir: root }))).toEqual([
+      "the scope kind writes web/../../x.generated.ts, which is not a *.generated.ts module of the package",
+    ]);
   });
 
   test("names what makes the dev server render again: contribution files and the files the kinds read", () => {
@@ -308,12 +344,13 @@ describe("writing the modules", () => {
     );
   });
 
-  test("--clean removes the generated modules and nothing else", () => {
+  test("--clean removes the modules it wrote and nothing else", () => {
     const root = tree({
-      "e2e/review.generated.ts": "",
+      "e2e/review.generated.ts": `${HEADER}\nexport const A = 1;\n`,
       "e2e/testdata/x.generated.json": "{}",
-      "web/src/ids.generated.ts": "",
+      "web/src/ids.generated.ts": `${HEADER}\nexport const B = 1;\n`,
       "web/src/keep.ts": "",
+      "web/src/other.generated.ts": "export const OTHER = 1;\n",
     });
     expect(cleanGenerated(root).sort()).toEqual([
       "e2e/review.generated.ts",
@@ -321,6 +358,7 @@ describe("writing the modules", () => {
     ]);
     expect(() => statSync(join(root, "web/src/keep.ts"))).not.toThrow();
     expect(() => statSync(join(root, "e2e/testdata/x.generated.json"))).not.toThrow();
+    expect(() => statSync(join(root, "web/src/other.generated.ts"))).not.toThrow();
   });
 });
 
@@ -448,5 +486,24 @@ describe("the review kind", () => {
     await expect(import(join(root, "e2e/review.generated.ts"))).rejects.toThrow(
       'web/src/features/agents/agents.review.ts: contributions[0]: name is "agents" as the file runs, not "one" as its literal reads'
     );
+  });
+
+  test("holds a frozen copy, so a change to the file's entry as a callback runs does not reach the index", async () => {
+    const root = tree({
+      "web/src/features/agents/agents.review.ts":
+        "export const contributions = [\n" +
+        '  { kind: "reviewed", layers: ["scan"], name: "one", pattern: "/agents", ready: () => [],\n' +
+        '    path: () => { (contributions[0] as { name: string; layers: string[] }).name = "agents"; contributions[0].layers.push("shoot"); return "/agents"; } },\n' +
+        "];\n",
+    });
+    await renderContributions({ kinds: [reviewKind], packageDir: root });
+    const { reviewContributions } = await import(join(root, "e2e/review.generated.ts"));
+    const [entry] = reviewContributions as { name: string; layers: string[]; path: () => string }[];
+    expect(entry.path()).toBe("/agents");
+    expect([entry.name, entry.layers]).toEqual(["one", ["scan"]]);
+    expect(Object.isFrozen(entry) && Object.isFrozen(entry.layers)).toBe(true);
+    expect(() => {
+      entry.name = "agents";
+    }).toThrow(TypeError);
   });
 });

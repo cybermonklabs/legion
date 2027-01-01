@@ -117,21 +117,25 @@ export const kind: ContributionKind = {
       {
         body:
           "// Each entry as the script read it. A file that changes an entry after its literal fails\n" +
-          "// here as the index loads, so the index and `--print-sets` cannot disagree.\n" +
+          "// here as the index loads. The index holds a frozen copy with the literal's values, so a\n" +
+          "// change to the file's object after that, as a callback runs, does not reach the index,\n" +
+          "// and the index and `--print-sets` cannot disagree.\n" +
           "function asRead(\n" +
           "  entry: ReviewRoute,\n" +
           "  at: string,\n" +
           "  read: Readonly<Record<string, unknown>>\n" +
           "): ReviewRoute {\n" +
+          "  const copy: Record<string, unknown> = { ...entry };\n" +
           "  for (const [field, value] of Object.entries(read)) {\n" +
-          "    const now = (entry as unknown as Readonly<Record<string, unknown>>)[field];\n" +
+          "    const now = copy[field];\n" +
           "    if (JSON.stringify(now) !== JSON.stringify(value)) {\n" +
           "      throw new Error(\n" +
           `        \`\${at}: \${field} is \${JSON.stringify(now)} as the file runs, not \${JSON.stringify(value)} as its literal reads\`\n` +
           "      );\n" +
           "    }\n" +
+          "    if (Array.isArray(value)) copy[field] = Object.freeze([...value]);\n" +
           "  }\n" +
-          "  return entry;\n" +
+          "  return Object.freeze(copy) as unknown as ReviewRoute;\n" +
           "}\n\n" +
           "export const reviewContributions: readonly ReviewRoute[] = [\n" +
           entries.map((entry) => `${entry}\n`).join("") +
