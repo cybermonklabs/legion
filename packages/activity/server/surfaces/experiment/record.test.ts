@@ -23,6 +23,7 @@ import {
   firstRead,
   heron,
   historyFailed,
+  idleClock,
   mixed,
   model,
   noRun,
@@ -320,8 +321,8 @@ test("reads that never finish do not keep the other experiments waiting", async 
     },
   };
 
-  await refresh(opened, reader, { budgetMs: 400 });
-  await refresh(opened, reader, { observedAt: secondRead, budgetMs: 400 });
+  await refresh(opened, reader, { budgetMs: 400, clock: idleClock() });
+  await refresh(opened, reader, { observedAt: secondRead, budgetMs: 400, clock: idleClock() });
 
   expect(asked).toContain("ij-five");
 });
@@ -350,10 +351,14 @@ test("after a refresh whose time ran out, the next reads first the experiments i
       )
       .all();
 
-  await refresh(opened, answering(2).reader, { budgetMs: 400 });
+  await refresh(opened, answering(2).reader, { budgetMs: 400, clock: idleClock() });
   const reached = readAt().flatMap((row) => (row.observedAt === null ? [] : [row.experiment]));
   const second = answering(4);
-  await refresh(opened, second.reader, { observedAt: secondRead, budgetMs: 400 });
+  await refresh(opened, second.reader, {
+    observedAt: secondRead,
+    budgetMs: 400,
+    clock: idleClock(),
+  });
 
   expect(reached).toHaveLength(2);
   expect(second.asked.slice(0, 4)).toEqual(experiments.filter((id) => !reached.includes(id)));
@@ -373,7 +378,7 @@ test("a refresh whose time runs out stores nothing for the experiments whose rea
     },
   };
 
-  await refresh(opened, holding, { budgetMs: 400 });
+  await refresh(opened, holding, { budgetMs: 400, clock: idleClock() });
   const stored = opened.db
     .query<{ experiment: string }, []>(
       "SELECT experiment FROM experiment_record_status ORDER BY experiment"
@@ -772,7 +777,11 @@ test("a read the budget ends keeps the last good record and says the read did no
     }
   );
 
-  const prepared = await refresh(opened, waiting, { observedAt: secondRead, budgetMs: 400 });
+  const prepared = await refresh(opened, waiting, {
+    observedAt: secondRead,
+    budgetMs: 400,
+    clock: idleClock(),
+  });
 
   expect(
     prepared.map((surface) => ("reason" in surface ? surface.reason : surface.surface))

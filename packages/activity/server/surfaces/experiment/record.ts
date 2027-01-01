@@ -6,7 +6,11 @@ import {
   surfacePreparation,
   type WriteGeneration,
 } from "../../model";
-import { type ExperimentMembers, publishedExperimentMembers } from "../../model/surface-steps";
+import {
+  type ExperimentMembers,
+  publishedExperimentMembers,
+  realClock,
+} from "../../model/surface-steps";
 import { iso } from "../../selection";
 import {
   answerNamesExperiment,
@@ -290,42 +294,34 @@ export function recordRefresh(
   return {
     surface: recordSurface,
     needsStoreReplica: false,
-    async prepare(cut, signal, { db, generation, budgetEndsAt }): Promise<WriteGeneration> {
+    async prepare(
+      cut,
+      signal,
+      { db, generation, budgetEndsAt, clock = realClock }
+    ): Promise<WriteGeneration> {
       const reader = readers();
       // The refresh's own observation time stamps the record, as it stamps the surface's state.
       // The record keeps only the readings at or before it, so it says what MLflow held then; a
       // reading logged while the refresh reads waits for the next refresh.
       const stamp = cut.observedAt ?? cut.to;
       const experiments = readQueue(db, generationMembers(generation));
-      const left = budgetEndsAt - Date.now();
-      const budget = new AbortController();
-      const timer = setTimeout(
-        () => budget.abort(),
-        Math.max(0, left - Math.min(writeMs, Math.floor(left / 2)))
-      );
-      const signals = {
-        read: AbortSignal.any([signal, budget.signal]),
-        refresh: signal,
-        budget: budget.signal,
-      };
+      const left = budgetEndsAt - clock.now();
+      const budget = clock.timeout(Math.max(0, left - Math.min(writeMs, Math.floor(left / 2))));
+      const signals = { read: AbortSignal.any([signal, budget]), refresh: signal, budget };
       const results: Result[] = [];
       let next = 0;
       let rows = 0;
-      try {
-        await Promise.all(
-          Array.from({ length: Math.min(readsAtOnce, experiments.length) }, async () => {
-            while (rows < rowsPerWrite && !signals.read.aborted) {
-              const asked = experiments[next++];
-              if (!asked) return;
-              const result = await readOne(reader, asked, signals);
-              results.push(result);
-              rows += rowsOf(result, stamp);
-            }
-          })
-        );
-      } finally {
-        clearTimeout(timer);
-      }
+      await Promise.all(
+        Array.from({ length: Math.min(readsAtOnce, experiments.length) }, async () => {
+          while (rows < rowsPerWrite && !signals.read.aborted) {
+            const asked = experiments[next++];
+            if (!asked) return;
+            const result = await readOne(reader, asked, signals);
+            results.push(result);
+            rows += rowsOf(result, stamp);
+          }
+        })
+      );
       return (writer) => {
         writeRecords(writer, results, stamp);
         return undefined;

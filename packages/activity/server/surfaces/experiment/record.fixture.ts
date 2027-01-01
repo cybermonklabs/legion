@@ -1,5 +1,11 @@
 import { type Model, openModel } from "../../model";
-import { prepareSurfaces, surfaceGenerationRead, writeSurfaces } from "../../model/surface-steps";
+import {
+  prepareSurfaces,
+  realClock,
+  type SurfaceClock,
+  surfaceGenerationRead,
+  writeSurfaces,
+} from "../../model/surface-steps";
 import {
   type MlflowReader,
   moreThanOneRun,
@@ -52,6 +58,7 @@ export async function refresh(
     rowsPerWrite = undefined as number | undefined,
     members = "experiment_memberships" as Parameters<typeof surfaceGenerationRead>[1],
     beforeWrite = () => {},
+    clock = realClock as SurfaceClock,
   } = {}
 ) {
   const prepared = await prepareSurfaces(
@@ -60,11 +67,50 @@ export async function refresh(
     [recordRefresh(() => reader, { rowsPerWrite })],
     { ...span, observedAt, previous: null },
     new AbortController().signal,
-    budgetMs
+    budgetMs,
+    null,
+    false,
+    clock
   );
   beforeWrite();
-  opened.db.transaction(() => writeSurfaces(opened.db, prepared, "g", observedAt, budgetMs))();
+  opened.db.transaction(() =>
+    writeSurfaces(opened.db, prepared, "g", observedAt, budgetMs, null, clock)
+  )();
   return prepared;
+}
+
+/**
+ * A budget clock that moves only when nothing else can run: once every pending read waits, it
+ * jumps to its next timeout and ends that wait. A budget then ends after each read that can finish
+ * has finished, however slowly the machine runs them.
+ */
+export function idleClock(): SurfaceClock {
+  let time = 0;
+  const timers: { at: number; end: AbortController }[] = [];
+  let waiting = false;
+  const next = () => {
+    timers.sort((a, b) => a.at - b.at);
+    const due = timers.shift();
+    if (!due) {
+      waiting = false;
+      return;
+    }
+    time = Math.max(time, due.at);
+    due.end.abort(new DOMException("The budget ended.", "TimeoutError"));
+    setImmediate(next);
+  };
+  return {
+    now: () => time,
+    timeout(ms) {
+      const end = new AbortController();
+      timers.push({ at: time + ms, end });
+      if (!waiting) {
+        waiting = true;
+        setImmediate(next);
+      }
+      return end.signal;
+    },
+  };
 }
 
 export const rows = (opened: Model) => ({

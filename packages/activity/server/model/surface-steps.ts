@@ -102,6 +102,8 @@ export interface SurfaceStepContext {
   preparePullCredits?(credits: readonly MergedPullCredit[]): void;
   /** When the budget ends (`Date.now()` milliseconds). A partial step stops early enough to write. */
   budgetEndsAt: number;
+  /** The clock the budget runs on; the real clock when absent. */
+  clock?: SurfaceClock;
 }
 
 /**
@@ -237,6 +239,19 @@ export class SurfacePreparationError extends Error {
   }
 }
 
+/** The clock of a refresh's surface budget: its time and the signals that end a wait on it. */
+export interface SurfaceClock {
+  /** Milliseconds, as `Date.now()` gives them. */
+  now(): number;
+  /** A signal that aborts once `ms` of this clock's time have passed. */
+  timeout(ms: number): AbortSignal;
+}
+
+export const realClock: SurfaceClock = {
+  now: () => Date.now(),
+  timeout: (ms) => AbortSignal.timeout(ms),
+};
+
 const tookTooLong = (budgetMs: number) =>
   `its refresh took longer than ${budgetMs < 1_000 ? `${budgetMs} ms` : `${Math.round(budgetMs / 1_000)} s`}`;
 
@@ -294,7 +309,8 @@ export async function prepareSurfaces(
   signal: AbortSignal,
   budgetMs: number,
   unavailableAtStart: ReadonlySet<string> | null = null,
-  inheritedReplicaReads = false
+  inheritedReplicaReads = false,
+  clock: SurfaceClock = realClock
 ): Promise<Prepared[]> {
   if (steps.length === 0) return [];
   const bySurface = new Map<string, RefreshStep[]>();
@@ -303,9 +319,9 @@ export async function prepareSurfaces(
     if (list) list.push(step);
     else bySurface.set(step.surface, [step]);
   }
-  const started = performance.now();
-  const budgetEndsAt = Date.now() + budgetMs;
-  const budget = AbortSignal.timeout(budgetMs);
+  const started = clock.now();
+  const budgetEndsAt = started + budgetMs;
+  const budget = clock.timeout(budgetMs);
   const stepSignal = AbortSignal.any([signal, budget]);
   // A step that ignores its signal is not waited for past the budget.
   const stopped = new Promise<never>((_, reject) => {
@@ -355,6 +371,7 @@ export async function prepareSurfaces(
           last: null,
           ...lasts.get(surface),
           budgetEndsAt,
+          clock,
           pullCredits: needsPullCredits ? pullCredits.promise : undefined,
           preparePullCredits: producesPullCredits ? pullCredits?.resolve : undefined,
         };
@@ -416,7 +433,7 @@ export async function prepareSurfaces(
               previousCompleteFrom !== null &&
               completeFrom !== null &&
               completeFrom < previousCompleteFrom,
-            preparedMs: performance.now() - started,
+            preparedMs: clock.now() - started,
           };
         } catch (error) {
           signal.throwIfAborted();
@@ -460,7 +477,8 @@ export function writeSurfaces(
   generation: string,
   observedAt: number,
   budgetMs: number,
-  unavailable: ReadonlySet<string> | null = null
+  unavailable: ReadonlySet<string> | null = null,
+  clock: SurfaceClock = realClock
 ) {
   const keep = db.query(`INSERT INTO surface_preparations VALUES (?1, ?2, ?3, ?4, NULL, NULL)
     ON CONFLICT (surface) DO UPDATE SET generation_id = ?2, observed_at = ?3, complete_from = ?4,
@@ -491,14 +509,14 @@ export function writeSurfaces(
       fail.run(item.surface, observedAt, pullCreditsNotPublished);
       continue;
     }
-    const started = performance.now();
+    const started = clock.now();
     let reason: string | null = null;
     db.run("SAVEPOINT surface_step");
     try {
       for (const write of item.writes)
         if (write(db, generation) !== undefined)
           throw new Error("A refresh step must write synchronously.");
-      if (item.preparedMs + (performance.now() - started) > budgetMs)
+      if (item.preparedMs + (clock.now() - started) > budgetMs)
         reason = timedOut(item.steps, budgetMs).receipt;
       // The state is written in the savepoint too, so a failure here also rolls the write back.
       else if (!item.receiptOnly) {
