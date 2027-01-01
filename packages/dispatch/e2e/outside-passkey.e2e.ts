@@ -240,6 +240,15 @@ test("a passkey link needs a direct invitation and enabled restricted-member acc
         expect(await sqlAt(database, [linkHashes]), "only the original link remains").toBe(stored);
       });
 
+      // A first enrollment makes a limited member, which Dispatch refuses while a request can
+      // still run without the row policies; in production an operator turns the switch on first.
+      await test.step("the operator turns row security on", async () => {
+        await sqlAt(database, [
+          "update row_security_switch set turned_on_at = coalesce(turned_on_at, clock_timestamp())",
+          "update row_security_switch set seen_at = coalesce(seen_at, clock_timestamp())",
+        ]);
+      });
+
       const outsiderContext = await browser.newContext({ baseURL });
       contexts.push(outsiderContext);
       const outsiderPage = await outsiderContext.newPage();

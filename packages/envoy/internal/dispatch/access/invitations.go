@@ -48,6 +48,17 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // writeLockedMemberKind writes one for a full member made restricted; both go with the caller's
 // transaction.
 //
+// A write that makes the person restricted, the new row or the change of a full member, is refused
+// with store.ErrRowSecurityNotReady while a request can still run without the row policies, as
+// SetMemberKind refuses one (store.RequireRowSecurity), and the caller rolls back, so the link stays
+// unused and the person's row as it was. A sign-in that keeps the kind reads no switch. It shares
+// the switch's row only at that write, after the person's row and the link's row, where SetMemberKind
+// shares it before the person's row. By then tx holds a transaction id of its own (from the insert
+// or the row lock), so the late share holds the feed's horizon no longer. And it waits on no writer
+// that holds the switch's row and waits for this person's row: SetMemberKind takes the person's
+// approvals lock before the switch's row, which the change of a full member here holds already, and
+// it finds no row to lock for a new person whose row this transaction has not committed.
+//
 // lock, where it is not nil, takes the caller's own locks once the person's row is locked and the
 // listing read, and before any write of the kind: an enrollment passes the lock of its link's row
 // (store.LockPasskeyLink). Making a full member restricted takes their sessions' lock
@@ -56,9 +67,10 @@ func withdrawUnlistedLinks(ctx context.Context, tx pgx.Tx, email string) error {
 // row before that lock too. The locks of an enrollment, in order: the address's passkey lock; for
 // a person with no passkey account (no passkey handle in their people row), their machine-login
 // approvals lock and the owner lock of each project they see as a full member
-// (lockRestrictedMemberWrite); their people row; the link's row (lock); their sessions' lock, where
-// a full member is made restricted; then, in EnrollTx, their people row again, which holds the
-// passkey account, the link's row again, and user_sessions. Each other writer takes the
+// (lockRestrictedMemberWrite); their people row; the link's row (lock); where the person is made
+// restricted, the row security switch's row and, for a full member, their sessions' lock; then, in
+// EnrollTx, their people row again, which holds the passkey account, the link's row again, and
+// user_sessions. Each other writer takes the
 // locks it shares with this one in the same order: an access write takes owner locks, the
 // approvals lock and people rows, then the email's links lock, then link rows, then the sessions'
 // lock; a link's creation (store.MakeLinkTx) takes the links lock, then link rows; a passkey
@@ -113,6 +125,9 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 		}
 	}
 	if isNew {
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+			return false, err
+		}
 		if err := noteLimited(ctx, tx, login); err != nil {
 			return false, err
 		}
@@ -123,6 +138,9 @@ func PrepareInvitedMember(ctx context.Context, tx pgx.Tx, email string, lock fun
 			return false, fmt.Errorf("recheck whether the passkey account exists: %w", err)
 		}
 		if !hasAccount {
+			if err := store.RequireRowSecurity(ctx, tx); err != nil {
+				return false, err
+			}
 			if _, err := writeLockedMemberKind(ctx, tx, login, kind, model.MemberRestricted, seen); err != nil {
 				return false, err
 			}

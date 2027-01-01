@@ -76,6 +76,10 @@ func newPasskeyHarness(t *testing.T) *passkeyHarness {
 func newPasskeyHarnessWith(t *testing.T, overrides map[string]string) *passkeyHarness {
 	t.Helper()
 	h := &passkeyHarness{database: storetest.Open(t), issuer: newPasskeyIssuer(t)}
+	// A first enrollment makes a limited member, which Dispatch refuses while a request can still
+	// run without the row policies (store.RequireRowSecurity), as an operator's switch decides in
+	// production. The switch goes on before the server opens any transaction that would be older.
+	storetest.TurnRowSecurityOn(t, h.database)
 	h.process = startPasskeyProcess(t, h.database, h.issuer, "example.com", overrides)
 	h.admin = signInWithGoogle(t, h.process, h.issuer, passkeyAdmin, "example.com")
 	return h
