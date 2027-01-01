@@ -69,7 +69,7 @@ export function useTaskNames(
     names,
     reads: tasks.map((task) => (
       <TaskNameRead
-        issue={issue}
+        issue={task.issue_key ?? issue}
         key={task.key}
         label={task.label}
         noteName={noteName}

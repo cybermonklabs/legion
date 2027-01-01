@@ -46,6 +46,19 @@ export function timelineTask(key: string, extra: Partial<TimelineTask> = {}): Ti
   };
 }
 
+export function childTask(
+  issue: string,
+  key: string,
+  extra: Partial<TimelineTask> = {}
+): TimelineTask {
+  return timelineTask(key, {
+    issue_key: issue,
+    issue_status: "in_progress",
+    task_state_known: false,
+    ...extra,
+  });
+}
+
 export function pullRequest(
   number: number,
   extra: Partial<TimelinePullRequest> = {}
@@ -84,7 +97,9 @@ export function timelineRead(
     as_of: new Date(TIMELINE_NOW).toISOString(),
     closed_at: null,
     due_date: null,
+    estimate_ratio: null,
     issue_key: TIMELINE_KEY,
+    omitted_tasks: 0,
     outputs: [],
     tasks: [...tasks],
     ...extra,

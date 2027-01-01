@@ -4,20 +4,25 @@ import {
   type FocusEvent,
   Fragment,
   type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
   type ReactNode,
+  useEffect,
   useRef,
   useState,
 } from "react";
 import { Link } from "react-router-dom";
 
 import type {
-  EstimateRatio,
+  TimelineEstimateRatio,
   TimelineOutput,
   TimelinePullRequest,
   TimelineRole,
   TimelineRun,
   TimelineTask,
 } from "../../../api/types";
+import { StatusGlyph } from "../../../components/list/status";
+import { statusTone } from "../../../components/list/status-glyph";
 import { safeExternalHref } from "../../../lib/external-href";
 import {
   pageGanttNow,
@@ -35,7 +40,7 @@ import {
 import { focusVisibleRing } from "../../../theme/shell-classes";
 import { parseDispatchReference, referenceHref } from "../../refs/routes";
 import { authorText, pageChrome } from "../page-structure";
-import { PLAN_WORDS } from "../page-words";
+import { issueStatusWord, PLAN_WORDS } from "../page-words";
 import type { TaskName } from "./task-names";
 import {
   type AgentsAtOnce,
@@ -73,11 +78,12 @@ export interface Frame {
   readonly due: number | undefined;
   readonly finish: { readonly at: number; readonly late: boolean } | undefined;
   readonly freed: ReadonlyMap<string, string>;
+  readonly historyFailed: boolean;
   readonly late: ReadonlySet<string>;
   readonly most: number;
   readonly names: ReadonlyMap<string, TaskName>;
   readonly now: number;
-  readonly ratio: EstimateRatio | null;
+  readonly ratio: TimelineEstimateRatio | null;
   readonly room: number;
   readonly when: (at: number) => string;
 }
@@ -127,6 +133,60 @@ const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
 const LINE = "flex min-w-0 text-xs text-page-muted";
 const QUIET_LINE = "flex min-w-0 text-xs text-page-quiet";
+const PRESS_SLOP = 4;
+
+function pressesName(target: EventTarget | null): boolean {
+  return (
+    target instanceof Element &&
+    target.closest("[data-timeline-name]") !== null &&
+    target.closest("a, button") === null
+  );
+}
+
+function selecting(): boolean {
+  return (window.getSelection()?.toString() ?? "") !== "";
+}
+
+function useNamePress(open: (() => void) | undefined): {
+  onClick?: (event: MouseEvent<HTMLElement>) => void;
+  onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
+} {
+  const latest = useRef(open);
+  latest.current = open;
+  const release = useRef<(() => void) | undefined>(undefined);
+  useEffect(() => () => release.current?.(), []);
+  if (open === undefined) return {};
+  return {
+    onClick: (event) => {
+      if (event.detail !== 0 || !pressesName(event.target) || selecting()) return;
+      latest.current?.();
+    },
+    onPointerDown: (event) => {
+      release.current?.();
+      if (event.button !== 0 || !pressesName(event.target)) return;
+      const { clientX: x, clientY: y, pointerId } = event;
+      const stop = () => {
+        window.removeEventListener("pointerup", lift);
+        window.removeEventListener("pointercancel", stop);
+        release.current = undefined;
+      };
+      const lift = (lifted: globalThis.PointerEvent) => {
+        if (lifted.pointerId !== pointerId) return;
+        stop();
+        if (
+          Math.abs(lifted.clientX - x) > PRESS_SLOP ||
+          Math.abs(lifted.clientY - y) > PRESS_SLOP
+        ) {
+          return;
+        }
+        latest.current?.();
+      };
+      window.addEventListener("pointerup", lift);
+      window.addEventListener("pointercancel", stop);
+      release.current = stop;
+    },
+  };
+}
 
 export function share(axis: TimeAxis, at: number): number {
   return ((at - axis.from) / (axis.to - axis.from)) * 100;
@@ -377,13 +437,15 @@ function OutputLinks({
   );
 }
 
-function expectedDetail(task: TimelineTask, ratio: EstimateRatio | null): string | undefined {
+function expectedDetail(task: TimelineTask, frame: Frame): string | undefined {
   if (task.estimate_minutes === null) return undefined;
   const written = TIMELINE_WORDS.expected_written(hoursWords(task.estimate_minutes * MINUTE));
   return `${written} ${
-    ratio === null
-      ? TIMELINE_WORDS.expected_no_history
-      : TIMELINE_WORDS.expected_history(ratio.project, ratio.median)
+    frame.ratio !== null
+      ? TIMELINE_WORDS.expected_history(frame.ratio.project, frame.ratio.median)
+      : frame.historyFailed
+        ? TIMELINE_WORDS.expected_history_failed
+        : TIMELINE_WORDS.expected_no_history
   }`;
 }
 
@@ -407,7 +469,7 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
   if (used === 0 && words.length === 0) return null;
   const finished = taskState(task) === "done";
   return (
-    <span data-timeline-hours="" title={expectedDetail(task, frame.ratio)}>
+    <span data-timeline-hours="" title={expectedDetail(task, frame)}>
       {used > 0 && finished ? TIMELINE_WORDS.took : null}
       {used === 0 ? null : (
         <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{usedWords(used)}</b>
@@ -459,6 +521,8 @@ function undatedWords(undated: Undated, names: ReadonlyMap<string, TaskName>): s
       return TIMELINE_WORDS.no_date_outside(name);
     case "date":
       return TIMELINE_WORDS.no_date_date(name);
+    case "child":
+      return TIMELINE_WORDS.no_date_child(name, undated.cause.slice(0, undated.cause.indexOf("/")));
   }
 }
 
@@ -469,6 +533,7 @@ export function FoldRow({
   onOpen,
   rowKey,
   stop,
+  words,
 }: {
   count: number;
   frame: Frame;
@@ -476,6 +541,7 @@ export function FoldRow({
   onOpen: (key: string) => void;
   rowKey: string;
   stop: boolean;
+  words?: string | undefined;
 }): ReactNode {
   return (
     <div
@@ -496,7 +562,7 @@ export function FoldRow({
       tabIndex={stop ? 0 : -1}
     >
       <div className={`${NAME} text-page-muted`} {...pageChrome}>
-        {TIMELINE_WORDS.folded(count)}
+        {words ?? TIMELINE_WORDS.folded(count)}
       </div>
       <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
         <Lines frame={frame} />
@@ -626,7 +692,7 @@ export function TaskRow({
   const freeing = frame.freed.get(task.key);
   const freedName = freeing === undefined ? undefined : frame.names.get(freeing)?.name;
   const quietSince = frame.closed ? undefined : idleSince(task, now);
-  const hoursDetail = expectedDetail(task, frame.ratio);
+  const hoursDetail = expectedDetail(task, frame);
   const holdsUp = state !== "done" && waitedOn >= HOLDS_UP;
   const wrong = back > 0 || quietSince !== undefined;
   const waitsLine = !wrong && (noDate !== undefined || waitsName !== undefined);
@@ -649,9 +715,10 @@ export function TaskRow({
       ? undefined
       : {
           from: Math.min(...worked.map(({ span }) => span.from)),
-          to: done === undefined ? now : Math.max(...worked.map(({ span }) => span.to)),
+          to: state !== "done" ? now : Math.max(...worked.map(({ span }) => span.to)),
         };
   const quiet = frame.cut !== undefined && !changed;
+  const press = useNamePress(onPress === undefined ? undefined : () => onPress(task));
   const runName = (run: TimelineRun, span: Span): string => {
     const open = runOpen(run);
     const ended = instant(run.ended_at);
@@ -678,13 +745,7 @@ export function TaskRow({
         onWithin(task.key);
         onFocus(task, event.target === event.currentTarget);
       }}
-      onClick={(event) => {
-        const target = event.target as Element;
-        if (onPress === undefined || target.closest("[data-timeline-name]") === null) return;
-        if (target.closest("a, button") !== null) return;
-        if ((window.getSelection()?.toString() ?? "") !== "") return;
-        onPress(task);
-      }}
+      {...press}
       onKeyDown={(event) => {
         if (onPress === undefined || event.key !== " " || event.target !== event.currentTarget) {
           return;
@@ -848,6 +909,116 @@ export function TaskRow({
   );
 }
 
+export function childHref(task: TimelineTask): string | undefined {
+  const route = parseDispatchReference(`dispatch://${task.issue_key ?? ""}`);
+  return route === undefined ? undefined : referenceHref(route);
+}
+
+export function ChildRow({
+  frame,
+  needs,
+  onFocus,
+  onOpen,
+  stop,
+  task,
+}: {
+  frame: Frame;
+  needs: readonly string[];
+  onFocus: (key: string) => void;
+  onOpen: (task: TimelineTask) => void;
+  stop: boolean;
+  task: TimelineTask;
+}): ReactNode {
+  const issue = task.issue_key ?? "";
+  const status = task.issue_status ?? "";
+  const href = childHref(task);
+  const name = frame.names.get(task.key);
+  const needRows = needs.flatMap((key) => {
+    const need = frame.names.get(key)?.name;
+    return need === undefined ? [] : [{ key, name: TIMELINE_WORDS.need(need) }];
+  });
+  const size =
+    task.estimate_minutes === null
+      ? undefined
+      : TIMELINE_WORDS.size(hoursWords(task.estimate_minutes * MINUTE));
+  const press = useNamePress(() => onOpen(task));
+  return (
+    <div
+      className={`group/row ${ROW} rounded-xs ${focusVisibleRing}`}
+      data-timeline-child={issue}
+      data-timeline-task={task.key}
+      {...press}
+      onFocus={(event) => {
+        if (event.target === event.currentTarget) onFocus(task.key);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== " " || event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onOpen(task);
+      }}
+      role="treeitem"
+      tabIndex={stop ? 0 : -1}
+    >
+      <div className={`${NAME} cursor-pointer`} data-timeline-name="">
+        <span
+          aria-hidden="true"
+          className={`absolute top-2 left-0 inline-flex size-[15px] ${statusTone(status)}`}
+        >
+          <StatusGlyph decorative status={status} testId={false} />
+        </span>
+        <span
+          className="line-clamp-2 font-semibold underline-offset-2 hover:underline"
+          title={
+            name === undefined
+              ? undefined
+              : [
+                  name.line,
+                  ...(needRows.length === 0 ? [] : [TIMELINE_WORDS.waits_for_all]),
+                  ...needRows.map((need) => need.name),
+                ].join("\n")
+          }
+          {...authorText}
+        >
+          {name?.name}
+        </span>
+        <span className={`${FACTS} truncate`} data-timeline-facts="" {...pageChrome}>
+          {href === undefined ? (
+            issue
+          ) : (
+            <Link
+              className={`rounded-xs underline underline-offset-2 ${focusVisibleRing}`}
+              data-timeline-issue=""
+              tabIndex={-1}
+              to={href}
+            >
+              {issue}
+            </Link>
+          )}
+          {` · ${issueStatusWord(status)}`}
+          {size === undefined ? null : ` · ${size}`}
+        </span>
+        {needRows.length === 0 ? null : (
+          <div
+            className={`sr-only group-focus-within/row:not-sr-only ${FACTS}`}
+            data-timeline-detail=""
+            {...pageChrome}
+          >
+            <span className="block">{TIMELINE_WORDS.waits_for_all}</span>
+            <ul className="m-0 list-none p-0">
+              {needRows.map((need) => (
+                <li key={need.key}>{need.name}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </div>
+      <div className={`${TRACK} min-h-8 max-[761px]:hidden`}>
+        <Lines frame={frame} />
+      </div>
+    </div>
+  );
+}
+
 export function AgentsRow({ agents, frame }: { agents: AgentsAtOnce; frame: Frame }): ReactNode {
   const most = Math.max(agents.most, 1);
   return (
@@ -935,10 +1106,7 @@ function OutputColumns({
       onKeyDown={move}
     >
       {columns.map((column, index) => {
-        const style = spanStyle(frame.axis, {
-          from: column.from,
-          to: column.from < frame.now ? Math.min(column.to, frame.now) : column.to,
-        });
+        const style = spanStyle(frame.axis, column);
         if (style === undefined) return null;
         const name = TIMELINE_WORDS.column(
           frame.when(column.from),

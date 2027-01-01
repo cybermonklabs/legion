@@ -289,6 +289,7 @@ export type {
   CreatePriorityInput,
   DeliverySettings,
   DeliverySettingsInput,
+  IssueTimeline,
   Member,
   PageOfArtifactV2,
   PageOfPersonNode,
@@ -306,6 +307,7 @@ export type {
   SearchResult,
   SearchResultsV2,
   Suggestions,
+  TimelineEstimateRatio,
   TimelineOutput,
   TimelineRun,
   TimelineTask,
@@ -314,7 +316,6 @@ export type {
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 import type {
-  IssueTimeline as IssueTimelineRead,
   SignedInUserV2,
   TimelineOutput,
   TimelineRun,
@@ -332,18 +333,6 @@ export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
 };
 
 export type { DefineInput, Definition, DefinitionAgent } from "@legion/contracts/dispatch-api-v2";
-
-export interface EstimateRatio {
-  readonly median: number;
-  readonly project: string;
-  readonly q25: number;
-  readonly q75: number;
-  readonly tasks: number;
-}
-
-export type IssueTimeline = IssueTimelineRead & {
-  readonly estimate_ratio?: EstimateRatio | null;
-};
 
 export type TimelineRole = TimelineRun["role"];
 

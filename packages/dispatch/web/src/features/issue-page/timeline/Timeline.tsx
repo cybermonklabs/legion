@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { issueTimelineQuery } from "../../../api/queries";
 import type { IssueTimeline, TimelineOutput, TimelineTask } from "../../../api/types";
@@ -7,10 +8,13 @@ import { SegmentedControl } from "../../../components/SegmentedControl";
 import { pageGanttLink, pageGanttPlanned, pageTimelineArrow } from "../../../theme/classes";
 import { focusVisibleRing } from "../../../theme/shell-classes";
 import { pageChrome } from "../page-structure";
+import { issueStatusWord } from "../page-words";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { useDispatchMinute } from "./minute-clock";
 import {
   AgentsRow,
+  ChildRow,
+  childHref,
   DOCUMENT_LOOK,
   FoldRow,
   type Frame,
@@ -38,6 +42,7 @@ import {
   forecasts,
   freedBy,
   instant,
+  isChild,
   lateChain,
   mostAtOnce,
   needArrows,
@@ -53,6 +58,7 @@ import {
   sendsBack,
   taskCounts,
   taskTimes,
+  timelineTasks,
   timeWindow,
   undatedTasks,
   waitingOn,
@@ -204,7 +210,7 @@ function EdgeButton({
 }
 
 function keyOf(
-  tasks: IssueTimeline["tasks"],
+  tasks: readonly TimelineTask[],
   outputs: readonly TimelineOutput[],
   columns: readonly OutputColumn[] | undefined,
   planned: boolean,
@@ -309,36 +315,40 @@ function TimelineChart({
       }),
     [timeZone]
   );
+  const all = useMemo(() => timelineTasks(read), [read]);
   const planned = useMemo(
-    () => (closed === undefined ? forecasts(read.tasks, now, ratio) : new Map<string, Span>()),
-    [closed, now, ratio, read.tasks]
+    () => (closed === undefined ? forecasts(all, now, ratio) : new Map<string, Span>()),
+    [all, closed, now, ratio]
   );
-  const needsOf = useMemo(() => openNeeds(read.tasks), [read.tasks]);
-  const waitedOn = useMemo(() => waitingOn(read.tasks), [read.tasks]);
+  const needsOf = useMemo(() => openNeeds(all), [all]);
+  const waitedOn = useMemo(() => waitingOn(all), [all]);
   const undated = useMemo(
-    () => (closed === undefined ? undatedTasks(read.tasks) : undefined),
-    [closed, read.tasks]
+    () => (closed === undefined ? undatedTasks(all) : undefined),
+    [all, closed]
   );
-  const waits = useMemo(() => waitsFor(read.tasks, planned), [planned, read.tasks]);
-  const { names, reads: nameReads } = useTaskNames(read.tasks, read.issue_key);
+  const waits = useMemo(() => waitsFor(all, planned), [all, planned]);
+  const { names, reads: nameReads } = useTaskNames(all, read.issue_key);
+  const navigate = useNavigate();
+  const openChild = (task: TimelineTask) => {
+    const href = childHref(task);
+    if (href !== undefined) navigate(href);
+  };
   const tasks = useMemo(() => {
     const shown =
-      only === undefined
-        ? read.tasks
-        : read.tasks.filter((task) => task.in_plan && only.has(task.key));
+      only === undefined ? all : all.filter((task) => task.in_plan && only.has(task.key));
     if (order === undefined) return shown;
     const place = new Map(order.map((key, index) => [key, index]));
     const rank = (task: TimelineTask) => place.get(task.key) ?? order.length;
     return [...shown].sort((one, other) => rank(one) - rank(other));
-  }, [only, order, read.tasks]);
+  }, [all, only, order]);
   const outputs = only === undefined ? read.outputs : [];
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const late = useMemo(
-    () => (closed === undefined ? lateChain(read.tasks, planned, due, now) : new Set<string>()),
-    [closed, due, now, planned, read.tasks]
+    () => (closed === undefined ? lateChain(all, planned, due, now) : new Set<string>()),
+    [all, closed, due, now, planned]
   );
   const span = timeWindow(
-    [...tasks.flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
+    [...tasks.filter((task) => !isChild(task)).flatMap(taskTimes), ...outputs.flatMap(outputTimes)],
     [
       ...tasks.flatMap((task) => planned.get(task.key)?.to ?? []),
       ...(due === undefined || closed !== undefined ? [] : [due]),
@@ -353,9 +363,10 @@ function TimelineChart({
     clock
   );
   const reach = SINCE_SPANS[since];
-  const finish = closed === undefined ? finishOf(read.tasks, planned, due) : undefined;
-  const most = mostAtOnce(read.tasks, now);
-  const freed = useMemo(() => freedBy(read.tasks, planned, now), [now, planned, read.tasks]);
+  const finish = closed === undefined ? finishOf(all, planned, due) : undefined;
+  const most = mostAtOnce(all, now);
+  const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
+  const historyFailed = ratio === null && read.signs_incomplete === true;
   const frame: Frame = {
     axis,
     closed: closed !== undefined,
@@ -367,6 +378,7 @@ function TimelineChart({
         ? undefined
         : { at: finish.at, late: finish.late !== undefined && finish.late > 0 },
     freed,
+    historyFailed,
     late,
     most,
     names,
@@ -377,7 +389,7 @@ function TimelineChart({
   };
   const finishDetail = [
     ...(ratio === null
-      ? [TIMELINE_WORDS.finish_no_history]
+      ? [historyFailed ? TIMELINE_WORDS.finish_history_failed : TIMELINE_WORDS.finish_no_history]
       : [
           TIMELINE_WORDS.expected_history(
             ratio.project,
@@ -387,9 +399,17 @@ function TimelineChart({
         ]),
     TIMELINE_WORDS.finish_at_once(most),
   ].join(" ");
-  const counts = taskCounts(read.tasks);
+  const counts = taskCounts(all);
+  const columnsEnd = Math.min(axis.to, now);
   const columns =
-    outputs.length === 0 ? undefined : outputColumns(outputs, axis.from, axis.to, room);
+    outputs.length === 0 || columnsEnd <= axis.from
+      ? undefined
+      : outputColumns(
+          outputs,
+          axis.from,
+          columnsEnd,
+          (room * (columnsEnd - axis.from)) / (axis.to - axis.from)
+        );
   const agents = agentsAtOnce(tasks, axis.from, Math.min(now, axis.to), now);
   const [pointed, setPointed] = useState<string | undefined>(undefined);
   const [within, setWithin] = useState<string | undefined>(undefined);
@@ -429,8 +449,9 @@ function TimelineChart({
     pageKeys,
     onEnter: (key) => {
       const task = tasks.find((one) => one.key === key);
-      if (task !== undefined) onEnterRow?.(task);
-      else open(key);
+      if (task === undefined) open(key);
+      else if (isChild(task)) openChild(task);
+      else onEnterRow?.(task);
     },
   });
   useLayoutEffect(() => {
@@ -582,6 +603,7 @@ function TimelineChart({
         {read.tasks.length === 0 ? null : (
           <p className="m-0 text-sm" data-timeline-counts="" {...pageChrome}>
             {TIMELINE_WORDS.counts(counts.done, counts.underWay, counts.notStarted)}
+            {read.omitted_tasks > 0 ? ` ${TIMELINE_WORDS.omitted(read.omitted_tasks)}` : null}
           </p>
         )}
         {finish === undefined ? null : (
@@ -733,6 +755,25 @@ function TimelineChart({
                 onOpen={open}
                 rowKey={task.key}
                 stop={task.key === stop}
+                words={
+                  task.issue === undefined
+                    ? undefined
+                    : TIMELINE_WORDS.child_folded(
+                        task.issue.key,
+                        task.tasks.length,
+                        issueStatusWord(task.issue.status)
+                      )
+                }
+              />
+            ) : isChild(task) ? (
+              <ChildRow
+                frame={frame}
+                key={task.key}
+                needs={needsOf.get(task.key) ?? []}
+                onFocus={setFocused}
+                onOpen={openChild}
+                stop={task.key === stop}
+                task={task}
               />
             ) : (
               <TaskRow

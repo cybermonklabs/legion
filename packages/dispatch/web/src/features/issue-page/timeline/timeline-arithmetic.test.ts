@@ -15,6 +15,7 @@ import {
   hoursWords,
   idleSince,
   instant,
+  isDone,
   lateChain,
   MINUTE,
   mostAtOnce,
@@ -30,11 +31,15 @@ import {
   taskCounts,
   taskState,
   taskTimes,
+  timelineTaskId,
+  timelineTasks,
   timeWindow,
   undatedTasks,
+  waitingOn,
   waitsFor,
 } from "./timeline-arithmetic";
 import {
+  childTask,
   hoursFromNow,
   TIMELINE_NOW as NOW,
   pullRequest,
@@ -849,4 +854,134 @@ test("outputs turn into columns only when more than twenty of them would touch, 
   );
   expect(outputColumns(spread, at(-20), at(0), room)).toBeUndefined();
   expect(outputColumns(touching(30), at(-20), at(0), 0)).toBeUndefined();
+});
+
+test("a child task is named by its issue and key, its needs in its own issue and to the parent issue turn into the same names, and a child issue closed as done finishes it then", () => {
+  const read = {
+    issue_key: "ROOT-1",
+    tasks: [
+      timelineTask("a", { needs: ["CHILD-2/b"] }),
+      childTask("CHILD-2", "b", { needs: ["c", "ROOT-1/a", "OTHER-3/d"] }),
+      childTask("CHILD-2", "c", { issue_closed_at: hoursFromNow(-5), issue_status: "done" }),
+    ],
+  };
+  const tasks = timelineTasks(read);
+  expect(read.tasks.map(timelineTaskId)).toEqual(["a", "CHILD-2/b", "CHILD-2/c"]);
+  expect(tasks.map((task) => [task.key, task.needs])).toEqual([
+    ["a", ["CHILD-2/b"]],
+    ["CHILD-2/b", ["CHILD-2/c", "a", "OTHER-3/d"]],
+    ["CHILD-2/c", []],
+  ]);
+  expect(tasks.map((task) => [isDone(task), task.done_at])).toEqual([
+    [false, null],
+    [false, null],
+    [true, hoursFromNow(-5)],
+  ]);
+});
+
+test("a task is finished by its done flag where the read has one, with no time too, and by its done time where it has none", () => {
+  expect(
+    [
+      timelineTask("a", { done: true }),
+      timelineTask("b", { done: false, done_at: hoursFromNow(-1) }),
+      timelineTask("c", { done_at: hoursFromNow(-1) }),
+      timelineTask("d"),
+    ].map((task) => [isDone(task), taskState(task)])
+  ).toEqual([
+    [true, "done"],
+    [false, "not_started"],
+    [true, "done"],
+    [false, "not_started"],
+  ]);
+  const planned = forecasts(
+    [timelineTask("a", { done: true }), timelineTask("b", { estimate_minutes: 60, needs: ["a"] })],
+    NOW
+  );
+  expect([planned.has("a"), planned.get("b")]).toEqual([false, { from: NOW, to: at(1) }]);
+});
+
+test("a retrospective run is not in the hours used: an implement run of 2 hours and a retrospective of 1 hour use 2 hours", () => {
+  const task = timelineTask("t1", {
+    done_at: hoursFromNow(-1),
+    runs: [
+      timelineRun("implement", -4, -2),
+      timelineRun("review", -2, -1, { retrospective: true, session_id: "retro" }),
+    ],
+  });
+  expect(hoursUsed(task, NOW)).toBe(2 * HOUR);
+});
+
+test("a task that waits for an open child task has no forecast and names it, one that waits for a child closed as done starts when it closed, and a child task gets no forecast", () => {
+  const tasks = timelineTasks({
+    issue_key: "ROOT-1",
+    tasks: [
+      timelineTask("t", { needs: ["CHILD-2/open"] }),
+      timelineTask("u", { needs: ["CHILD-2/closed"] }),
+      childTask("CHILD-2", "open"),
+      childTask("CHILD-2", "closed", { issue_closed_at: hoursFromNow(-3), issue_status: "done" }),
+    ],
+  });
+  const planned = forecasts(tasks, NOW);
+  expect([...planned.keys()]).toEqual(["u"]);
+  expect(planned.get("u")).toEqual({ from: NOW, to: at(1) });
+  expect([...undatedTasks(tasks)]).toEqual([["t", { cause: "CHILD-2/open", kind: "child" }]]);
+});
+
+test("forecasts, the late chain, arrows and what waits end on a circle across issues and on a task that needs itself", () => {
+  const tasks = timelineTasks({
+    issue_key: "PARENT-1",
+    tasks: [
+      timelineTask("a", { needs: ["CHILD-2/b"] }),
+      childTask("CHILD-2", "b", { needs: ["PARENT-1/a"] }),
+      timelineTask("s", { needs: ["s"] }),
+      timelineTask("r", { estimate_minutes: 120, runs: [timelineRun("implement", -1, null)] }),
+    ],
+  });
+  const planned = forecasts(tasks, NOW);
+  expect([...planned.keys()]).toEqual(["r"]);
+  expect([...lateChain(tasks, planned, at(0.5), NOW)]).toEqual(["r"]);
+  expect(needArrows(tasks, planned, "a")).toEqual([]);
+  expect([...waitingOn(tasks)]).toEqual([
+    ["CHILD-2/b", 1],
+    ["a", 1],
+  ]);
+  expect([...undatedTasks(tasks)]).toEqual([
+    ["a", { kind: "circle", next: "CHILD-2/b" }],
+    ["s", { kind: "itself" }],
+  ]);
+});
+
+test("more than five tasks of one child issue fold into one with its issue, five or fewer stay, a run of idle tasks takes in no child task, and a closed child task is no row with work", () => {
+  const child = (issue: string, count: number, extra = {}) =>
+    Array.from({ length: count }, (_unused, index) => childTask(issue, `c${index}`, extra));
+  const idle = Array.from({ length: 6 }, (_unused, index) =>
+    timelineTask(`i${index}`, { estimate_minutes: null })
+  );
+  const tasks = timelineTasks({
+    issue_key: "ROOT-1",
+    tasks: [
+      timelineTask("a", { runs: [timelineRun("implement", -2, -1)] }),
+      ...idle,
+      ...child("CHILD-2", 6, { estimate_minutes: null }),
+      ...child("CHILD-3", 5),
+      ...child("CHILD-4", 6, { issue_closed_at: hoursFromNow(-1), issue_status: "done" }),
+    ],
+  });
+  const rows = foldRuns(tasks);
+  expect(
+    rows.map((row) =>
+      "tasks" in row ? `${row.key}:${row.tasks.length}:${row.issue?.status ?? ""}` : row.key
+    )
+  ).toEqual([
+    "a",
+    "+i0:6:",
+    "+CHILD-2/c0:6:in_progress",
+    "CHILD-3/c0",
+    "CHILD-3/c1",
+    "CHILD-3/c2",
+    "CHILD-3/c3",
+    "CHILD-3/c4",
+    "+CHILD-4/c0:6:done",
+  ]);
+  expect(taskCounts(tasks)).toEqual({ done: 0, notStarted: 6, underWay: 1 });
 });

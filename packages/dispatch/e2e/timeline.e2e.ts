@@ -5,7 +5,11 @@ import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 
 import type { IssueTimeline } from "../web/src/api/types";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { EMPTY_STATE_LINES, PLAN_WORDS } from "../web/src/features/issue-page/page-words";
+import {
+  EMPTY_STATE_LINES,
+  issueStatusWord,
+  PLAN_WORDS,
+} from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { TIMELINE_WORDS } from "../web/src/features/issue-page/timeline/timeline-words";
 import { pageGanttLink, pageGanttNow, pageTimelinePullOpen } from "../web/src/theme/classes";
@@ -19,6 +23,7 @@ import {
   patchIssue,
   putStep,
 } from "./api";
+import { whileStagedElementsAreCreated } from "./block-schema";
 import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
@@ -890,6 +895,58 @@ test("a run that starts while the timeline is open shows on its row without a re
       await page.evaluate(() => (window as unknown as { stayed?: boolean }).stayed),
       "the page reloaded to show the run"
     ).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): seeds an issue with one task that waits for a task of its child issue, and reads
+// the timeline once.
+test("a child issue's tasks are rows that name the issue and its status, and a press opens the child", async ({
+  browser,
+}) => {
+  await createProject({ key: "TLJ", name: "Timeline children" });
+  const parent = await createIssue({ project: "TLJ", title: "Build the assembly" });
+  const child = await createIssue({ parent: parent.key, project: "TLJ", title: "Build a part" });
+  await createIssueArtifact(child.key, {
+    content:
+      ':::plan_task{#c1 size="90"}\nCut the bracket\n:::\n\n:::plan_task{#c2}\nDrill the holes\n:::\n',
+    name: "plan.md",
+  });
+  const need = `dispatch://${child.key}/artifact/plan-md#b-c1`;
+  await whileStagedElementsAreCreated(() =>
+    createIssueArtifact(parent.key, {
+      content: `:::plan_task{#t1 size="60" needs="${need}"}\nFit the bracket\n:::\n`,
+      name: "plan.md",
+    })
+  );
+
+  const { context, page } = await readerOn(browser, "alice");
+  try {
+    const read = await openTimeline(page, parent.key);
+    expect(read.tasks.map((task) => [task.issue_key ?? null, task.key])).toEqual([
+      [null, "t1"],
+      [child.key, "c1"],
+      [child.key, "c2"],
+    ]);
+    expect(read.tasks.map((task) => task.issue_status ?? null)).toEqual([null, "triage", "triage"]);
+    const first = row(page, `${child.key}/c1`);
+    await expect(first).toHaveAttribute("data-timeline-child", child.key);
+    await expect(first.locator("[data-timeline-facts]")).toHaveText(
+      `${child.key} · ${issueStatusWord("triage")} · ${TIMELINE_WORDS.size("1.5h")}`
+    );
+    await expect(row(page, `${child.key}/c2`).locator("[data-timeline-facts]")).toHaveText(
+      `${child.key} · ${issueStatusWord("triage")}`
+    );
+    await expect(first).not.toContainText(TIMELINE_WORDS.states.not_started);
+    await expect(row(page, "t1").locator("[data-timeline-undated]")).toHaveText(
+      TIMELINE_WORDS.no_date_child("Cut the bracket", child.key)
+    );
+    await expect(timeline(page).locator("[data-timeline-counts]")).toHaveText(
+      TIMELINE_WORDS.counts(0, 0, 1)
+    );
+    await first.locator("[data-author-text]").click();
+    await expect(page).toHaveURL(new RegExp(`/${child.key}(?:[/?#]|$)`));
   } finally {
     await context.close();
   }

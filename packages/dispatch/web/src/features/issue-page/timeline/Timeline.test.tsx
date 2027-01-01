@@ -13,7 +13,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { api } from "../../../api/client";
@@ -26,8 +26,9 @@ import { KeymapProvider } from "../../shell/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../shell/keymap";
 import { PLAN_WORDS } from "../page-words";
 import { Timeline, type TimelineProps } from "./Timeline";
-import { DOCUMENT_LOOK, MERGED_LOOK } from "./TimelineRows";
+import { childHref, DOCUMENT_LOOK, MERGED_LOOK } from "./TimelineRows";
 import {
+  childTask,
   hoursFromNow,
   pullRequest,
   TIMELINE_KEY,
@@ -2031,7 +2032,7 @@ test("rows follow the order the page gives, the rest after them, and j and k fol
   }
 });
 
-test("a press on a row's name cell hands the page its task, and a press on a link, the track or selected text does not", async () => {
+test("a press on a row's name cell hands the page its task, and a press on a link, the track or a drag across the name does not", async () => {
   const user = userEvent.setup();
   const pressed: string[] = [];
   const view = renderTimeline(
@@ -2054,11 +2055,12 @@ test("a press on a row's name cell hands the page its task, and a press on a lin
     await user.click(link);
     await user.click(rowOf(view, "a").querySelector("[data-timeline-track]") as HTMLElement);
     expect(pressed).toEqual(["a"]);
-    const selection = spyOn(window, "getSelection").mockReturnValue({
-      toString: () => "Task a",
-    } as Selection);
-    await user.click(name as HTMLElement);
-    selection.mockRestore();
+    const words = name?.querySelector<HTMLElement>(".font-semibold") as HTMLElement;
+    await user.pointer([
+      { coords: { clientX: 10, clientY: 10 }, keys: "[MouseLeft>]", target: words },
+      { coords: { clientX: 40, clientY: 10 }, target: words },
+      { coords: { clientX: 40, clientY: 10 }, keys: "[/MouseLeft]", target: words },
+    ]);
     expect(pressed).toEqual(["a"]);
     act(() => rowOf(view, "a").focus());
     await user.keyboard(" ");
@@ -2073,6 +2075,34 @@ test("a press on a row's name cell hands the page its task, and a press on a lin
     );
   } finally {
     plain.unmount();
+  }
+});
+
+test("a press opens the row whose name took the pointer even when the rows move before it lifts, and a drag or another button does not", async () => {
+  const user = userEvent.setup();
+  const pressed: string[] = [];
+  const view = renderTimeline(timelineRead([timelineTask("a"), timelineTask("b")]), {
+    onPressRow: (task) => pressed.push(task.key),
+  });
+  try {
+    const name = (key: string) =>
+      rowOf(view, key).querySelector<HTMLElement>(".font-semibold") as HTMLElement;
+    const lift = async (key: string, clientX: number, clientY: number) => {
+      await user.pointer([
+        { coords: { clientX: 100, clientY: 100 }, keys: "[MouseLeft>]", target: name(key) },
+        { coords: { clientX, clientY }, target: document.body },
+        { coords: { clientX, clientY }, keys: "[/MouseLeft]", target: document.body },
+      ]);
+    };
+    await lift("b", 102, 103);
+    expect(pressed).toEqual(["b"]);
+    await lift("b", 100, 130);
+    await user.pointer({ keys: "[MouseRight]", target: name("b") });
+    expect(pressed).toEqual(["b"]);
+    act(() => name("a").click());
+    expect(pressed).toEqual(["b", "a"]);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -2213,6 +2243,13 @@ test("outputs with no task that would touch draw as columns of merged pull reque
         ends.every((end) => end <= nowAt + 1e-9),
         `ends ${ends.at(-1)}, now ${nowAt}`
       ).toBe(true);
+      const widths = columns.map((column) =>
+        Number.parseFloat(column.parentElement?.style.width ?? "NaN")
+      );
+      expect(
+        widths.every((width) => Math.abs(width - (widths[0] ?? Number.NaN)) < 1e-6),
+        `widths ${widths.join(", ")}`
+      ).toBe(true);
       expect(columns.map((column) => column.tabIndex).filter((index) => index === 0)).toHaveLength(
         1
       );
@@ -2267,6 +2304,156 @@ test("on a phone the key waits behind a Key button that opens and closes it", as
     expect(key?.className).not.toContain("max-[761px]:hidden");
     await user.click(button as HTMLElement);
     expect(key?.className).toContain("max-[761px]:hidden");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a child issue's task is a row with its issue and status, its name, what it waits for and its size, with no bar, date or state, and counts toward nothing", async () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", { runs: [timelineRun("implement", -1, null)] }),
+      timelineTask("b", { estimate_minutes: null }),
+      childTask("INFRA-3571", "t1", {
+        estimate_minutes: 120,
+        label: "Prove the parser.",
+        needs: ["t2", `${TIMELINE_KEY}/a`],
+      }),
+      childTask("INFRA-3571", "t2", { estimate_minutes: null, label: "Write the lemma." }),
+    ])
+  );
+  try {
+    await waitFor(() =>
+      expect(rowOf(view, "INFRA-3571/t1").textContent).toContain("Prove the parser.")
+    );
+    const row = rowOf(view, "INFRA-3571/t1");
+    expect(row.getAttribute("data-timeline-child")).toBe("INFRA-3571");
+    expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe(
+      "INFRA-3571 · In progress · 2h estimate"
+    );
+    expect(row.querySelector("a[data-timeline-issue]")?.getAttribute("href")).toBe(
+      childHref(childTask("INFRA-3571", "t1")) ?? "no link"
+    );
+    expect(
+      [...row.querySelectorAll("[data-timeline-detail] li")].map((need) => need.textContent)
+    ).toEqual(["Write the lemma", "Task a"]);
+    expect(row.querySelectorAll('[role="img"]')).toHaveLength(0);
+    expect(rowOf(view, "INFRA-3571/t2").querySelector("[data-timeline-facts]")?.textContent).toBe(
+      "INFRA-3571 · In progress"
+    );
+    for (const key of ["INFRA-3571/t1", "INFRA-3571/t2"]) {
+      expect(rowOf(view, key).textContent).not.toMatch(/not started|no estimate|no date|by \d/i);
+    }
+    expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
+      "1 being worked on, 1 not started."
+    );
+    expect(view.container.querySelector("[data-timeline-finish]")?.textContent).toContain(
+      TIMELINE_WORDS.finish_unestimated(1)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on a child task's name or Enter on its row opens the child issue", async () => {
+  const user = userEvent.setup();
+  const task = childTask("INFRA-3571", "t1", { label: "Prove the parser." });
+  function Where(): ReactNode {
+    return <output data-where="">{useLocation().pathname}</output>;
+  }
+  const drawn = () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    client.setQueryData(
+      issueTimelineQuery(TIMELINE_KEY).queryKey,
+      timelineRead([timelineTask("a"), task])
+    );
+    return render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <KeymapProvider>
+            <IssueScope />
+            <Timeline issueKey={TIMELINE_KEY} />
+            <Where />
+          </KeymapProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
+  const where = (view: RenderResult) =>
+    view.container.querySelector("[data-where]")?.textContent ?? null;
+  const pressed = drawn();
+  try {
+    await waitFor(() =>
+      expect(rowOf(pressed, "INFRA-3571/t1").textContent).toContain("Prove the parser.")
+    );
+    const name = rowOf(pressed, "INFRA-3571/t1").querySelector("[data-author-text]");
+    if (name !== null) await user.click(name);
+    expect(where(pressed)).toBe(childHref(task) ?? "no link");
+  } finally {
+    pressed.unmount();
+  }
+  const entered = drawn();
+  try {
+    await user.tab();
+    await user.keyboard("j");
+    expect(focusedRow()).toBe("INFRA-3571/t1");
+    await user.keyboard("{Enter}");
+    expect(where(entered)).toBe(childHref(task) ?? "no link");
+  } finally {
+    entered.unmount();
+  }
+});
+
+test("more than five tasks of one child issue fold into one row naming the issue, how many tasks and its status", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a"),
+      ...Array.from({ length: 7 }, (_unused, index) => childTask("INFRA-3571", `t${index}`)),
+    ])
+  );
+  try {
+    expect(rowOf(view, "+INFRA-3571/t0").textContent).toBe("INFRA-3571: 7 tasks, in progress");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the page says how many tasks the read left out, a task done with no time is finished with no date, a retrospective counts no hours, and a failed history read says so", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead(
+      [
+        timelineTask("a", {
+          done: true,
+          runs: [
+            timelineRun("implement", -4, -2),
+            timelineRun("review", -2, -1, { retrospective: true }),
+          ],
+        }),
+        timelineTask("b"),
+      ],
+      { omitted_tasks: 12, signs_incomplete: true }
+    )
+  );
+  try {
+    expect(view.container.querySelector("[data-timeline-counts]")?.textContent).toBe(
+      "1 finished, 1 not started. 12 more tasks are left out."
+    );
+    const row = rowOf(view, "a");
+    expect(row.querySelector(".sr-only")?.textContent).toBe("Done: ");
+    expect(row.querySelector("[data-timeline-facts]")?.textContent).toBe("took 2h, 1h expected");
+    expect(row.querySelectorAll("[data-timeline-run]")).toHaveLength(2);
+    expect(rowOf(view, "b").querySelector("[data-timeline-hours]")?.getAttribute("title")).toBe(
+      "The agent wrote 1h. The history could not be read."
+    );
+    const button = view.container.querySelector<HTMLElement>("[data-timeline-finish-button]");
+    if (button !== null) await user.click(button);
+    expect(view.container.querySelector("[data-timeline-finish-detail]")?.textContent).toBe(
+      "Hours as the agents wrote them; the history could not be read. At most 1 task at once, as so far."
+    );
+    expect(TIMELINE_WORDS.omitted(1)).toBe("1 more task is left out.");
   } finally {
     view.unmount();
   }

@@ -1,5 +1,5 @@
 import type {
-  EstimateRatio,
+  TimelineEstimateRatio,
   TimelineOutput,
   TimelinePullRequest,
   TimelineRole,
@@ -69,7 +69,7 @@ function unionLength(spans: readonly Span[]): number {
 export function hoursUsed(task: TimelineTask, now: number): number {
   return unionLength(
     task.runs.flatMap((run) => {
-      const span = run.role === "plan" ? undefined : runSpan(run, now);
+      const span = run.role === "plan" || run.retrospective ? undefined : runSpan(run, now);
       return span === undefined ? [] : [span];
     })
   );
@@ -92,15 +92,47 @@ export function agentCount(task: TimelineTask): number {
   return new Set(task.runs.flatMap((run) => agentOf(run) ?? [])).size;
 }
 
+export function timelineTaskId(task: TimelineTask): string {
+  return task.issue_key === undefined ? task.key : `${task.issue_key}/${task.key}`;
+}
+
+export function isChild(task: TimelineTask): boolean {
+  return task.issue_key !== undefined;
+}
+
+export function isDone(task: TimelineTask): boolean {
+  return task.done ?? task.done_at !== null;
+}
+
+export function timelineTasks(read: {
+  readonly issue_key: string;
+  readonly tasks: readonly TimelineTask[];
+}): readonly TimelineTask[] {
+  const needOf = (task: TimelineTask, need: string): string => {
+    const cut = need.indexOf("/");
+    if (cut === -1) return task.issue_key === undefined ? need : `${task.issue_key}/${need}`;
+    return need.slice(0, cut) === read.issue_key ? need.slice(cut + 1) : need;
+  };
+  return read.tasks.map((task) => ({
+    ...task,
+    key: timelineTaskId(task),
+    needs: task.needs.map((need) => needOf(task, need)),
+    ...(isChild(task) && task.issue_closed_at !== undefined
+      ? { done: true, done_at: task.issue_closed_at }
+      : {}),
+  }));
+}
+
 export function openNeeds(tasks: readonly TimelineTask[]): ReadonlyMap<string, readonly string[]> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   return new Map(
-    tasks.map((task) => [
-      task.key,
-      [...new Set(task.needs)].filter(
-        (key) => key !== task.key && byKey.get(key)?.done_at === null
-      ),
-    ])
+    tasks.map((task) => {
+      const open = [...new Set(task.needs)].filter((key) => {
+        const need = byKey.get(key);
+        return key !== task.key && need !== undefined && !isDone(need);
+      });
+      return [task.key, open];
+    })
   );
 }
 
@@ -169,6 +201,7 @@ export function outputColumns(
 export const FOLD_AFTER = 5;
 
 export interface Fold {
+  readonly issue?: { readonly key: string; readonly status: string };
   readonly key: string;
   readonly tasks: readonly TimelineTask[];
 }
@@ -176,28 +209,41 @@ export interface Fold {
 export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask | Fold)[] {
   const rows: (TimelineTask | Fold)[] = [];
   let run: TimelineTask[] = [];
+  let held: string | undefined;
   const close = () => {
-    if (run.length > FOLD_AFTER) rows.push({ key: `+${run[0]?.key}`, tasks: run });
-    else rows.push(...run);
+    const first = run[0];
+    if (first === undefined || run.length <= FOLD_AFTER) rows.push(...run);
+    else
+      rows.push({
+        key: `+${first.key}`,
+        tasks: run,
+        ...(isChild(first)
+          ? { issue: { key: first.issue_key ?? "", status: first.issue_status ?? "" } }
+          : {}),
+      });
     run = [];
   };
   for (const task of tasks) {
-    if (task.estimate_minutes === null && taskState(task) === "not_started") {
-      run.push(task);
-    } else {
-      close();
-      rows.push(task);
-    }
+    const group = isChild(task)
+      ? task.issue_key
+      : task.estimate_minutes === null && taskState(task) === "not_started"
+        ? ""
+        : undefined;
+    if (group !== held) close();
+    held = group;
+    if (group === undefined) rows.push(task);
+    else run.push(task);
   }
   close();
+  const idleFold = (row: TimelineTask | Fold) => "tasks" in row && row.issue === undefined;
   let worked = -1;
   rows.forEach((row, index) => {
-    if (!("tasks" in row) && taskState(row) !== "not_started") worked = index;
+    if (!("tasks" in row) && !isChild(row) && taskState(row) !== "not_started") worked = index;
   });
   const before = rows.slice(0, worked + 1);
   return [
-    ...before.filter((row) => !("tasks" in row)),
-    ...before.filter((row) => "tasks" in row),
+    ...before.filter((row) => !idleFold(row)),
+    ...before.filter(idleFold),
     ...rows.slice(worked + 1),
   ];
 }
@@ -209,7 +255,7 @@ export interface TaskCounts {
 }
 
 export function taskCounts(tasks: readonly TimelineTask[]): TaskCounts {
-  const states = tasks.map(taskState);
+  const states = tasks.filter((task) => !isChild(task)).map(taskState);
   return {
     done: states.filter((state) => state === "done").length,
     notStarted: states.filter((state) => state === "not_started").length,
@@ -220,7 +266,7 @@ export function taskCounts(tasks: readonly TimelineTask[]): TaskCounts {
 export function waitingOn(tasks: readonly TimelineTask[]): ReadonlyMap<string, number> {
   const counts = new Map<string, number>();
   for (const task of tasks) {
-    if (task.done_at !== null) continue;
+    if (isDone(task)) continue;
     for (const key of new Set(task.needs)) {
       if (key !== task.key) counts.set(key, (counts.get(key) ?? 0) + 1);
     }
@@ -238,13 +284,13 @@ export function idleSince(task: TimelineTask, now: number): number | undefined {
 }
 
 export function taskState(task: TimelineTask): TaskState {
-  if (task.done_at !== null) return "done";
+  if (isDone(task)) return "done";
   return task.runs.some((run) => run.role !== "plan") ? "under_way" : "not_started";
 }
 
 export function expectedMinutes(
   task: TimelineTask,
-  ratio: EstimateRatio | null | undefined
+  ratio: TimelineEstimateRatio | null | undefined
 ): number | undefined {
   return task.estimate_minutes === null ? undefined : task.estimate_minutes * (ratio?.median ?? 1);
 }
@@ -285,8 +331,9 @@ function datedTasks(tasks: readonly TimelineTask[]): ReadonlySet<string> {
     if (seen.has(task.key)) return false;
     const through = new Set([...seen, task.key]);
     const answer =
-      task.done_at !== null ||
-      (task.in_plan &&
+      isDone(task) ||
+      (!isChild(task) &&
+        task.in_plan &&
         task.estimate_minutes !== null &&
         task.needs.every((key) => {
           const need = byKey.get(key);
@@ -301,7 +348,7 @@ function datedTasks(tasks: readonly TimelineTask[]): ReadonlySet<string> {
 export function forecasts(
   tasks: readonly TimelineTask[],
   now: number,
-  ratio?: EstimateRatio | null
+  ratio?: TimelineEstimateRatio | null
 ): ReadonlyMap<string, Span> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   const dated = datedTasks(tasks);
@@ -319,9 +366,9 @@ export function forecasts(
     return to;
   };
   for (const task of tasks) {
-    if (task.done_at !== null) ends.set(task.key, instant(task.done_at) ?? now);
+    if (isDone(task)) ends.set(task.key, instant(task.done_at) ?? now);
   }
-  const open = tasks.filter((task) => task.done_at === null && dated.has(task.key));
+  const open = tasks.filter((task) => !isDone(task) && dated.has(task.key));
   const going = (task: TimelineTask): boolean =>
     task.runs.some(
       (run) => run.role !== "plan" && runOpen(run) && (instant(run.started_at) ?? now) <= now
@@ -358,11 +405,11 @@ export function forecasts(
 export type Undated =
   | { readonly kind: "itself" }
   | { readonly kind: "circle"; readonly next: string }
-  | { readonly kind: "estimate" | "outside" | "date"; readonly cause: string };
+  | { readonly kind: "estimate" | "outside" | "date" | "child"; readonly cause: string };
 
 function circles(tasks: readonly TimelineTask[]): ReadonlyMap<string, Undated> {
   const open = new Map(
-    tasks.filter((task) => task.done_at === null).map((task) => [task.key, task] as const)
+    tasks.filter((task) => !isDone(task)).map((task) => [task.key, task] as const)
   );
   const needsOf = (task: TimelineTask) =>
     task.needs.flatMap((key) => {
@@ -401,8 +448,9 @@ export function undatedTasks(tasks: readonly TimelineTask[]): ReadonlyMap<string
     let dateless: string | undefined;
     for (let key = next.shift(); key !== undefined; key = next.shift()) {
       const need = byKey.get(key);
-      if (need === undefined || seen.has(key) || need.done_at !== null) continue;
+      if (need === undefined || seen.has(key) || isDone(need)) continue;
       seen.add(key);
+      if (isChild(need)) return { cause: key, kind: "child" };
       if (!need.in_plan) return { cause: key, kind: "outside" };
       if (need.estimate_minutes === null) return { cause: key, kind: "estimate" };
       if (circled.has(key)) dateless ??= key;
@@ -412,7 +460,7 @@ export function undatedTasks(tasks: readonly TimelineTask[]): ReadonlyMap<string
   };
   const undated = new Map<string, Undated>();
   for (const task of tasks) {
-    if (!task.in_plan || task.done_at !== null) continue;
+    if (!task.in_plan || isDone(task) || isChild(task)) continue;
     const why =
       circled.get(task.key) ?? (task.estimate_minutes === null ? undefined : reason(task));
     if (why !== undefined) undated.set(task.key, why);
@@ -435,11 +483,11 @@ export function needArrows(
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   return tasks.flatMap((task): Arrow[] => {
     const bar = planned.get(task.key);
-    if (task.done_at !== null || bar === undefined || bar.to <= bar.from) return [];
+    if (isDone(task) || bar === undefined || bar.to <= bar.from) return [];
     const all = [...new Set(task.needs)].flatMap((key): Arrow[] => {
       const need = byKey.get(key);
       const end = planned.get(key)?.to;
-      return need === undefined || key === task.key || need.done_at !== null || end === undefined
+      return need === undefined || key === task.key || isDone(need) || end === undefined
         ? []
         : [{ at: end, from: key, start: bar.from, to: task.key }];
     });
@@ -457,7 +505,7 @@ export function freedBy(
   planned: ReadonlyMap<string, Span>,
   now: number
 ): ReadonlyMap<string, string> {
-  const open = tasks.filter((task) => task.done_at === null && planned.has(task.key));
+  const open = tasks.filter((task) => !isDone(task) && planned.has(task.key));
   const endOf = (key: string) => planned.get(key)?.to;
   const freed = new Map<string, string>();
   for (const task of open) {
@@ -483,10 +531,10 @@ export function waitsFor(
   const waits = new Map<string, Waits>();
   const endOf = (key: string) => planned.get(key)?.to ?? Number.POSITIVE_INFINITY;
   for (const task of tasks) {
-    if (task.done_at !== null || taskState(task) !== "not_started") continue;
+    if (isChild(task) || taskState(task) !== "not_started") continue;
     const open = [...new Set(task.needs)].flatMap((key) => {
       const need = byKey.get(key);
-      return need === undefined || key === task.key || need.done_at !== null ? [] : [need];
+      return need === undefined || key === task.key || isDone(need) ? [] : [need];
     });
     const last = open.reduce<TimelineTask | undefined>(
       (held, need) => (held === undefined || endOf(need.key) > endOf(held.key) ? need : held),
@@ -508,13 +556,11 @@ export function finishOf(
   planned: ReadonlyMap<string, Span>,
   due: number | undefined
 ): Finish | undefined {
-  const ends = tasks.flatMap((task) =>
-    task.done_at === null ? (planned.get(task.key)?.to ?? []) : []
-  );
+  const ends = tasks.flatMap((task) => (isDone(task) ? [] : (planned.get(task.key)?.to ?? [])));
   if (ends.length === 0) return undefined;
   const at = Math.max(...ends);
   const unestimated = tasks.filter(
-    (task) => task.in_plan && task.done_at === null && task.estimate_minutes === null
+    (task) => !isChild(task) && task.in_plan && !isDone(task) && task.estimate_minutes === null
   ).length;
   const late = due === undefined ? undefined : Math.max(0, Math.ceil((at - due) / DAY));
   return { at, late, unestimated };
@@ -529,7 +575,7 @@ export function lateChain(
   const open = new Map(
     tasks.flatMap((task) => {
       const bar = planned.get(task.key);
-      return task.done_at === null && bar !== undefined ? [[task.key, { bar, task }] as const] : [];
+      return !isDone(task) && bar !== undefined ? [[task.key, { bar, task }] as const] : [];
     })
   );
   const endOf = (key: string) => open.get(key)?.bar.to ?? Number.NEGATIVE_INFINITY;

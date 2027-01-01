@@ -34,8 +34,11 @@ export const TIMELINE_WORDS = {
   expected_history: (project: string, times: number, range?: string) =>
     `${project} tasks take ${Math.round(times * 10) / 10} times as long as the agents estimate${range === undefined ? "" : ` ${range}`}.`,
   expected_no_history: "No history yet.",
+  expected_history_failed: "The history could not be read.",
   expected_written: (hours: string) => `The agent wrote ${hours}.`,
   folded: (count: number) => `${count} tasks, not started, no estimate`,
+  child_folded: (issue: string, count: number, status: string) =>
+    `${issue}: ${count} tasks, ${status.toLowerCase()}`,
   counts: (done: number, underWay: number, notStarted: number) =>
     `${[
       ...(done === 0 ? [] : [`${done} finished`]),
@@ -49,6 +52,7 @@ export const TIMELINE_WORDS = {
   finish_in_time: "in time",
   finish_late: (days: number) => `${days} day${days === 1 ? "" : "s"} late`,
   finish_no_history: "Hours as the agents wrote them, no history yet.",
+  finish_history_failed: "Hours as the agents wrote them; the history could not be read.",
   finish_range: (tasks: number, low: number, high: number) =>
     `(${tasks} finished ${tasks === 1 ? "task" : "tasks"}; half of them took ${Math.round(low * 10) / 10} to ${Math.round(high * 10) / 10} times)`,
   finish_unestimated: (count: number) =>
@@ -58,6 +62,8 @@ export const TIMELINE_WORDS = {
   makes_late_key: "Makes the issue late",
   merged_key: "Merged",
   need: (name: string) => inSentence(name),
+  no_date_child: (cause: string, issue: string) =>
+    `no date: waits for ${cut(cause)}, a task of ${issue} not done yet`,
   no_date_circle: (next: string) => `no date: waits in a circle with ${cut(next)}`,
   no_date_date: (cause: string) => `no date: waits for ${cut(cause)}, which waits in a circle`,
   no_date_estimate: (cause: string) => `no date: waits for ${cut(cause)}, which has no estimate`,
@@ -68,6 +74,8 @@ export const TIMELINE_WORDS = {
   not_in_plan: "not in the plan",
   now: "Now",
   of_expected: (hours: string) => ` of ${hours} expected`,
+  omitted: (count: number) => `${count} more ${count === 1 ? "task is" : "tasks are"} left out.`,
+  size: (hours: string) => `${hours} estimate`,
   took: "took ",
   took_expected: (hours: string) => `, ${hours} expected`,
   column: (from: string, to: string, merged: number, opened: number, documents: number) => {
