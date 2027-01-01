@@ -113,7 +113,7 @@ export function Margin({
     handledCard.current = pickedCard;
     handledLanding.current = landedCard;
     if ((picked || landed) && drawer !== undefined && !drawer.open)
-      drawer.setOpen(true, picked ? "reader" : "automatic");
+      drawer.setOpen(true, "reader");
   }, [addressActs, drawer, landedCard, pickedCard, routeMarked]);
 
   if (drawer !== undefined) {
