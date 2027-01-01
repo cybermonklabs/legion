@@ -100,7 +100,7 @@ func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 var newestHeartbeatFirst = core.QuerySort{Field: "last_seen", Descending: true}
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
-	roster, ok := s.AnsweredRoster(w, r)
+	r, roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
@@ -231,7 +231,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, ok := s.AnsweredRoster(w, r)
+	r, roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}

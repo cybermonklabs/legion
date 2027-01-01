@@ -23,7 +23,7 @@ func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	roster, ok := s.AnsweredRoster(w, r)
+	r, roster, ok := s.AnsweredRoster(w, r)
 	if !ok {
 		return
 	}
