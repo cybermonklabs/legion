@@ -1792,11 +1792,19 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "verification.md v2 · Awaiting approval",
     ]);
     let held = 0;
-    await page.route(inboxRead, async (route) => {
-      held += 1;
-      await release.promise;
-      await route.continue();
-    });
+    await expect(head.getByRole("button", { exact: true, name: "Approve" })).not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    const threadRead = new RegExp(`^/api/v\\d+/asks/${seed.askId}$`, "u");
+    await page.route(
+      (url) => inboxRead(url) || threadRead.test(url.pathname),
+      async (route) => {
+        held += 1;
+        await release.promise;
+        await route.continue();
+      }
+    );
     await newVersion(seed.verification, "a second.", "a second and a third.");
     await expect
       .poll(async () =>

@@ -277,7 +277,8 @@ function ReadersTree({
       const from = document.activeElement;
       requestAnimationFrame(() => {
         const now = document.activeElement;
-        if (now !== null && now !== from && takesText(now)) return;
+        const taken = now !== null && now !== from;
+        if (taken && (takesText(now) || now.closest('[role="menu"]') !== null)) return;
         focusRow(id, scroll);
       });
     },
@@ -929,7 +930,7 @@ function ReadersTree({
       leave: leaveRow,
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
-        focusRowSoon(id);
+        if (document.activeElement?.id !== rowDomId(id)) focusRowSoon(id);
       },
       menuAct: (id: string, act: BulletAct) => {
         setMenuRow(null);
@@ -1201,7 +1202,8 @@ function ReadersTree({
     const bullet = target.closest("[data-tree-bullet]");
     if (bullet !== null) {
       setSelected(id);
-      setMenuRow((now) => (now === id ? null : id));
+      if (menuRow === id) hands.closeMenu(id);
+      else setMenuRow(id);
       return;
     }
     const mark = target.closest("[data-fold-mark]");

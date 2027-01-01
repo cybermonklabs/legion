@@ -128,3 +128,34 @@ func TestADocumentWithNoVersionIsDatedByItsOwnCreation(t *testing.T) {
 			tick.OldestOwedDocumentAt.UTC(), made)
 	}
 }
+
+func TestASlowCountOfTheOwedWorkStandsForSomeTicks(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	createOwedDocument(t, database, service, "CORE-1", "", "spec", shipItSpec, "Ship it.\n")
+	const before = 7
+	for name, tc := range map[string]struct {
+		took, ago time.Duration
+		want      int
+	}{
+		"a quick count is made again": {took: time.Millisecond, want: 1},
+		"a slow count stands":         {took: time.Minute, want: before},
+		"a slow count gets old":       {took: time.Minute, ago: time.Hour, want: 1},
+	} {
+		last := OwedCount{documents: before, took: tc.took, countedAt: time.Now().Add(-tc.ago)}
+		tick, err := service.ReconcileBlockIndex(t.Context(), BlockIndexCursors{Owed: last}, liveAheadDocuments{})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if tick.OwedDocuments != tc.want || tick.Cursor.Owed.documents != tc.want {
+			t.Errorf("%s: the tick reports %d owed documents and hands on %d, want %d", name, tick.OwedDocuments, tick.Cursor.Owed.documents, tc.want)
+		}
+	}
+
+	slow := OwedCount{documents: before, took: time.Minute, countedAt: time.Now()}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if tick, err := service.ReconcileBlockIndex(ended, BlockIndexCursors{Owed: slow}, liveAheadDocuments{}); err == nil || tick.Cursor.Owed != slow {
+		t.Errorf("a tick that ended with %v hands on the count %+v, want an error and the count it was given, %+v", err, tick.Cursor.Owed, slow)
+	}
+}

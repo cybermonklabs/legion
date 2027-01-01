@@ -41,7 +41,7 @@ import { useIssuePageChoice } from "../issue-page/choice";
 import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { commentQuery, useNewIssuePageFreshness } from "../refs/reference-target";
+import { commentQuery, messageQuery, useNewIssuePageFreshness } from "../refs/reference-target";
 import { heldMarginReply } from "./margin-context";
 import { type MarginAsksRead, useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
@@ -169,17 +169,27 @@ const pinnedEventBatchSize = 50;
 
 type IssueEventsFetcher = (issueKey: string, options: { ids: string }) => Promise<DispatchEvent[]>;
 
+function pinnedEventBatches(ids: readonly string[]): string[][] {
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += pinnedEventBatchSize) {
+    batches.push(ids.slice(index, index + pinnedEventBatchSize));
+  }
+  return batches;
+}
+
+function useSameRows<Row>(rows: Row[]): Row[] {
+  const last = useRef(rows);
+  last.current = replaceEqualDeep(last.current, rows);
+  return last.current;
+}
+
 export async function fetchPinnedEvents(
   listIssueEvents: IssueEventsFetcher,
   issueKey: string,
   ids: string[]
 ): Promise<DispatchEvent[]> {
-  const batches: string[][] = [];
-  for (let index = 0; index < ids.length; index += pinnedEventBatchSize) {
-    batches.push(ids.slice(index, index + pinnedEventBatchSize));
-  }
   const events = await Promise.all(
-    batches.map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
+    pinnedEventBatches(ids).map((batch) => listIssueEvents(issueKey, { ids: batch.join(",") }))
   );
   return shownEvents(events.flat()).sort((left, right) => left.seq - right.seq);
 }
@@ -454,18 +464,23 @@ export function useMarginItems(
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
   const pinnedIds = pinnedEventIds(dismissed);
-  const pinnedKey = ["events", issueKey, "margin-pinned", pinnedIds];
-  const pinned = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedIds.length > 0,
-    queryKey: pinnedKey,
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin events require an issue owner.");
-      }
-      return fetchPinnedEvents(api.getIssueEvents.bind(api), owner.key, pinnedIds);
-    },
-  });
-  const pinnedEventsRead = usePageRead(pinnedKey, pinned);
+  const readsPins = tab === "pinned" && issueKey !== undefined;
+  const pinnedEventQueries = readsPins
+    ? pinnedEventBatches(pinnedIds).map((batch) => ({
+        queryFn: () => fetchPinnedEvents(api.getIssueEvents.bind(api), issueKey, batch),
+        queryKey: ["events", issueKey, "margin-pinned", batch],
+      }))
+    : [];
+  const pinnedEventResults = useQueries({ queries: pinnedEventQueries });
+  const pinnedEventReads = usePageReads(
+    pinnedEventQueries.map(({ queryKey }) => queryKey),
+    pinnedEventResults
+  );
+  const pinned = useSameRows(
+    pinnedEventResults
+      .flatMap(({ data }, at) => (pinnedEventReads[at]?.replaced === true ? [] : (data ?? [])))
+      .sort((left, right) => left.seq - right.seq)
+  );
   const showsDecisions =
     owner?.kind === "issue" && visibleArtifact?.primary === true && documentShown;
   const answeredAsks = useAnsweredAsks(
@@ -483,25 +498,25 @@ export function useMarginItems(
     () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
     [pinnedMarkers]
   );
-  const pinnedMessagesKey = ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds];
-  const pinnedMessages = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: pinnedMessagesKey,
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin messages require an issue owner.");
-      }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
-    },
-  });
-  const pinnedMessagesRead = usePageRead(pinnedMessagesKey, pinnedMessages);
-  const pinnedMessageRows = pinnedMessagesRead.replaced ? undefined : pinnedMessages.data;
+  const pinnedMessageQueries = readsPins
+    ? pinnedMessageIds.map((id) => messageQuery(issueKey, id))
+    : [];
+  const pinnedMessageResults = useQueries({ queries: pinnedMessageQueries });
+  const pinnedMessageReads = usePageReads(
+    pinnedMessageQueries.map(({ queryKey }) => queryKey),
+    pinnedMessageResults
+  );
+  const pinnedMessageRows = useSameRows(
+    pinnedMessageResults.map(({ data }, at) =>
+      pinnedMessageReads[at]?.replaced === true ? undefined : data
+    )
+  );
   const scopedComments = useMemo(
     () => new Map((commentRows ?? []).map((comment) => [comment.id, comment])),
     [commentRows]
   );
   const pinnedCommentQueries =
-    issueKey !== undefined && tab === "pinned" && !(comments.isPending && comments.isFetching)
+    readsPins && !(comments.isPending && comments.isFetching)
       ? pinnedMarkers
           .filter(({ id, kind }) => kind === "comment" && !scopedComments.has(id))
           .map(({ id }) => commentQuery(id))
@@ -511,14 +526,11 @@ export function useMarginItems(
     pinnedCommentQueries.map(({ queryKey }) => queryKey),
     pinnedCommentResults
   );
-  const lastPinnedComments = useRef<readonly (CommentWithTrees | undefined)[]>([]);
-  const pinnedCommentRows = replaceEqualDeep(
-    lastPinnedComments.current,
+  const pinnedCommentRows = useSameRows(
     pinnedCommentResults.map(({ data }, at) =>
       pinnedCommentReads[at]?.replaced === true ? undefined : data?.comment
     )
   );
-  lastPinnedComments.current = pinnedCommentRows;
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
     const pinnedComments = new Map<string, CommentWithTrees>();
@@ -527,7 +539,11 @@ export function useMarginItems(
         pinnedComments.set(comment.id, comment);
       }
     }
-    const messages = new Map((pinnedMessageRows ?? []).map((read) => [read.message.id, read]));
+    const messages = new Map(
+      pinnedMessageRows.flatMap((read) =>
+        read === undefined ? [] : [[read.message.id, read] as const]
+      )
+    );
     return pinnedMarkers.flatMap(({ id, kind }) => {
       const record =
         kind === "ask"
@@ -755,15 +771,15 @@ export function useMarginItems(
     openAskCount,
     ownerRefused,
     pendingActionIds,
-    pinned: pinnedIds.length === 0 || pinnedEventsRead.replaced ? [] : (pinned.data ?? []),
+    pinned,
     pinnedAsks: answeredAsks.pinned,
     pinnedConversations: pinnedCards,
     pinnedReads: [
-      pinnedEventsRead,
-      pinnedMessagesRead,
+      ...pinnedEventReads,
+      ...pinnedMessageReads,
       ...pinnedCommentReads,
       ...(answeredAsks.pinned === undefined ? [] : [answeredAsks.pinned]),
-      ...(pins("comment") && commentsRead.kind !== "failed" ? [commentsRead] : []),
+      ...(readsComments && pins("comment") && commentsRead.kind !== "failed" ? [commentsRead] : []),
     ],
     pinnedIds,
     resolvedThreads,
