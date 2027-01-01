@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"slices"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
@@ -239,25 +238,17 @@ func (b *mailbox) loses(gap mailrules.Gap, fanout *mailrules.Position) {
 }
 
 func (b *mailbox) handledElsewhere(entry copies.Entry) string {
-	word := cmp.Or(mailrules.HandledElsewhere(b.numbers, entry.Seq, b.own, entry.IsInput()), native.SessionHandledElsewhereNo)
-	at := mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
-	if word == native.SessionHandledElsewhereNo && b.own && at.NotAbove(b.numbers.FormerHandled) && cameByTopic(entry, b.at.Session) {
-		return native.SessionHandledElsewhereMaybe
-	}
-	return word
+	at := mailrules.Position{Seq: entry.Seq, LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}
+	byTopic := func() bool { return cameByTopic(entry, b.at.Session) }
+	return cmp.Or(mailrules.HandledElsewhere(b.numbers, at, b.own, entry.IsInput(), byTopic), native.SessionHandledElsewhereNo)
 }
 
 func cameByTopic(entry copies.Entry, session string) bool {
-	if entry.Body == nil || entry.Body.MentionDedupeKeys[session] != "" {
+	if entry.Body == nil {
 		return false
 	}
 	first, known := entry.FirstSubject(entry.Body.OriginSubject)
-	return known && isOpenTopic(entry.Body.OriginSubject) && isOpenTopic(first)
-}
-
-func isOpenTopic(subject string) bool {
-	name := contracts.PublicForm(subject)
-	return !strings.HasPrefix(name, contracts.AgentTopicPrefix) && !mailrules.ClosedLane(name)
+	return known && mailrules.CameByTopic(contracts.PublicForm(entry.Body.OriginSubject), contracts.PublicForm(first)) && !entry.Mentions(session)
 }
 
 func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.MailboxNumbers, changed, full bool) {
