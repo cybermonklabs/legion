@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -249,7 +250,9 @@ type Account struct {
 	// PossiblyDeliveredCauses stands there alone, since the page compares the whole text.
 	Failure string
 	Arrival Arrival
-	// Why ends the comment's sentence about the end of the send, as Words does.
+	// Why ends the comment's sentence about the end of the send, as Words does. Everybody who reads the
+	// issue reads the comment, so Why names no agent: one of a project that is hidden from them can hold
+	// the role.
 	Why string
 	// Own says that the whole of Why is Dispatch's own sentence. A text of Envoy or of the listener can
 	// hold the role's name, so a comment that must not name the role leaves out each Why without it.
@@ -377,9 +380,11 @@ const unconfirmedCopy = "Envoy did not confirm whether a copy arrived"
 // a failure of the listener, or the kept Failure itself where a send ends without a new try. A later
 // text cannot take back that an earlier try may have arrived, so a cause that says so stays the
 // Failure. The role service's own cause also replaces one of the listener: after a turn of the setting, the
-// end of a post that has it is told on its issue.
+// end of a post that has it is told on its issue. A text that names an agent stays the Failure, and the
+// sentence for its reason stands in Why.
 func Tell(kept, last string) Account {
-	told := Account{Failure: last, Arrival: NotDelivered, Why: last, Own: ownSentences[last]}
+	why := withoutAgent(last)
+	told := Account{Failure: last, Arrival: NotDelivered, Why: why, Own: ownSentences[why]}
 	if mayHaveArrived(kept) {
 		told = told.AfterLostTry(kept)
 	}
@@ -392,6 +397,20 @@ func Tell(kept, last string) Account {
 		told.Arrival, told.Why, told.Own = MayHaveArrived, plainWords[MaybeStored], true
 	}
 	return told
+}
+
+func withoutAgent(failure string) string {
+	switch {
+	case ownSentences[failure]:
+		return failure
+	case strings.Contains(failure, " does not advertise "):
+		return Words(ForbiddenMode)
+	case strings.HasPrefix(failure, contracts.NoLiveSession):
+		return Words(SessionStopped)
+	case strings.Contains(failure, "session "):
+		return unexplained
+	}
+	return failure
 }
 
 // AfterLostTry is a where an earlier try may have arrived, for the cause that is one of

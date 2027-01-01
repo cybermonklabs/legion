@@ -110,6 +110,7 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 		couldNotTake  = "the session that held the role could not take it (`recipient_refused`)"
 		keyTaken      = "Envoy already holds another message under its id (`key_taken`)"
 		unconfirmed   = "Envoy did not confirm it, so it may have arrived (`maybe_stored`)"
+		lacksMode     = "the session that holds this role does not take this kind of message (`forbidden_mode`)"
 	)
 	for _, row := range []struct {
 		name      string
@@ -145,7 +146,15 @@ func TestARoleSendsDecisionFollowsItsAnswer(t *testing.T) {
 		{"maybe_stored, then the end by age", rolesend.Tell("", roleSend),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
 		{"a receipt timeout, then a refusal of the listener", rolesend.Tell(timeout, "session s does not advertise btw"),
-			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: "session s does not advertise btw, but an earlier try may have arrived"}},
+			rolesend.Account{Failure: timeout, Arrival: rolesend.MayHaveArrived, Why: lacksMode + ", but an earlier try may have arrived", Own: true}},
+		{"a holder that does not take the mode", rolesend.Tell("", "session s (A title) does not advertise btw"),
+			rolesend.Account{Failure: "session s (A title) does not advertise btw", Arrival: rolesend.NotDelivered, Why: lacksMode, Own: true}},
+		{"a holder that stopped", rolesend.Tell("", "no live session s"),
+			rolesend.Account{Failure: "no live session s", Arrival: rolesend.NotDelivered, Why: "no running session holds this role (`session_stopped`)", Own: true}},
+		{"another refusal of the listener that names a session", rolesend.Tell("", "envoy listener answered: session s is not followed"),
+			rolesend.Account{Failure: "envoy listener answered: session s is not followed", Arrival: rolesend.NotDelivered, Why: "Envoy could not take it", Own: true}},
+		{"a failure of the listener that names no session", rolesend.Tell("", "no holder for role r"),
+			rolesend.Account{Failure: "no holder for role r", Arrival: rolesend.NotDelivered, Why: "no holder for role r"}},
 		{"an unconfirmed store, then maybe_stored", rolesend.TellAnswer(store, rolesend.Answer{Outcome: "unavailable", Reason: "maybe_stored"}),
 			rolesend.Account{Failure: roleSend, Arrival: rolesend.MayHaveArrived, Why: unconfirmed, Own: true}},
 		{"maybe_stored, then an unconfirmed store", rolesend.Tell(roleSend, store),

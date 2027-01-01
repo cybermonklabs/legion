@@ -135,6 +135,9 @@ func TestATurnToTheListenerJudgesNoReadThatTheRoleServiceOverruled(t *testing.T)
 					if len(comments) != 1 || !strings.Contains(comments[0], "Dispatch does not know whether the "+kind) || !strings.Contains(comments[0], rolesend.MayHaveArrivedAdvice) {
 						t.Errorf("the undelivered comments are\n%q, want one that says that Dispatch does not know", comments)
 					}
+					if told := strings.Join(comments, "\n"); strings.Contains(told, left) || strings.Contains(told, "(Holder)") {
+						t.Errorf("the undelivered comment names the agent that holds the role: %s", told)
+					}
 				})
 			}
 		}

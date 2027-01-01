@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "The session that holds each role of this issue by session, as the Legion daemon last " +
-			"published it: " + issueRoleHoldersText + ", two sessions of one role among them, each {role, session, " +
+			"published it: " + seenIssueRoleHoldersText + ", two sessions of one role among them, each {role, session, " +
 			"claim, works_step, recorded_at}, ordered by role then session. The one-session-per-role fold is at GET " +
 			"/api/v2/issues/{key}/role-holder-set and GET /api/v1/issues/{key}/role-holders. A closed issue's read " +
 			"too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",

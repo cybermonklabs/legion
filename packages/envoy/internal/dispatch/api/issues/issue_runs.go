@@ -136,6 +136,9 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
+		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
+			return err
+		}
 		viewer, _ := core.ViewerFrom(ctx)
 		if !conversations || viewer.Restricted {
 			return nil

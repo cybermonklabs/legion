@@ -317,6 +317,44 @@ const (
 	idIsTaken       = "Envoy already holds another message under its id (`key_taken`)"
 )
 
+func TestTheCommentOnAnUndeliveredPostNamesNoAgent(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, tried string
+		rig         func(t *testing.T) *roleSendRig
+	}{
+		{"the role service refuses it", `null`, func(t *testing.T) *roleSendRig {
+			rig := newRoleSendRig(t)
+			rig.reads.set(holds(roleHolder, "aside"))
+			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
+			return rig
+		}},
+		{"the listener's holder lacks the mode after a try that was cut off", `now() - interval '1 minute'`, func(t *testing.T) *roleSendRig {
+			listener := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+				roleHolder: {title: "Holder", capabilities: []string{"aside"}},
+			}, map[string]string{servedRole: roleHolder})
+			return newRoleSendRig(t, func(input *testserver.TestServerOptions) {
+				input.EnvoyURL, input.RoleSender, input.RolesAtService = listener.url, nil, false
+			})
+		}},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := row.rig(t)
+				post := rig.seed(t, kind)
+				rig.exec(t, `update delivery_intents set first_tried_at = `+row.tried+`, last_error = null where post_id = $1`, post.ID)
+				requireRelayed(t, rig.server, post.ID)
+				comments := apitest.UndeliveredComments(t, rig.database)
+				if len(comments) != 1 || !strings.Contains(comments[0], rolesend.Words(rolesend.ForbiddenMode)) ||
+					strings.Contains(comments[0], roleHolder) || strings.Contains(comments[0], "(Holder)") {
+					t.Errorf("the undelivered comments are\n%q, want one that says that the role's holder does not take the mode, and not who holds it", comments)
+				}
+			})
+		}
+	}
+}
+
 func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 	t.Parallel()
 	const holder, other = "s-role-holder", "s-role-other"

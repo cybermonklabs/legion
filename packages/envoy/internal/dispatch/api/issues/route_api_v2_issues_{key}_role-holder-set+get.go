@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/role-holders"),
 		Description: "The fold of the set the Legion daemon last published, one session per role: " +
-			issueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
+			seenIssueRoleHoldersText + ", and " + issueRoleHolderRevisionText + ". A closed issue's read too. 404 ISSUE_NOT_FOUND for an issue that does " +
 			"not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolders,
 		Resource: "role-holder-set", Kind: routing.KindSingleton,
