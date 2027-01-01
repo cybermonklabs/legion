@@ -9,7 +9,7 @@ import {
 import { type ReactNode, useState } from "react";
 
 import { openIssueStatuses, statusLabel, statusText } from "../../features/project/board-model";
-import { dsPageGhostTrigger } from "../design-controls";
+import { dsPageGhostControl } from "../design-controls";
 import { StatusMark } from "./status";
 
 export const STATUS_TRIGGER_SELECTOR = '[role="combobox"][data-list-part="status"]';
@@ -44,7 +44,7 @@ export function StatusSelect({
           aria-label={`${label} ${statusText(status)}`}
           render={
             <button
-              className={dsPageGhostTrigger}
+              className={`${dsPageGhostControl} min-w-0`}
               data-list-form="ghost"
               data-list-part="status"
               type="button"
