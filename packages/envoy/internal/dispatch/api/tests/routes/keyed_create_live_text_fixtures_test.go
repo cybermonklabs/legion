@@ -61,7 +61,7 @@ func (s *createProofHeldRoom) AppendRoomFlush(ctx context.Context, room string, 
 	return s.PgVersioned.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-func (s *createProofHeldRoom) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, int, error) {
+func (s *createProofHeldRoom) AppendRoomUpdatesTx(ctx context.Context, tx pgx.Tx, room string, flush *docs.RoomFlush, updates []docs.BrowserUpdate) (persistence.Version, []docs.BrowserUpdate, error) {
 	defer s.release()
 	return s.PgVersioned.AppendRoomUpdatesTx(ctx, tx, room, flush, updates)
 }

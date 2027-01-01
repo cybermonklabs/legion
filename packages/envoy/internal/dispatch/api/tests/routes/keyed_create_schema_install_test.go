@@ -71,7 +71,7 @@ func TestAKeyedCreateThatASchemaInstallOvertakesStoresOnceAndKeepsOneAnswer(t *t
 				}
 
 				gates, checks := 0, 0
-				served.NearCopyGateRun = func() { gates++ }
+				served.Hooks.NearCopyGateRun = func() { gates++ }
 				service := deps.Docs.(*docs.Service)
 				service.OnWriteSchemaCheckForTest(func() {
 					checks++
