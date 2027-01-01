@@ -436,7 +436,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 // (natsgrant.ForCallout, applied to whatever natsgrant.Session with its role sends,
 // Deps.NativeGrant or scopeGrant returns, never in place of them), except that the two audit
 // drills keep the delete of audit/drill, a stream that cannot exist, so no connection it admits
-// but those two makes or changes a stream, and only the operator's removes one, while what a kind
+// but those two makes or changes a stream, and only the operator's removes one, beside the topology
+// service's delete of topology.LeftoverStream, while what a kind
 // may reach and the projects it is held to stay scopeGrant's; while it is false, every answer is
 // the grant so decided, stream calls included. The operator entry's grant is the writer hold's
 // phase's (decideOperator). While the hold row cannot be read, it is natsgrant.Operator's of no

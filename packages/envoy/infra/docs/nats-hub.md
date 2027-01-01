@@ -693,6 +693,7 @@ No release makes or reads this stream any more, and its byte limit still counts 
 It stays if a message was ever stored in it, if a program waits on its consumer `dispatch-ci-revisions`, or if it has another consumer.
 `apply` prints one line that says which, and `check` prints one while the stream stands.
 Neither run fails for it.
+An `apply` that fails never looks for this stream, so a change that needs the freed bytes has to come in a later run than the delete.
 Update each auth service that answers the hub before the Job: an earlier one refuses these calls, and the Job then says so in one line on standard error and leaves the stream.
 On a hub with no auth callout, copy `natsgrant.Topology()` into the topology user's rules again.
 

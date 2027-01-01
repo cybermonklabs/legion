@@ -244,7 +244,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
-	leftover := *set != nativeSet && (!selected || given["set"])
+	leftover := len(readers) > 0
 	rows, others, err := divideRows(*set, rows)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)

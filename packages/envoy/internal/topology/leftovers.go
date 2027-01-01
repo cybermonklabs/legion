@@ -9,14 +9,15 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// ClearLeftover deletes topology.LeftoverStream if remove is set and the stream was never used. line says what
-// became of it, and is empty where the hub lacks it.
+// ClearLeftover deletes topology.LeftoverStream if remove is set and the stream was never used. It takes the
+// leader's answers alone: another member can hold lower counts, and a use that they hide would be deleted. line
+// says what became of the stream, and is empty where the hub lacks it.
 func ClearLeftover(ctx context.Context, conn Requester, remove bool) (line string, err error) {
 	name := named(topology.LeftoverStream, "")
 	use, found, err := leftoverUse(ctx, conn)
 	switch {
 	case err != nil:
-		return "", fmt.Errorf("read %s: %w", name, err)
+		return "", err
 	case !found:
 		return "", nil
 	case use != "":
@@ -33,16 +34,22 @@ func ClearLeftover(ctx context.Context, conn Requester, remove bool) (line strin
 }
 
 func leftoverUse(ctx context.Context, conn Requester) (use string, found bool, err error) {
-	stream, found, err := readUse(ctx, conn, "STREAM.INFO", streamInfoSubject(topology.LeftoverStream))
+	stream, config, found, err := readStream(ctx, conn, topology.LeftoverStream)
 	switch {
 	case err != nil || !found:
 		return "", false, err
+	case config.Name != topology.LeftoverStream:
+		return "", false, fmt.Errorf("read %s: %w: it is about %q", named(topology.LeftoverStream, ""), bus.ErrOtherAnswer, config.Name)
 	case stream.State.LastSeq > 0:
 		return fmt.Sprintf("messages were stored in it (last_seq %d)", stream.State.LastSeq), true, nil
 	}
-	reader, found, err := readUse(ctx, conn, "CONSUMER.INFO", consumerInfoSubject(topology.LeftoverStream, topology.LeftoverStreamReader))
+	reader, found, code, err := readConfig(ctx, conn, consumerInfoSubject(topology.LeftoverStream, topology.LeftoverStreamReader), errCodeConsumerNotFound)
+	eventline.APIErrorCode("leftoverUse", "CONSUMER.INFO", code)
+	if err == nil && found {
+		err = bus.AnsweredByLeader(reader.Cluster, config.Replicas)
+	}
 	if err != nil {
-		return "", false, err
+		return "", false, fmt.Errorf("read %s: %w", named(topology.LeftoverStream, topology.LeftoverStreamReader), err)
 	}
 	others := stream.State.Consumers
 	if found {
@@ -55,26 +62,4 @@ func leftoverUse(ctx context.Context, conn Requester) (use string, found bool, e
 		return fmt.Sprintf("it has a reader besides %s (consumer_count %d)", topology.LeftoverStreamReader, stream.State.Consumers), true, nil
 	}
 	return "", true, nil
-}
-
-// readUse takes the leader's answer alone: another member can hold lower counts, and a use that they hide would
-// be deleted.
-func readUse(ctx context.Context, conn Requester, family, subject string) (heldConfig, bool, error) {
-	missing := uint16(errCodeStreamNotFound)
-	if family == "CONSUMER.INFO" {
-		missing = errCodeConsumerNotFound
-	}
-	held, found, code, err := readConfig(ctx, conn, subject, missing)
-	eventline.APIErrorCode("readUse", family, code)
-	if code == errCodeStreamNotFound {
-		return heldConfig{}, false, nil
-	}
-	if err != nil || !found {
-		return heldConfig{}, false, err
-	}
-	copies := 1
-	if held.Cluster != nil {
-		copies += len(held.Cluster.Replicas)
-	}
-	return held, true, bus.AnsweredByLeader(held.Cluster, copies)
 }
