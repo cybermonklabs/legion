@@ -60,8 +60,8 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(6,
-		"the row's locked read of the issue it held, the row's upsert, "+
+	xidwindowtest.AssertXidWindows(t, report, xidwindowtest.XidWindowOf(7,
+		"the row's locked read of the issue it held, the locks on the keys and addresses by which its item is settled, the row's upsert, "+
 			"the write phase's two parts: the write of the row's read inputs, "+
 			"split before the owner retake is prepared, then one batch appending both "+
 			"issue.pull_request_attribution_changed events and unparking the owed link read, "+
