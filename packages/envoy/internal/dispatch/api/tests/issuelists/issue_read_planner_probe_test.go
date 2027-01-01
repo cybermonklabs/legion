@@ -5,8 +5,11 @@ package issuelists_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,12 +20,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handler, target string) {
+func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handler, target string, cut asof.Cut) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `create extension if not exists pg_stat_statements`); err != nil {
@@ -57,9 +61,11 @@ func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handl
 		{name: "join-and-from-1", join: "1", from: "1"},
 	}
 	var wantSQL []string
+	var originalArgs *storetest.StatementArgsRecorder
 	for i, arm := range trials {
+		args := new(storetest.StatementArgsRecorder)
 		traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-			config.ConnConfig.Tracer = apitest.RequestTracer{}
+			config.ConnConfig.Tracer = probeArgsTracer{RequestTracer: apitest.RequestTracer{}, args: args}
 			config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 			config.ConnConfig.RuntimeParams["join_collapse_limit"] = arm.join
 			config.ConnConfig.RuntimeParams["from_collapse_limit"] = arm.from
@@ -92,6 +98,7 @@ func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handl
 		}
 		if i == 0 {
 			wantSQL = sql
+			originalArgs = args
 		} else if !slices.Equal(sql, wantSQL) {
 			t.Fatalf("%s warm-up: SQL differs across the same issue read (%d vs %d statements)", arm.name, len(sql), len(wantSQL))
 		}
@@ -99,6 +106,7 @@ func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handl
 	tracked := []struct {
 		name, marker string
 		id           int64
+		sql          string
 	}{
 		{name: "issue row", marker: "left join projects repo_default"},
 		{name: "visible asks", marker: "where a.issue_key = $1 and a.state = $2"},
@@ -115,6 +123,7 @@ func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handl
 			t.Fatalf("%s: got %d matches for %q among %d traced statements", statement.name, len(matches), statement.marker, len(wantSQL))
 		}
 		tracked[i].id = issueProbeQueryID(t, database, matches[0])
+		tracked[i].sql = matches[0]
 	}
 	for repeat := range 3 {
 		for i := range trials {
@@ -134,6 +143,21 @@ func probeIssuePlanning(t *testing.T, database *store.Store, ordinary http.Handl
 				t.Logf("planner %s repeat %d: %s query %d plan_ms=%.3f exec_ms=%.3f blocks=%d", arm.name, repeat+1, statement.name, statement.id, a.plan-b.plan, a.exec-b.exec, a.blocks-b.blocks)
 			}
 		}
+	}
+	for _, statement := range tracked {
+		var args []any
+		found := false
+		for _, call := range originalArgs.Matching(statement.sql) {
+			if call.SQL == statement.sql {
+				args = call.Args
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("did not capture the arguments of %s", statement.name)
+		}
+		probeIssuePrepared(t, database, cut, statement.name, statement.sql, args)
 	}
 }
 
@@ -191,4 +215,135 @@ func issueProbeQueryID(t *testing.T, database *store.Store, sql string) int64 {
 		t.Fatalf("expected one nonzero query ID from EXPLAIN, got %v (%v)", explain, err)
 	}
 	return explain[0].ID
+}
+
+type probeArgsTracer struct {
+	apitest.RequestTracer
+	args *storetest.StatementArgsRecorder
+}
+
+func (t probeArgsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, data)
+	}
+	return t.RequestTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func probeIssuePrepared(t *testing.T, database *store.Store, cut asof.Cut, name, sql string, args []any) {
+	t.Helper()
+	ctx := t.Context()
+	if len(args) > 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
+			args = args[1:]
+		}
+	}
+	cutExpr := `current_setting('dispatch.issue_read_probe_cut', true)::timestamptz`
+	constant := cut.Literal()
+	cutSQL := strings.ReplaceAll(sql, constant, cutExpr)
+	if cutSQL == sql {
+		t.Fatalf("%s did not embed the cut %s", name, constant)
+	}
+	traced := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
+	})
+	conn, err := traced.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	type arm struct {
+		name, sql, join, from string
+		mode                  pgx.QueryExecMode
+	}
+	arms := []arm{
+		{name: "literal", sql: sql, join: "8", from: "8", mode: pgx.QueryExecModeCacheDescribe},
+		{name: "join-1", sql: sql, join: "1", from: "8", mode: pgx.QueryExecModeCacheDescribe},
+		{name: "join-and-from-1", sql: sql, join: "1", from: "1", mode: pgx.QueryExecModeCacheDescribe},
+		{name: "stable-cut-generic", sql: cutSQL, join: "8", from: "8", mode: pgx.QueryExecModeCacheStatement},
+	}
+	var want []byte
+	for _, arm := range arms {
+		func() {
+			tx, err := conn.Conn().BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			planMode := "auto"
+			if arm.mode == pgx.QueryExecModeCacheStatement {
+				planMode = "force_generic_plan"
+			}
+			if _, err := tx.Exec(ctx, `
+				select set_config('join_collapse_limit', $1, true), set_config('from_collapse_limit', $2, true),
+				       set_config('plan_cache_mode', $3, true), set_config('dispatch.issue_read_probe_cut', $4, true)
+			`, arm.join, arm.from, planMode, cut.String()); err != nil {
+				t.Fatal(err)
+			}
+			id := issueProbeQueryID(t, database, arm.sql)
+			for repeat := range 4 {
+				before := issueProbeStats(t, database)[id]
+				start := time.Now()
+				data := issueProbeQuery(t, tx, arm.sql, arm.mode, args)
+				elapsed := time.Since(start)
+				after := issueProbeStats(t, database)[id]
+				wantPlans := int64(1)
+				if repeat > 0 && arm.mode == pgx.QueryExecModeCacheStatement {
+					wantPlans = 0
+				}
+				if after.calls-before.calls != 1 || after.plans-before.plans != wantPlans {
+					t.Fatalf("%s %s repeat %d expected one execution and %d plans: before=%+v after=%+v", name, arm.name, repeat+1, wantPlans, before, after)
+				}
+				if want == nil {
+					want = data
+				} else if string(data) != string(want) {
+					t.Fatalf("%s %s repeat %d: returned rows differ from the literal query", name, arm.name, repeat+1)
+				}
+				t.Logf("plan replay %s %s repeat %d: %s wall plan_ms=%.3f exec_ms=%.3f blocks=%d plans=%d",
+					name, arm.name, repeat+1, elapsed, after.plan-before.plan, after.exec-before.exec, after.blocks-before.blocks, wantPlans)
+			}
+			var explained []byte
+			if err := tx.QueryRow(ctx, "explain (analyze, buffers, verbose, format json) "+arm.sql, args...).Scan(&explained); err != nil {
+				t.Fatalf("explain %s %s: %v", name, arm.name, err)
+			}
+			out := filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), fmt.Sprintf("issue-plan-%s-%s.json", strings.ReplaceAll(name, " ", "-"), arm.name))
+			if err := os.WriteFile(out, explained, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if arm.mode == pgx.QueryExecModeCacheStatement {
+				early := asof.CutAt(time.Time{})
+				if _, err := tx.Exec(ctx, store.LocalSettingSQL, "dispatch.issue_read_probe_cut", early.String()); err != nil {
+					t.Fatal(err)
+				}
+				constantEarly := strings.ReplaceAll(sql, constant, early.Literal())
+				wantEarly := issueProbeQuery(t, tx, constantEarly, pgx.QueryExecModeCacheDescribe, args)
+				before := issueProbeStats(t, database)[id]
+				gotEarly := issueProbeQuery(t, tx, arm.sql, arm.mode, args)
+				after := issueProbeStats(t, database)[id]
+				if string(gotEarly) != string(wantEarly) || after.calls-before.calls != 1 || after.plans != before.plans {
+					t.Fatalf("%s: reused plan did not read the earlier cut", name)
+				}
+				if name == "issue row" && string(wantEarly) == string(want) {
+					t.Fatal("earlier cut returned the same issue row")
+				}
+				t.Logf("plan replay %s reused the plan at a different cut; row-set differs=%t", name, string(wantEarly) != string(want))
+			}
+		}()
+	}
+}
+
+func issueProbeQuery(t *testing.T, tx pgx.Tx, sql string, mode pgx.QueryExecMode, args []any) []byte {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), sql, append([]any{mode}, args...)...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(records)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }
