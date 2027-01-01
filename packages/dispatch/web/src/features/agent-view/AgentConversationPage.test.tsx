@@ -3979,7 +3979,7 @@ test("a Send that failed and was sent again waits 30 seconds of its own before i
   });
 });
 
-test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and keeps its line without the reason once the turn ends", async () => {
+test("a Send the session has not accepted says after 10 seconds in a running turn that the agent is busy, and after 30 seconds without the reason once the turn ended", async () => {
   const body = "Start an agent on the cache costs";
   const storedAt = Date.parse("2026-09-27T21:16:16.100Z");
   const opened = new Date(storedAt + 6_000 - 10_000).toISOString();
@@ -3996,8 +3996,9 @@ test("a Send the session has not accepted says after 10 seconds in a running tur
 
     view.frame(IDLE_TURN);
     await tick(0);
+    expect(within(row).queryByText(UNACCEPTED_SEND, { exact: false })).not.toBeInTheDocument();
+    await jump(20_000);
     expect(within(row).getByText(UNACCEPTED_SEND)).toBeInTheDocument();
-    expect(within(row).queryByText(new RegExp(BUSY_TURN))).not.toBeInTheDocument();
     expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 });

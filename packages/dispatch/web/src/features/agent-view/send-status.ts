@@ -34,7 +34,6 @@ export interface SendStatusContext {
   readonly sessionId: string;
   readonly storedById: ReadonlyMap<string, Message>;
   readonly turnRunning?: boolean | undefined;
-  readonly waited?: boolean;
   readonly watched: boolean;
 }
 
@@ -96,17 +95,7 @@ function rowsReachBack(rowsSince: number | undefined, source: Message): boolean 
 
 export function sendStatusMarks(
   source: Message,
-  {
-    held,
-    listed,
-    now,
-    rowsSince,
-    sessionId,
-    storedById,
-    turnRunning,
-    waited,
-    watched,
-  }: SendStatusContext
+  { held, listed, now, rowsSince, sessionId, storedById, turnRunning, watched }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
   const latest = latestAttempt(source, sessionId);
   if (latest === undefined || latest.withdrawn_at != null) return {};
@@ -135,7 +124,7 @@ export function sendStatusMarks(
     if (!seen || !knownMode || wait.start === undefined) return {};
     const state = attempt.state === "pending" ? "pending" : "sent";
     const waits = state === "pending" ? "" : why;
-    if (now < wait.start && waits === "" && waited !== true) return {};
+    if (now < wait.start && waits === "") return {};
     const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
     return { sendStatus: `${waiting.join("")}${waits}` };
   }

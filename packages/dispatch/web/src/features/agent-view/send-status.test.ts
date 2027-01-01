@@ -429,16 +429,8 @@ test.each([
     { turnRunning: undefined, ...after(30_000) },
     { sendStatus: UNACCEPTED },
   ],
-  [
-    "at 12 s once the turn ended, after its line showed",
-    { turnRunning: false, waited: true, ...after(12_000) },
-    { sendStatus: UNACCEPTED },
-  ],
-  [
-    "at 12 s while the stream is not live, after its line showed",
-    { turnRunning: undefined, waited: true, ...after(12_000) },
-    { sendStatus: UNACCEPTED },
-  ],
+  ["at 12 s once the turn ended", { turnRunning: false, ...after(12_000) }, {}],
+  ["at 12 s while the stream is not live", { turnRunning: undefined, ...after(12_000) }, {}],
   [
     "at 5 s with an unsaved record",
     { ...UNSAVED, ...after(5_000) },

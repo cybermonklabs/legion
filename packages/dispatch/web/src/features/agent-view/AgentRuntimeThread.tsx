@@ -30,7 +30,7 @@ import {
   streamId,
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
-import { latestAttempt, withdrawnFromSession } from "../agents/attempts";
+import { withdrawnFromSession } from "../agents/attempts";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -51,7 +51,6 @@ import {
   dispatchMetadata,
   type KeyedMessage,
   messageKey,
-  readDispatchMarks,
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
@@ -269,8 +268,6 @@ function mergeTranscript(
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const slot = byMessage.get(source.id);
     const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
-    const drawn = priorRows?.drawn.get(slot === undefined ? message.id : sendRowId(slot.rowKey));
-    const attempt = latestAttempt(source, sessionId)?.attempt;
     const status = shown
       ? sendStatusMarks(source, {
           held: sessionHeld,
@@ -280,9 +277,6 @@ function mergeTranscript(
           sessionId,
           storedById,
           turnRunning,
-          waited:
-            attempt !== undefined &&
-            readDispatchMarks(drawn?.metadata?.custom ?? {}).sendStatusAttempt === attempt,
           watched: slot !== undefined,
         })
       : {};
@@ -291,11 +285,7 @@ function mergeTranscript(
     }
     const sourceMarks = withdrawn
       ? { ...marks, withdrawnBody: source.body }
-      : {
-          ...marks,
-          ...status,
-          ...(status.sendStatus !== undefined && { sendStatusAttempt: attempt }),
-        };
+      : { ...marks, ...status };
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;

@@ -1012,7 +1012,7 @@ test("the page that sent a Send says after 30 seconds that the live session has 
 });
 
 // SLOW(>=2s): a Send that waits in a running turn, at a desktop and a phone width
-test("a Send that waits 10 seconds while the session's turn runs says the agent is busy, and keeps its line without the reason when the turn ends", async ({
+test("a Send that waits 10 seconds while the session's turn runs says the agent is busy, and after 30 seconds says it waits without the reason once the turn ended", async ({
   browser,
 }) => {
   const busy = `${NOT_YET_ACCEPTED}. The agent is busy in a turn`;
@@ -1060,6 +1060,8 @@ test("a Send that waits 10 seconds while the session's turn runs says the agent 
         stoppable: true,
         v: 1,
       });
+      await expect(row).not.toContainText(NOT_YET_ACCEPTED);
+      await page.clock.runFor(20_000);
       await expect(row).toContainText(NOT_YET_ACCEPTED);
       await expect(row).not.toContainText(busy);
     } finally {
