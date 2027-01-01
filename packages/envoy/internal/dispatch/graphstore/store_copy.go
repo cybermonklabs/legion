@@ -162,7 +162,7 @@ func (c storeCopy) step(ctx context.Context) (after copyPlace, err error) {
 	var item string
 	var differs error
 	err = c.pool.InBackground(ctx, store.BackgroundStep{
-		Name: "graph-store-copy", OutsidePlaces: true,
+		Name: "graph-store-copy",
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			if held, at, err = c.hold(ctx, tx); err != nil {
 				return err
