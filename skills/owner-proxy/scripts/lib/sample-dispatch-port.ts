@@ -80,9 +80,9 @@ export async function sampleDispatch(
       const outcome: unknown = JSON.parse(result.stdout);
       const status = field(outcome, "status");
       if (status === "committed_no_receipt") {
-        const landed = { status: "landed" } as const;
-        await journal.saveOutcome(key, authScope, issue, landed);
-        return landed;
+        const unknown = { status: "unknown" } as const;
+        await journal.saveOutcome(key, authScope, issue, unknown);
+        return unknown;
       }
       if (status === "created" || status === "replayed") {
         const id = stringField(field(outcome, "receipt"), "id");

@@ -106,7 +106,7 @@ function world(draws: number[] = []) {
         const kept = keys.get(key);
         if (kept) {
           if (kept.body !== body) throw new Error("422 KEY_REUSED");
-          return state.committed ? { status: "landed" } : { status: "opened", id: kept.id };
+          return state.committed ? { status: "unknown" } : { status: "opened", id: kept.id };
         }
         const id = create(ask);
         keys.set(key, { id, body });
@@ -567,8 +567,8 @@ test("an invalid or contradictory journal is refused before any write and before
   const held = [...base.journal.slice(0, 4), refusal];
   const later = { ...opened, openedAt: at(6) };
   const read = (rows: SampleJournalRecord[]) => {
-    const { refusals, landed, opened } = readSampleJournal(rows);
-    return [refusals.size, landed.size, opened.map(({ session }) => session)];
+    const { refusals, unknown, opened } = readSampleJournal(rows);
+    return [refusals.size, unknown.size, opened.map(({ session }) => session)];
   };
   expect([
     read(held),
@@ -801,7 +801,7 @@ test("a rerun replays the draw's own key after a lost or refused request and ope
   expect(never.asks.size).toBe(1);
 });
 
-test("a landed write with no answer to replay, or an expired key, stays pending and opens nothing new", async () => {
+test("a committed write without a receipt, or an expired key, stays pending and opens nothing new", async () => {
   const item = candidate("committed");
   const w = world([0.01]);
   await expect(runSampleWake(wake("wake-1", [item]), losing(w.ports))).rejects.toThrow(
@@ -825,7 +825,7 @@ test("a landed write with no answer to replay, or an expired key, stays pending 
   ]);
   const kinds = new Set(types(w.journal));
   expect([kinds, readSampleJournal(w.journal).opened]).toEqual([
-    new Set(["population", "selection", "fixed", "opening", "landed"]),
+    new Set(["population", "selection", "fixed", "opening", "unknown"]),
     [],
   ]);
 
@@ -870,7 +870,7 @@ test("a refused post slot keeps the first request, and a later wake sends the sa
     attempt: 1,
     reason: "post budget spent",
   });
-  expect(readSampleJournal(w.journal).landed.size).toBe(0);
+  expect(readSampleJournal(w.journal).unknown.size).toBe(0);
 
   w.advance(2 * day);
   w.state.budget = true;

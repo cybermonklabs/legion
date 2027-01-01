@@ -135,7 +135,13 @@ export type SampleJournalRecord =
   | SampleReceipt
   | { type: "answer"; ask: string; answer: SampleAnswer }
   | { type: "voided"; ask: string; reason: string }
-  | { type: "landed"; wakeId: string; identity: SampleIdentity; key: string; attempt: number }
+  | {
+      type: "unknown" | "landed";
+      wakeId: string;
+      identity: SampleIdentity;
+      key: string;
+      attempt: number;
+    }
   | {
       type: "refused";
       wakeId: string;
@@ -156,13 +162,13 @@ export interface SamplePolicy {
 
 /**
  * How `dispatch.open` ended. `opened`: Dispatch created the ask or replayed its creation.
- * `landed`: the write landed with no answer to replay (409 KEY_COMMITTED, ANSWER_NOT_KEPT).
+ * `unknown`: Dispatch confirmed the write but did not give an ask receipt.
  * `refused`: the transport refused before sending the request. A throw means the outcome is
  * unknown.
  */
 export type SampleOpenOutcome =
   | { status: "opened"; id: string }
-  | { status: "landed" }
+  | { status: "unknown" }
   | { status: "refused"; reason: string };
 
 export interface OpenedSampleDraw {
@@ -183,17 +189,16 @@ export interface SampleJournal {
   opened: OpenedSampleDraw[];
   answers: SampleAnswer[];
   settled: Set<string>;
-  landed: Set<string>;
+  unknown: Set<string>;
   refusals: Set<string>;
 }
 
 /**
- * What a blocked draw or ask waits for. `dispatch_ask_by_request_key`: the request key landed
- * without an ask id, or its replay window passed with the outcome unknown, and Dispatch has no
- * read that names the ask a request key created; the draw opens no other ask and never matches
- * one by its text. `original_auth_scope`: the key belongs to the login that first sent it, so
- * only that login may replay it. `ask_answer_history`: the ask was read without
- * `include=thread`, so its earliest direct answer is unknown.
+ * What a blocked draw or ask waits for. `dispatch_ask_by_request_key`: the write has no verified
+ * ask id and Dispatch has no read that names the ask a request key created. The draw opens no
+ * other ask and never matches one by its text. `original_auth_scope`: the key belongs to the
+ * login that first sent it, so only that login may replay it. `ask_answer_history`: the ask was
+ * read without `include=thread`, so its earliest direct answer is unknown.
  */
 export type SampleRecoveryNeed =
   | "dispatch_ask_by_request_key"

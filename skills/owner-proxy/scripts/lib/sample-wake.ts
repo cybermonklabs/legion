@@ -121,7 +121,7 @@ export async function runSampleWake(
       result.pending.push(identity);
       result.blocked.push({ wakeId, identity, ask: null, needs });
     };
-    if (state.landed.has(key)) return blocked("dispatch_ask_by_request_key");
+    if (state.unknown.has(key)) return blocked("dispatch_ask_by_request_key");
     const at = now();
     const since = Math.min(...reached.map((sent) => Date.parse(sent.at)));
     if (reached.length && !(Date.parse(at) - since < KEY_REPLAY_WINDOW_MS)) {
@@ -153,8 +153,8 @@ export async function runSampleWake(
       result.pending.push(identity);
       return;
     }
-    if (outcome?.status === "landed") {
-      await journal.append({ type: "landed", wakeId, identity, key: requestKey, attempt });
+    if (outcome?.status === "unknown") {
+      await journal.append({ type: "unknown", wakeId, identity, key: requestKey, attempt });
       return blocked("dispatch_ask_by_request_key");
     }
     if (outcome?.status !== "opened" || typeof outcome.id !== "string") {

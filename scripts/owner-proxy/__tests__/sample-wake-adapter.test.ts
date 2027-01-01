@@ -1,16 +1,19 @@
 import { expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SourceItem, WorkItem } from "../../../skills/owner-proxy/scripts/kinds/registry.ts";
 import { captureKeyedDispatchCreate } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { hashVerdict, newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import type { ProxyFailure } from "../../../skills/owner-proxy/scripts/lib/failure-report.ts";
 import {
   type Ledger,
   LedgerConflictError,
   openLedger,
 } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { runReportPath } from "../../../skills/owner-proxy/scripts/lib/run-report-file.ts";
 import { sampleDispatch } from "../../../skills/owner-proxy/scripts/lib/sample-dispatch-port.ts";
 import { readSampleJournal } from "../../../skills/owner-proxy/scripts/lib/sample-journal.ts";
 import { withSampleJournalFile } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
@@ -90,6 +93,8 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
   const seen: SourceItem[] = [source];
   let clock = new Date(workerAt);
   let row: unknown;
+  let committedWithoutReceipt = false;
+  const notices: ProxyFailure[] = [];
   const posts: Array<{ key: string | null; body: unknown }> = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -157,6 +162,7 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
         created_at: "2026-03-01T10:05:00.000001Z",
         thread: { answers: [] },
       };
+      if (committedWithoutReceipt) return Response.json({ status: "committed_no_receipt" });
       return Response.json({ status: "created", receipt: { id: copy } }, { status: 201 });
     },
   });
@@ -225,7 +231,10 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
           })
         ),
       alwaysAsk: [],
-      report: async () => ({ ownerDelivered: true, errors: [], pending: [] }),
+      report: async (failure, previous) => {
+        notices.push(failure);
+        return { ...previous, ownerDelivered: true, errors: [], pending: [] };
+      },
     });
   }
   async function judge(work: WorkItem) {
@@ -294,6 +303,10 @@ async function fixture(workerAt: string, sample: number, random: () => number, c
     wake,
     judge,
     posts,
+    notices,
+    loseCreateReceipt() {
+      committedWithoutReceipt = true;
+    },
     server,
     proposals,
     lost,
@@ -383,6 +396,98 @@ test.each([
     }
   }
 );
+
+test("the wake reports a committed sample with no receipt once across replay", async () => {
+  const at = "2026-03-01T10:00:00Z";
+  const f = await fixture(at, 0.25, () => 0.1);
+  const restore = captureEnvironment(["XDG_STATE_HOME"]);
+  process.env.XDG_STATE_HOME = join(f.root, "report-state");
+  try {
+    const {
+      work: [work],
+    } = await f.wake();
+    if (!work) throw new Error("Wake did not queue the source question");
+    await f.ledger.append(
+      newEntry({
+        ...work,
+        type: "verdict",
+        state: "final",
+        verdict: "cannot_judge",
+        cannot_judge_reason: "The fixture withheld required wording.",
+        session,
+        actor: session,
+        judge_session: session,
+        at,
+        sample: true,
+      })
+    );
+    f.loseCreateReceipt();
+    f.nextWake();
+    await f.wake();
+    const [{ key }] = f.posts;
+    expect(key).toMatch(/^owner-proxy\.[0-9a-f]{64}$/);
+    const { openings, opened } = await f.readJournal();
+    const [opening] = [...openings.values()].flat();
+    if (!opening) throw new Error("The sample create had no checkpoint");
+    expect(opening).toMatchObject({ key, identity: { key: item } });
+    expect(opened).toEqual([]);
+
+    const committedReports = async () =>
+      (await Bun.file(runReportPath()).text())
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(({ state }) => state === "committed_unattributed");
+    const expected = [
+      {
+        type: "report",
+        kind: "proxy",
+        state: "committed_unattributed",
+        failure_type: "dispatch_committed_unattributed",
+        failure_key: key,
+        failure_item: item,
+        sampling_wake_id: opening.wakeId,
+        write_operation: "sample_ask_create",
+      },
+    ];
+    expect(await committedReports()).toMatchObject(expected);
+    const readOutcomeRows = async () =>
+      (await Bun.file(f.journalPath).text())
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter(({ type }) => type === "landed" || type === "unknown");
+    expect(await readOutcomeRows()).toMatchObject([
+      { type: "unknown", key, wakeId: opening.wakeId, attempt: 1 },
+    ]);
+    const notices = () =>
+      f.notices.filter(({ type }) => type === "dispatch_committed_unattributed");
+    expect(notices()).toHaveLength(1);
+    const [notice] = notices();
+    expect(notice.key).toMatch(/^owner-proxy:[0-9a-f]{64}$/);
+    expect(notice.key).not.toBe(key);
+    expect(notice.message).toContain(item);
+    expect(notice.message).toContain(opening.wakeId);
+
+    f.nextWake();
+    await f.wake(f.adapter());
+    expect(f.posts).toHaveLength(1);
+    expect(await committedReports()).toMatchObject(expected);
+    expect(await readOutcomeRows()).toHaveLength(1);
+    const records = await f.ledger.readDays();
+    expect(records.filter(({ type }) => type === "sample_draw")).toHaveLength(1);
+    expect(
+      records.filter(
+        ({ failure_type, owner_delivered }) =>
+          failure_type === "dispatch_committed_unattributed" && owner_delivered === true
+      )
+    ).toMatchObject([{ delivery_destination: `dispatch://${issue}`, delivery_key: notice.key }]);
+    expect(notices()).toHaveLength(1);
+  } finally {
+    restore();
+    await f.server.stop(true);
+  }
+});
 
 test("the sample port returns a definite refusal when Dispatch attestation is absent", async () => {
   const directory = join(fixtureRoot, String(++nextFixture));

@@ -31,6 +31,7 @@ const RECORD_TYPES: readonly unknown[] = [
   "answer",
   "voided",
   "landed",
+  "unknown",
   "refused",
 ];
 
@@ -172,24 +173,24 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
     asks.set(record.ask, { draw, index });
   }
 
-  const landed = new Set<string>();
-  for (const record of records) {
-    if (record.type !== "landed") continue;
+  const unknown = new Set<string>();
+  for (const [index, record] of records.entries()) {
+    if (record.type !== "unknown" && record.type !== "landed") continue;
     const key = journalDraw(record.wakeId, record.identity);
-    const attempts = key ? (openings.get(key) ?? []) : [];
-    const first = attempts[0];
+    const attempt = key ? openings.get(key)?.at(-1) : undefined;
     if (
       !key ||
-      !first ||
-      record.key !== first.key ||
-      landed.has(key) ||
+      !attempt ||
+      record.key !== attempt.key ||
+      record.attempt !== attempt.attempt ||
+      records.indexOf(attempt) >= index ||
+      refusals.has(attemptKey(key, attempt.attempt)) ||
       openedDraws.has(key) ||
-      record.attempt !== attempts.at(-1)?.attempt ||
-      !sent(key).some(({ attempt }) => attempt === record.attempt)
+      unknown.has(key)
     ) {
-      throw new Error(`Landed sample request ${record.key} has no single unopened request`);
+      throw new Error(`Unknown sample request ${record.key} has no single unopened request`);
     }
-    landed.add(key);
+    unknown.add(key);
   }
 
   const answers: SampleAnswer[] = [];
@@ -218,7 +219,7 @@ export function readSampleJournal(records: readonly SampleJournalRecord[]): Samp
     opened: [...asks.values()].map(({ draw }) => draw),
     answers,
     settled,
-    landed,
+    unknown,
     refusals,
   };
 }

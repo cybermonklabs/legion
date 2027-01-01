@@ -13,7 +13,10 @@ import {
   type SampleJournalRecord,
   type SampleWakePorts,
 } from "../../../skills/owner-proxy/scripts/lib/sample-draw.ts";
-import { readSampleJournalInput } from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
+import {
+  readSampleJournalInput,
+  withSampleJournalFile,
+} from "../../../skills/owner-proxy/scripts/lib/sample-journal-file.ts";
 import { identityOf } from "../../../skills/owner-proxy/scripts/lib/sample-population.ts";
 import { auditSampling } from "../sampling-audit";
 import {
@@ -158,6 +161,51 @@ test("a round reads the same evidence from the private JSON Lines journal and it
   await Bun.write(exported, "");
   await expect(readSampleJournalInput(exported)).rejects.toThrow("Empty sample journal export");
 });
+
+test.each(["unknown", "landed"] as const)(
+  "a %s native outcome survives a restart without entering agreement",
+  async (status) => {
+    const { journal } = await skewedWakeJournal();
+    const first = journal.find((row) => row.type === "opening");
+    if (!first) throw new Error("Fixture did not record an opening");
+    const path = join(journalDirectory, `${status}-restart.jsonl`);
+    await withSampleJournalFile(path, (store) =>
+      store.appendAll(journal.slice(0, journal.indexOf(first) + 1))
+    );
+    const native = {
+      type: "native_outcome",
+      key: first.key,
+      authScope: first.authScope,
+      issue: first.request.issue,
+      outcome: { status },
+    };
+    await Bun.write(path, `${await Bun.file(path).text()}${JSON.stringify(native)}\n`);
+
+    await withSampleJournalFile(path, async (store) => {
+      expect(await store.recoverUnknownRequests()).toEqual([first]);
+      expect(await store.recoverUnknownRequests()).toEqual([first]);
+      expect(await store.nativeOutcome(first.key, first.authScope)).toEqual({ status: "unknown" });
+    });
+    const recovered = await readSampleJournalInput(path);
+    expect(recovered.filter(({ type }) => type === "unknown")).toEqual([
+      {
+        type: "unknown",
+        key: first.key,
+        wakeId: first.wakeId,
+        identity: first.identity,
+        attempt: 1,
+      },
+    ]);
+    const agree = async () => {
+      throw new Error("Agreement needs an attributable ask and owner answer");
+    };
+    expect(await scoreShadow(recovered, "questions", owner, agree)).toMatchObject({
+      sampled: 0,
+      answered: 0,
+      agreement: null,
+    });
+  }
+);
 
 test("F2 audits the production journal with the worker clock ahead of Dispatch", async () => {
   const { journal, candidates } = await skewedWakeJournal();

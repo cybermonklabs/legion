@@ -8,8 +8,11 @@ import {
   readSampleJournal,
   type SampleJournalRecord,
   type SampleOpenOutcome,
+  type SampleRequest,
   type SampleWakePorts,
 } from "./sample-draw.ts";
+import { attemptKey } from "./sample-journal.ts";
+import { drawKey } from "./sample-population.ts";
 
 type AdmittedOutcome = Exclude<SampleOpenOutcome, { status: "refused" }>;
 
@@ -18,11 +21,12 @@ interface NativeOutcome {
   key: string;
   authScope: string;
   issue: string;
-  outcome: AdmittedOutcome;
+  outcome: AdmittedOutcome | { status: "landed" };
 }
 
 export type SampleJournalStore = SampleWakePorts["journal"] & {
   appendAll(records: readonly SampleJournalRecord[]): Promise<void>;
+  recoverUnknownRequests(): Promise<SampleRequest[]>;
   nativeOutcome(key: string, authScope: string): Promise<AdmittedOutcome | undefined>;
   saveOutcome(
     key: string,
@@ -101,6 +105,10 @@ async function readSavedRows(configPath: string) {
   }
 }
 
+function nativeOutcome(saved: NativeOutcome["outcome"] | undefined): AdmittedOutcome | undefined {
+  return saved?.status === "landed" ? { status: "unknown" } : saved;
+}
+
 function receivedAskRefs(rows: readonly (SampleJournalRecord | NativeOutcome)[]) {
   return rows.flatMap((row) => {
     if (row.type !== "native_outcome") return [];
@@ -113,8 +121,9 @@ function receivedAskRefs(rows: readonly (SampleJournalRecord | NativeOutcome)[])
       !/^[A-Z][A-Z0-9]*-\d+$/.test(row.issue)
     )
       throw new Error("Sample journal contains an invalid native ask receipt");
-    if (row.outcome?.status === "landed") return [];
-    const ref = `dispatch://${row.issue}/ask/${row.outcome?.status === "opened" ? row.outcome.id : ""}`;
+    const outcome = nativeOutcome(row.outcome);
+    if (outcome?.status === "unknown") return [];
+    const ref = `dispatch://${row.issue}/ask/${outcome?.status === "opened" ? outcome.id : ""}`;
     if (!askRefFits(ref, row.issue)) {
       throw new Error("Sample journal contains an invalid native ask receipt");
     }
@@ -184,13 +193,45 @@ export async function withSampleJournalFile<T>(
         (await readRecords(file)).filter((record) => record.type !== "native_outcome"),
       append: (record) => appendAll([record]),
       appendAll,
+      async recoverUnknownRequests() {
+        const rows = await readRecords(file);
+        const native = new Map(
+          rows.flatMap((row) => (row.type === "native_outcome" ? [[row.key, row] as const] : []))
+        );
+        const state = readSampleJournal(rows.filter((row) => row.type !== "native_outcome"));
+        const opened = new Set(
+          state.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item))
+        );
+        const requests: SampleRequest[] = [];
+        const repaired: SampleJournalRecord[] = [];
+        for (const [draw, attempts] of state.openings) {
+          const sent = attempts.at(-1);
+          if (!sent || opened.has(draw) || state.refusals.has(attemptKey(draw, sent.attempt)))
+            continue;
+          if (!state.unknown.has(draw)) {
+            const outcome = native.get(sent.key);
+            if (
+              !outcome ||
+              nativeOutcome(outcome.outcome)?.status !== "unknown" ||
+              outcome.authScope !== sent.authScope ||
+              outcome.issue !== sent.request.issue
+            )
+              continue;
+            const { key, wakeId, identity, attempt } = sent;
+            repaired.push({ type: "unknown", key, wakeId, identity, attempt });
+          }
+          requests.push(sent);
+        }
+        if (repaired.length) await appendAll(repaired);
+        return requests;
+      },
       async nativeOutcome(key, authScope) {
         const previous = (await readRecords(file)).findLast(
           (row): row is NativeOutcome => row.type === "native_outcome" && row.key === key
         );
         if (previous && previous.authScope !== authScope)
           throw new Error("Sample receipt belongs to a different Dispatch auth scope");
-        return previous?.outcome;
+        return nativeOutcome(previous?.outcome);
       },
       saveOutcome: (key, authScope, issue, outcome) =>
         appendAll([{ type: "native_outcome", key, authScope, issue, outcome }]),

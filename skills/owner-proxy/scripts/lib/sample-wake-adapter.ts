@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transport.ts";
+import { dispatchCreateKey } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
 import { type Ledger, stopIsCurrent } from "./ledger.ts";
-import { appendRunReport } from "./run-report-file.ts";
+import { queueFailureForWake } from "./report-wake-queue.ts";
+import { appendRunReport, appendRunReportOnce } from "./run-report-file.ts";
 import { sampleOpeningAdmission } from "./sample-admission.ts";
 import { prepareSampleCandidate } from "./sample-candidates.ts";
 import { type SampleDispatchRuntime, sampleDispatch } from "./sample-dispatch-port.ts";
@@ -100,10 +102,14 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
         const opened = new Set(
           replay.opened.map(({ wakeId, sample }) => drawKey(wakeId, sample.item))
         );
+        let unknown = await journal.recoverUnknownRequests();
+        const unknownDraws = new Set(
+          unknown.map(({ wakeId, identity }) => drawKey(wakeId, identity))
+        );
         const pending = [...replay.selections].some(([wakeId, items]) =>
           items.some((item) => {
             const key = drawKey(wakeId, item);
-            return !opened.has(key) && !replay.landed.has(key) && replay.fixed.has(key);
+            return !opened.has(key) && !unknownDraws.has(key) && replay.fixed.has(key);
           })
         );
         const unanswered = replay.opened.some(({ sample }) => !replay.settled.has(sample.ask));
@@ -146,6 +152,29 @@ export function createSampleWakeAdapter(options: SampleWakeAdapterOptions) {
             await appendRunReport({ type: "sample_delivery_unavailable", at: now.toISOString() });
           }
           for (const ask of await journal.receiptedAsks()) sampleAsks.add(ask);
+          unknown = await journal.recoverUnknownRequests();
+        }
+        for (const { key, identity, wakeId } of unknown) {
+          await appendRunReportOnce({
+            type: "report",
+            kind: "proxy",
+            state: "committed_unattributed",
+            failure_type: "dispatch_committed_unattributed",
+            failure_key: key,
+            failure_item: identity.key,
+            sampling_wake_id: wakeId,
+            write_operation: "sample_ask_create",
+            at: now.toISOString(),
+          });
+          const target = `${identity.key} (sample draw ${wakeId})`;
+          await queueFailureForWake(config, {
+            type: "dispatch_committed_unattributed",
+            kind: "dispatch",
+            key: dispatchCreateKey("sample-ask-unknown-notice", key),
+            item: target,
+            at: now.toISOString(),
+            message: `Dispatch committed the sample ask for ${target} without a verifiable receipt.`,
+          });
         }
         return [...sampleAsks];
       });
