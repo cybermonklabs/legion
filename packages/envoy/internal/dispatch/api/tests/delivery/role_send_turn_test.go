@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -460,6 +461,60 @@ func TestATryKeepsWhoHeldTheRoleAtItsSend(t *testing.T) {
 				}
 				if (got == nil) != (row.want == nil) || core.DerefForTest(got) != core.DerefForTest(row.want) {
 					t.Errorf("the intent says that %q held the role (known: %t), want %q (known: %t)", core.DerefForTest(got), got != nil, core.DerefForTest(row.want), row.want != nil)
+				}
+			})
+		}
+	}
+}
+
+// The epoch of the holder's claim goes with the holder: a session that gave the role up and took it again holds it
+// under another one.
+func TestATryKeepsUnderWhichClaimTheRoleWasHeldAtItsSend(t *testing.T) {
+	t.Parallel()
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	away, unsent := rolesend.Answer{Outcome: rolesend.Unavailable}, rolesend.Answer{Outcome: rolesend.NotSent}
+	under := func(epoch int) http.HandlerFunc {
+		return func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"role": servedRole, "holder": roleHolder, "title": "Holder", "capabilities": []string{"steer"},
+				"holder_state": envoy.StateLive, "last_seen": apitest.ReadAsBeforeLastSeen, "holder_epoch": epoch,
+			})
+		}
+	}
+	type try struct {
+		read   http.HandlerFunc
+		answer rolesend.Answer
+	}
+	for _, row := range []struct {
+		name  string
+		tries []try
+		want  int64
+	}{
+		{"at the newest try", []try{{under(3), away}, {under(5), away}}, 5},
+		{"at the try whose answer was lost", []try{{under(3), lost}, {under(5), away}}, 3},
+		{"at the try before one that never left", []try{{under(3), away}, {under(5), unsent}}, 3},
+		{"none, as the only try never left", []try{{under(3), unsent}}, 0},
+		{"none, as nobody holds the role at the newest try", []try{{under(3), away}, {nobodyHolds, away}}, 0},
+		{"none, as the newest read tells none", []try{{under(3), away}, {holds(roleHolder, "steer"), away}}, 0},
+	} {
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(row.name+", "+kind, func(t *testing.T) {
+				t.Parallel()
+				rig := newRoleSendRig(t)
+				post := rig.seed(t, kind)
+				for _, one := range row.tries {
+					rig.reads.set(one.read)
+					rig.sender.tell(one.answer)
+					if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{}); err != nil && one.answer != unsent {
+						t.Fatalf("relay the %s: %v", kind, err)
+					}
+				}
+				var got int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `select coalesce(holder_epoch_at_send, 0) from delivery_intents where post_id = $1`, post.ID).Scan(&got); err != nil {
+					t.Fatalf("read under which claim the role was held at the send: %v", err)
+				}
+				if got != row.want {
+					t.Errorf("the intent names the epoch %d, want %d (0 for none)", got, row.want)
 				}
 			})
 		}

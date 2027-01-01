@@ -7,6 +7,7 @@
 alter table outbox_role_copy_expiries
     drop column first_tried_at,
     drop column last_try_reason,
-    drop column first_try_unknown;
+    drop column first_try_unknown,
+    drop column open_try_at;
 
 delete from schema_migrations where version = 20261229072733;

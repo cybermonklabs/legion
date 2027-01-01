@@ -244,6 +244,8 @@ type chainSend struct {
 	handedOff     bool
 	published     string
 	triedAt       time.Time
+	// tryOpened is that the batch wrote before its sends that this one's try begins (openRoleTries).
+	tryOpened bool
 }
 
 func busHandedOff(err error) bool {
