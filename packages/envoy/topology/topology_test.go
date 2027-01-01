@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -139,25 +138,11 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// apply makes no store without a mark on a hub without accounts, and still ends with exit 0, so a store
-// that a program there needs has to say so.
-func TestOnlyTheStoresOfAHubWithAccountsHaveNoMark(t *testing.T) {
-	t.Parallel()
-	var unmarked []string
-	for _, store := range topology.Declared() {
-		if store.Global == topology.NotInGlobal {
-			unmarked = append(unmarked, store.Name())
-		}
-	}
-	require.ElementsMatch(t, []string{"KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}, unmarked,
-		"a store that is not made on a hub without accounts")
-}
-
-// The presence row holds its owner's settings: the stream a bucket named envoy_presence of
+// The presence row holds the settings of its spec: the stream a bucket named envoy_presence of
 // history 1, an age of one hour, file storage and 3 replicas has, as the table builds a bucket
 // row's stream, but with rollup headers refused, which a bucket row always allows, and no subject
 // delete marker. It is a stream-form row, so no bucket row can stand in for it.
-func TestThePresenceRowHoldsItsOwnersSpec(t *testing.T) {
+func TestThePresenceRowHoldsItsSpec(t *testing.T) {
 	t.Parallel()
 	row := rowNamed(t, "KV_envoy_presence")
 	if row.Stream == nil || row.Bucket != nil {

@@ -10,7 +10,7 @@ import (
 )
 
 // HiddenProjectsCTE is the with query hidden_projects, the projects that are private or being prepared to be private.
-// A statement that holds ProtectedProjectsSQL names it once, so that it reads them once for all of its rows.
+// A statement that holds ProtectedProjectsSQL names it once, so that it reads them once for all of its rows. A request under the row policies finds no hidden project in it, so a statement with it runs on the server's own pool.
 const HiddenProjectsCTE = Marker + `HiddenProjectsCTE */ hidden_projects as materialized (
 		select p.key from public.projects p where ` + store.HiddenProjectSQL + `
 	)`

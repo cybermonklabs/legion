@@ -892,7 +892,7 @@ test("a decision reads how it stands in the three states the page names", async 
     word: `${NODE_STATE_WORDS.decision.kept} alice`,
   });
   expect(
-    rowOf(view, D("kept")).querySelector("[data-kept-by][data-author-text]")?.textContent
+    rowOf(view, D("kept")).querySelector("[data-node-state-by][data-author-text]")?.textContent
   ).toBe("alice");
   expect(state(D("replaced"))).toEqual({
     colour: "quiet",
