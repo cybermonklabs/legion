@@ -1263,7 +1263,9 @@ type Config struct {
 	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
 	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
-	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
+	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
+	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
+	// (/v1/launcher-credentials), as Dispatch does; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which
 	// operator and probe refuse, as they refuse a machine id and a second entry of their kind),
 	// each account written as BROKER_API_ACCOUNTS writes one and, for a Kubernetes account, the
