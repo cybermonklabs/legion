@@ -72,15 +72,16 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	return attributed.complete && !attributed.keptForID && attributed.issueKey != nil && *attributed.issueKey == issue, nil
 }
 
-// LockTaskPullItemSources takes the locks on the keys and the addresses by which the save of a plan settles pulls, before its
-// first write of one of them. observed holds what GitHub answered about those that it stores anew.
-func LockTaskPullItemSources(ctx context.Context, tx pgx.Tx, pulls []PullRequestKey, observed []PullRequestHead) error {
-	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
-	for index, pull := range pulls {
-		repos[index], numbers[index] = pull.Repo, pull.Number
+// LockTaskPullItemSources takes the locks on the keys and the addresses by which the save of a plan settles storing, the pull
+// requests that it stores as GitHub answered, before its first write of one of them. A pull request that it only binds
+// leaves a mark, which takes none.
+func LockTaskPullItemSources(ctx context.Context, tx pgx.Tx, storing []PullRequestHead) error {
+	repos, numbers := make([]string, len(storing)), make([]int, len(storing))
+	for index, head := range storing {
+		repos[index], numbers[index] = head.Repo, head.Number
 	}
 	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		return lockUnfoundItemSources(ctx, tx, repos, numbers, observed...)
+		return lockUnfoundItemSources(ctx, tx, repos, numbers, storing...)
 	})
 }
 

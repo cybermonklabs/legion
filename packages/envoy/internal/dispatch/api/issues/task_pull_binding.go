@@ -182,7 +182,7 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 			return core.ErrReportStale
 		}
 	}
-	if err := reads.lockItemSources(ctx, tx, plan); err != nil {
+	if err := reads.lockItemSources(ctx, tx); err != nil {
 		return err
 	}
 	for _, task := range plan.Tasks {
@@ -201,23 +201,17 @@ func bindTaskPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Broker,
 	return nil
 }
 
-func (reads taskPullReads) lockItemSources(ctx context.Context, tx pgx.Tx, plan *workflowstore.Plan) error {
-	var pulls []delivery.PullRequestKey
-	var observed []delivery.PullRequestHead
-	for _, task := range plan.Tasks {
-		ref := report.ResultPullRequest{Repository: task.Repository, Number: task.PullRequest}
-		if task.PullRequest == 0 || reads.bound[ref] {
-			continue
-		}
-		pulls = append(pulls, delivery.PullRequestKey{Repo: task.Repository, Number: task.PullRequest})
-		if head := reads.observed[ref]; head != nil {
-			observed = append(observed, *head)
+func (reads taskPullReads) lockItemSources(ctx context.Context, tx pgx.Tx) error {
+	var storing []delivery.PullRequestHead
+	for _, head := range reads.observed {
+		if head != nil {
+			storing = append(storing, *head)
 		}
 	}
-	if len(pulls) == 0 {
+	if len(storing) == 0 {
 		return nil
 	}
-	return delivery.LockTaskPullItemSources(ctx, tx, pulls, observed)
+	return delivery.LockTaskPullItemSources(ctx, tx, storing)
 }
 
 func (reads taskPullReads) bindTaskPull(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, task workflowstore.PlanTask, observed *delivery.PullRequestHead) error {

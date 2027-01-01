@@ -340,12 +340,15 @@ func TestAnEventWithoutAReaderAddsItsKeysAndTakesNone(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", body: tc.read, commits: []string{"feat: work"}})
-			p.event(t, "opened")
-			p.recordRun(t, unreadRemovalNumber)
+			p := newChangingPull(t, firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}})
+			action := "opened"
 			if tc.whole {
-				p.pass(t, true)
+				p.event(t, action)
+				action = "edited"
 			}
+			p.body, p.updated = tc.read, firstSourceMerged.Add(time.Minute).Format(time.RFC3339)
+			p.event(t, action)
+			p.recordRun(t, unreadRemovalNumber)
 			p.requireHidden(t, "once a reader read it", tc.read != "")
 
 			repositoryID, pullID := testRepositoryID(gadgetsRepo), testPullRequestID(gadgetsRepo, unreadRemovalNumber)

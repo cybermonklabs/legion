@@ -154,7 +154,7 @@ begin
         select distinct regexp_replace(lower(given.repo), '\.git$', '') as repo, given.number::integer as number
         from unnest(p_repos, p_numbers) given(repo, number)
     ), marked as materialized (
-        select m.repo, m.number, m.own_issue_keys, m.own_cited_issues
+        select m.repo, m.number, m.own_issue_keys
         from pulls join public.pull_request_item_claim_marks m on m.repo = pulls.repo and m.number = pulls.number
     ), claimed as materialized (
         -- An item without a mark stores what its claims name.
@@ -162,18 +162,37 @@ begin
         from pulls cross join lateral public.pull_request_item_claims(pulls.repo, pulls.number) c
         where not exists (select from public.pull_request_items i where i.repo = pulls.repo and i.number = pulls.number)
             or exists (select from marked m where m.repo = pulls.repo and m.number = pulls.number)
+    ), held(key) as (
+        -- The claims leave these out while the head that stands counts as read whole, and the write that comes can end that.
+        select stored.key
+        from (
+            select marked.repo, marked.number, key from marked cross join lateral unnest(marked.own_issue_keys) key
+            union all
+            select i.repo, i.number, key
+            from pulls join public.pull_request_items i on i.repo = pulls.repo and i.number = pulls.number
+            cross join lateral unnest(i.own_issue_keys) key
+            union all
+            select pulls.repo, pulls.number, key
+            from pulls join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = pulls.repo and h.number = pulls.number
+            cross join lateral unnest(coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])) key
+            union all
+            select pulls.repo, pulls.number, key
+            from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number
+            cross join lateral public.attribution_keys(d.repo, '', d.title, '', array[]::text[]) ak
+            cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[])
+                    || ` + itemClaimDeliveryKeys + `) key
+        ) stored
+        where not exists (select from public.pull_request_items i
+            where i.repo = stored.repo and i.number = stored.number and stored.key = any(i.unfound_issue_keys))
     ), named(key) as (
         select unnest(claimed.unfound_issue_keys) from claimed
         union
-        select given.key from (select unnest(p_keys) union all select unnest(marked.own_issue_keys) from marked) given(key)
+        select given.key from (select unnest(p_keys) union all select held.key from held) given(key)
         where not exists (select from public.issues i where i.key = given.key)
     ), cited(address) as (
         select unnest(claimed.cited_addresses) from claimed
         union
         select unnest(p_addresses)
-        union
-        select ` + store.GitHubItemNamed("own.url") + ` from marked cross join lateral unnest(marked.own_cited_issues) own(url)
-        where ` + store.GitHubItemOfLink("own.url") + ` is not null
     )
     select array(select named.key from named where exists (select from pulls where not exists (select from public.pull_request_items i
             where i.repo = pulls.repo and i.number = pulls.number and named.key = any(i.unfound_issue_keys)))),

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -155,6 +156,58 @@ func TestTheLocksTakenFirstAreThoseThatTheSettlementsTake(t *testing.T) {
 			}
 			if held := sharedValueLocksHeld(t, tx); held != tc.want {
 				t.Errorf("after both settlements the transaction holds %d locks, want the %d that it took first", held, tc.want)
+			}
+		})
+	}
+}
+
+// The claims leave these keys out while the head that stands was read whole. A push shows them again, when its transaction can
+// hold an address already.
+func TestTheLocksTakenFirstHoldTheKeysThatAWholeReadHides(t *testing.T) {
+	t.Parallel()
+	const number, unmade = 713, "GDGT-900"
+	for name, names := range map[string]string{
+		"a mark":                            `insert into pull_request_item_claim_marks (repo, number, own_issue_keys) values ($1, $2, array[$3::text])`,
+		"the item":                          `update pull_request_items set own_issue_keys = array[$3::text] where repo = $1 and number = $2`,
+		"a commit of the head":              `update pull_request_heads set commit_keys = array[$3::text] where repo = $1 and number = $2`,
+		"the trailer of a commit":           `update pull_request_heads set commit_trailer_keys = array[$3::text] where repo = $1 and number = $2`,
+		"the title of an unread delivery":   `update delivery_pull_requests set title = $3::text || ': work', attribution_title_keys = null where repo = $1 and number = $2`,
+		"the commits of an unread delivery": `update delivery_pull_requests set attribution_commit_keys = array[$3::text], attribution_head_repo = null where repo = $1 and number = $2`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			claimMarkExec(t, pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, attribution_source)
+				values ($1, $2, $3, 'work', 'main', 'open', 'Work', 'none')`, gadgetsRepo, number, commitNumbered(1))
+			claimMarkExec(t, pool, `insert into delivery_pull_requests (repo, number, title, url, author, attribution_title_keys, attribution_cited_issues,
+					attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys,
+					attribution_title_only_keys, attribution_head_repo)
+				values ($1, $2, 'Work', 'https://github.com/' || $1 || '/pull/' || $2::integer, 'octocat', '{}', '{}', '{}', '{}', '{}', '{}', '{}', $1)`, gadgetsRepo, number)
+			storetest.StoreWholeRead(t, pool, gadgetsRepo, number)
+			claimMarkExec(t, pool, names, gadgetsRepo, number, unmade)
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if err := lockStoredPullRequestHeads(ctx, tx, []string{gadgetsRepo}, []int{number}); err != nil {
+				t.Fatal(err)
+			}
+			pushed := PullRequestHead{Repo: gadgetsRepo, Number: number, Title: "GDGT-901: work"}
+			if err := lockUnfoundItemSources(ctx, tx, []string{gadgetsRepo}, []int{number}, pushed); err != nil {
+				t.Fatal(err)
+			}
+			if held := sharedValueLocksHeld(t, tx); held != 2 {
+				t.Errorf("the call takes %d locks, want the one on the new key and the one on the hidden key", held)
+			}
+			claimMarkExec(t, tx, `update pull_request_heads set head_sha = $3, title = $4 where repo = $1 and number = $2`, gadgetsRepo, number, commitNumbered(2), pushed.Title)
+			claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
+			if held := sharedValueLocksHeld(t, tx); held != 2 {
+				t.Errorf("after the settlement of the push the transaction holds %d locks, want the 2 that it took first", held)
+			}
+			var found bool
+			if err := tx.QueryRow(ctx, `select $3 = any(unfound_issue_keys) from pull_request_items where repo = $1 and number = $2`, gadgetsRepo, number, unmade).Scan(&found); err != nil || !found {
+				t.Errorf("the push shows the hidden key: %t, %v; want it shown", found, err)
 			}
 		})
 	}

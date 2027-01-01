@@ -1698,7 +1698,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A wait through `store.ExecLockWait` or a `store.LockBatch` lifts the limit of 30 seconds, so no statement that waits for these locks goes through them.
   Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`.
   A transaction that settles more than once takes the locks of all its settlements before its first write (`lock_unfound_item_sources`): the write of a head, the move of a pull request from its fork's name, the save of a task plan and the credit pass.
-  It names the words that it is about to store, which no row holds yet, and it takes these locks after those of its pull requests and event owners.
+  It names the words that it is about to store, which no row holds yet, and the keys that the claims leave out while the head counts as read whole, because its write can end that.
+  It takes these locks after those of its pull requests and event owners.
   The insert of links takes its locks once every row of the statement is in, so the order in which a server stores them makes no difference.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.
