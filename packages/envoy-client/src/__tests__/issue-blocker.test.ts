@@ -22,7 +22,7 @@ const requests: Recorded[] = [];
 const makeDirectory = temporaryDirectories("issue-blocker");
 const TOKEN = fixtureSecret("dsp");
 
-const ISSUE_ROUTE = "PATCH /api/v1/issues/{key}";
+const ISSUE_ROUTE = "PATCH /api/v2/issues/{key}";
 
 const ISSUE = { key: "ACME-1", project: "ACME", number: 1, title: "Widget", status: "todo" };
 
@@ -39,7 +39,7 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, body });
-      if (pathname === "/api/v1/issues/ACME-1" && request.method === "PATCH") {
+      if (pathname === "/api/v2/issues/ACME-1" && request.method === "PATCH") {
         if (reply !== undefined) return reply();
         const issue = routeAnswer(ISSUE_ROUTE, { ...ISSUE, ...answer });
         if (older) delete issue.needs;
@@ -92,7 +92,7 @@ function made(): string[] {
 }
 
 function patchBody(): Record<string, unknown> {
-  expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
+  expect(made()).toEqual(["PATCH /api/v2/issues/ACME-1"]);
   return (requests[0] as Recorded).body as Record<string, unknown>;
 }
 
@@ -204,7 +204,7 @@ describe("against a Dispatch older than the blocker commands", () => {
       const { code, stdout } = await run(argv);
 
       expect(code, stdout).toBe(1);
-      expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["PATCH /api/v2/issues/ACME-1"]);
       expect(stdout).toBe(
         `Dispatch answered ACME-1 without needs_change: this Dispatch server is older than dispatch issue blocker ${verb} and did not take ${member}, so the links of ACME-1 did not change; upgrade the server\n`
       );
@@ -244,7 +244,7 @@ describe("a PATCH Dispatch refuses", () => {
     const { code, stdout } = await run([...argv, "--blocked-by", "ACME-2"]);
 
     expect(code, stdout).toBe(1);
-    expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
+    expect(made()).toEqual(["PATCH /api/v2/issues/ACME-1"]);
     expect(stdout).toBe("ISSUE_CLOSED: issue is closed\n");
   });
 });
@@ -286,9 +286,9 @@ describe("a PATCH whose answer is lost", () => {
       const { code, stdout } = await run([...argv, "--blocked-by", "ACME-2"]);
 
       expect(code, stdout).toBe(1);
-      expect(made()).toEqual(["PATCH /api/v1/issues/ACME-1"]);
+      expect(made()).toEqual(["PATCH /api/v2/issues/ACME-1"]);
       expect(stdout).toStartWith(
-        `PATCH http://127.0.0.1:${server.port}/api/v1/issues/ACME-1 was made, but `
+        `PATCH http://127.0.0.1:${server.port}/api/v2/issues/ACME-1 was made, but `
       );
       expect(stdout).toContain(`(${landed}), so this command cannot print what it made`);
       expect(stdout).toEndWith(

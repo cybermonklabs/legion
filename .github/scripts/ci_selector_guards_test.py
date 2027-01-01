@@ -402,6 +402,47 @@ class RequiredTest(RequiredFixture):
             self.assertFalse(changed(self.base, with_gitlink))
             self.assertTrue(changed(with_go, with_gitlink))
 
+    def test_a_new_import_in_a_go_file_selects_the_check_of_the_module_files_and_an_edit_below_does_not(self):
+        package = 'packages/envoy/infra/sub'
+        path = package + '/rerank_test.go'
+        source = ('package sub\n\nimport (\n\t"testing"\n\n\t"github.com/pulumi/pulumi/sdk/v3/go/pulumi"\n)\n\n'
+                  'func TestBound(t *testing.T) {\n\tt.Log(\n\t\t"bound",\n\t)\n}\n')
+        self.write(path, source)
+        self.base = self.commit()
+        self.write(path, source.replace('"bound"', '"example.com/bound"'))
+        below = self.commit()
+        self.git('checkout', '-q', '--detach', self.base)
+        searchkit = '\t"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"\n'
+        self.write(path, source.replace(')\n\nfunc', searchkit + ')\n\nfunc'))
+        imported = self.commit()
+        rows = f'source file //{package}:BUILD.bazel\n'
+        self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+        for head, check in ((below, []), (imported, ['//bazel/go:check_go_work_sum'])):
+            with self.subTest(check=check):
+                self.git('checkout', '-q', '--detach', head)
+                self.assertEqual(['//:gazelle_test', *check, '//packages/envoy/infra:go_vet_darwin',
+                                  '//packages/envoy/infra:go_vet_live'], self.select(head, rows).stdout.splitlines())
+
+    def test_go_imports_change_with_a_file_or_a_package_from_outside_the_standard_library(self):
+        changed = runpy.run_path(str(SCRIPT))['go_imports_changed']
+        path, before = 'pkg/x.go', self.base
+        for name, text, expected in (
+            ('file added', 'package pkg\n', True),
+            ('standard import added', 'package pkg\n\nimport "time"\n', False),
+            ('import added', 'package pkg\n\nimport "time"\nimport clock "example.com/clock"\n', True),
+            ('name of the import changed', 'package pkg\n\nimport (\n\t"time"\n\n\t"example.com/clock"\n)\n', False),
+            ('file removed', None, True),
+        ):
+            with self.subTest(name), contextlib.chdir(self.root):
+                if text is None:
+                    Path(path).unlink()
+                else:
+                    self.write(path, text)
+                after = self.commit()
+                self.assertEqual(expected, changed(before, after))
+                before = after
+
     def test_shared_model_config_selects_only_the_fence_model_and_rejects_its_demotion(self):
         fence = 'packages/envoy/internal/dispatch/legion/fencemodel'
         packages = ['tests/models', fence]
@@ -720,10 +761,11 @@ class ApiDocumentTest(RequiredFixture):
                              selector['document_packages'](head, selector['tree_files'](head)[0]))
 
     def test_only_an_edit_of_the_documents_rule_in_the_build_file_changes_the_documents(self):
-        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        selector = runpy.run_path(str(SCRIPT))
+        inputs = selector['changed_inputs']
         build = 'filegroup(name = "api_documents", srcs = ["{}"])\nfilegroup(name = "other", srcs = ["{}"])\n'
         self.base = self.change(self.contracts + '/BUILD.bazel', build.format('a', 'a'))
-        for documents, other, changed in (('b', 'a', True), ('a', 'b', False)):
+        for documents, other, changed in (('b', 'a', {selector['API_DOCUMENT']}), ('a', 'b', set())):
             with self.subTest(documents=documents, other=other), contextlib.chdir(self.root):
                 head = self.change(self.contracts + '/BUILD.bazel', build.format(documents, other))
                 self.assertEqual(changed, inputs(self.base, head)[-3])
@@ -886,6 +928,56 @@ class DroppedRequiredTest(RequiredFixture):
                 self.assertEqual(selected, target in labels)
                 if package != census:
                     self.assertNotIn(f'//{census}:other_small_test', labels)
+
+    def test_a_change_below_the_stores_migrations_selects_the_test_of_the_previous_release_on_the_schema(self):
+        store, server = 'packages/envoy/internal/dispatch/store', 'packages/envoy/cmd/dispatch'
+        schema = f'//{server}:dispatch_previous_schema_test'
+        rules = {store: [['go_test', 'own_test', []]],
+                 server: [['go_test', 'own_test', []], ['sh_test', 'dispatch_previous_schema_test', []]]}
+        merged = f'{store}/migrations/0001_first.up.sql'
+        cases = (
+            ('A', f'{store}/migrations/0002_second.up.sql', [schema]),
+            ('A', f'{store}/migrations/0002_second.down.sql', [schema]),
+            ('M', merged, [schema]),
+            ('D', merged, [schema]),
+            ('M', f'{store}/store.go', []),
+            ('M', f'{store}/migrations_written_once_test.go', []),
+            ('M', f'{store}/testdata/older_migrations.txt', []),
+        )
+        for package in rules:
+            self.write(package + '/BUILD.bazel')
+        for path in {path for status, path, _ in cases if status != 'A'}:
+            self.write(path)
+        self.query_bazel(rules)
+        self.base = self.commit()
+        heads = []
+        for status, path, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            if status == 'D':
+                (self.root / path).unlink()
+            else:
+                self.write(path, 'changed')
+            heads.append(self.commit())
+        self.comparison('')
+        for (status, path, expected), head in zip(cases, heads):
+            with self.subTest(status=status, path=path):
+                self.git('checkout', '-q', '--detach', head)
+                labels = self.select(head).stdout.splitlines()
+                self.assertEqual(expected, [label for label in labels if label.startswith(f'//{server}:')])
+                self.assertIn(f'//{store}:own_test', labels)
+
+    def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
+        server = 'packages/envoy/cmd/dispatch'
+        scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
+        self.write(server + '/BUILD.bazel')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'dispatch_previous_schema_test', []]]})
+        self.base = self.commit()
+        self.write(server + '/BUILD.bazel', 'changed')
+        self.query_bazel({'scripts': scripts, server: [['sh_test', 'renamed_test', []]]})
+        head = self.commit()
+        self.comparison('')
+        self.assertIn('Removed or renamed a required test that the selector names: '
+                      f'//{server}:dispatch_previous_schema_test\n', self.select(head, fails=True).stderr)
 
     def test_a_census_part_that_bazel_does_not_list_fails_the_selection(self):
         api = 'packages/envoy/internal/dispatch/api'

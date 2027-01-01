@@ -169,6 +169,9 @@ API_DOCUMENT_READERS = {
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
+MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}}
+PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
@@ -184,7 +187,8 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
-    **{package: names | API_DOCUMENT_READERS[package] for package, names in REMOVED_ROUTE_READERS.items()},
+    ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
+        API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
@@ -345,7 +349,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     entries = False
     build_changed = False
     notes_changed = False
-    documents_changed = False
+    path_patterns = set()
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
         entry = CHANGELOG_ENTRY.fullmatch(path)
@@ -363,8 +367,9 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        documents_changed |= API_DOCUMENT.fullmatch(path) is not None or (
-            path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head))
+        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(path))
+        if path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head):
+            path_patterns.add(API_DOCUMENT)
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
@@ -404,7 +409,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 native.add(parent)
                 break
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, documents_changed, dispatch_inputs, script_tests)
+            entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
 
 
 def documents_rule(commit):
@@ -514,6 +519,10 @@ def labels_in(targets, definitions):
         if definitions[package] not in ('100644', '100755'):
             sys.exit(f'No regular BUILD file for related package {package!r}')
     return {f'//{package}:{target}' for package in targets.keys() & definitions.keys() for target in targets[package]}
+
+
+def path_targets(path_patterns, definitions):
+    return set().union(*(labels_in(PATH_READERS[pattern], definitions) for pattern in path_patterns))
 
 
 def vet_status_pipe():
@@ -1167,6 +1176,27 @@ def macros_changed(base, head):
                     ':(glob)**/*.bzl'))
 
 
+def outside_imports(source):
+    """The import paths of a Go file that are not the standard library's: the first element of each holds a dot."""
+    declarations = re.findall(r'^import\b(\s*\(.*?^\)|.*?$)', source, re.MULTILINE | re.DOTALL)
+    return set(re.findall(r'"([^"/\s]*\.[^"\s]*)"', '\n'.join(declarations)))
+
+
+def go_imports_changed(base, head):
+    """Whether a Go file is added or removed, or imports other packages from outside the standard library. go mod tidy
+    reads those imports, so such a change can leave a go.mod or go.sum untidy without changing a module file."""
+    fields = iter(git('diff', '--raw', '--no-abbrev', '--no-renames', '--ignore-submodules=none', '-z', base, head,
+                      '--', ':(glob)**/*.go').split('\0')[:-1])
+    edits = []
+    for change, _ in zip(fields, fields, strict=True):
+        _, _, old, new, status = change.split()
+        if status != 'M':
+            return True
+        edits.append((old, new))
+    sources = blob_texts({oid for edit in edits for oid in edit})
+    return any(outside_imports(sources[old]) != outside_imports(sources[new]) for old, new in edits)
+
+
 def gazelle_changed(base, head):
     diff = ('--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git('diff', '--name-only', *diff, *GAZELLE_INPUTS):
@@ -1197,7 +1227,7 @@ def gazelle_changed(base, head):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, documents_changed, dispatch_inputs, script_tests) = changed_inputs(
+     notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, whole, reached = set(), set(), set(), set(), set()
     suites_before = {}
@@ -1208,9 +1238,8 @@ def select(base, head, mode='required'):
         extra_tests = {label for label, selected in triggered.items() if selected}
         changed = before | packages
         census = census_wanted(changed, census_inputs(base))
-        readers = API_DOCUMENT_READERS if documents_changed else {}
         removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
-        compared = (related_targets(changed, old_tree, script_tests, census) | labels_in(readers, old_tree) |
+        compared = (related_targets(changed, old_tree, script_tests, census) | path_targets(path_patterns, old_tree) |
                     labels_in(removed, old_tree))
         gone = sorted(label for label in compared
                       if label[2:].partition(':')[0] not in new_tree and label not in DEMOTION_EXCEPTIONS)
@@ -1218,7 +1247,7 @@ def select(base, head, mode='required'):
             sys.exit(f'The change removes the package of {", ".join(gone)}')
         if census and CENSUS not in new_tree:
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
-        related = (related_targets(changed, new_tree, script_tests, census) | labels_in(readers, new_tree) |
+        related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree))
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base)
@@ -1237,6 +1266,8 @@ def select(base, head, mode='required'):
         previous, suites_before = base_tests(base, before | whole | (order & old_tree.keys()), compared, extra_tests,
                                              triggered.keys())
     workspace_tests = ()
+    if mode != 'medium' and go_imports_changed(base, head):
+        workspace_tests = ('//bazel/go:check_go_mod_tidy' if root_module(paths) else '//bazel/go:check_go_work_sum',)
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
     kept = {label for label in suites_before if label[2:].partition(':')[0] in new_tree}
