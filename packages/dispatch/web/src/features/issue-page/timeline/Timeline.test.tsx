@@ -2406,6 +2406,32 @@ test("rows follow the order the page gives, the rest after them, and j and k fol
   }
 });
 
+test("a row's details open for a press of the main button that lifts where it went down, and not for a press dragged off the row, a drag along it or another button", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(timelineRead([timelineTask("a"), timelineTask("b")]));
+  try {
+    const track = rowOf(view, "a").querySelector<HTMLElement>("[data-timeline-track]");
+    if (track === null) throw new Error("the row draws no track");
+    const press = async (to: { x: number; y: number; target: Element }) => {
+      await user.pointer([
+        { coords: { clientX: 100, clientY: 100 }, keys: "[MouseLeft>]", target: track },
+        { coords: { clientX: to.x, clientY: to.y }, target: to.target },
+        { coords: { clientX: to.x, clientY: to.y }, keys: "[/MouseLeft]", target: to.target },
+      ]);
+    };
+    await press({ target: document.body, x: 100, y: 400 });
+    expect(shutOf(view, "a"), "a press dragged off the row opens no details").toBe(true);
+    await press({ target: track, x: 160, y: 100 });
+    expect(shutOf(view, "a"), "a drag along the row opens no details").toBe(true);
+    await user.pointer({ keys: "[MouseRight]", target: track });
+    expect(shutOf(view, "a"), "another button opens no details").toBe(true);
+    await press({ target: track, x: 102, y: 101 });
+    expect(shutOf(view, "a"), "a press that moves a little opens the details").toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a press on a row's name cell hands the page its task, and a press on a link, the track or a drag across the name does not", async () => {
   const user = userEvent.setup();
   const pressed: string[] = [];

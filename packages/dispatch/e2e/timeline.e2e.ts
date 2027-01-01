@@ -1189,7 +1189,7 @@ test("a grandchild or a child that moves shows its new status on the open parent
 });
 
 // SLOW(>=2s): seeds a plan of two tasks with sizes and loads its timeline on desktop and phone.
-test("a direct load lands on a row whose details stay shut, and a key or a press on a row opens its details, on desktop and phone", async ({
+test("a direct load lands on a row whose details stay shut, and a key or a press on a row opens its details, but a drag or another button does not, on desktop and phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLL", name: "Timeline landing" });
@@ -1216,6 +1216,30 @@ test("a direct load lands on a row whose details stay shut, and a key or a press
       await expect(second.locator("[data-timeline-detail]")).toHaveClass(/\bsr-only\b/);
       await second.locator("[data-timeline-track]").click();
       await expect(second.locator("[data-timeline-detail]")).not.toHaveClass(/\bsr-only\b/);
+      const box = await first.locator("[data-timeline-track]").boundingBox();
+      if (box === null) throw new Error("the first row draws no track");
+      const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x, 5, { steps: 4 });
+      await page.mouse.up();
+      await expect(
+        first.locator("[data-timeline-detail]"),
+        "a press dragged off the row opens no details"
+      ).toHaveClass(/\bsr-only\b/);
+      await page.mouse.click(x, y, { button: "right" });
+      await expect(
+        first.locator("[data-timeline-detail]"),
+        "a press of another button opens no details"
+      ).toHaveClass(/\bsr-only\b/);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 2, y, { steps: 2 });
+      await page.mouse.up();
+      await expect(
+        first.locator("[data-timeline-detail]"),
+        "a press that moves a little opens the details"
+      ).not.toHaveClass(/\bsr-only\b/);
     } finally {
       await context.close();
     }

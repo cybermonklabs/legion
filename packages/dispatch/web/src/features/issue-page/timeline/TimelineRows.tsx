@@ -144,7 +144,7 @@ const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
 const LINE = "flex min-w-0 text-xs text-page-muted";
 const QUIET_LINE = "flex min-w-0 text-xs text-page-quiet";
-const PRESS_SLOP = 4;
+export const PRESS_SLOP = 4;
 
 function pressesName(target: EventTarget | null): boolean {
   return (

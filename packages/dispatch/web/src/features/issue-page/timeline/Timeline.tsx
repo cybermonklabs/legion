@@ -43,6 +43,7 @@ import {
   OutputsRow,
   PR_OPEN_LOOK,
   PR_WAITS_LOOK,
+  PRESS_SLOP,
   QUIET_LINE_LOOK,
   ROLE_LOOK,
   ROW,
@@ -626,7 +627,9 @@ function TimelineChart({
   const [focused, setFocused] = useState<string | undefined>(kept?.focused);
   const [detailed, setDetailed] = useState<string | undefined>(kept?.detailed);
   const keyed = useRef(false);
-  const pressed = useRef<string | null | undefined>(undefined);
+  const pressed = useRef<
+    { readonly key: string | null; readonly x: number; readonly y: number } | undefined
+  >(undefined);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => kept?.opened ?? new Set());
   const [shut, setShut] = useState<ReadonlySet<string>>(() => kept?.shut ?? new Set());
   const relanding = useRef(kept?.land);
@@ -690,13 +693,26 @@ function TimelineChart({
     };
     const pointerDown = (event: PointerEvent) => {
       const row = inList(event.target) ? event.target.closest<HTMLElement>(TIMELINE_ROW) : null;
-      pressed.current = row?.dataset.timelineTask ?? null;
+      pressed.current =
+        event.button === 0
+          ? {
+              key: row?.dataset.timelineTask ?? null,
+              x: event.clientX,
+              y: event.clientY,
+            }
+          : undefined;
     };
-    const pointerUp = () => {
-      const key = pressed.current;
-      if (key === undefined) return;
+    const pointerUp = (event: PointerEvent) => {
+      const press = pressed.current;
+      if (press === undefined) return;
       pressed.current = undefined;
-      setDetailed(key ?? undefined);
+      if (
+        Math.abs(event.clientX - press.x) > PRESS_SLOP ||
+        Math.abs(event.clientY - press.y) > PRESS_SLOP
+      ) {
+        return;
+      }
+      setDetailed(press.key ?? undefined);
     };
     const pointerCancel = () => {
       pressed.current = undefined;
