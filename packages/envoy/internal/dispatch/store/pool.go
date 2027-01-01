@@ -968,7 +968,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
 // connection here, and a process whose try finds it held ends its pass. Nor is the search index
 // compaction (api.RunSearchIndexCompaction), each of whose steps holds the lease
-// search-index-compaction in the same way (CompactSearchIndex). Nor is the suggestion
+// search-index-compaction in the same way (CompactSearchIndex), nor the builders of the search
+// words of document versions (search.RunVersionWords), each of whose transactions holds a lease of
+// one version's own (version-words:<id>) in the same way (FillVersionWords). Nor is the suggestion
 // outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/asks/suggestion_outcomes.go).

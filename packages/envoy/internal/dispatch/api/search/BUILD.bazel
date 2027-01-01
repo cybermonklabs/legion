@@ -45,6 +45,7 @@ go_library(
         "suggestions.go",
         "v2_misc.go",
         "v2_projects.go",
+        "version_words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/search",
     visibility = ["//packages/envoy:__subpackages__"],

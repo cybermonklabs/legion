@@ -92,6 +92,8 @@ var SweepSearchRecordsForTest = SweepSearchRecords
 
 const SearchDegradedMetricForTest = searchDegradedMetric
 
+var VersionWordsLoopForTest = versionWordsLoop
+
 type SearchRecordReadForTest = searchRecordRead
 
 var (
