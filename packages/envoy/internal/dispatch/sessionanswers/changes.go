@@ -536,6 +536,10 @@ func Changes(
 			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
 		}
 		probe.phase("gains")
+		if _, err = tx.Exec(ctx, answerReadPlan); err != nil {
+			return err
+		}
+		probe.phase("set-plan")
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
 			return err
 		}
