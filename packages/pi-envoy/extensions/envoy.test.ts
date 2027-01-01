@@ -2119,22 +2119,25 @@ describe("the live view's stop", () => {
   });
 
   test.each([
-    { order: "before", names: ["agent_end", "agent_start"] },
-    { order: "after", names: ["agent_start", "agent_end"] },
+    { place: "before the Stop", key: "early", steps: ["agent_end", "stop", "agent_start"] },
+    { place: "before its start", key: "before", steps: ["stop", "agent_end", "agent_start"] },
+    { place: "after its start", key: "after", steps: ["stop", "agent_start", "agent_end"] },
   ])(
-    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $order its start",
-    async ({ order, names }) => {
+    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $place",
+    async ({ key, steps }) => {
       const abort = mock(() => undefined);
-      const { emit } = await bootStop(`next-run-${order}`, { abort });
+      const { emit } = await bootStop(`next-run-${key}`, { abort });
       await watch();
       await emit("agent_start");
       const first = running();
-      await interrupt(first, "first-stop");
       const end = {
         messages: [{ role: "assistant", stopReason: "aborted" }],
         willContinue: true,
       };
-      for (const name of names) await emit(name, name === "agent_end" ? end : {});
+      for (const step of steps) {
+        if (step === "stop") await interrupt(first, "first-stop");
+        else await emit(step, step === "agent_end" ? end : {});
+      }
       expect(answers("first-stop")).toEqual([stopped]);
       const second = running();
       expect(second).not.toBe(first);
@@ -2149,6 +2152,88 @@ describe("the live view's stop", () => {
       expect(frames().at(-1)?.running).toBe(false);
     }
   );
+
+  test("a Stop is answered once the host's abort has ended, though the host reports no end of the run", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("abort-ends", { abort: () => aborted.promise });
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    await interrupt(first, "abort-stop");
+    expect(answers("abort-stop")).toEqual([]);
+
+    aborted.resolve();
+    await settle();
+    expect(answers("abort-stop")).toEqual([stopped]);
+    expect(frames().map((frame) => frame.running)).toEqual([false, true, false]);
+
+    await emit("agent_start");
+    expect(running()).not.toBe(first);
+    await emit("agent_end", { willContinue: true });
+    expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+    expect(answers("abort-stop")).toEqual([stopped]);
+  });
+
+  test("an abort that ends after the next run has started leaves that run its turn", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("abort-late", {
+      abort: () => aborted.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "late-abort");
+    await emit("agent_start");
+    const next = running();
+    expect(answers("late-abort")).toEqual([stopped]);
+
+    aborted.resolve();
+    await settle();
+    expect(running()).toBe(next);
+  });
+
+  test("a start that reaches the plugin after the Stop of its run is over once the abort has ended", async () => {
+    const aborted = Promise.withResolvers<void>();
+    let idle = false;
+    const { emit } = await bootStop("late-start", {
+      abort: () => aborted.promise,
+      idle: () => idle,
+    });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "late-start");
+    await emit("agent_start");
+    expect(frames().at(-1)?.running).toBe(true);
+
+    idle = true;
+    aborted.resolve();
+    await settle();
+    expect(frames().at(-1)?.running).toBe(false);
+    expect(answers("late-start")).toEqual([stopped]);
+  });
+
+  test("a rejected abort counts as failed: a later Stop is told so, and a run that goes on keeps its id", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("reject-continue", {
+      abort: () => aborted.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "first-stop");
+    aborted.reject(new Error("the host refused"));
+    await settle();
+
+    const reason = "Oh My Pi's abort failed: the host refused";
+    await interrupt(id, "second-stop");
+    expect(answers("second-stop")).toEqual([{ outcome: "cannot_stop", reason, v: protocol }]);
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(running()).toBe(id);
+    await emit("agent_end");
+    expect(answers("first-stop")).toEqual([stopped]);
+  });
 
   test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
     const { emit } = await bootStop("async-settled", { abort: () => undefined });
