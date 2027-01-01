@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/requestproof"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -44,8 +44,8 @@ func refusedProof(format string, args ...any) *proofRefusal {
 	return &proofRefusal{http.StatusForbidden, "AGENT_PROOF_REFUSED", "the request's proof is refused: " + fmt.Sprintf(format, args...)}
 }
 
-func (p *agentProofs) read(r *http.Request) (ciphertoken.RequestProof, *proofRefusal) {
-	proof, err := ciphertoken.ReadRequestProof(r.Header.Get(proofHeader), r.Method, p.daemonURL+r.URL.EscapedPath())
+func (p *agentProofs) read(r *http.Request) (requestproof.Proof, *proofRefusal) {
+	proof, err := requestproof.Read(r.Header.Get(proofHeader), r.Method, p.daemonURL+r.URL.EscapedPath())
 	if err != nil {
 		return proof, refusedProof("%v. It must be signed for %s %s", err, r.Method, p.daemonURL+r.URL.EscapedPath())
 	}
@@ -65,7 +65,7 @@ func (p *agentProofs) challenge(w http.ResponseWriter, refused *proofRefusal) {
 	}
 }
 
-func (p *agentProofs) spend(proof ciphertoken.RequestProof) bool {
+func (p *agentProofs) spend(proof requestproof.Proof) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := p.now()

@@ -17,7 +17,6 @@ go_library(
         "hub.go",
         "introspect.go",
         "principal.go",
-        "requestproof.go",
         "shape.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/ciphertoken",
@@ -67,7 +66,6 @@ go_test(
         "membership_held_test.go",
         "principal_test.go",
         "prior_registration_test.go",
-        "requestproof_test.go",
         "resultstoken_test.go",
         "revocation_model_test.go",
         "stored_path_test.go",
@@ -79,7 +77,6 @@ go_test(
     embed = [":ciphertoken"],
     tools = ["quint"],  # keep
     deps = [
-        "//packages/envoy/ciphertest",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
