@@ -167,6 +167,7 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/store/cmd/baseline:__pkg__",
         "//packages/envoy/scripts:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 

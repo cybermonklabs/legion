@@ -95,6 +95,86 @@ test("a block-anchored comment remains with its block through a reword and quote
   }
 });
 
+const NUMBERED = [
+  { block: "p", quote: "A plain paragraph", text: "A plain paragraph of words." },
+  {
+    block: ".proof-code-block",
+    quote: "const lantern",
+    text: "```js\nconst lantern = 1;\nconst other = 2;\n```",
+  },
+  {
+    block: ".proof-code-block",
+    quote: "Reader",
+    text: "```mermaid\ngraph TD\n  Reader --> Writer\n```",
+  },
+  {
+    block: "table",
+    quote: "Colour",
+    text: "| Colour | Use |\n| --- | --- |\n| Blue | Practice |",
+  },
+  {
+    block: "p",
+    quote: "Body text",
+    text: ':::callout{#k kind="note" title="Read this"}\nBody text.\n:::',
+  },
+] as const;
+
+// SLOW(>=2s): a cold load of a spec that draws a diagram, with five comments beside it
+test("the number of comments on code, a diagram, a table and a typed block's text stands at that block, as a paragraph's does", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `Introduction.\n\n${NUMBERED.map(({ text }) => text).join("\n\n")}\n`,
+    title: "Numbers beside blocks",
+  });
+  const commented: { block: string; markId: string; quote: string }[] = [];
+  for (const { block, quote } of NUMBERED) {
+    const { anchor } = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote },
+      body: `On ${quote}.`,
+    });
+    if (anchor === null) throw new Error(`The comment on ${quote} has no anchor.`);
+    commented.push({ block, markId: anchor.mark_id, quote });
+  }
+  const alice = await asUser(browser, "alice", { viewport: { height: 1200, width: 1440 } });
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    const numbers = page.getByRole("button", { name: "1 references on block" });
+    await expect(numbers).toHaveCount(NUMBERED.length);
+    const belowTheTopOfItsBlock = async () => {
+      const read: Record<string, number> = {};
+      for (const [at, { block, markId, quote }] of commented.entries()) {
+        const number = await numbers.nth(at).evaluate((drawn) => drawn.getBoundingClientRect().top);
+        const top = await markSpan(page, markId)
+          .first()
+          .evaluate((words, selector) => {
+            const drawn = words.closest(selector);
+            if (drawn === null) throw new Error(`no ${selector} is drawn around the words`);
+            return drawn.getBoundingClientRect().top;
+          }, block);
+        read[quote] = Math.round(number - top);
+      }
+      return read;
+    };
+    await expect(async () => {
+      const read = await belowTheTopOfItsBlock();
+      const paragraph = read["A plain paragraph"];
+      expect(read).toEqual(Object.fromEntries(NUMBERED.map(({ quote }) => [quote, paragraph])));
+      expect(paragraph).toBeGreaterThanOrEqual(-8);
+      expect(paragraph).toBeLessThanOrEqual(8);
+    }).toPass({ timeout: 5_000 });
+  } finally {
+    await alice.close();
+  }
+});
+
 async function settledMarkdown(artifactId: string, holds: (markdown: string) => boolean) {
   let markdown = "";
   await expect
@@ -316,16 +396,25 @@ function pressedAround(count: Locator) {
     if (pill === undefined || article === null || column === null) {
       throw new Error("the count stands in no document");
     }
+    const named = (hit: Element | null) => {
+      if (hit === null) return "nothing, outside the window";
+      const owner = hit.closest("[aria-label]")?.getAttribute("aria-label") ?? "the page";
+      const text = (hit.textContent ?? "").trim().slice(0, 40);
+      return `${hit.tagName.toLowerCase()} “${text}” in ${owner}`;
+    };
     const lost = (box: DOMRect) => {
       const points: string[] = [];
       for (let x = box.left + 1; x < box.right; x += 2) {
         for (let y = box.top + 1; y < box.bottom; y += 2) {
           const hit = document.elementFromPoint(x, y);
-          if (!button.contains(hit)) points.push(`${x - box.left}, ${y - box.top}`);
+          if (!button.contains(hit)) {
+            points.push(`${x - box.left}, ${y - box.top} to ${named(hit)}`);
+          }
         }
       }
       return points;
     };
+    button.scrollIntoView({ block: "center" });
     const area = button.getBoundingClientRect();
     const reaches = (box: DOMRect) =>
       Math.min(area.right, box.right) - Math.max(area.left, box.left) > 0.5 &&

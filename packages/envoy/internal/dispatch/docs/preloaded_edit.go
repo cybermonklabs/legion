@@ -17,8 +17,8 @@ import (
 type preloadedEdit struct {
 	artifactID string
 	loaded     LoadedDocument
-	open       roomPoint
 	room       *roomInstance
+	seq        uint64
 	read       markedTree
 	rendered   *pmdoc.RenderedDocument
 	foldFirst  bool
@@ -82,17 +82,17 @@ func (s *Service) copyOpen(edit *preloadedEdit, live *crdt.Doc) {
 	if room == nil || rendering == nil {
 		return
 	}
-	point := roomPoint{cursor: &room.cursor}
+	var seq uint64
 	loaded := LoadedDocument{Stamp: DocumentStamp{Version: room.cursor.heldInDocument()}, Generation: room.cursor.historyGeneration()}
 	var laid *layoutRendering
 	live.View(func(view *crdt.ApplyView) {
-		point.seq, laid = rendering.seq, rendering.rendering
+		seq, laid = rendering.seq, rendering.rendering
 		loaded.Doc = view.Clone(forkOptions(crdt.NewClientID())...)
 	})
 	if parks(loaded.Doc) {
 		return
 	}
-	edit.loaded, edit.open, edit.room = loaded, point, room
+	edit.loaded, edit.room, edit.seq = loaded, room, seq
 	read, err := s.readMarkedTree(loaded.Doc)
 	if err != nil {
 		return
@@ -117,13 +117,7 @@ func (s *Service) readPreloaded(edit *preloadedEdit) {
 		return
 	}
 	edit.read = read
-	if last != nil {
-		tree := read.tree.Node()
-		if edit.rendered = splicedRendering(last, last.RunsTo(tree), tree); edit.rendered != nil {
-			return
-		}
-	}
-	if rendered, err := renderedDocumentOf(read.schema, read.tree); err == nil {
+	if rendered, _, err := renderedAfter(last, read.schema, read.tree); err == nil {
 		edit.rendered = rendered
 	}
 }
@@ -163,30 +157,30 @@ func preloadedFor(ctx context.Context, write *liveWrite) *preloadedEdit {
 	return edit
 }
 
-const openCatchUps = 3
+const openLooks = 3
 
 func (s *Service) catchUpOpen(edit *preloadedEdit, live *crdt.Doc) (roomPoint, pointRead, error) {
-	if edit.open.cursor == nil || edit.open.cursor != s.cursorOf(live) {
+	if edit.room == nil || edit.room != s.instanceOf(live) {
 		*edit = preloadedEdit{}
 		return roomPoint{}, pointRead{}, nil
 	}
-	for range openCatchUps {
-		point, read, settles, err := s.atPoint(edit.artifactID, live, func(roomPoint, *crdt.ApplyView) {})
-		if settles {
-			s.scheduleSettle(edit.artifactID)
-		}
+	for look := range openLooks {
+		point, read, err := s.pointNow(edit.artifactID, live)
 		if err != nil {
 			return roomPoint{}, pointRead{}, err
 		}
-		if point == edit.open {
+		if point.seq == edit.seq {
 			read.mark.noPendingDeletes = true
 			return point, read, nil
+		}
+		if look == openLooks-1 {
+			break
 		}
 		later := crdt.EncodeStateAsUpdateV1(live, edit.loaded.Doc.StateVector())
 		if crdt.ApplyUpdateV1(edit.loaded.Doc, later, nil) != nil || parks(edit.loaded.Doc) {
 			break
 		}
-		edit.open, edit.read, edit.rendered = point, markedTree{}, nil
+		edit.seq, edit.read, edit.rendered = point.seq, markedTree{}, nil
 	}
 	*edit = preloadedEdit{}
 	return roomPoint{}, pointRead{}, nil
@@ -198,11 +192,11 @@ func (s *Service) preloaded(ctx context.Context, write *liveWrite) (*preloadedEd
 		return nil, nil
 	}
 	if edit.room != nil {
-		if !edit.room.storedThrough(edit.open.seq) {
+		if !edit.room.storedThrough(edit.seq) {
 			*edit = preloadedEdit{}
 			return nil, nil
 		}
-		edit.open, edit.room = roomPoint{}, nil
+		edit.room = nil
 	}
 	tx, _ := txFromContext(ctx)
 	stand := roomStand{through: edit.loaded.Stamp.Version, generation: edit.loaded.Generation}
