@@ -14,10 +14,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherwire"
 	documentswire "github.com/sjawhar/envoy/dispatchwire/documents"
 	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -286,8 +286,8 @@ var plainTextFields = []plainTextField{
 	{report.Facts{}, "Verdict", plainFixedWord},
 	{report.ReviewCheckReadiness{}, "Reason", plainProgramWords},
 	{report.TaskCheck{}, "Reason", plainProgramWords},
-	{wire.PendingEntry{}, "Reason", plainUndrawn},
-	{wire.LauncherCredentialResp{}, "Reason", plainUndrawn},
+	{cipherwire.PendingEntry{}, "Reason", plainUndrawn},
+	{cipherwire.LauncherCredentialResp{}, "Reason", plainUndrawn},
 	{core.IssueCloseRecord{}, "Reason", plainUndrawn},
 	{issues.IssueReadV2{}, "StartHoldReason", plainProgramWords},
 	{access.AgentStateRowForTest{}, "MachineLabel", plainProgramWords},
