@@ -587,6 +587,101 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 	}
 }
 
+func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
+	t.Parallel()
+	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable}
+	lost := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
+	taken := rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"}
+	doubt := []string{mayBeThere, "but an earlier try may have arrived", lookFirst}
+	comment, message := (*servedRig).comment, (*servedRig).message
+	relay := func(t *testing.T, rig *servedRig) {
+		t.Helper()
+		rig.pass(t)
+		rig.outbox.relayDueIntents(t.Context(), unfenced{}, false)
+	}
+	for _, first := range []struct {
+		name  string
+		posts []func(*servedRig, *testing.T) sentPost
+		leave func(t *testing.T, rig *servedRig, post sentPost)
+		mode  string
+		says  []string
+	}{
+		{"an answer was lost before a refusal", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			rig.told.tell(taken, lost)
+			rig.pass(t)
+			rig.pass(t)
+			rig.requirePostTold(t, post, doubt...)
+		}, "steer", doubt},
+		{"its answer was lost, and the Retry is in another mode", []func(*servedRig, *testing.T) sentPost{message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			rig.told.tell(lost)
+			rig.pass(t)
+			rig.exec(t, `update message_deliveries set claimed_at = claimed_at - interval '5 minutes' where message_id = $1`, post.id)
+		}, "aside", doubt},
+		{"it was refused", []func(*servedRig, *testing.T) sentPost{comment, message}, func(t *testing.T, rig *servedRig, post sentPost) {
+			rig.told.tell(taken)
+			rig.pass(t)
+			rig.requirePostTold(t, post, notDelivered, "(`key_taken`)", sendAgain)
+		}, "steer", []string{notDelivered, sendAgain}},
+	} {
+		for _, end := range []struct {
+			name string
+			run  func(t *testing.T, rig *servedRig)
+			says string
+		}{
+			{"is kept and expires", func(t *testing.T, rig *servedRig) {
+				rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+				relay(t, rig)
+				copies := keptLane(t, rig.client, rig.mention)
+				if len(copies) == 0 {
+					t.Fatal("Envoy keeps no copy of the Retry")
+				}
+				expire(t, rig.client, rig.mention, copies[len(copies)-1])
+				rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			}, "(`expired`)"},
+			{"finds a holder without its mode", func(t *testing.T, rig *servedRig) {
+				rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
+				relay(t, rig)
+			}, "(`forbidden_mode`)"},
+			{"passes its limit", func(t *testing.T, rig *servedRig) {
+				rig.told.tell(unavailable)
+				relay(t, rig)
+				rig.age(t, 73*time.Hour)
+				relay(t, rig)
+			}, "Envoy could not take it"},
+		} {
+			t.Run(first.name+", and the Retry "+end.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+				for _, write := range first.posts {
+					post := write(rig, t)
+					first.leave(t, rig, post)
+					retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries",
+						map[string]any{"target": "role:" + rig.mention, "delivery": first.mode})
+					if retried.Code != http.StatusCreated {
+						t.Fatalf("retry the %s: status=%d body=%s", post.kind, retried.Code, retried.Body.String())
+					}
+					rig.requireNewAttempt(t, post)
+					end.run(t, rig)
+					rig.requirePostTold(t, post, append([]string{end.says}, first.says...)...)
+				}
+			})
+		}
+	}
+}
+
+func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {
+	t.Helper()
+	var states []string
+	if err := rig.database.Pool.QueryRow(t.Context(), `
+		select array_agg(state order by attempt) from `+post.kind+`_deliveries where `+post.kind+`_id = $1
+	`, post.id).Scan(&states); err != nil {
+		t.Fatalf("read the attempts of the %s: %v", post.kind, err)
+	}
+	if want := []string{model.DeliveryStateFailed, model.DeliveryStatePending}; !slices.Equal(states, want) {
+		t.Fatalf("after its Retry the %s has attempts %q, want %q", post.kind, states, want)
+	}
+}
+
 type brokenClaims struct {
 	roleresolution.ClaimStore
 	broken atomic.Bool

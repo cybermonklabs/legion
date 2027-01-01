@@ -78,7 +78,7 @@ func TestTheRoleLimitLeavesOtherSendsAlone(t *testing.T) {
 			if row.waits {
 				want = intent.CreatedAt.Add(3 * day)
 				if row.tried {
-					want = intent.FirstTriedAt.Add(3 * day)
+					want = intent.FirstTriedAt.Add(model.RoleMaxTryAge)
 				}
 				sends++
 			}

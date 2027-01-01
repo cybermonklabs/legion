@@ -579,8 +579,12 @@ Never delete the cutover's row: it revokes every grant of the role before it gra
 The commit's recipient writer sets `first_try_unknown` to false.
 The outbox decides it when it inserts a row: false where its batch read the event with no counted attempt and no reached or refused destination, else true.
 Nothing changes it later, and a row from an older build keeps the default true.
-Only a failed send or an unanswered holder read records `first_tried_at`; waits for a silent holder, a mention or a controller, and a send that the batch never made, record no try.
-The outbox writes that time once and keeps `maybe_stored` in `last_try_reason` once any try may have arrived.
+A batch writes `first_tried_at` and `open_try_at` for each role that it is about to try, before its first send, and its record then clears `open_try_at`.
+It takes the first try back where it sent the role nothing: waits for a silent holder, a mention or a controller, and a send that the batch never made, record no try.
+An unanswered holder read records `first_tried_at` with the batch's record alone.
+A mark that stays in `open_try_at` tells that the process stopped between a send and its record, so each reader counts that try as `maybe_stored`.
+The outbox writes the first try once and keeps `maybe_stored` in `last_try_reason` once any try may have arrived.
+A try to keep an expired copy again is marked the same way, in `outbox_role_copy_expiries.open_try_at`, by the statement that claims its row.
 `DeleteUnlistedRecipients` keeps every role's row until a day after its event was published, rather than a day after it was created, so an outage cannot erase that record before the first expiry notice copies it to `outbox_role_copy_expiries`.
 Each later end reads the first keep's time and any row's doubt, even after the recipients row is gone.
 Both tables' added columns have constant defaults, so an image rollback needs no schema rollback: the earlier build ignores them, retries events without this limit and uses its own post retry deadline.
