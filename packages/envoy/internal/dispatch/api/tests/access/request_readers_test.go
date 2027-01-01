@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	readersPlace  = "/srv/foundry"
-	readersReason = "no turn of the foundry audit began"
+	readersPlace    = "/srv/foundry"
+	readersReason   = "no turn of the foundry audit began"
+	readersPriority = "rebuild-the-quay"
 )
 
 func TestTheOriginsLayerAsksByEachKeptReader(t *testing.T) {
@@ -53,6 +54,7 @@ func TestTheOriginsLayerAsksByEachKeptReader(t *testing.T) {
 				{path: "/api/v1/inbox", said: "Which way?"},
 				{path: "/api/v2/asks", said: "Which way?"},
 				{path: "/api/v1/asks/open?project=" + apitest.BrokerTestProject, said: "Which way?"},
+				{path: "/api/v2/priorities/" + readersPriority + "/acts", said: issue},
 				{path: "/api/v2/issues/" + issue + "/comment-threads", said: "The quay is dry.", compressed: true},
 			} {
 				t.Run(read.path, func(t *testing.T) {
@@ -149,6 +151,8 @@ func seedTheAgentOfTwoProjects(t *testing.T, rig *testserver.PrivateProjectRig) 
 	root := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, issue+"/comments", map[string]any{"body": "Is it dry?"}, "", ""), apitest.SnapshotReader))
 	apitest.RequireTaken(t, "the reader starts a thread", root, http.StatusCreated)
 	thread := apitest.DecodeBody[model.Comment](t, root).ID
+	apitest.RequireTaken(t, "make a priority", rig.AsPerson(t, http.MethodPost, "/api/v2/priorities", map[string]any{"id": readersPriority, "title": "Rebuild the quay"}), http.StatusCreated)
+	apitest.RequireTaken(t, "the agent puts the issue under the priority", rig.Send(t, agentOfBoth, http.MethodPatch, issue, map[string]any{"advances": []string{readersPriority}, "actor": agent}), http.StatusOK)
 	testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/comments", map[string]any{"body": "The quay is dry.", "reply_to": thread, "actor": agent}))
 	ask := testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/asks", map[string]any{"question": "Which way?", "asked_of": apitest.SnapshotReader, "actor": agent}))
 	reply := testserver.CreatedID(t, rig.Send(t, agentOfBoth, http.MethodPost, issue+"/comments", map[string]any{"body": "The left one is shorter.", "ask_id": ask, "actor": agent}))

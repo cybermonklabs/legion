@@ -1062,13 +1062,16 @@ func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	), continuationRefusals, more)...)
 }
 
-var continuationRefusals = []apicode.Refusal{
+var pageTokenRefusals = []apicode.Refusal{
 	{Condition: apicode.OffsetBesideContinuation, Code: apicode.PageTokenOffset},
 	{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
-	{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
-	{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
 	{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 }
+
+var continuationRefusals = append(slices.Clone(pageTokenRefusals),
+	apicode.Refusal{Condition: apicode.ContinuationExpired, Code: apicode.PageTokenExpired},
+	apicode.Refusal{Condition: apicode.ContinuationOfAnotherCaller, Code: apicode.PageTokenCaller},
+)
 
 var IssuePinnedAuthority = routing.AuthorityRule{
 	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "pinned"}, Value: "true", Scopes: routing.Scopes{model.ScopePerson},

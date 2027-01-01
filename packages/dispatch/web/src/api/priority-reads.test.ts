@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type {
-  PageOfPriorityAct,
   PrioritiesV2,
   PriorityAct,
+  PriorityActPageV2,
   PriorityRow,
 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient } from "@tanstack/react-query";
@@ -87,12 +87,12 @@ test("the priorities read holds every priority past the route's largest page, in
   expect(read.work_under_no_priority.count).toBe(3);
   expect(read.priority_work_parked.count).toBe(2);
   expect(asked.map(String)).toEqual([
-    "limit=200&offset=0",
-    "limit=200&offset=199",
-    "limit=200&offset=398",
-    "limit=200&offset=0",
-    "limit=200&offset=199",
-    "limit=200&offset=398",
+    "limit=200&offset=0&sort=rank",
+    "limit=200&offset=199&sort=rank",
+    "limit=200&offset=398&sort=rank",
+    "limit=200&offset=0&sort=rank",
+    "limit=200&offset=199&sort=rank",
+    "limit=200&offset=398&sort=rank",
   ]);
 });
 
@@ -100,7 +100,7 @@ test("the priorities read asks once for a list of one page", async () => {
   const asked = servePriorities(Array.from({ length: 199 }, (_, index) => row(index)));
 
   expect((await queryClient().fetchQuery(prioritiesQuery())).items).toHaveLength(199);
-  expect(asked.map(String)).toEqual(["limit=200&offset=0"]);
+  expect(asked.map(String)).toEqual(["limit=200&offset=0&sort=rank"]);
 });
 
 test("the priorities summary asks for the two counts and no priority", async () => {
@@ -217,29 +217,47 @@ test("the priorities read fails when the list changes in each of its three walks
 function serveHistory(
   stood: readonly PriorityAct[],
   land = (acts: readonly PriorityAct[], _read: number) => acts
-) {
+): string[] {
+  const asked: string[] = [];
   let acts = stood;
-  let read = 0;
   answerRequests(
     http.get("/api/v2/priorities/:id/acts", ({ params, request }) => {
+      const { pathname, search, searchParams } = new URL(request.url);
+      asked.push(`${pathname}${search}`);
       if (params["id"] !== "p1") {
         return Response.json({ code: "PRIORITY_NOT_FOUND", error: "no priority" }, { status: 404 });
       }
-      const query = new URL(request.url).searchParams;
-      const listed = query.get("sort") === "at" ? [...acts].reverse() : acts;
-      const answer = pageOf(listed, query) satisfies PageOfPriorityAct;
-      read += 1;
-      acts = land(acts, read);
+      const listed = searchParams.get("sort") === "at" ? [...acts].reverse() : acts;
+      const limit = Number(searchParams.get("limit"));
+      const token = searchParams.get("page_token");
+      const from = token === null ? 0 : listed.findIndex(({ value }) => value === token) + 1;
+      const items = listed.slice(from, from + limit);
+      const more = new URLSearchParams(searchParams);
+      more.set("page_token", items.at(-1)?.value ?? "");
+      const answer = {
+        items,
+        limit,
+        next: from + limit < listed.length ? `${pathname}?${more}` : null,
+        offset: 0,
+        total: listed.length,
+      } satisfies PriorityActPageV2;
+      acts = land(acts, asked.length);
       return Response.json(answer);
     })
   );
+  return asked;
 }
 
-test("a priority's history holds every act past the route's largest page, newest first", async () => {
+test("a priority's history follows each next page as it stands and holds every act, newest first", async () => {
   const acts = Array.from({ length: 401 }, (_, index) => act(index));
-  serveHistory(acts);
+  const asked = serveHistory(acts);
 
   expect(await queryClient().fetchQuery(priorityHistoryQuery("p1"))).toEqual(acts);
+  expect(asked).toEqual([
+    "/api/v2/priorities/p1/acts?limit=200&sort=at",
+    "/api/v2/priorities/p1/acts?limit=200&sort=at&page_token=Title+201",
+    "/api/v2/priorities/p1/acts?limit=200&sort=at&page_token=Title+1",
+  ]);
 });
 
 test("a priority's history holds each act once while one lands after every read", async () => {
@@ -251,29 +269,6 @@ test("a priority's history holds each act once while one lands after every read"
     act(-1),
     ...acts,
   ]);
-});
-
-const landsEarlier = (acts: readonly PriorityAct[], minutes: number) =>
-  [...acts, { ...act(minutes), value: `Late at ${minutes}` }].sort((one, other) =>
-    other.at.localeCompare(one.at)
-  );
-
-test("a priority's history holds an act that lands among the read ones between two pages", async () => {
-  const acts = Array.from({ length: 230 }, (_, index) => act(index));
-  serveHistory(acts, (landed, read) => (read === 1 ? landsEarlier(landed, 150.5) : landed));
-
-  expect(await queryClient().fetchQuery(priorityHistoryQuery("p1"))).toEqual(
-    landsEarlier(acts, 150.5)
-  );
-});
-
-test("a priority's history fails when an earlier act lands in each of its three walks", async () => {
-  const acts = Array.from({ length: 230 }, (_, index) => act(index));
-  serveHistory(acts, (landed, read) => landsEarlier(landed, 150 + read / 10));
-
-  await expect(queryClient().fetchQuery(priorityHistoryQuery("p1"))).rejects.toThrow(
-    "The history kept changing while it was read. Try again."
-  );
 });
 
 const documents = (count: number) =>

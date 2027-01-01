@@ -64,12 +64,14 @@ type AttributesPatch struct {
 }
 
 type Tuple struct {
-	Seq              int64
-	FromKind, FromID string
-	Kind             string
-	ToKind, ToID     string
-	At               time.Time
-	Who              model.Actor
-	SourceEvent      int64
-	Asserted         bool
+	Seq         int64       `json:"seq"`
+	FromKind    string      `json:"from_kind"`
+	FromID      string      `json:"from_id"`
+	Kind        string      `json:"kind"`
+	ToKind      string      `json:"to_kind"`
+	ToID        string      `json:"to_id"`
+	At          time.Time   `json:"at"`
+	Who         model.Actor `json:"who"`
+	SourceEvent int64       `json:"source_event"`
+	Asserted    bool        `json:"asserted"`
 }

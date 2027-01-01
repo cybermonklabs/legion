@@ -188,6 +188,10 @@ const rows = (from: number, count: number) =>
 test("each page of a list and each of a history's requests names the purpose of its read", async () => {
   const client = page();
   answer = (url) => {
+    if (url.pathname.endsWith("/acts")) {
+      const next = url.searchParams.has("page_token") ? null : `${url.pathname}?page_token=next`;
+      return Response.json({ items: [], next, total: 201 });
+    }
     const offset = Number(url.searchParams.get("offset"));
     return Response.json({ items: rows(offset, offset === 0 ? 200 : 2), total: 201 });
   };

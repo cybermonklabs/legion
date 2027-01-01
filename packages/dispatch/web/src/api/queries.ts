@@ -56,7 +56,7 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
 import type { ShownArtifact } from "./read-shapes";
-import { WALKS, wholeList } from "./whole-list";
+import { wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -753,7 +753,7 @@ export const prioritiesQuery = (projects: readonly string[] = []) =>
     queryKey: ["priorities", "full", ...projects],
     queryFn: async (): Promise<PrioritiesV2> => {
       const { first, rows } = await wholePriorityList((page) =>
-        api.listPriorities({ project: [...projects], ...page })
+        api.listPriorities({ project: [...projects], ...page, sort: "rank" })
       );
       return { ...first, items: rows };
     },
@@ -767,25 +767,14 @@ export const prioritySummaryQuery = (projects: readonly string[] = []) =>
 
 async function everyPriorityAct(id: string): Promise<PriorityAct[]> {
   const same = sameRead();
-  for (let walk = 0; walk < WALKS; walk += 1) {
-    const acts: PriorityAct[] = [];
-    for (;;) {
-      const last = acts.at(-1);
-      const { items, total } = await same(() =>
-        api.listPriorityActs(id, {
-          limit: LARGEST_PAGE,
-          offset: last === undefined ? 0 : acts.length - 1,
-          sort: "at",
-        })
-      );
-      const read = items ?? [];
-      if (last !== undefined && JSON.stringify(read[0]) !== JSON.stringify(last)) break;
-      const next = last === undefined ? read : read.slice(1);
-      acts.push(...next);
-      if (next.length === 0 || acts.length >= total) return acts;
-    }
+  const acts: PriorityAct[] = [];
+  let page = await api.listPriorityActs(id, { limit: LARGEST_PAGE, sort: "at" });
+  for (;;) {
+    acts.push(...(page.items ?? []));
+    const { next } = page;
+    if (next === null) return acts;
+    page = await same(() => api.getNextPriorityActs(next));
   }
-  throw new Error("The history kept changing while it was read. Try again.");
 }
 
 export const priorityHistoryQuery = (id: string) =>

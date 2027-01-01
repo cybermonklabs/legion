@@ -188,6 +188,7 @@ function page(
   const history = spyOn(api, "listPriorityActs").mockResolvedValue({
     items: [],
     limit: 200,
+    next: null,
     offset: 0,
     total: 0,
   });

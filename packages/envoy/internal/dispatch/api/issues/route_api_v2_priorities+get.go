@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"carrying advances as the issue read does. empty is the sentence saying why the list is empty where no "+
 			"priority is live. A priority belongs to no project, so any authenticated caller reads this; project=<key>, "+
 			"repeatable, narrows the work counted and the faults to those projects and never the priorities "+
-			"themselves. limit 0 to 200 (default 50) and offset; {items, total, limit, offset}, total the live "+
+			"themselves. sort=rank, the default, is the rank order, and sort=-rank the same order from its end. limit 0 to 200 (default 50) and offset; {items, total, limit, offset}, total the live "+
 			"priorities. limit=0 answers no priority and, without include=fault_issues, the fault counts alone, with "+
 			"no by_project and no by_priority: the counts the navigation rail reads through GET "+
 			"/api/v1/priorities?summary=true.", priorityFaultRows),

@@ -78,6 +78,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  PriorityActPageV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -1796,6 +1797,10 @@ export class DispatchApiClient {
 
   listPriorityActs(id: string, query: Query<"/api/v2/priorities/{id}/acts", "get">) {
     return this.read("/api/v2/priorities/{id}/acts", { id }, query);
+  }
+
+  getNextPriorityActs(next: string): Promise<PriorityActPageV2> {
+    return this.json<PriorityActPageV2>(next);
   }
 
   getInbox(signal?: AbortSignal) {

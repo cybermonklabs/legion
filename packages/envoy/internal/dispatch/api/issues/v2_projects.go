@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 
@@ -98,8 +100,9 @@ func (s *Server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 
 type prioritiesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Project        []string `query:"project"`
-	Include        []string `query:"include,comma" enum:"fault_issues"`
+	Project        []string          `query:"project"`
+	Include        []string          `query:"include,comma" enum:"fault_issues"`
+	Sort           routing.QuerySort `query:"sort" enum:"rank" default:"rank"`
 }
 
 type prioritiesV2 struct {
@@ -147,6 +150,9 @@ func (s *Server) listPrioritiesV2(w http.ResponseWriter, r *http.Request) {
 		Empty:               body.Empty,
 	}
 	if query.Limit > 0 {
+		if query.Sort.Descending {
+			slices.Reverse(body.Priorities)
+		}
 		answer.Page = core.PageOf(body.Priorities, query.PageQuery)
 		s.readPriorityTrees(r, answer.Items)
 		s.readPriorityReferences(r, answer.Items)
@@ -216,26 +222,45 @@ func (s *Server) patchPriorityV2(w http.ResponseWriter, r *http.Request) {
 
 type priorityActsV2Query struct {
 	core.PageQuery `dispatch:"private"`
+	PageToken      *string           `query:"page_token"`
 	Sort           routing.QuerySort `query:"sort" enum:"at" default:"-at"`
 }
 
+type priorityActPageV2 struct {
+	core.Page[displaymodel.PriorityAct] `dispatch:"private"`
+	Next                                *string `json:"next" description:"The address of the next page, to be sent as it stands, or null on the last page and with limit=0."`
+}
+
 func (s *Server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if !s.requirePriorityV2(w, r, id) {
-		return
-	}
-	query := core.V2Query[priorityActsV2Query](r)
-	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)
+	id, query := r.PathValue("id"), core.V2Query[priorityActsV2Query](r)
+	order, _ := routing.OrderNamed([]keyset.Order{prioritystore.ActOrder}, query.Sort)
+	window := prioritystore.ActWindow{Page: *core.V2Page(r), Order: order, Offset: query.Offset}
+	credential, err := core.CredentialArgumentIn(r.Context())
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !query.Sort.Descending {
-		slices.Reverse(acts)
+	read, held, err := prioritystore.ReadActs(r.Context(), s.Deps.Store.Pool, id, credential, window)
+	if err == nil {
+		err = access.KeepArgument(r.Context(), read.Reader)
 	}
-	page := core.PageOf(acts, query.PageQuery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !held {
+		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
+		return
+	}
+	tuples, next := keyset.Cut(window.Page, read.Acts, func(tuple prioritystore.Tuple) keyset.Place {
+		return keyset.Place{keyset.IntegerValue(tuple.Seq)}
+	})
+	acts := make([]displaymodel.PriorityAct, len(tuples))
+	for index, tuple := range tuples {
+		acts[index] = priorityActFrom(tuple, id)
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	shapePriorityActs(reader, page.Items)
+	shapePriorityActs(reader, acts)
 	reader.Resolve()
-	routing.WriteJSON(w, http.StatusOK, page)
+	routing.WriteJSON(w, http.StatusOK, priorityActPageV2{Page: core.NewPage(acts, read.Total, query.PageQuery), Next: next})
 }

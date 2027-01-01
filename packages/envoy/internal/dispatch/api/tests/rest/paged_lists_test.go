@@ -51,6 +51,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/priorities/{id}/acts": pagedActs,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -124,7 +125,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/messages/{id}/corrections",
 	"/api/v2/nodes",
 	"/api/v2/priorities",
-	"/api/v2/priorities/{id}/acts",
 	"/api/v2/projects",
 	"/api/v2/projects/{key}/architecture-sources",
 	"/api/v2/projects/{key}/artifacts",
@@ -579,6 +579,55 @@ func pagedIssues(t *testing.T) pagedList {
 				}
 				apitest.SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 			},
+		},
+	}
+}
+
+func pagedActs(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, deps, _ := testserver.NewInteractionServer(t, nil)
+	for _, project := range []string{"PAGE", "VAULT"} {
+		apitest.SeedExec(t, database, "project "+project, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project)
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	apitest.SeedExec(t, database, "the priority", `
+		insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('priority', 'paged', 'priority', 'project', 'live', '{"title":"Paged","description":"","owner":"","rank":"U"}', now(), '{"kind":"user","id":"alice"}', 0)`)
+	const twice, joining = "PAGE-1", "PAGE-90"
+	acts := []string{twice, "PAGE-2", "PAGE-10", "VAULT-1", twice, "PAGE-3", "PAGE-4", "PAGE-5"}
+	for _, key := range append(slices.Compact(slices.Sorted(slices.Values(acts))), joining) {
+		apitest.SeedExec(t, database, "issue "+key, `
+			insert into issues (key, project_key, number, title, rank, created_by)
+			values ($1, split_part($1, '-', 1), split_part($1, '-', 2)::int, $1, 'U', '{"kind":"user","id":"alice"}')`, key)
+	}
+	act := func(key string, number int) {
+		t.Helper()
+		apitest.SeedExec(t, database, "an act of "+key, `
+			insert into priority_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ($2, 'issue', $1, 'advances', 'priority', 'paged', now(), '{"kind":"user","id":"alice"}', 0)`, key, number)
+	}
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		}
+	}
+	return pagedList{
+		target: "/api/v2/priorities/paged/acts", id: "issue", hidden: "VAULT-1", send: as("bob"), sendAll: as("alice"),
+		seed: func() {
+			apitest.SeedExec(t, database, "no acts", `delete from priority_tuples where to_id = 'paged'`)
+			for index, key := range acts {
+				act(key, 1001+index)
+			}
+		},
+		join: func(first bool) {
+			if first {
+				act(joining, 1000)
+				return
+			}
+			act(joining, 1001+len(acts))
+		},
+		leave: func(key string) {
+			apitest.SeedExec(t, database, key+" leaves", `delete from priority_tuples where from_id = $1`, key)
 		},
 	}
 }

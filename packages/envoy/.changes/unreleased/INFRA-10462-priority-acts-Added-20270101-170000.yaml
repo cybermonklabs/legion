@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/priorities/{id}/acts` answers `next`, the address of the next page of a priority's acts, and `null` on the last page. A program that follows `next` gets each act once, also while new acts arrive, and `offset` still works. `limit=0` answers the total alone. `GET /api/v2/priorities` takes `sort=rank`, which is the order that it has without `sort`, and `sort=-rank` for the same order from its end. The page of a priority follows `next`, and it no longer starts again where an act arrives between two pages.
+time: 2027-01-01T17:00:00.000000000Z
+custom:
+  Issue: INFRA-10462
