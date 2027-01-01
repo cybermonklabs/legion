@@ -178,12 +178,7 @@ class StandIn(QuietHandler):
         refused = None if url.path == "/healthz" else refusal(self.path)
         status, body = ((fault and fault(url.path, query)) or refused
                         or self.server.site.answer(url.path, query, self.headers))
-        payload = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
+        self.respond(status, body)
 
 
 class GateFixture(DispatchFixture):

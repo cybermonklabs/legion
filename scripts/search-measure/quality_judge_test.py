@@ -1,6 +1,5 @@
 """Exercise the relevance judge against loopback and a local Dispatch stand-in."""
 
-import gzip
 import hashlib
 import io
 import json
@@ -25,6 +24,7 @@ import quality_score
 import score_set
 from quality_judge import Judge, JudgePrompt, model_family
 from quality_run import read_saved_run, write_saved_run
+from quality_run_test import write_rows
 from quality_score_test import STAMP, answer, request
 from quality_set import REFERENCE_SET_ISSUE, read_set
 from quality_set_test import DOC, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person, sourced
@@ -280,11 +280,11 @@ class JudgeTest(unittest.TestCase):
         query_set = read_set(self.set_bytes(), ISSUE)
         baseline = self.directory / "baseline.gz"
         full = [f"issue:ACME-{n}" for n in range(2, 13)]
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": query.id, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4, "degraded": None,
              "results": [[key, key[6:]] for key in full] if (mode, query.id) == ("full", "A001") else []}
             for mode in ("full", "keywords_only") for query in query_set.queries
-        ))))
+        ))
         out, _ = self.score("--judge-prompt", name, "--baseline", str(baseline), line=answer("A001", ITEM), save=True)
         self.assertIn(path, self.reads)
         self.assertIn("/api/v2/artifacts/parcel-rubric", self.reads)
@@ -401,12 +401,12 @@ class JudgeTest(unittest.TestCase):
                                         meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
         full = [f"issue:ACME-{index}" for index in range(1, 12)]
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
              "degraded": None, "results": [[key, key[6:]] for key in keys]}
             for mode, hits in (("full", full), ("keywords_only", ["issue:ACME-12"]))
             for qid, keys in (("A001", hits), ("A002", []), ("P001", []))
-        ))))
+        ))
 
         def reply(payload):
             user = payload["messages"][1]["content"]
@@ -487,11 +487,11 @@ class JudgeTest(unittest.TestCase):
         self.routes["/api/v2/issues/ACME-4"]["children"] = []
         self.put("set-v1.jsonl.gz", data(agent(), agent("A003"), meta={**header(), "judge_model": SET_MODEL}))
         baseline = self.directory / "baseline.gz"
-        baseline.write_bytes(gzip.compress(json_lines(*(
+        write_rows(baseline, *(
             {"id": qid, "mode": mode, "ts": STAMP, "status": 200, "took_ms": 4,
              "degraded": None, "results": [[excluded, "ACME-4"]] if qid == "A001" else []}
             for mode in ("full", "keywords_only") for qid in ("A001", "A003")
-        ))))
+        ))
         self.score("--judge-model", OTHER_MODEL, "--second-judge", SET_MODEL, "--baseline", str(baseline),
                    line=answer("A003", excluded, ITEM), save=True)
         rows = list(map(json.loads, self.artifact(OTHER_MODEL).read_bytes().splitlines()))

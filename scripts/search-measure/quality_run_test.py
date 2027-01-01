@@ -55,11 +55,7 @@ class SearchHandler(QuietHandler):
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
         status, body = refusal(self.path) or self.server.answers.pop(0)
-        self.send_response(status)
-        if status == 302:
-            self.send_header("Location", "/unexpected")
-        self.end_headers()
-        self.wfile.write(json.dumps(body).encode())
+        self.respond(status, body, location="/unexpected" if status == 302 else None)
 
 
 class HeaderHandler(SearchHandler):

@@ -36,15 +36,14 @@ class StandIn(QuietHandler):
         self.server.requests.append((self.path, self.headers))
         status, body, *links = (self.server.answers.pop(0) if self.server.answers
                                 else (404, b'{"error": "not found"}'))
-        self.send_response(status)
-        for link in links:
-            self.send_header("Link", link)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        if 300 <= status < 400:
-            self.send_header("Location", "/api/v2/issues/ACME-2")
-        self.end_headers()
-        self.wfile.write(body)
+        self.respond(status, body, links=links, location="/api/v2/issues/ACME-2" if 300 <= status < 400 else None)
+
+
+def loopback(test, *answers):
+    """A stand-in on a loopback port that answers with answers in turn until test ends, and its URL."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
+    server.requests, server.answers = [], list(answers)
+    return serving(test, server), f"http://127.0.0.1:{server.server_port}"
 
 
 class ReadOnlyDispatchTest(unittest.TestCase):
@@ -57,11 +56,6 @@ class ReadOnlyDispatchTest(unittest.TestCase):
     def serve(self, server):
         server.requests, server.answers = [], []
         return serving(self, server)
-
-    def loopback(self, *answers):
-        server = self.serve(ThreadingHTTPServer(("127.0.0.1", 0), StandIn))
-        server.answers = list(answers)
-        return server, f"http://127.0.0.1:{server.server_port}"
 
     def environment(self, **names):
 
@@ -91,7 +85,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(headers.get("User-Agent"), SEARCH_USER_AGENT)
 
     def test_healthz_goes_straight_to_dispatch_url_with_no_bearer_beside_the_proxy(self):
-        server, url = self.loopback((200, b'{"commit": "abc"}'))
+        server, url = loopback(self, (200, b'{"commit": "abc"}'))
         self.proxy.answers = [(200, ISSUE_BODY)]
         with self.environment(DISPATCH_URL=url):
             client = ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
@@ -142,7 +136,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                                 ((f'<{following}>; rel="next", </api/v2/openapi>; rel="service-desc"',), following),
                                 (('</docs>; title="a, <b>; rel=next"; rel="describedby"',), None)):
             with self.subTest(links=links):
-                server, url = self.loopback((200, body, *links))
+                server, url = loopback(self, (200, body, *links))
                 self.proxy.answers = [(200, body, *links)]
                 with self.environment():
                     for client in (ReadOnlyDispatch(), ReadOnlyDispatch(base=url, token="t")):
@@ -286,7 +280,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(self.sleep.call_args_list, [call(1.0)])
 
     def test_dispatch_url_with_a_named_token_keeps_the_bearer(self):
-        server, url = self.loopback((200, ISSUE_BODY))
+        server, url = loopback(self, (200, ISSUE_BODY))
         with self.environment(DISPATCH_URL=url):
             self.assertEqual(ReadOnlyDispatch(token="t").get(ISSUE_PATH), ISSUE)
         (path, headers), = server.requests
@@ -295,7 +289,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
         self.assertEqual(self.proxy.requests, [])
 
     def test_a_server_other_than_dispatch_url_keeps_the_bearer(self):
-        server, url = self.loopback((200, ISSUE_BODY))
+        server, url = loopback(self, (200, ISSUE_BODY))
         with self.environment(DISPATCH_TOKEN="t"):
             self.assertEqual(ReadOnlyDispatch(base=url).get(ISSUE_PATH), ISSUE)
         (path, headers), = server.requests
@@ -625,16 +619,12 @@ class TheLocalCommandRoute(unittest.TestCase):
         every refusal; it answers from the same server, over HTTP, in its own process, so the
         subprocess boundary, the stderr line and the loop are all real.
         """
-        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        server.requests = []
         # Each body carries the word for the OTHER decision, so only the stated number can give
         # the right one: without the line, the 503 would refuse at once and the 404 would be asked
         # three times. The control below runs exactly that.
-        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
-                          (200, b'{"key": "INFRA-1"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        serving(self, server)
-        url = f"http://127.0.0.1:{server.server_port}"
+        server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                               (200, b'{"key": "INFRA-1"}'),
+                               (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'))
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"
             command.write_text(
@@ -668,14 +658,8 @@ class TheLocalCommandRoute(unittest.TestCase):
         decides, so the 503 whose body says NOT_FOUND is refused at once and the 404 whose body
         says SEARCH_TIMEOUT is asked again until the tries run out.
         """
-        server = ThreadingHTTPServer(("127.0.0.1", 0), StandIn)
-        server.requests = []
-        server.answers = [(503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}'),
-                          (404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')]
-        serving(self, server)
-        url = f"http://127.0.0.1:{server.server_port}"
+        server, url = loopback(self, (503, b'{"code": "NOT_FOUND", "message": "NOT_FOUND: a 503 body"}'),
+                               *[(404, b'{"code": "SEARCH_TIMEOUT", "message": "SEARCH_TIMEOUT: a 404"}')] * 3)
         with tempfile.TemporaryDirectory() as path:
             command = Path(path) / "dispatch"
             command.write_text(

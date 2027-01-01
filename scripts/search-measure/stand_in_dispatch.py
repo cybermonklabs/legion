@@ -129,11 +129,10 @@ def records_page(records, query, *, most=500):
     """The page of records that `/api/v2/search-records` answers to query, a name and its value each:
     the records searched in its window whose client starts with its client_prefix, ordered by the
     time and the id, after its cursor, at most most of them. The total counts the window without the
-    cursor, as the server does."""
-    start, end = (datetime.fromisoformat(query[bound]) if bound in query else None for bound in ("from", "to"))
+    cursor, as the server does. A query without both bounds of the window fails, as the server refuses it."""
+    start, end = (datetime.fromisoformat(query[bound]) for bound in ("from", "to"))
     rows = sorted((row for row in records
-                   if (start is None or start <= datetime.fromisoformat(row["searched_at"]))
-                   and (end is None or datetime.fromisoformat(row["searched_at"]) < end)
+                   if start <= datetime.fromisoformat(row["searched_at"]) < end
                    and row["client"].startswith(query.get("client_prefix", ""))),
                   key=lambda row: (row["searched_at"], row["id"]))
     at, _, last = query.get("after", "").partition(",")
@@ -210,10 +209,16 @@ class QuietHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def respond(self, status, body):
+    def respond(self, status, body, *, links=(), location=None):
+        """Answer status with body, JSON unless it is bytes, each of links as a Link header, and location,
+        if any, as the Location header."""
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         self.send_response(status)
+        for link in links:
+            self.send_header("Link", link)
+        if location is not None:
+            self.send_header("Location", location)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -222,7 +227,7 @@ class QuietHandler(BaseHTTPRequestHandler):
 def serving(test, server):
     """server, answering on a thread of its own until test ends."""
     test.addCleanup(server.server_close)
-    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
     thread.start()
     test.addCleanup(thread.join)
     test.addCleanup(server.shutdown)

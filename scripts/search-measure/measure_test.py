@@ -48,14 +48,7 @@ class StandInDispatch(QuietHandler):
             status, answer = refused
         else:
             status, answer = self.server.routes.get(url.path, (404, problem(404, "NO_ROUTE")))
-        body = json.dumps(answer).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        if status == 302:
-            self.send_header("Location", answer["location"])
-        self.end_headers()
-        self.wfile.write(body)
+        self.respond(status, answer, location=answer["location"] if status == 302 else None)
 
 
 def ask_case(case_id):
