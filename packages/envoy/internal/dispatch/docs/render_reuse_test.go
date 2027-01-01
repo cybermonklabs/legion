@@ -851,8 +851,13 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			name = "after the commit"
 		}
 		t.Run(name, func(t *testing.T) {
+			start := time.Now()
 			service, artifactID, sh := newWarmRenderReuseRoom(t)
+			setup := time.Since(start)
+			var reloadTime time.Duration
 			reload := func() {
+				started := time.Now()
+				defer func() { reloadTime += time.Since(started) }()
 				closeDocumentRoom(t, service, artifactID)
 				if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 					t.Fatalf("reload the room: %v", err)
@@ -903,9 +908,11 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 				t.Fatalf("the reloaded room's commit position is %d, the fork read's %d", roomRender.position(live), rendering.seq)
 			}
 			ledger.publish()
+			oracle := time.Now()
 			sh.check(t)
 			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 			sh.versions(t, write)
+			t.Logf("docs phase reload-room setup=%v reload=%v oracle=%v total=%v", setup, reloadTime, time.Since(oracle), time.Since(start))
 		})
 	}
 }

@@ -379,7 +379,9 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									continue
 								}
 								t.Run(anchor.field, func(t *testing.T) {
+									start := time.Now()
 									service, _ := newTestService(t)
+									serviceReady := time.Now()
 									service.settle = time.Hour
 									document := createIssueDocument(t, service.store, 2, "# Initial")
 									ctx := context.Background()
@@ -394,8 +396,10 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									if path.table {
 										markdown = "| Key | Value |\n| --- | --- |\n| delete | row |\n| retain | row |\n\n" + markdown
 									}
+									documentReady := time.Now()
 									seedServiceText(t, service, document, markdown)
 									settleCurrentGeneration(t, service, document)
+									settled := time.Now()
 									prior := liveTree(t, service, document)
 									stored, err := service.storedTree(ctx, document)
 									if err != nil {
@@ -405,6 +409,10 @@ func TestPlacementAdviceChecksEveryRetriedBatchAgainstTheStore(t *testing.T) {
 									if err := service.store.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1`, document).Scan(&updates); err != nil {
 										t.Fatal(err)
 									}
+									fixtureReady := time.Now()
+									defer func() {
+										t.Logf("docs phase placement service=%v document=%v seed-and-settle=%v fixture-read=%v requests-and-checks=%v", serviceReady.Sub(start), documentReady.Sub(serviceReady), settled.Sub(documentReady), fixtureReady.Sub(settled), time.Since(fixtureReady))
+									}()
 									unchanged := func(t *testing.T) {
 										t.Helper()
 										after, err := service.storedTree(ctx, document)

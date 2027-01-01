@@ -219,7 +219,9 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 	joined, ledger := side.service.Join(ctx, tx)
 	defer ledger.Discard()
 	r := &flowRun{t: t, side: side, document: document, ids: ids, ctx: joined, tx: tx, ledger: ledger, observed: &observed}
+	started := time.Now()
 	flowErr := flow.run(r)
+	flowDone := time.Now()
 	observed.Err = flowErr
 	write := joinedLiveWrite(joined, ids.artifact)
 	observed.Write = observeWrite(write)
@@ -247,7 +249,9 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		waitForLandedAppends(t, side.service, ids.artifact)
 	}
 
+	writeDone := time.Now()
 	observed.Rows = side.rowEffects(t, document, ids.artifact, versions, client, history)
+	rowsDone := time.Now()
 	observed.Anchors = side.anchors(t, ids)
 	if markdown, token, err := side.service.TextWithToken(ctx, ids.artifact); err != nil {
 		observed.Text = "error: " + err.Error()
@@ -275,6 +279,7 @@ func (side *equivalenceSide) run(t *testing.T, document *equivalenceDocument, fl
 		}
 		observed.Rendering = kept
 	}
+	t.Logf("docs phase margin flow=%v commit-and-events=%v rows=%v read-and-check=%v", flowDone.Sub(started), writeDone.Sub(flowDone), rowsDone.Sub(writeDone), time.Since(rowsDone))
 	return observed
 }
 
