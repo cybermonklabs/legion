@@ -50,6 +50,7 @@ func TestALaterPageNeedsEveryProjectItsFirstPagesReaderSaw(t *testing.T) {
 		t.Fatalf("route and open each issue, since route_status= lists the open ones: %v", err)
 	}
 	roster.Set("ses_continuation_live", continuationLiveRole)
+	apitest.SeedSession(t, database, "ses_continuation_live", corpus.PublicProject)
 	handler := newContinuationRig(t, database, listenerURL).handler
 	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "a reader of the public project", "scopes": []string{model.ScopePerson}, "projects": []string{corpus.PublicProject},
