@@ -105,6 +105,7 @@ type overrides struct {
 	beforeStartRecord       func(ctx context.Context, row record.OutboxRow)
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
+	beforeTaskSnapshot      func(context.Context, string)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error
@@ -117,6 +118,7 @@ type overrides struct {
 	beforeDecision          func(claim.Token, supervise.Event)
 	experimentSource        func(uint64) (uint64, error)
 	totalsRead              func(agents []claim.Token, reads workflow.FactReads)
+	modelTotalsJoined       func(claim.Token)
 	totalsClock             supervise.Clock
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
@@ -146,6 +148,7 @@ type plan struct {
 	repositories            *repositories
 	installed               *appauth.Installed
 	left                    *appauth.LeftOut
+	launchReads             *appauth.LaunchReads
 	stepStands              func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	recordStartFailure      func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds               func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
@@ -331,7 +334,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 	}
 	p := &plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
-		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
+		launchReads: appauth.NewLaunchReads(clock.Now, log),
+		project:     reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, nats: reads.nats, callerRecords: reads.callerRecords, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		commandPrompts: commandComposer,
 		tools:          reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, keeperTicks: o.keeperTicks, claimIndexRetry: claimIndexRetry, stopBudget: stop, stopBegan: o.stopBegan,
