@@ -8,13 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Caller: core.CallerRule{Kind: core.CallerRoleHolderDaemonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/role-holder-session-set", Caller: routing.Caller{Kind: routing.CallerRoleHolderDaemon}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.LegionDaemon}, Pattern: "/issues/{key}/role-holders"},
-		Sight:    core.SightPathForAPI,
+		Sight:    routing.SightPath,
 		Description: fmt.Sprintf("Publish the session that holds each role of this issue by session, two "+
 			"sessions of one role among them, a bearer naming its session in actor: role one of architect, planner, "+
 			"implementer, tester, reviewer and merger or a role the issue's plan defines "+
@@ -51,16 +52,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its role until the daemon's next publication lands, and its process can still run in that window. 404 "+
 			"ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer.", maxRoleHolderSessionBytes, issueRoleHoldersText, maxRoleHolderSessionBytes),
 		Handler:  (&Server{Server: s}).putIssueRoleHolderSessionSet,
-		Resource: "role-holder-session-set", Kind: core.KindSingletonForAPI,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: legionkit.IssueRoleHolderSetInput{}},
+		Resource: "role-holder-session-set", Kind: routing.KindSingleton,
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: legionkit.IssueRoleHolderSetInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.RoleHoldersInvalid, Code: apicode.InvalidRoleHolder},
 			{Condition: apicode.RoleHolderSessionUnproven, Code: apicode.RoleHolderNotProven},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
