@@ -340,7 +340,14 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 		told  int
 	}{{0, 0}, {10*time.Minute - time.Second, 0}, {10 * time.Minute, 1}, {20 * time.Minute, 1}} {
 		now = start.Add(look.after)
-		if err := r.deliver(); err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
+		err := r.deliver()
+		if launch, spawns := r.launch(), len(r.rt.CallsOf("Spawn")); launch.TaskLaunchProof != bound.TaskLaunchProof ||
+			launch.ProcessGeneration != bound.ProcessGeneration || launch.ProcessLocator != nil || launch.EndedAt != nil ||
+			r.dispatch.asked() != 3 || spawns != 0 {
+			t.Fatalf("search found a standing process, but generation %d became %d with %d confirmations, %d spawns and error %v",
+				bound.ProcessGeneration, launch.ProcessGeneration, r.dispatch.asked(), spawns, err)
+		}
+		if err == nil || !strings.Contains(err.Error(), "its launch stays bound") {
 			t.Fatalf("a pass over a launch whose process stands ended with %v, want the launch held", err)
 		}
 		var told int
@@ -350,10 +357,6 @@ func TestALaunchStaysBoundWhileItsSearchFindsAProcess(t *testing.T) {
 		if told != look.told {
 			t.Errorf("the process stands for %s, and the architect has %d notices, want %d", look.after, told, look.told)
 		}
-	}
-	if launch := r.launch(); launch.ProcessGeneration != bound.ProcessGeneration || r.dispatch.asked() != 3 || len(r.rt.CallsOf("Spawn")) != 0 {
-		t.Fatalf("the held launch = %+v after %d confirmations and %d spawns, want it bound to generation %d and nothing started",
-			launch, r.dispatch.asked(), len(r.rt.CallsOf("Spawn")), bound.ProcessGeneration)
 	}
 	r.searches.standing.Store(false)
 	r.searches.searched = nil

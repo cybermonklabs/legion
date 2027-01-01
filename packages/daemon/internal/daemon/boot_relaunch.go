@@ -312,8 +312,12 @@ func (s *supervision) recoverUnfinishedTaskProcess(ctx context.Context, m *super
 	if readErr == nil && found && recovering {
 		// The claim runs nothing and its reservation is bound, yet a process answers for that
 		// generation. Adoption is not this path's to make, so the launch stays bound and held.
-		readErr = fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
+		err := fmt.Errorf("the runtime holds the process %s at generation %d of the queued task claim %s, so its launch stays bound",
 			loc.Incarnation, c.Generation, c.Token)
+		if i := slices.IndexFunc(launches, func(l store.SavedTaskLaunch) bool { return l.ProcessGeneration == c.Generation }); i >= 0 {
+			return true, unprovedEnd{err, launches[i]}
+		}
+		return true, err
 	}
 	if found && readErr == nil {
 		if readsPreparedPod {
