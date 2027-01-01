@@ -75,7 +75,7 @@ func (s *Server) RetryRecord(request context.Context, err error, write func(cont
 		s.Log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
-	if !s.Detached.Go(func() {
+	if !s.GoDetached(request, func() {
 		defer s.RelatedRecordRetrying.Add(-1)
 		ctx, cancel := s.Clock().WithTimeout(store.WithFenceStep(s.Lifetime, store.FenceStepOf(request)), RelatedRecordRetryTimeout)
 		defer cancel()

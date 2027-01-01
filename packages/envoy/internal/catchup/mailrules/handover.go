@@ -190,12 +190,17 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 	return true
 }
 
-// HandledElsewhere says whether another session can have handled the copy at seq of record's mailbox. It never attributes
-// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy.
-func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) string {
-	others := record.OthersPlace.Seq
+// HandledElsewhere says whether another session can have handled copied, a copy of record's mailbox. It never attributes
+// a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy. byTopic
+// says that the copy came by an open topic (CameByTopic) and does not mention the session: up to FormerHandled, the
+// former reader can have handled such an event in another mailbox. It is called only for an own copy up to there.
+func HandledElsewhere(record MailboxNumbers, copied Position, own, daemon bool, byTopic func() bool) string {
+	seq, others := copied.Seq, record.OthersPlace.Seq
 	if daemon {
 		return ""
+	}
+	if own && seq > others && (LogPosition{copied.LogID, copied.LogSeq}).NotAbove(record.FormerHandled) && byTopic() {
+		return "maybe"
 	}
 	if own && others == 0 {
 		return "no"

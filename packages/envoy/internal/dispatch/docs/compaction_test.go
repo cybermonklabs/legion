@@ -487,8 +487,35 @@ func TestACompactionHoldsNoSharedOrRoomsConnection(t *testing.T) {
 	if after.InUse != 0 || after.Returned != before.Returned {
 		t.Fatalf("shared and rooms pools went from %+v to %+v across the compaction, want no connection handed out", before, after)
 	}
-	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 7 {
-		t.Fatalf("the compaction took %d compaction-pool connections, want 7: those of its two judgements, its read, its take, its write and its give-up, and the write's again, which the give-up gets, closes and replaces since a raw borrower had it", taken)
+	if taken := compactionPool.Stat().AcquireCount() - compactionAcquires; taken != 6 {
+		t.Fatalf("the compaction took %d compaction-pool connections, want 6: those of its two judgements, its read, its take, its write and its give-up", taken)
+	}
+}
+
+func TestCompactionsInARowKeepTheirConnection(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	versioned := NewPgVersioned(database)
+	artifactID := createDocument(t, database, "one")
+	writer := newProofHistory(t, 101)
+	compactionPool, err := database.Pool.Compaction()
+	if err != nil {
+		t.Fatalf("open the compaction pool: %v", err)
+	}
+	fold := func(updates ...[]byte) {
+		t.Helper()
+		appendUpdates(t, versioned, artifactID, updates...)
+		if result := compactAged(t, versioned, database, artifactID); result.outcome != compactCompacted {
+			t.Fatalf("compaction = %+v, want it compacted", result)
+		}
+	}
+	fold(writer.write("one\n"), writer.write("one\n\ntwo\n"))
+	dialed := compactionPool.Stat().NewConnsCount()
+	for _, markdown := range []string{"three\n", "three\n\nfour\n", "five\n"} {
+		fold(writer.write(markdown))
+	}
+	if more := compactionPool.Stat().NewConnsCount() - dialed; more != 0 {
+		t.Errorf("the compaction pool opened %d connections for three more compactions, want none: each gives its connection back as new", more)
 	}
 }
 

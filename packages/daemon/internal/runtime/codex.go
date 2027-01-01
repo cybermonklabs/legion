@@ -321,6 +321,8 @@ use_legacy_landlock = false
 enabled = true
 wait_agent_enabled = true
 non_code_mode_only = false
+[tools.experimental_request_user_input]
+enabled = false
 [permissions.legion_worker]
 extends = ":workspace"
 [permissions.legion_worker.network]

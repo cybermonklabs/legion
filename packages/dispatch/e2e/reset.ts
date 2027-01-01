@@ -130,6 +130,7 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_items_unwritten",
+  "search_item_lengths",
   "file_text_search_owed",
   "search_term_queue",
   "search_coverage_issues",

@@ -105,9 +105,9 @@ type withholds struct {
 	seq uint64
 }
 
-func (w withholds) Judge(j route.Judgement) (route.Answer, []byte, error) {
+func (w withholds) Judge(j route.Judgement) (route.Answer, route.Shown, error) {
 	if j.Seq == w.seq {
-		return route.Withheld, nil, nil
+		return route.Withheld, route.Shown{}, nil
 	}
 	return w.Visibility.Judge(j)
 }

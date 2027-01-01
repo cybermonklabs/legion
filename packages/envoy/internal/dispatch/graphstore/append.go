@@ -302,17 +302,17 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 	for index, node := range nodes {
 		madeBy, err := writers.encode(node.MadeBy)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 		value, err := PartiesValue(node.Parties)
 		if err != nil {
-			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		kinds[index], ids[index] = node.Kind, node.ID
+		kinds[index], ids[index] = node.Type.Kind(), node.ID
 		visibilities[index], states[index] = node.Visibility, node.State
 		projects[index], parties[index] = node.Project, value
 		madeAts[index], madeBys[index] = node.MadeAt, madeBy
-		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Kind, node.ID)
+		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Type.Kind(), node.ID)
 		if cause != nil {
 			causes[index] = *cause
 		}
@@ -328,10 +328,10 @@ func statedAttributes(tuples int, tuple func(index int) Tuple) map[baseAttribute
 	stated := make(map[baseAttribute]struct{})
 	for index := range tuples {
 		held := tuple(index)
-		if held.ToKind != KindValue || !IsBaseAttribute(held.Kind) {
+		if held.ToKind != KindValue || !IsBaseAttribute(held.Name()) {
 			continue
 		}
-		stated[baseAttribute{held.FromKind, held.FromID, held.Kind}] = struct{}{}
+		stated[baseAttribute{held.FromKind, held.FromID, held.Name()}] = struct{}{}
 	}
 	return stated
 }

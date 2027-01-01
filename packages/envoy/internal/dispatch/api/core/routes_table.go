@@ -2,7 +2,6 @@ package core
 
 import (
 	"cmp"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -37,6 +36,7 @@ type RouteDecl struct {
 	Description string
 	Describe    func(*Server) string
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
+	Recovery    func(*Server) RecoveryRoute
 
 	VariesOnAsks bool
 
@@ -80,9 +80,7 @@ type RouteDecl struct {
 	HandlerKey HandlerKey
 
 	BodyLimit         routing.BodyLimit
-	Replay            func(*Server) KeyedReplay
 	Resumes           bool
-	RefuseKey         func(s *Server, w http.ResponseWriter, r *http.Request, err error, recovery json.RawMessage)
 	Reread            keyedReread
 	AnswerHoldsSecret bool
 

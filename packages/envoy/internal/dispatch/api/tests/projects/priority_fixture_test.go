@@ -3,22 +3,16 @@
 package projects_test
 
 import (
-	"context"
-	"os"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const issuesLastEventAtFillMigration = "20261125144002_issues_last_event_at_backfill.up.sql"
-
 func fillNewestEventPairs(t *testing.T, database *store.Store) {
 	t.Helper()
-	sql, err := os.ReadFile("../../../store/migrations/" + issuesLastEventAtFillMigration)
-	if err != nil {
-		t.Fatalf("read %s: %v", issuesLastEventAtFillMigration, err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), string(sql)); err != nil {
-		t.Fatalf("apply %s: %v", issuesLastEventAtFillMigration, err)
-	}
+	apitest.SeedExec(t, database, "fill each issue's newest event pair", `
+		update issues set (last_event_at, last_event_at_seq) = (
+			select e.created_at, e.seq from events e where e.issue_key = issues.key and e.seq = issues.last_seq)
+		where last_seq > 0 and last_event_at_seq is distinct from last_seq`)
 }

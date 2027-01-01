@@ -66,4 +66,5 @@ paths:
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/delivery.txt
   - packages/envoy/internal/dispatch/api/tests/access/module_delivery_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_delivery_test.go
+  - packages/envoy/internal/dispatch/apptest/callerfixture/module_delivery.go
 ---

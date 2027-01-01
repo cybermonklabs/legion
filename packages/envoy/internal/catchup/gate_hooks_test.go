@@ -17,7 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/sessionmail"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/topology"
@@ -99,6 +101,26 @@ func TestARefusedBuildStopsTheMailAloneAndTheReplicaIsNotReady(t *testing.T) {
 			require.Equal(t, http.StatusOK, status, "a refused build does not end the process")
 		})
 	}
+}
+
+func TestAReportComesOnARefusedBuild(t *testing.T) {
+	t.Parallel()
+	b := startBench(t, benchWith{
+		calls:    answersTheOperator(),
+		prepare:  func(s *catchup.Service) { s.GateBy(refusesEachBuild) },
+		notReady: "LoadLastSeq",
+	})
+	operator, ctx := b.operator(t), testwait.Context(t)
+	report, err := operator.Report(ctx, benchSession)
+	require.NoError(t, err)
+	require.Len(t, report.Reasons, 1)
+	require.EqualValues(t, calls.BuildRefused, report.Reasons[0].Code)
+	_, err = operator.GiveAgain(ctx, sessionmail.GiveRequest{RequestID: benchID(), Session: benchSession, Since: 7})
+	requireAskAgain(t, err)
+	_, err = operator.SetPlace(ctx, benchID(), benchSession)
+	requireAskAgain(t, err)
+	require.EqualValues(t, 1, b.calls.asked.Load())
+	require.EqualValues(t, 2, b.metric(t, `envoy_catchup_cases_total{case="build_refused"}`), "a report finds nothing new")
 }
 
 func TestARefusedBuildIsLoggedOnceUntilTheGateServesOrGivesAnotherReason(t *testing.T) {

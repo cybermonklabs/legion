@@ -2,9 +2,7 @@
 
 package routes_test
 
-import (
-	"testing"
-)
+import "testing"
 
 // TestV2RouteTour tours every composed /api/v2 route (v2RouteTour).
 func TestV2RouteTour(t *testing.T) {

@@ -102,8 +102,8 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 	}
 }
 
-// A checked admission write that Postgres ends as a deadlock (40P01) runs again, at most
-// admissionDeadlockAttempts times. The test's transaction holds the blocker's owner lock; the
+// A checked admission write that Postgres ends as a deadlock (40P01) runs again as any write
+// does (writeAttempts). The test's transaction holds the blocker's owner lock; the
 // checked write queues behind it while it holds the tree of its issue; the test's transaction then
 // asks for that tree. Postgres breaks the cycle in the backend whose
 // deadlock_timeout ends first, the one that waited first: the checked write. Its next run waits
@@ -111,6 +111,7 @@ func TestACheckedAdmissionWaitsForAnOpenWriteOfItsBlocker(t *testing.T) {
 // transaction instead proves nothing and runs again.
 // If this test fails because it is brittle, delete it.
 func TestACheckedAdmissionRunsAgainAfterADeadlock(t *testing.T) {
+	apitest.ExpectConflict(t)
 	rig := newCheckedAdmissionRig(t)
 	ctx := context.Background()
 	for round := 1; round <= 3; round++ {

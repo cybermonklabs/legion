@@ -50,6 +50,7 @@ type fake struct {
 	jumps   map[uint64]uint64
 	before  func(call string)
 	fails   func(call string) error
+	room    int
 
 	mu        sync.Mutex
 	at        stores.Identity
@@ -66,7 +67,7 @@ type fake struct {
 func newFake(t testing.TB, last uint64) *fake {
 	return &fake{
 		t: t, names: all, lacks: map[string][]uint64{}, spoiled: map[string][]uint64{}, jumps: map[uint64]uint64{}, leader: "a", since: time.Now(), next: 1, delivered: 40,
-		at: stores.Identity{Name: mailNow, Info: bus.StreamInfo{ID: "mail-a", State: jetstream.StreamState{Msgs: last, FirstSeq: 1, LastSeq: last}}},
+		at: stores.Identity{Name: mailNow, Info: bus.StreamInfo{ID: "mail-a", State: jetstream.StreamState{Msgs: last, FirstSeq: 1, LastSeq: last}}}, room: 1000 * CopyBytes,
 	}
 }
 
@@ -251,7 +252,7 @@ type running struct {
 }
 
 func newReader(f *fake) *Reader {
-	return New(Settings{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Bytes: 1000 * CopyBytes, Silent: func(err error) {
+	return New(Settings{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Bytes: f.room, Silent: func(err error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.silent = append(f.silent, err)

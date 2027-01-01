@@ -385,7 +385,6 @@ func seedV1LargeSample(t *testing.T, w *testserver.DriveWorld) (string, map[stri
 
 var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/artifacts/{id}/changes":                         {"from": "source version", "to": "destination version"},
-	"/api/v1/search-records":                                 {"from": "window start", "to": "window end", "real_callers": "caller form"},
 	"/api/v1/agents/{session_id}/answers":                    {"since": "window start"},
 	"/api/v1/events/log":                                     {"after": "log position"},
 	"/api/v1/references":                                     {"since": "log position"},
@@ -409,6 +408,7 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
 	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
+	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }
 
 var v1AnswerLeftOut = map[string]string{

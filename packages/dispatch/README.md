@@ -121,10 +121,14 @@ docker rmi "legion-dispatchd-test:${acceptance_image_tag}"
 
 ## Accessibility and visual review
 
-`e2e/review-routes.ts` is the list of routes two layers read: the axe scan of
-`e2e/accessibility.e2e.ts` and the visual review
+Each route's review is a `*.review.ts` file in the directory of the module that the route loads
+(`ROUTES` in `web/src/route-data.ts`).
+Two layers read the reviews: the axe scan of `e2e/accessibility.e2e.ts` and the visual review
 of `e2e/visual.e2e.ts`, whose baselines are committed as
-`e2e/__screenshots__/<project>/<route>-<scheme>.png`. An axe finding is fixed in `web/src`.
+`e2e/__screenshots__/<project>/<route>-<scheme>.png`.
+An axe finding is fixed in `web/src`.
+`bun run contributions` renders `e2e/review.generated.ts` from the review files, which
+`e2e/review-routes.ts` reads; install, `typecheck`, the Vite build and the unit tests run it first.
 Use `e2e/visual-run.sh --update-snapshots` to capture baselines in the pinned
 container. The Bazel target `//packages/dispatch:e2e_visual` keeps failed
 comparisons and any newly captured baselines under its test outputs.
