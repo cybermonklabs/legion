@@ -145,7 +145,6 @@ interface ProcessOptions {
   readonly link?: Pick<ModLink, "connected" | "request">
   readonly now?: () => number
   readonly opened?: RecordView
-  readonly real?: <T extends object>(target: T) => T
 }
 
 const never = (): Promise<never> => new Promise(() => undefined)
@@ -158,10 +157,9 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     configDir: at.configDir,
     transcriptPath: at.transcriptPath,
   })
-  const mine = { ...records, ...options.records?.(records) }
   const runtime = createClaudeRecordRuntime({
     binding,
-    records: options.real?.(mine) ?? mine,
+    records: { ...records, ...options.records?.(records) },
     storeRetryMs: 1,
     rowPollMs: 5,
     ...(options.now === undefined ? {} : { now: options.now }),
@@ -1791,7 +1789,7 @@ test.each([
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
   async (_, isRepeat, point, isSlow) => {
     useRowGuard(30_000)
-    const { clock, passes, real, timers } = heldClock({ holdsLooks: true })
+    const { clock, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
     let killedAt = 0
@@ -1821,20 +1819,17 @@ test.each([
       attribute: (row) => running.session.attributeRow(row),
     })
     const { server } = first
-    const reads = real(server, server.connected)
-    let looks = 0
     let isHeld = false
     const answersSlowly = async (): Promise<void> => {
       isHeld = true
-      const from = looks
       await until(
-        "a hundred looks of the row, or a minute of its time since the kill",
-        () => looks - from >= 100 || Date.now() - killedAt >= A_MINUTE_MS,
+        "a minute of the row's time since the kill",
+        () => Date.now() - killedAt >= A_MINUTE_MS,
       )
     }
     const running: ReturnType<typeof busyProcess> = busyProcess(at, {
       holdsRequests: true,
-      real,
+      now: () => Math.trunc(performance.timeOrigin + performance.now()),
       records: (records) => ({
         async findChangedRow(identity) {
           if (isSlow && killed.signal.aborted && !isHeld) await answersSlowly()
@@ -1844,8 +1839,7 @@ test.each([
       link: {
         connected: server.connected,
         request: (...call) => {
-          const answer =
-            call[0] === "session.state" ? reads.request(...call) : server.request(...call)
+          const answer = server.request(...call)
           if (point === "waits" && call[0] === "session.message") {
             void answer.then(kills, () => undefined)
           }
@@ -1879,10 +1873,7 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
-    const isOver = ({ state }: typeof sent): boolean => {
-      looks += 1
-      return state.done || state.failed
-    }
+    const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
     await untilItComes(passes, () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
     await untilItComes(passes, () => isShown || isOver(last))
