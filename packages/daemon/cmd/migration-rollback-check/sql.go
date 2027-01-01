@@ -154,7 +154,7 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
-		part, refusal := classifyStatement(stmt, existing, atRunTime)
+		part, refusal := classifyStatement(stmt, existing, atRunTime, temporaryTables)
 		unrecordable := unrecordableChange(stmt)
 		if unrecordable == "" {
 			unrecordable = checkedDefaultChange(stmt, result.checked)
@@ -810,10 +810,11 @@ func statementKind(stmt *pgquery.Node) string {
 // runtimeNames): in public it fails, or with IF NOT EXISTS does nothing, so it takes effect only where
 // PostgreSQL finds a schema before public, such as the role's own, made outside the migrations. A
 // statement in any other form that gives a relation or type in public a name that the previous daemon
-// gives at run time, atRunTime, refuses with a finding too (givesRunTimeName). A statement that creates
-// or renames a schema, or lets a role search or create in one, refuses with no finding in
-// classifyMigrationAfter (schemaChange).
-func classifyStatement(node *pgquery.Node, existing, atRunTime map[string]bool) (migration, error) {
+// gives at run time, atRunTime, refuses with a finding too (givesRunTimeName), where temporary holds
+// the temporary tables that the migration has created before it. A statement that creates or renames a
+// schema, or lets a role search or create in one, refuses with no finding in classifyMigrationAfter
+// (schemaChange).
+func classifyStatement(node *pgquery.Node, existing, atRunTime, temporary map[string]bool) (migration, error) {
 	var result migration
 	var err error
 	if index := node.GetIndexStmt(); index != nil {
@@ -838,7 +839,7 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime map[string]bool) 
 		shadow = fmt.Errorf("creates %s in a schema other than public, which can come before public on the search path \"$user\", public and take a name that the previous release writes without a schema", object)
 	}
 	if shadow == nil {
-		shadow = givesRunTimeName(node, atRunTime)
+		shadow = givesRunTimeName(node, atRunTime, temporary)
 	}
 	switch {
 	case shadow == nil:
@@ -854,10 +855,12 @@ func classifyStatement(node *pgquery.Node, existing, atRunTime map[string]bool) 
 // publicNames reads from the statement alone: a CREATE of a relation or type in public or with no
 // schema, such as a table or an index, or a RENAME TO or SET SCHEMA public. On a database where that
 // daemon has not run yet, such as a fresh one, the name is free, so the statement succeeds, and the
-// daemon then cannot create what it names there, such as an index of claims, and runs without it.
-func givesRunTimeName(node *pgquery.Node, atRunTime map[string]bool) error {
+// daemon then cannot create what it names there, such as an index of claims, and runs without it. An
+// index on one of temporary, the temporary tables that the migration has created before it, is in
+// pg_temp.
+func givesRunTimeName(node *pgquery.Node, atRunTime, temporary map[string]bool) error {
 	given := map[string]bool{}
-	publicNames(node, given, map[[2]string]string{})
+	publicNames(node, given, map[[2]string]string{}, maps.Clone(temporary))
 	for _, name := range slices.Sorted(maps.Keys(given)) {
 		if atRunTime[name] {
 			return fmt.Errorf("takes the name %s in public, a name that the previous daemon gives at run time: on a database where that daemon has not run yet, such as a fresh one, the statement succeeds, and the previous daemon then runs without its own %s", name, name)
@@ -894,8 +897,9 @@ func unqualifiedCreate(node *pgquery.Node) string {
 // previousNames are the names of the relations and types that the store migrations of the previous
 // release, by path, leave in public, read in the order Migrate applies them: each that a statement
 // creates, or renames or moves a relation or type to, with no schema or in public, and that no later
-// statement drops, renames or moves away. A temporary relation is in pg_temp. A DO block or a function
-// body can create one that the check cannot read.
+// statement drops, renames or moves away. A temporary relation is in pg_temp, and lasts only to the end
+// of its migration, whose session ends with DISCARD ALL. A DO block or a function body can create one
+// that the check cannot read.
 func previousNames(files map[string]string) (map[string]bool, error) {
 	names := make(map[string]bool)
 	indexes := make(map[[2]string]string)
@@ -904,8 +908,9 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 		if err != nil {
 			return nil, fmt.Errorf("cannot parse previous migration %s: %w", filename, err)
 		}
+		temporary := make(map[string]bool)
 		for _, statement := range parsed.GetStmts() {
-			publicNames(statement.GetStmt(), names, indexes)
+			publicNames(statement.GetStmt(), names, indexes, temporary)
 		}
 	}
 	return names, nil
@@ -917,11 +922,17 @@ func previousNames(files map[string]string) (map[string]bool, error) {
 // to, with no schema or in public, and removes each that it drops, renames or moves away. An index goes
 // with its table, as in PostgreSQL: a DROP of the table removes it, a rename of the table keeps it, and
 // a SET SCHEMA of the table moves it. A DROP ... CASCADE removes nothing else that depends on what it
-// drops, such as a view.
-func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string) {
+// drops, such as a view. It adds each relation that the statement creates in the session's temporary
+// schema, pg_temp, to temporary in place of names, with each index on a table there, which PostgreSQL
+// creates in pg_temp too. PostgreSQL searches pg_temp first for a relation named with no schema, so a
+// table that a CREATE INDEX names with no schema is in pg_temp where it is one of temporary.
+func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]string, temporary map[string]bool) {
 	schemaOf := func(schema string) string {
-		if schema == "" {
+		switch {
+		case schema == "":
 			return "public"
+		case temporarySchema(schema):
+			return "pg_temp"
 		}
 		return schema
 	}
@@ -943,6 +954,19 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		if schemaOf(schema) == "public" {
 			delete(names, name)
 		}
+	}
+	put := func(schema, name string) {
+		if schemaOf(schema) == "pg_temp" {
+			temporary[name] = true
+			return
+		}
+		add(schema, name)
+	}
+	resolve := func(schema, name string) string {
+		if schema == "" && temporary[name] {
+			return "pg_temp"
+		}
+		return schema
 	}
 	// on lists the indexes that a CREATE INDEX made on the table schema.table.
 	on := func(schema, table string) [][2]string {
@@ -980,9 +1004,11 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		}
 	}
 	relation := func(rel *pgquery.RangeVar) {
-		if rel.GetRelpersistence() != "t" {
-			add(rel.GetSchemaname(), rel.GetRelname())
+		if rel.GetRelpersistence() == "t" {
+			put("pg_temp", rel.GetRelname())
+			return
 		}
+		put(rel.GetSchemaname(), rel.GetRelname())
 	}
 	relations := map[pgquery.ObjectType]bool{pgquery.ObjectType_OBJECT_TABLE: true, pgquery.ObjectType_OBJECT_VIEW: true, pgquery.ObjectType_OBJECT_MATVIEW: true,
 		pgquery.ObjectType_OBJECT_FOREIGN_TABLE: true, pgquery.ObjectType_OBJECT_INDEX: true, pgquery.ObjectType_OBJECT_SEQUENCE: true}
@@ -1000,12 +1026,12 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 		relation(typed.CreateSeqStmt.GetSequence())
 	case *pgquery.Node_IndexStmt:
 		table, index := typed.IndexStmt.GetRelation(), typed.IndexStmt.GetIdxname()
-		if table.GetRelpersistence() != "t" && index != "" {
+		if schema := resolve(table.GetSchemaname(), table.GetRelname()); index != "" {
 			// An index of a name that exists already fails, or with IF NOT EXISTS does nothing.
-			if _, ok := indexes[[2]string{schemaOf(table.GetSchemaname()), index}]; !ok {
-				indexes[[2]string{schemaOf(table.GetSchemaname()), index}] = table.GetRelname()
+			if _, ok := indexes[[2]string{schemaOf(schema), index}]; !ok {
+				indexes[[2]string{schemaOf(schema), index}] = table.GetRelname()
 			}
-			add(table.GetSchemaname(), index)
+			put(schema, index)
 		}
 	case *pgquery.Node_CompositeTypeStmt:
 		relation(typed.CompositeTypeStmt.GetTypevar())

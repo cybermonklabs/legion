@@ -126,9 +126,9 @@ func runtimeNames(found []daemonString) map[string]bool {
 			continue
 		}
 		parsed = append(parsed, result.GetStmts())
-		seed, indexes := map[[2]string]string{}, map[[2]string]string{}
+		seed, indexes, temporary := map[[2]string]string{}, map[[2]string]string{}, map[string]bool{}
 		for _, statement := range result.GetStmts() {
-			publicNames(statement.GetStmt(), map[string]bool{}, indexes)
+			publicNames(statement.GetStmt(), map[string]bool{}, indexes, temporary)
 			for index, table := range indexes {
 				if _, ok := seed[index]; !ok {
 					seed[index] = table
@@ -142,9 +142,9 @@ func runtimeNames(found []daemonString) map[string]bool {
 	names := map[string]bool{}
 	for _, statements := range parsed {
 		for _, seed := range seeds {
-			given, indexes := map[string]bool{}, maps.Clone(seed)
+			given, indexes, temporary := map[string]bool{}, maps.Clone(seed), map[string]bool{}
 			for _, statement := range statements {
-				publicNames(statement.GetStmt(), given, indexes)
+				publicNames(statement.GetStmt(), given, indexes, temporary)
 				maps.Copy(names, given)
 			}
 		}
