@@ -1,0 +1,5 @@
+kind: Changed
+body: "A plan change whose text is a dollar sign and digits, such as a new issue titled \"$5\" or a comment that says \"$0\", is planned and sent with that text. Only a value that names a change the row needs refers to an earlier change; a path still never holds such text."
+time: 2027-01-01T02:58:07Z
+custom:
+  Issue: INFRA-1588
