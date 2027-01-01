@@ -1,0 +1,84 @@
+# agent-roles.sh
+
+The script shows on staging, with a real model, that any agent program can run any role of a project, and that Legion controls each one in the same way.
+It judges what the daemon, Dispatch, the model gateway and the agent's own conversation recorded.
+
+Call it as `scripts/e2e/agent-roles.sh --program NAME [--case CASE] [--run-dir DIR]`.
+`NAME` is `claude`, `codex`, `omp` or the name of another ACP program.
+`scripts/e2e/agent-roles.sh --help` lists the cases and the settings.
+Without `--case`, `claude`, `codex` and `omp` run each case but `fourth-program`, and another program runs that one.
+
+## What it reads
+
+[`agent-roles-client.ts`](../agent-roles-client.ts) runs in the agent's pod, on the socket that the launcher opens for more ACP clients.
+It reads the conversation, writes messages as a person, and reads the name that the program gives itself.
+So the script needs no code for the files of one program.
+A role that the launcher does not run has no such socket, and the script says so.
+
+[`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
+The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
+
+The script finds out what the system can do, and keeps no list of it:
+
+- It gives the daemon's own `legion config check` a configuration with the role on the program, and reads the refusal.
+  The check starts nothing.
+  The script first checks the configuration as it stands, because a refusal of that one would show nothing.
+
+- It looks in the image for the program, for the Legion and Envoy plugins, and in the help of `dispatch`, `envoy` and `legion` for the command of each operation.
+
+- It looks in `legion config reference` for the setting of a program's configuration file, and in the daemon's database for the table of the ends of turns.
+
+## The cases
+
+|Case|What the script does|What it judges|
+|---|---|---|
+|`whole-issue`|It asks the daemon about each role, and works one issue to its merge. By message, it asks the architect to accept, to change the plan and to stop one task, and the controller to pause, resume, compact and restart|Each role ran on the program, the pull request is merged, each operation has its effect, and the agent used the command for it|
+|`envoy`|It asks the implementer to find the architect, to write to it, to take a role, to read its inbox and to follow a topic. The architect writes to the role and to the topic|The other agent's conversation has the message, and the implementer has those to its role and its topic|
+|`questions`|It has the agent start a subagent, compacts it, and tries to turn the plan mode on|No model request before the compaction, after it or of the subagent has the question tool, the agent asked in Dispatch, and the launcher refuses the plan mode|
+|`same-conversation`|It tells the agent a word, stops it and starts it again, and has the controller compact it|The conversation is the same, and the agent gives the word each time without a tool|
+|`model-errors`|The model answers 529 until the last try, three times: plainly, with the daemon down for one try, and with a new pod between two tries. Then it answers 429, and then 401|The number of tries is the same, the architect is told once each time with the error, and both refusals have their reason in the daemon's record|
+|`model-and-cost`|It has the implementer end a few turns|Each completed turn of the implementer has the model of the configuration and a cost, and the gateway has a request with that model in the time of the turn|
+|`missing-capability`|It takes one entry after another out of the program's configuration file|The program does not start, and the error names the entry. Without `session/load`, the architect does not start|
+|`fourth-program`|It gives the daemon one new file, and a person watches the agent, writes to it and stops a turn|No file of ours names the program, the report counts, and the live view shows, writes and stops|
+
+A turn that fails its authentication is refused by the ACP adapter and not by the provider, so the status 401 stands for a refusal of the adapter.
+The judge reads the error code to see that it was so.
+
+`whole-issue` stops after its first look when the daemon refuses a role, when the image lacks a command, or when the project does not run each role on the program.
+The project must then be configured before the case can show more.
+
+## What it changes on staging
+
+`whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
+`model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
+It puts both the daemon and the model route back, also when it breaks off.
+So these two cases need a time in which nobody else uses the project.
+
+Each case stops and cleans up its own issue.
+A line that begins with `AFTER THE RUN` names what could not be put back.
+
+## Results
+
+Each case keeps what it read in `DIR/CASE/evidence.json`, and the judge reads that file alone.
+
+The script exits 0 when each case holds, and 1 when one does not.
+It exits 2 when something could not be read or cannot run yet, and each line with `UNKNOWN` names it.
+A refusal of the daemon is a fault only when the image has the program and the commands that the role needs; else it is `UNKNOWN`, with what is missing.
+A case that looked at nothing is `UNKNOWN`.
+
+`scripts/e2e/agent-roles.sh --self-test` gives the judge of each case good records, records with one fault and records with one gap, and needs no cluster.
+Each run starts with the same check.
+
+Two of these records are the controls:
+
+- The lists that bind roles to programs are back, so the daemon refuses the architect on Claude Code and on Codex.
+  The case `whole-issue` fails.
+
+- A new conversation stands in the place of the old one after the restart, so the agent does not know the word.
+  The case `same-conversation` fails.
+
+## A new case
+
+A case is three functions with its name, with `_` for `-`: `drive_NAME` records what it reads with `keep`, `judge_NAME` names each fault and each gap, and `records_NAME` gives the self-test its records.
+`--case NAME` runs it as soon as they exist.
+The self-test refuses a case that has no record for one of the three ends.

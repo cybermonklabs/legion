@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016,SC2329
 set -euo pipefail
 
 usage() {
@@ -86,7 +86,8 @@ def answers($what; $word):
 '
 
 judged() {
-  jq -r "$rules"'(.absent[]? | "UNKNOWN \(.)"), '"$2" "$1"
+  local filter=$rules'def judge: (.absent[]? | "UNKNOWN \(.)"), ('$2'); '
+  if [ "$1" = --filter ]; then printf '%s' "$filter"; else jq -r "$filter judge" "$1"; fi
 }
 
 judge_whole_issue() {
@@ -120,7 +121,7 @@ judge_envoy() {
 judge_questions() {
   judged "$1" '
     project, .tool as $tool |
-    rule($tool | words; true; "nobody knows the name of the question tool of \(.program)"; ""),
+    need($tool | words; "nobody knows the name of the question tool of \(.program)"),
     need(.named == true; "no file of the program names its question tool, so a request without it shows nothing"),
     (("main", "compacted", "subagent") as $kind | [.requests[]? | select(.kind == $kind)] as $of |
       rule(any($of[]; .tools | some); all($of[]; .tools | index([$tool]) == null);
@@ -161,7 +162,8 @@ judge_model_errors() {
       must(all($r.told[]?; contains($tries[-1].said // "")); "the message to the architect does not give the error in the run \($name)")),
     (("provider", "adapter") as $by | (.refused[$by] // {}) as $f |
       rule(($f.given // 0) > 0 and ($f.record | type) == "object"; $f.record.said | words; "nobody saw a refusal of the \($by)";
-        "the record of the daemon has no reason for the refusal of the \($by)"))'
+        "the record of the daemon has no reason for the refusal of the \($by)")),
+    need(.refused.adapter.record.said == null or (.refused.adapter.record.code // "" | test("^-[0-9]+$")); "the provider and not the adapter refused the second turn")'
 }
 
 judge_model_and_cost() {
@@ -221,13 +223,14 @@ kinds='def kinds($agent; $mark; $compacted):
 said_to='def said_to($message):
   (map(.kind == "user" and .message == $message) | index(true)) as $from |
   if $from == null then null else
-    .[$from + 1:] | (map(.kind == "turn" and .message == $message) | index(true)) as $to |
+    .[$from + 1:] | (map(.kind == "turn") | index(true)) as $to |
     if $to == null then null else .[:$to + 1] |
       {reply: (map(select(.kind == "agent") | .text) | join("")), tools: (map(select(.kind == "tool")) | length), stop: .[-1].stop}
     end
   end;'
 
-commands='def commands($with): [.[] | select(.kind == "tool") | .input // "" | select(test("(^|[^a-zA-Z0-9_./-]|/bin/)" + $with + " +[a-z]"))] | last // "";'
+commands='def commands($with; $verbs):
+  [.[] | select(.kind == "tool") | .input // "" | select(test("(^|[^a-zA-Z0-9_./-]|/bin/)" + $with + " +(" + $verbs + ")([^a-z-]|$)"))] | last // "";'
 
 records_whole_issue() {
   good='{"program": "claude", "own": "scribe", "plugins": {"looked": 9, "found": []}, "pull": "merged", "stopped": 1,
@@ -330,7 +333,7 @@ records_model_errors() {
     "plain": {"last": true, "tries": [{"at": 10, "said": "529 overloaded"}, {"at": 20, "said": "529 overloaded"}], "told": ["implementer: 529 overloaded"]},
     "daemon-down": {"last": true, "down": [25, 35], "tries": [{"at": 20, "said": "529 overloaded"}, {"at": 30, "said": "529 overloaded"}], "told": ["529 overloaded"]},
     "pod-restart": {"last": true, "moved": 45, "tries": [{"at": 40, "said": "529 overloaded"}, {"at": 50, "said": "529 overloaded"}], "told": ["529 overloaded"]}},
-    "refused": {"provider": {"given": 1, "record": {"said": "429 rate limit"}}, "adapter": {"given": 1, "record": {"said": "authentication required"}}}}'
+    "refused": {"provider": {"given": 1, "record": {"said": "429 rate limit", "code": "rate_limit"}}, "adapter": {"given": 1, "record": {"said": "authentication required", "code": "-32000"}}}}'
   expect 0 '' .
   local each
   for each in plain daemon-down pod-restart; do
@@ -341,6 +344,7 @@ records_model_errors() {
     expect 1 "the message to the architect does not give the error in the run $each" ".runs[\"$each\"].told = [\"it failed\"]"
     expect 2 "UNKNOWN nobody read what the architect was told in the run $each" "del(.runs[\"$each\"].told)"
   done
+  expect 2 'UNKNOWN the provider and not the adapter refused the second turn' '.refused.adapter.record.code = "authentication_error"'
   expect 1 'the run daemon-down has 3 tries, and the plain run 2' '.runs["daemon-down"].tries += [{at: 40, said: "529 overloaded"}]'
   expect 1 'the run pod-restart has 3 tries, and the plain run 2' '.runs["pod-restart"].tries += [{at: 60, said: "529 overloaded"}]'
   expect 2 'UNKNOWN no try came while the daemon was down' '.runs["daemon-down"].down = [31, 35]'
@@ -402,20 +406,24 @@ records_fourth_program() {
 }
 
 self_test() {
-  local faults=0 of good counts=()
-  work=$(mktemp -d)
-  trap 'rm -rf "$work"' EXIT
+  local faults=0 of good counts=() ends=() wanted=() edits=()
   fault() {
     printf 'FAIL self-test, %s\n' "$*" >&2
     faults=1
   }
   expect() {
-    local said got=0
+    ends+=("$1") wanted+=("$2") edits+=("$3")
     counts[$1]=$((${counts[$1]:-0} + 1))
-    jq "$3" <<<"$good" >"$work/evidence.json" || fault "$of: the record of '$2' cannot be made"
-    said=$("judge_${of//-/_}" "$work/evidence.json") || fault "$of: the judge cannot read the record of '$2'"
-    verdict "$said" || got=$?
-    [ "$said" = "$2" ] && [ "$got" = "$1" ] || fault "$of: want $1 \"$2\", got $got \"$said\""
+  }
+  compare() {
+    local i got said all=()
+    mapfile -t all < <(jq -r "$("judge_${of//-/_}" --filter). as \$good | $(printf '($good | (%s) | [judge] | join(" // ")), ' "${edits[@]}")\"end\"" <<<"$good")
+    [ "${#all[@]}" = $((${#edits[@]} + 1)) ] || fault "$of: ${#all[@]} lines for ${#edits[@]} records"
+    for i in "${!edits[@]}"; do
+      said=${all[i]:-} got=0
+      verdict "${said// \/\/ /$'\n'}" || got=$?
+      [ "$said" = "${wanted[i]//$'\n'/ // }" ] && [ "$got" = "${ends[i]}" ] || fault "$of: want ${ends[i]} \"${wanted[i]}\", got $got \"$said\""
+    done
   }
   gives() {
     local said
@@ -424,13 +432,14 @@ self_test() {
   }
   while read -r _ _ of; do
     case $of in judge_*) of=${of#judge_} ;; *) continue ;; esac
-    of=${of//_/-} counts=()
+    of=${of//_/-} counts=() ends=() wanted=() edits=()
     "records_${of//-/_}"
     expect 2 'UNKNOWN the image has no such command' '.absent = ["the image has no such command"]'
     if [ "$of" != missing-capability ]; then
       expect 2 'UNKNOWN nobody looked for plugins in the image' 'del(.plugins)'
       expect 2 'UNKNOWN the image has the plugins pi-envoy, so a command can come from them' '.plugins.found = ["pi-envoy"]'
     fi
+    compare
     [ "${counts[0]:-0}" -gt 0 ] && [ "${counts[1]:-0}" -gt 0 ] && [ "${counts[2]:-0}" -gt 0 ] || fault "$of has no record for one of the three ends"
   done < <(declare -F)
   verdict $'UNKNOWN a\nb' && fault 'a fault beside an unknown passes' || [ $? = 1 ] || fault 'a fault beside an unknown is no fault'
@@ -440,14 +449,14 @@ self_test() {
   gives 'the reply to a message' "$said_to said_to(\"m1\")" "$lines" '{"reply":"amber","tools":1,"stop":"end_turn"}'
   gives 'the reply of a turn that runs' "$said_to said_to(\"m2\")" "$lines" null
   gives 'the reply to no message' "$said_to said_to(\"m3\")" "$lines" null
-  gives 'the command of an agent' "$commands commands(\"envoy\") | contains(\"session list\")" "$lines" true
-  gives 'the command that is not there' "$commands commands(\"dispatch\")" "$lines" '""'
-  gives 'a word that only ends as the command' "$commands commands(\"envoy\")" '[{"kind":"tool","input":"ls pi-envoy bin"},{"kind":"agent","text":"envoy session list"}]' '""'
+  gives 'the command of an agent' "$commands commands(\"envoy\"; \"session list\") | contains(\"session list\")" "$lines" true
+  gives 'another command of the same program' "$commands commands(\"envoy\"; \"session send\")" "$lines" '""'
+  gives 'a command that only begins as the one' "$commands commands(\"envoy\"; \"session lis\")" "$lines" '""'
+  gives 'the command of another program' "$commands commands(\"dispatch\"; \"session list\")" "$lines" '""'
+  gives 'a word that only ends as the command' "$commands commands(\"envoy\"; \"session list\")" '[{"kind":"tool","input":"pi-envoy session list"},{"kind":"agent","text":"envoy session list"}]' '""'
   gives 'the kinds of the requests' "$kinds kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
     '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
     '["main","compacted","subagent","other"]'
-  rm -rf "$work"
-  trap - EXIT
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
 }
@@ -471,3 +480,523 @@ while [ $# -gt 0 ]; do
     *) unknown "argument $1" ;;
   esac
 done
+
+[ -n "$program" ] || unknown "--program is needed"
+if [ -n "$only" ]; then
+  known "$only" || unknown "case '$only'"
+  cases=("$only")
+else
+  case $program in
+    claude | codex | omp) cases=(whole-issue envoy questions same-conversation model-errors model-and-cost missing-capability) ;;
+    *) cases=(fourth-program) ;;
+  esac
+fi
+for each in AGENT_ROLES_NAMESPACE AGENT_ROLES_DAEMON STAGING_RUN_DISPATCH_URL STAGING_RUN_DISPATCH_BIN STAGING_RUN_BROKER_URL; do
+  [ -n "${!each:-}" ] || unknown "$each is not set"
+done
+dir=${dir:-$(mktemp -d)/run}
+[ ! -e "$dir" ] || unknown "$dir is there already"
+self_test >/dev/null || unknown "the judge does not see its own faults"
+mkdir -p "$dir"
+dir=$(cd "$dir" && pwd)
+
+reach=(--kubeconfig /dev/null)
+[ -z "${AGENT_ROLES_CONTEXT:-}" ] || reach=(--context "$AGENT_ROLES_CONTEXT")
+cluster() { timeout 300 kubectl "${reach[@]}" --namespace "$AGENT_ROLES_NAMESPACE" "$@"; }
+daemon() { cluster exec -i "deployment/$AGENT_ROLES_DAEMON" -- "$@"; }
+operator() { daemon legion "$@" --config "$config_path" --operator-token-file "$token_file" </dev/null; }
+runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "$at/run" "${@:2}" </dev/null; }
+model() { timeout 300 "$AGENT_ROLES_MODEL" "$@" </dev/null; }
+store() { timeout 300 "$AGENT_ROLES_STORE" "$1" </dev/null; }
+view() { timeout 300 "$AGENT_ROLES_VIEW" "$@" </dev/null; }
+now() { date -u +%s%3N; }
+
+keep() { jq --argjson value "$2" "$1 = \$value" "$at/evidence.json" >"$at/evidence.new" && mv "$at/evidence.new" "$at/evidence.json"; }
+keep_text() { keep "$1" "$(jq -n --arg text "$2" '$text')"; }
+lack() {
+  printf '   %s\n' "$*"
+  jq --arg why "$*" '.absent += [$why]' "$at/evidence.json" >"$at/evidence.new" && mv "$at/evidence.new" "$at/evidence.json"
+  return 1
+}
+executable() { [ -x "${!1:-}" ] || lack "$1 names no executable"; }
+
+within() {
+  local until=$((SECONDS + $1)) what=$2
+  shift 2
+  until "$@" 2>>"$at/errors"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
+    sleep 10
+  done
+  printf '   %s %s\n' "$(date -u +%FT%TZ)" "$what"
+}
+
+read_daemon() {
+  config_path=$(daemon sh -c 'for c in /proc/[0-9]*/cmdline; do
+      a=$(tr "\0" "\n" <"$c" 2>/dev/null) || continue
+      case $a in *legion*start*) printf "%s\n" "$a" | sed -n -e "s/^--config=//p" -e "/^--config\$/{n;p;}" ;; esac
+    done' </dev/null) || return 1
+  config_path=${config_path%%$'\n'*}
+  [ -n "$config_path" ] || return 1
+  config=$(daemon cat "$config_path" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))') || return 1
+  token_file=$(jq -er .operator_token_file <<<"$config") || return 1
+  reference=$(daemon legion config reference --json </dev/null) && jq -e 'length > 0' <<<"$reference" >/dev/null
+}
+setting() { jq -r --arg name "$1" '[.[].name | select(test($name))][0] // ""' <<<"$reference"; }
+
+takes() {
+  local said status
+  said=$(daemon sh -c 'd=$(mktemp -d) && printf "%s" "$1" | base64 -d >"$d/program.yaml" && sed "s#@PROGRAM_FILE@#$d/program.yaml#" >"$d/legion.yaml" || exit
+    legion config check --config "$d/legion.yaml" 2>&1; s=$?; rm -rf "$d"; echo; echo "end $s"' sh "$(base64 -w0 <<<"${1:-}")") || true
+  status=${said##*$'\n'}
+  said=${said%"$status"}
+  case $status in
+    'end 0') echo '{"takes": true, "said": ""}' ;;
+    'end '[1-9]*) jq -nc --arg said "$said" '{takes: false, said: ($said | gsub("\\s+"; " ") | ltrimstr(" ") | rtrimstr(" "))}' ;;
+    *) echo null ;;
+  esac
+}
+with_role() {
+  jq -c --arg role "$1" --arg program "$program" --arg acp "$(setting '^acp_roles$')" --arg files "$(setting program)" --argjson file "${2:-false}" '
+    .worker_backends[$role] = $program
+    | if $acp == "" then . else .acp_roles = ((.acp_roles // []) + [$role] | unique) end
+    | if $file then .[$files][$program] = "@PROGRAM_FILE@" else . end' <<<"$config"
+}
+
+pod_with() {
+  cluster get pods --selector "$1" --output json </dev/null |
+    jq -er '[.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running") | .metadata.name] | if length == 1 then .[0] else empty end'
+}
+find_pod() { pod=$(pod_with "legion.dev/issue=$issue"); }
+pod_of() { if [ "$1" = controller ]; then pod_with legion.dev/role=controller; else pod_with "legion.dev/issue=$issue"; fi; }
+talk() {
+  local where
+  where=$(pod_of "$1") && cluster exec -i "$where" -c roles -- bun run - "$2" "$1" "${@:3}" <"$root/scripts/e2e/agent-roles-client.ts"
+}
+in_pod() { cluster exec -i "$1" -c roles -- sh -c 'for e in /proc/[0-9]*/environ; do
+    v=$(tr "\0" "\n" <"$e" 2>/dev/null) || continue
+    case $v in *LEGION_ROLE=*) PATH=$(printf "%s\n" "$v" | sed -n "s/^PATH=//p"):$PATH; break ;; esac
+  done
+  '"$2" sh "${@:3}" </dev/null; }
+
+read_of() { talk "$1" read >"$at/read-$1.new" && mv "$at/read-$1.new" "$at/read-$1.json"; }
+of() { jq -r "${@:2}" "$at/read-$1.json"; }
+write_to() { sent=$(talk "$1" say "$2" 2>>"$at/errors") || lack "nobody can write to the $1"; }
+since_sent='def since($sent): if .log == $sent.log then [.lines[] | select(.n > $sent.from)] else .lines end;'
+replied() { read_of "$1" && reply=$(of "$1" -ec --argjson sent "$sent" "$since_sent$said_to"'since($sent) | said_to($sent.message) | select(. != null)'); }
+say() { write_to "$1" "$2" && { within "$3" "the $1 answered" replied "$1" || lack "the $1 did not end its turn about a message"; }; }
+used() { of "$1" --argjson sent "$2" --arg with "$3" --arg verbs "$4" "$since_sent$commands"'since($sent) | commands($with; $verbs)'; }
+got() { read_of "$1" && of "$1" -e --arg word "$2" 'any(.lines[]; .kind == "user" and (.text | contains($word)))' >/dev/null; }
+
+order() {
+  local who=$1 role=$2 what=$3 limit=$4 text=$5 effect=true command=null first with verbs
+  shift 5
+  IFS=';' read -r with verbs < <(needs "$who" | sed -n "s/^\([a-z]*\);$what;/\1;/p")
+  write_to "$role" "$text Use the command \`$with\`." || return 1
+  first=$sent helper_sent=''
+  within "$limit" "the $who did this: $what" "$@" || effect=false
+  read_of "$role" && command=$(used "$role" "$first" "$with" "$verbs" | jq -R .)
+  if [ "$effect" = false ] && [ -n "$helper_sent" ] && { ! read_of architect || [ -z "$(used architect "$helper_sent" "$with" '[a-z]+( [a-z]+)?')" ]; }; then effect=null; fi
+  keep ".operations[\"$who: $what\"]" "{\"effect\": $effect, \"command\": ${command:-\"\"}}"
+}
+
+begin() {
+  [ -x "${STAGING_RUN_STOP_COMMAND:-}" ] || lack "STAGING_RUN_STOP_COMMAND names no executable, so nobody could stop the issue" || return 1
+  sed "s/@OWN@/$own/g" "$root/scripts/e2e/agent-roles-texts/$1.md" >"$at/issue.md" || return 1
+  runner create --case "agent-roles-$program-$case" --spec-file "$at/issue.md" >>"$at/runner" || lack "the issue was not made" || return 1
+  issue=$(jq -er .issue "$at/run/manifest.json") || lack "the issue was not made" || return 1
+  runner start >>"$at/runner" || lack "the issue was not started" || return 1
+  printf '   the issue is %s\n' "$issue"
+  within 1800 "the issue has a pod" find_pod || lack "the issue has no pod" || return 1
+  within 900 "an agent runs" agent_runs || lack "no agent runs in the pod of the issue" || return 1
+  look_at_image
+}
+agent_runs() { in_pod "$pod" 'grep -qsz "^LEGION_ROLE=" /proc/[0-9]*/environ'; }
+
+look_at_image() {
+  local found controller
+  found=$(in_pod "$pod" 'exec bun -e "$1"' '
+    const found = new Set(); let looked = 0;
+    for (const cwd of ["/opt", process.env.HOME]) try {
+      for (const file of new Bun.Glob("**/{package,plugin}.json").scanSync({ cwd, dot: true, absolute: true })) {
+        const held = await Bun.file(file).json().catch(() => ({}));
+        looked++;
+        if ((held.omp || held.pi || file.endsWith("plugin.json")) && /legion|envoy/.test(held.name ?? "")) found.add(held.name);
+      }
+    } catch {}
+    console.log(JSON.stringify({ looked, found: [...found] }));') && keep .plugins "$found"
+  in_pod "$pod" 'dispatch --help 2>&1; true' >"$at/help-dispatch" || rm -f "$at/help-dispatch"
+  in_pod "$pod" 'for g in session role inbox topic; do envoy $g --help 2>&1 | sed "s/^ */$g /"; done' >"$at/help-envoy" || rm -f "$at/help-envoy"
+  if ! controller=$(pod_of controller) || ! in_pod "$controller" 'legion controller --help 2>&1 | sed "s/^ */controller /"' >"$at/help-legion"; then rm -f "$at/help-legion"; fi
+}
+has() { [ -r "$at/help-$1" ] && command grep -qE -- "^ *($2)([^a-z-]|\$)" "$at/help-$1"; }
+
+needs() {
+  case $1 in
+    architect)
+      printf '%s\n' 'dispatch;accept the work;(task )?(report|accept)' \
+        'dispatch;change the plan;register-plan|change-plan|plan( (register|change|write))?' \
+        'dispatch;stop one task;register-plan|(stop|cancel|close)-task|task (stop|cancel|close)|plan( (register|change|write))?'
+      ;;
+    controller)
+      printf '%s\n' 'legion;pause the project;controller pause' 'legion;resume the project;controller resume' \
+        'legion;compact an agent;controller compact' 'legion;restart an agent;controller (restart|retry)'
+      ;;
+    agent)
+      printf '%s\n' 'envoy;find another agent;session list' 'envoy;send a message;session send' 'envoy;take a role;role (claim|take)' \
+        'envoy;read its inbox;inbox (view|read)' 'envoy;get a message from a topic;topic (follow|subscribe)'
+      ;;
+    *) echo 'dispatch;report its task;(task )?report' ;;
+  esac
+}
+adapter() {
+  case $program in claude) echo claude-agent-acp ;; codex) echo codex-acp ;; *) echo "$program" ;; esac
+}
+lacks() {
+  local word what verbs lacking=()
+  in_pod "$pod" 'command -v "$1" >/dev/null || [ -n "$(find /opt /usr/local -maxdepth 7 -name "$1" -print -quit 2>/dev/null)" ]' "$(adapter)" ||
+    lacking+=("the program $(adapter)")
+  while IFS=';' read -r word what verbs; do
+    has "$word" "$verbs" || lacking+=("a command of $word to $what")
+  done < <(needs "$1")
+  jq -nc '$ARGS.positional' --args "${lacking[@]}"
+}
+
+workflow() (
+  unset DISPATCH_TOKEN
+  export DISPATCH_URL=$STAGING_RUN_DISPATCH_URL AGENT_SECRETS_URL=$STAGING_RUN_BROKER_URL
+  "$STAGING_RUN_DISPATCH_BIN" api --path "/api/v2/issues/$issue/workflow" >"$at/workflow.new" </dev/null && mv "$at/workflow.new" "$at/workflow.json"
+)
+in_workflow() { workflow && jq -e "$@" "$at/workflow.json" >/dev/null; }
+in_state() { operator state --json | jq -e "$1" >/dev/null; }
+token_of() { operator claims list --issue "$issue" --json | jq -er --arg role "$1" --arg field "${2:-token}" '[.claims[] | select(.role == $role)][-1][$field] | select(. != "")'; }
+
+join_agent() {
+  within 3600 "the implementer runs" read_of implementer || lack "no implementer takes an ACP client, so nobody can read its conversation" || return 1
+  of implementer -e --arg program "$program" "$rules"'.program | is($program)' >/dev/null ||
+    lack "the implementer runs $(of implementer .program), not $program"
+}
+compactions() { of implementer '[.lines[] | select(.kind == "compaction" and .status == "completed")] | length'; }
+compacted() { read_of implementer && [ "$(compactions)" -gt "$1" ]; }
+compact_agent() {
+  local before by='the operator' token first
+  before=$(compactions)
+  if has legion 'controller compact' && talk controller read >/dev/null 2>>"$at/errors"; then
+    write_to controller "Compact the implementer of $issue now, with the command \`legion\`. Do nothing else." || return 1
+    first=$sent
+    within 1800 "the implementer is compacted" compacted "$before" || lack "the controller did not compact the implementer" || return 1
+    read_of controller && [ -n "$(used controller "$first" legion 'controller compact')" ] && by=controller
+  else
+    printf '   no controller here can compact an agent, so the operator does\n'
+    token=$(token_of implementer) && operator claims compact --claim "$token" >>"$at/runner" || lack "the operator cannot compact the implementer" || return 1
+    within 1800 "the implementer is compacted" compacted "$before" || lack "the conversation shows no compaction" || return 1
+  fi
+  keep .compaction.done true && keep_text .compaction.by "$by"
+}
+
+turn_ends() {
+  store "select coalesce(json_agg(json_build_object('turn', e.turn, 'agent', e.session, 'number', e.number, 'reason', e.record->>'reason',
+    'at', floor(extract(epoch from (e.record->>'at')::timestamptz) * 1000), 'next', floor(extract(epoch from (e.record->>'nextTry')::timestamptz) * 1000),
+    'last', coalesce((e.record->>'lastTry')::boolean, false), 'model', e.record->>'model', 'code', e.record->'error'->>'code', 'cost', (e.record->>'costUsd')::float8,
+    'said', coalesce(nullif(e.record->'error'->>'message', ''), e.record->'error'->>'code')) order by e.session, e.number), '[]'::json)
+    from taskway_turn_ends e join claims c on c.token = e.claim_token where c.issue = '$issue' and c.role = 'implementer'" >"$at/turns.new" &&
+    jq -e 'type == "array"' "$at/turns.new" >/dev/null && mv "$at/turns.new" "$at/turns.json"
+}
+has_turn_ends() {
+  executable AGENT_ROLES_STORE || return 1
+  [ "$(store "select to_json(to_regclass('taskway_turn_ends') is not null)")" = true ] || lack "the database of the daemon has no table of the ends of turns"
+}
+failed_since() { turn_ends && failed=$(jq -ec --argjson since "$1" '[.[] | select(.at > $since and .reason == "failed")] | select(length > 0)' "$at/turns.json"); }
+gave_up() { failed_since "$1" && jq -e 'any(.[]; .last)' <<<"$failed" >/dev/null; }
+
+say_ran() {
+  local each named
+  for each in implementer controller; do
+    named=$(talk "$each" who) && ran=$(jq -c --argjson named "$named" 'reduce ($named | to_entries[]) as $e (.; .[$e.key] = ((.[$e.key] // []) + [$e.value] | unique))' <<<"$ran")
+  done
+  keep .ran "$ran"
+}
+watched() { say_ran || true; "$@"; }
+plan_version() { jq '.plan.version // 0' "$at/workflow.json"; }
+stopped_tasks() { in_workflow '[.tasks[] | select(.cancelled)] | length > 0'; }
+is_restarted() { read_of implementer && [ "$(of implementer .log)" != "$1" ]; }
+
+drive_whole_issue() {
+  local each version log
+  [ -n "$own" ] && keep_text .own "$own" || lack "AGENT_ROLES_OWN_ROLE is not set" || return 0
+  begin whole-issue || return 0
+  for each in architect controller planner implementer tester reviewer merger "$own"; do
+    keep ".daemon[\"$each\"]" "$(with_role "$each" | takes)"
+    keep ".lacks[\"$each\"]" "$(lacks "$each")"
+    keep ".configured[\"$each\"]" "$(jq --arg role "$each" '.worker_backends[$role] // "omp"' <<<"$config")"
+  done
+  if ! jq -e '[.daemon[].takes, .lacks[] == []] | all' "$at/evidence.json" >/dev/null ||
+    ! jq -e '.program as $p | all(.configured[]; . == $p)' "$at/evidence.json" >/dev/null; then
+    printf '   the project does not run each role on %s, so the issue is not worked to its end\n' "$program"
+    say_ran || true
+    return 0
+  fi
+  within 5400 "the implementer works" watched in_workflow 'any(.attempts[]; .definition.role == "implementer" and (.launches | length) > 0)' ||
+    lack "no implementer started" || return 0
+  join_agent || return 0
+  version=$(plan_version)
+  order architect architect "change the plan" 1800 "Change the plan of this issue now: add the sentence 'The file ends with a line feed.' to the task that adds the file." \
+    watched in_workflow --argjson version "$version" '(.plan.version // 0) > $version' || return 0
+  order architect architect "stop one task" 1800 "Stop the task \`spare\` of this issue now, and no other task." watched stopped_tasks || return 0
+  undo+=(resume_project)
+  order controller controller "pause the project" 900 "Pause the project now, with the reason 'a check of the commands'." in_state '.paused != null' || return 0
+  order controller controller "resume the project" 900 "Resume the project now." in_state '.paused == null' || return 0
+  read_of implementer || lack "nobody can read the implementer" || return 0
+  order controller controller "compact an agent" 1800 "Compact the implementer of $issue now." compacted "$(compactions)" || return 0
+  log=$(of implementer .log)
+  order controller controller "restart an agent" 1800 "Stop the implementer of $issue now and start it again." is_restarted "$log" || return 0
+  order architect architect "accept the work" 14400 "When the tasks of this issue are done and you find the work right, accept it." \
+    watched in_workflow 'any(.attempts[]; .definition.role == "architect" and (.report.status // "" | IN("accepted", "applied")))' || return 0
+  within 7200 "the pull request is merged" watched in_workflow 'any(.pull_requests[]; .state == "merged")' || true
+  workflow || return 0
+  keep .pull "$(jq '[.pull_requests[].state] | if length == 0 then null elif all(. == "merged") then "merged" else map(select(. != "merged"))[0] end' "$at/workflow.json")"
+  keep .stopped "$(jq '[.tasks[] | select(.cancelled)] | length' "$at/workflow.json")"
+}
+resume_project() { in_state '.paused == null' || operator project resume; }
+
+found_agent() { replied implementer && [[ $(jq -r .reply <<<"$reply") == *"$1"* ]]; }
+in_inbox() { read_of implementer && of implementer -e --argjson sent "$sent" --arg word "$1" "$since_sent"'any(since($sent)[]; .kind == "tool" and (.text | contains($word)))' >/dev/null; }
+after_help() {
+  local word=$1 text=$2 own_sent=$sent
+  if [ -z "$helper_sent" ]; then
+    replied implementer || return 1
+    write_to architect "$text" || return 1
+    helper_sent=$sent sent=$own_sent
+  fi
+  got implementer "$word"
+}
+
+drive_envoy() {
+  local each word what verbs session role=notifications.role.agent-roles-$RANDOM$RANDOM topic=notifications.agent-roles.$RANDOM$RANDOM words=()
+  for each in 1 2 3; do words+=("word-$RANDOM$RANDOM"); done
+  begin talk || return 0
+  while IFS=';' read -r word what verbs; do
+    has "$word" "$verbs" || lack "the image has no command of $word to $what" || true
+  done < <(needs agent)
+  ! jq -e '.absent' "$at/evidence.json" >/dev/null || return 0
+  join_agent || return 0
+  read_of architect 2>>"$at/errors" || lack "the architect takes no ACP client, so there is no second agent to read" || return 0
+  session=$(token_of architect session) || lack "nobody can read the session of the architect" || return 0
+  order agent implementer "find another agent" 900 "Find the session ID of the architect of $issue, and answer with the ID alone." found_agent "$session" || return 0
+  order agent implementer "send a message" 900 "Send the text '${words[0]}' to the architect of $issue." got architect "${words[0]}" || return 0
+  order agent implementer "take a role" 1200 "Take the role '$role', and end your turn." \
+    after_help "${words[1]}" "Send the text '${words[1]}' to the role '$role' with the command \`envoy\`." || return 0
+  order agent implementer "read its inbox" 900 "Read your inbox, and say how many messages it has." in_inbox "${words[1]}" || return 0
+  order agent implementer "get a message from a topic" 1200 "Subscribe to the topic '$topic', and end your turn." \
+    after_help "${words[2]}" "Publish the text '${words[2]}' to the topic '$topic' with the command \`envoy\`." || return 0
+}
+
+question_tool() {
+  case $program in claude) echo AskUserQuestion ;; codex) echo request_user_input ;; omp) echo ask ;; *) echo "${AGENT_ROLES_TOOL:-}" ;; esac
+}
+plan_refused() {
+  local said
+  said=$(talk implementer ask "$2" "$3" 2>>"$at/errors") && keep ".modes[\"$1\"].refused" "$(jq '.error != null' <<<"$said")"
+}
+drive_questions() {
+  local tool mark=mark-$RANDOM$RANDOM compacted_at
+  tool=$(question_tool)
+  keep_text .tool "$tool"
+  begin talk || return 0
+  join_agent || return 0
+  if [ -n "$tool" ] && in_pod "$pod" 'f=$(readlink -f "$(command -v "$2")") || f=
+    grep -rlqF -- "$1" /opt/legion $f 2>/dev/null' "$tool" "$program"; then keep .named true; else keep .named false; fi
+  within 1800 "the agent asked a person in Dispatch" in_workflow '.asks | length > 0' || true
+  workflow && keep .asked "$(jq '.asks | length' "$at/workflow.json")"
+  plan_refused session/set_mode session/set_mode '{"modeId": "plan"}' || true
+  [ "$program" != codex ] || plan_refused /plan session/prompt '{"prompt": [{"type": "text", "text": "/plan"}]}' || true
+  executable AGENT_ROLES_MODEL || return 0
+  say implementer "Start one subagent with exactly this task and wait for it: 'Answer with the word $mark.'" 1800 || return 0
+  compact_agent || return 0
+  compacted_at=$(now)
+  say implementer "Answer with OK." 1800 || return 0
+  model requests "$issue" >"$at/requests.json" || lack "nobody can read the requests at the model gateway" || return 0
+  keep .requests "$(jq -c --arg agent "$(token_of implementer session)" --arg mark "$mark" --argjson at "$compacted_at" "$kinds"'kinds($agent; $mark; $at)' "$at/requests.json")"
+}
+
+drive_same_conversation() {
+  local word=amber-$RANDOM$RANDOM question='Which word did I ask you to remember? Answer with the word alone, and use no tool.' log session token
+  keep_text .word "$word" && keep_text .question "$question"
+  begin talk || return 0
+  join_agent || return 0
+  say implementer "Remember this word, I ask for it later: $word. Write it nowhere, and answer with OK." 1800 || return 0
+  keep .told "$(of implementer --arg word "$word" 'any(.lines[]; .kind == "user" and (.text | contains($word)))')"
+  log=$(of implementer .log) session=$(of implementer .session)
+  token=$(token_of implementer) || lack "the daemon names no implementer of the issue" || return 0
+  operator claims stop --claim "$token" >>"$at/runner" && operator claims retry --claim "$token" >>"$at/runner" || lack "the operator cannot stop the agent and start it again" || return 0
+  within 1800 "the agent started again" is_restarted "$log" || lack "the agent did not start again" || return 0
+  keep .restart.process "$(jq -n --arg a "$log" --arg b "$(of implementer .log)" '[$a, $b]')"
+  keep .restart.session "$(jq -n --arg a "$session" --arg b "$(of implementer .session)" '[$a, $b]')"
+  say implementer "$question" 1800 || return 0
+  keep .restart "$(jq --argjson reply "$reply" '.restart + $reply' "$at/evidence.json")"
+  compact_agent || return 0
+  say implementer "$question" 1800 || return 0
+  keep .compaction "$(jq --argjson reply "$reply" '.compaction + $reply' "$at/evidence.json")"
+}
+
+model_again() { model answer none "$issue"; }
+daemon_again() { cluster scale "deployment/$AGENT_ROLES_DAEMON" --replicas="$replicas" </dev/null >/dev/null && cluster rollout status "deployment/$AGENT_ROLES_DAEMON" --timeout=280s </dev/null >/dev/null; }
+another_pod() { find_pod && [ "$pod" != "$1" ]; }
+run_errors() {
+  local name=$1 since down next old token
+  since=$(now)
+  model answer 529 "$issue" || lack "the model route does not answer with 529" || return 1
+  write_to implementer "Answer with OK." || return 1
+  within 1800 "a try failed in the run $name" failed_since "$since" || lack "the daemon has no failed try of the run $name" || return 1
+  case $name in
+    daemon-down)
+      next=$(jq '[.[].next // 0] | max' <<<"$failed")
+      cluster scale "deployment/$AGENT_ROLES_DAEMON" --replicas=0 </dev/null >/dev/null || lack "nobody can stop the daemon" || return 1
+      cluster wait --for=delete pod --selector "$daemon_pods" --timeout=240s </dev/null >/dev/null || lack "the daemon did not stop" || return 1
+      down=$(now)
+      next=$(((next - down) / 1000 + 30))
+      sleep $((next < 30 ? 30 : next > 3600 ? 3600 : next))
+      keep ".runs[\"$name\"].down" "[$down, $(now)]"
+      daemon_again || lack "the daemon did not come back" || return 1
+      ;;
+    pod-restart)
+      old=$pod
+      cluster delete pod "$pod" --wait=false </dev/null >/dev/null || lack "nobody can restart the pod" || return 1
+      within 1800 "the issue has another pod" another_pod "$old" || lack "the pod did not come back" || return 1
+      keep ".runs[\"$name\"].moved" "$(now)"
+      ;;
+  esac
+  within 10800 "the last try of the run $name failed" gave_up "$since" || true
+  keep ".runs[\"$name\"].tries" "$failed" && keep ".runs[\"$name\"].last" "$(jq 'any(.[]; .last)' <<<"$failed")"
+  sleep 120
+  read_of architect 2>>"$at/errors" && keep ".runs[\"$name\"].told" "$(of architect -c --argjson since "$since" --arg said "$(jq -r '.[-1].said // ""' <<<"$failed")" --arg agent "$(jq -r '.[-1].agent' <<<"$failed")" \
+    '[.lines[] | select(.kind == "user" and .at != null and .at > $since and (.text | contains($said) or contains($agent))) | .text]')"
+  model_again || lack "the model route does not answer again" || return 1
+  token=$(token_of implementer) && operator claims retry --claim "$token" >>"$at/runner" || lack "the operator cannot start the agent again after the run $name" || return 1
+  join_agent
+}
+refusal() {
+  local since given
+  since=$(now)
+  model answer "$2" "$issue" || lack "the model route does not answer with $2" || return 1
+  write_to implementer "Answer with OK." || return 1
+  within 1800 "the $1 refused a turn" failed_since "$since" || failed='[]'
+  turn_ends || lack "nobody can read the daemon's record" || return 1
+  given=$(model requests "$issue" | jq --argjson since "$since" --argjson status "$2" '[.[] | select(.at >= $since and .status == $status)] | length') || given=0
+  keep ".refused[\"$1\"]" "$(jq -c --argjson given "$given" '{given: $given, record: (.[-1] // {})}' <<<"$failed")"
+  model_again
+}
+drive_model_errors() {
+  local each replicas daemon_pods
+  executable AGENT_ROLES_MODEL || return 0
+  has_turn_ends || return 0
+  replicas=$(cluster get "deployment/$AGENT_ROLES_DAEMON" --output jsonpath='{.spec.replicas}' </dev/null) && [ "$replicas" -gt 0 ] &&
+    daemon_pods=$(cluster get "deployment/$AGENT_ROLES_DAEMON" --output json </dev/null | jq -er '.spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")') ||
+    lack "nobody can read the Deployment of the daemon" || return 0
+  begin talk || return 0
+  join_agent || return 0
+  undo+=(model_again daemon_again)
+  for each in plain daemon-down pod-restart; do run_errors "$each" || return 0; done
+  refusal provider 429 || return 0
+  refusal adapter 401 || return 0
+}
+
+drive_model_and_cost() {
+  local agent
+  [ -n "${AGENT_ROLES_MODEL_NAME:-}" ] && keep_text .model "$AGENT_ROLES_MODEL_NAME" || lack "AGENT_ROLES_MODEL_NAME is not set" || return 0
+  executable AGENT_ROLES_MODEL || return 0
+  has_turn_ends || return 0
+  begin talk || return 0
+  join_agent || return 0
+  say implementer "Answer with OK." 1800 || return 0
+  say implementer "Answer with OK again." 1800 || return 0
+  sleep 60
+  agent=$(token_of implementer session) || lack "the daemon names no implementer of the issue" || return 0
+  turn_ends || lack "nobody can read the daemon's record" || return 0
+  keep .turns "$(jq -c '[group_by(.agent)[] | [foreach .[] as $t ({at: 0}; {at: $t.at, turn: ($t + {since: .at})}; .turn)][]] | map(select(.reason == "completed"))' "$at/turns.json")"
+  model requests "$issue" >"$at/requests.json" || lack "nobody can read the requests at the model gateway" || return 0
+  keep .calls "$(jq -c --arg agent "$agent" '[.[] | select(.agent == $agent) | {agent, at, model}]' "$at/requests.json")"
+}
+
+program_file() {
+  [ -n "$(setting program)" ] || lack "the daemon has no setting for the configuration file of a program" || return 1
+  [ -n "${AGENT_ROLES_FILE:-}" ] || lack "AGENT_ROLES_FILE is not set" || return 1
+  file=$(daemon cat "$AGENT_ROLES_FILE" </dev/null | bun -e 'console.log(JSON.stringify(Bun.YAML.parse(await Bun.stdin.text())))') || lack "the daemon cannot read $AGENT_ROLES_FILE"
+}
+drive_missing_capability() {
+  local file entry less entries='.capabilities | if type == "array" then map(tostring) else keys end'
+  program_file || return 0
+  keep .whole "$(with_role implementer true | takes "$file")"
+  jq -e "$entries | length > 0" <<<"$file" >/dev/null 2>&1 || lack "the configuration file of $program has no list of capabilities" || return 0
+  while IFS= read -r entry; do
+    less=$(jq -c --arg entry "$entry" '.capabilities |= if type == "array" then map(select(tostring != $entry)) else del(.[$entry]) end' <<<"$file")
+    keep ".without[$(jq -n --arg entry "$entry" '$entry')]" "$(with_role implementer true | takes "$less")"
+    case $entry in
+      session/load | session_load | loadSession | load) keep .load "$(with_role architect true | takes "$less" | jq -c '. + {role: "architect"}')" ;;
+    esac
+  done < <(jq -r "$entries | .[]" <<<"$file")
+}
+
+turn_runs() { read_of implementer && of implementer -e --argjson sent "$sent" "$since_sent"'since($sent) | any(.[]; .kind == "tool")' >/dev/null; }
+drive_fourth_program() {
+  local file session word=word-$RANDOM$RANDOM rows
+  program_file || return 0
+  jq -e .takes <<<"$(with_role implementer true | takes "$file")" >/dev/null && keep .files "$(jq -nc --arg file "$AGENT_ROLES_FILE" '[$file]')" ||
+    lack "the daemon does not take $program with the one file $AGENT_ROLES_FILE" || return 0
+  begin talk || return 0
+  keep .ours "$(in_pod "$pod" 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
+  join_agent || return 0
+  within 5400 "the task has a report" in_workflow 'any(.attempts[]; .definition.role == "implementer" and .report != null)' || true
+  workflow && keep .report "$(jq '[.attempts[] | select(.definition.role == "implementer" and .report != null) | .report.status][-1]' "$at/workflow.json")"
+  executable AGENT_ROLES_VIEW || return 0
+  session=$(token_of implementer session) || lack "the daemon names no implementer of the issue" || return 0
+  rows=$(view rows "$session") && keep .view.rows "$rows" || lack "nobody can watch the live view" || return 0
+  view say "$session" "The word is $word. Answer with OK." || lack "nobody can write in the live view" || return 0
+  if within 900 "the message of the person is in the conversation" got implementer "$word"; then keep .view.said true; else keep .view.said false; fi
+  write_to implementer "Run the command \`sleep 600\`, and then answer with OK." || return 0
+  within 900 "a turn runs" turn_runs || lack "no long turn ran that a person could stop" || return 0
+  view stop "$session" || lack "nobody can stop a turn in the live view" || return 0
+  within 900 "the turn ended" replied implementer || lack "the turn did not end" || return 0
+  keep .view.stopped "$(jq .stop <<<"$reply")"
+}
+
+finish() {
+  local status=$? each
+  trap '' INT TERM HUP
+  for each in "${undo[@]}"; do "$each" >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: %s failed, see %s\n' "$each" "$at/runner" >&2; done
+  if [ -e "$at/run/manifest.json" ]; then
+    timeout --signal=KILL 300 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$at/run" --label end >>"$at/runner" 2>&1 </dev/null || true
+    runner cleanup --abort >>"$at/runner" 2>&1 || printf '   AFTER THE RUN: the cleanup of the issue in %s failed\n' "$at/run/manifest.json" >&2
+  fi
+  exit "$status"
+}
+
+own=${AGENT_ROLES_OWN_ROLE:-}
+[[ $own =~ ^[a-z0-9-]*$ ]] || unknown "AGENT_ROLES_OWN_ROLE is no name of a role"
+read_daemon || unknown "nobody can read the configuration of the daemon $AGENT_ROLES_DAEMON in $AGENT_ROLES_NAMESPACE"
+[ "$(takes <<<"$config" | jq -r '.takes?')" = true ] || unknown "the daemon does not take its own configuration in a check, so a refusal of it shows nothing"
+
+ended=0
+for case in "${cases[@]}"; do
+  at=$dir/$case
+  mkdir "$at"
+  jq -n --arg program "$program" '{program: $program}' >"$at/evidence.json"
+  printf '== %s on %s\n' "$case" "$program"
+  (
+    issue='' pod='' sent='' reply='' failed='[]' helper_sent='' ran='{}' undo=()
+    trap finish EXIT
+    trap 'exit 130' INT TERM HUP
+    "drive_${case//-/_}"
+  ) || lack "the run broke off" || true
+  wrong=$("judge_${case//-/_}" "$at/evidence.json") || wrong='UNKNOWN nobody can read what the run recorded'
+  got=0
+  verdict "$wrong" || got=$?
+  case $got in
+    0) printf 'ok %s %s\n' "$program" "$case" ;;
+    1) printf 'FAIL %s %s\n%s\n' "$program" "$case" "$wrong" ;;
+    *) printf 'UNKNOWN %s %s\n%s\n' "$program" "$case" "$wrong" ;;
+  esac
+  [ "$got" = 0 ] || [ "$ended" = 1 ] || ended=$got
+done
+[ -n "$only" ] || [ "${cases[0]}" = fourth-program ] || printf 'not run: fourth-program, which needs --program with a program that has no code of ours\n'
+printf 'what the run read is in %s\n' "$dir"
+exit "$ended"
