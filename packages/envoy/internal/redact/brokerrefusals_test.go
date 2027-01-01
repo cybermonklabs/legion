@@ -133,6 +133,10 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
+	withheld := printed("a description\nwith a line break")
+	if strings.Contains(withheld, "line break") || !strings.Contains(withheld, "invalid_request") {
+		t.Fatalf("a description with a line break prints as %q, want it withheld and the code named", withheld)
+	}
 	current, older := brokerRefusalCorpus(t), olderBrokerRefusals(t)
 	codePrefix := regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
 	for i, template := range refusalTemplates {
@@ -161,8 +165,8 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		for k := 1; k < len(slots)/2; k++ {
 			for _, credential := range credentials {
 				injected := before + body[:slots[2*k]] + credential + body[slots[2*k+1]:]
-				if got, want := printed(injected), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
-					t.Errorf("the refusal %q prints %q, want the code alone", injected, got)
+				if got := printed(injected); got != withheld || strings.Contains(got, credential) || !strings.Contains(got, "invalid_request") {
+					t.Errorf("the refusal %q prints %q, want the code alone, as a withheld description %q prints", injected, got, withheld)
 				}
 			}
 		}
