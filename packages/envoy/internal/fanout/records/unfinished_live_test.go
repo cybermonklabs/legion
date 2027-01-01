@@ -211,12 +211,15 @@ func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) 
 			t.Errorf("a session whose record of the %s the server does not return is answered with %v, want the session named as not readable", what, err)
 		}
 	}
-	_, err = reader.Entries(r.ctx, 3, r.logID, end)
+	lists, err := reader.Entries(r.ctx, 3, r.logID, end)
 	var unread *records.UnreadError
 	want := []string{names, list}
 	slices.Sort(want)
 	if !errors.As(err, &unread) || !slices.Equal(unread.Unread(), want) {
 		t.Errorf("a slice starts with %v, want the sessions %v named alone", err, want)
+	}
+	if !slices.ContainsFunc(lists, func(stood slice.StoredList) bool { return stood.Entry.Session == list }) {
+		t.Error("a session whose record the server does not return starts without the list that the log holds, so it gets no mail and no gap")
 	}
 
 	placeKey, err := native.FanoutPlaceKey(0)
@@ -226,9 +229,14 @@ func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) 
 	if _, err := r.js.Publish(testnats.KVSubject(native.FanoutBucket, placeKey), []byte("no such value"), nats.Context(r.ctx)); err != nil {
 		t.Fatal(err)
 	}
+	unreturned, err := native.FanoutPlaceKey(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows.Fail(bustest.LastRead, testnats.KVSubject(native.FanoutBucket, unreturned), -1)
 	kept.Fail(bustest.LastRead, testnats.KVSubject(topology.SessionRecordsBucket, "duty."+stores.DutyLists), -1)
 	if led, err := reader.Leads(r.ctx, next); err != nil || !slices.Equal(led, []string{replaced}) {
-		t.Errorf("without the duty's record and a slice's place the session replaced %v (%v), want %s, whose handover stands in the log alone", led, err, replaced)
+		t.Errorf("without the duty's record and two slices' places the session replaced %v (%v), want %s, whose handover stands in the log alone", led, err, replaced)
 	}
 }
 
