@@ -26,15 +26,15 @@ import (
 func TestARepeatedWriteToAHiddenRowAnswersAsToAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateAskRig(t)
-	const unlistedDaemon, listedDaemon = "the daemon of a person off the list", "the daemon of the owner"
+	const unlistedDaemon, listedDaemon = "the daemon's session with a token that lacks its scope", "the daemon of the owner"
 	rig.Broker.Says(listedDaemon, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject))
 	unlisted := testserver.LiveDaemonTokenOf(rig.Caller.Jkt, apitest.PrivateTestProject)
-	unlisted.Person = apitest.UnlistedPerson
+	unlisted.Person, unlisted.Scope = apitest.UnlistedPerson, ""
 	rig.Broker.Says(unlistedDaemon, unlisted)
 
 	callers := rig.AskCallers(t)
 	person, token := callers[0], callers[1]
-	daemon := apitest.AskCaller{Name: "by the project's daemon", Hidden: rig.Presenting(t, unlistedDaemon), Control: rig.Presenting(t, listedDaemon)}
+	daemon := apitest.AskCaller{Name: "by the daemon's session without its scope", Hidden: rig.Presenting(t, unlistedDaemon), Control: rig.Presenting(t, listedDaemon)}
 
 	comments := func(version string) string { return "/api/" + version + "/issues/{key}/comments" }
 	const notices, mark = "/api/v2/issues/{key}/notice-comments", "/api/v2/me/marks/"
