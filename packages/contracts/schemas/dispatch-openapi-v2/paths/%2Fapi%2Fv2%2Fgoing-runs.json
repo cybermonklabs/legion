@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation.",
+    "description": "Queue a command-bar run with the caller's own sign-in or personal token. A follow-up must name the caller's latest ended run in that conversation. Once a project is private, a context that names a project or an issue which doesn't exist, or which the caller doesn't see, gets 404 PROJECT_NOT_FOUND or 404 ISSUE_NOT_FOUND and records nothing.",
     "operationId": "postApiV2GoingRuns",
     "parameters": [
       {
@@ -54,7 +54,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -65,9 +65,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -88,6 +88,11 @@
             "schema": {
               "$ref": "#/components/schemas/Run"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -103,14 +108,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -146,6 +151,7 @@
       "INVALID_PROJECT": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
+      "ISSUE_NOT_FOUND": 404,
       "JSON_CONTENT_TYPE": 415,
       "KEY_COMMITTED": 409,
       "KEY_INVALID": 400,
@@ -154,8 +160,10 @@
       "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
+      "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_NOT_FOUND": 404,
       "PROJECT_SCOPE_DEPLOYMENT": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,

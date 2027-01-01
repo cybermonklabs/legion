@@ -10,7 +10,6 @@
 ["TestMovedApprovalRequestIsAbsentWhenNoRequestNamesTheDocument"]	300
 ["TestMovedApprovalRequestIsAbsentWhenTheEditStoredNoVersion"]	300
 ["TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt"]	300
-["TestMovedApprovalRequestNamesTheAskTheOwnerAndEveryDocument"]	300
 ["TestMovedApprovalRequestNamesTheDocumentACarryLeftBehind"]	300
 ["TestMovedApprovalRequestNamesThePrimaryDocumentAndTheVerificationRole"]	300
 ["TestMovedApprovalRequestReachesAPersonsWrite"]	300
@@ -25,9 +24,7 @@
 ["TestSessionWritesSinceHumanReadsThroughItsIndexes"]	300
 ["TestWriteAdviceAnswersWhoOwnsTheIssuesStatus"]	300
 ["TestWriteAdviceCountsDecisionBlocksAtDocumentWriteTime"]	300
-["TestWriteAdviceCountsOnlyTheCallingSessionsOwnWrites"]	300
 ["TestWriteAdviceCountsSessionWritesSinceLastHumanEvent"]	300
-["TestWriteAdviceCountsSessionWritesUpToTheCap"]	300
 ["TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount"]	300
 ["TestWriteAdviceFailureDoesNotAbortWrite"]	300
 ["TestWriteAdviceKeepsItsFieldsWhenTheLegionWalkFails"]	300

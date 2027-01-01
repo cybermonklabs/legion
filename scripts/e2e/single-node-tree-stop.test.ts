@@ -55,6 +55,7 @@ for (const [scenario, cap] of [
       `work=$1 state=$1/state model_base_url= scenario=$2 tree_stop_cap=3 HOME=/operator
 fail() { printf 'FAIL %s\\n' "$*" >&2; exit 1; }
 scratch_legion_config() { printf 'project: RIG\\nadmission_cap: 1\\n'; }
+${functions("github_uses_airlock")}
 ${functions("scratch_pane_env")}
 ${functions("write_legion_config")}
 write_legion_config

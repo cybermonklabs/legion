@@ -264,7 +264,7 @@ func (r *Rooms) Reply(request RoomMessage, data []byte) error {
 
 func (r *Rooms) publish(subject string, data []byte) error {
 	conn := r.client.Connection()
-	wire, err := r.prepareSend(conn, subject, "", data)
+	wire, err := r.prepareSend(context.Background(), conn, subject, "", data)
 	if err == nil {
 		err = roomSendError(conn, conn.Publish(subject, wire), len(data))
 	}
@@ -274,14 +274,23 @@ func (r *Rooms) publish(subject string, data []byte) error {
 	return err
 }
 
-func (r *Rooms) prepareSend(conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
+func (r *Rooms) prepareSend(ctx context.Context, conn *nats.Conn, subject, reply string, data []byte) ([]byte, error) {
 	if err := checkRoomSubjectSize(len(subject) + len(reply)); err != nil {
 		return nil, err
 	}
-	if conn == nil || !conn.IsConnected() {
+	if conn == nil {
 		return nil, Reconnecting(nats.ErrConnectionReconnecting)
 	}
-	if int64(len(data)) > conn.MaxPayload()-roomOverhead {
+	report, answered := readWithin(ctx, func() connectionReport {
+		return connectionReport{up: conn.IsConnected(), maxPayload: conn.MaxPayload()}
+	})
+	if !answered {
+		return nil, reconnectWaitEnded(ctx)
+	}
+	if !report.up {
+		return nil, Reconnecting(nats.ErrConnectionReconnecting)
+	}
+	if int64(len(data)) > report.maxPayload-roomOverhead {
 		return nil, roomSendError(conn, nats.ErrMaxPayload, len(data))
 	}
 	return r.seal.seal(subject, data, time.Now()), nil
@@ -355,7 +364,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	reply := subject + "." + nuid.Next()
-	wire, err := r.prepareSend(conn, subject, reply, data)
+	wire, err := r.prepareSend(ctx, conn, subject, reply, data)
 	if err != nil {
 		return replies, err
 	}
@@ -367,14 +376,11 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 		return replies, roomSendError(conn, err, len(data))
 	}
 	defer func() {
-		closeErr := sub.Close()
+		_ = sub.Close()
 		replies.Dropped = sub.Dropped()
 		if (err == context.DeadlineExceeded || err == context.Canceled) &&
 			(replies.Dropped.Queue != 0 || replies.Dropped.Channel != 0) {
 			err = fmt.Errorf("%w: %w", ErrRepliesDropped, err)
-		}
-		if closeErr != nil {
-			err = errors.Join(err, closeErr)
 		}
 	}()
 	if err := ctx.Err(); err != nil {

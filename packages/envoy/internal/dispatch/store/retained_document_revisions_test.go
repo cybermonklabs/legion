@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -50,6 +51,7 @@ func TestRetainedDocumentRevisionMigrationMatchesCanonicalSources(t *testing.T) 
 
 func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const document = "a1000000-0000-4000-8000-000000000008"
 	contentExec(t, database, `insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
@@ -89,8 +91,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	contentExec(t, database, `insert into comments (artifact_id, author, body)
 		values ($1, '{"kind":"user","id":"carol"}', 'Blocking document comment')`, document)
 	_, err = database.Pool.Exec(ctx, `delete from artifacts where id = $1`, document)
-	var postgres *pgconn.PgError
-	if !errors.As(err, &postgres) || postgres.Code != pgerrcode.ForeignKeyViolation {
+	if !ReadSQLState(err).Is(pgerrcode.ForeignKeyViolation) {
 		t.Fatalf("referenced-document removal returned %v, want foreign-key refusal", err)
 	}
 	contentWant(t, database, `select count(*)::text from question_document_removals where artifact_id = '`+document+`'`, "0")
@@ -102,6 +103,7 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 // that.
 func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const author = `{"kind":"user","id":"carol"}`
 	contentExec(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('SEEDA-7', 'SEEDA', 7, 'A deleted issue', '00000000000000000007', $1)`, author)
@@ -139,7 +141,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer control.Rollback(context.WithoutCancel(t.Context()))
-	if _, err := control.Exec(t.Context(), `do $control$
+	if _, err := pgxConnOf(control).Exec(t.Context(), `do $control$
 		declare source text := pg_get_functiondef('public.question_owner_bump(text, uuid)'::regprocedure);
 		begin
 			execute regexp_replace(source, '(where source\.key = \$1 for key share;\s+if not found then\s+)return;', '\1raise exception ''the issue is gone'';');
@@ -259,7 +261,7 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 
 	migrateAbove(t, database, release, latestVersion)
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, document, "", "deployment")
@@ -290,7 +292,7 @@ func TestTheKeyFillFinishesEveryDocumentRevision(t *testing.T) {
 	for _, table := range retainedDocumentRevisionTables {
 		changeRow(t, database, `set session_replication_role = replica; update public.`+table+` set project_key = null, owner = null, parties = null; reset session_replication_role`)
 	}
-	if err := database.FillKeys(t.Context(), discardLog); err != nil {
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	retainedRevisionKeys(t, database, stored, "SEEDA", "")
@@ -358,8 +360,7 @@ func TestDocumentRemovalProofIsNotRequestReadableOrWritable(t *testing.T) {
 		}
 		_, err = tx.Exec(ctx, statement)
 		_ = tx.Rollback(ctx)
-		var postgres *pgconn.PgError
-		if !errors.As(err, &postgres) || postgres.Code != pgerrcode.InsufficientPrivilege {
+		if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 			t.Fatalf("request proof mutation %s returned %v, want insufficient privilege", statement, err)
 		}
 	}

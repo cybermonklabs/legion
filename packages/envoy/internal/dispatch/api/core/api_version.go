@@ -47,7 +47,7 @@ func (version ApiVersion) refusalForm() apirefusal.Form {
 }
 
 func (route ApiRoute) RefusalFormForAPI() apirefusal.Form {
-	if route.Version == ApiV2 && route.RefusalForm == RefusalProblem {
+	if route.V2Bound() {
 		return apirefusal.V2Problem
 	}
 	return route.Version.refusalForm()
@@ -67,7 +67,7 @@ func RequestRefusalForm(r *http.Request) apirefusal.Form {
 	return served.Version.refusalForm()
 }
 
-func mountedRoute(ctx context.Context) (*ApiRoute, bool) {
+func MountedRoute(ctx context.Context) (*ApiRoute, bool) {
 	served, ok := ctx.Value(MountKey{}).(*Mount)
 	if !ok || served.Route == nil {
 		return nil, false

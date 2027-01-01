@@ -82,3 +82,24 @@ func TestAClaimThatLeftTheNewWayTellsItsAgentsStateAgain(t *testing.T) {
 		t.Fatalf("after the claim was forgotten the same state told %+v, want the login again", told)
 	}
 }
+
+func TestTheLastStateSaysWhetherAnAgentWaitsForATask(t *testing.T) {
+	t.Parallel()
+	agents := NewAgents()
+	want := func(when string, waits bool) {
+		t.Helper()
+		if got := agents.WantsTask(agentToken); got != waits {
+			t.Errorf("%s: the agent waits for a task: %t, want %t", when, got, waits)
+		}
+	}
+	want("before the first state", false)
+	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
+	want("after a question without a may-start", true)
+	agents.Took(agentToken, AgentState{Connection: 2, Generation: 7})
+	want("after a late state of an earlier connection", true)
+	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7})
+	want("after a may-start", false)
+	agents.Took(agentToken, AgentState{Connection: 3, Generation: 7, WantsTask: true})
+	agents.Forget(agentToken)
+	want("after the end of the agent", false)
+}

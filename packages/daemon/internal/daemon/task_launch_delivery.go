@@ -17,11 +17,29 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 		return err
 	}
 	for _, launch := range launches {
+		if err := w.markSettledTask(ctx, snapshot, launch); err != nil {
+			return err
+		}
 		if err := w.settleTaskDelivery(ctx, snapshot, launch); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// markSettledTask stores whether the agent of a launch is done with its task, for the readers of the record that must not
+// disturb one that is (record.LiveTaskWorkers). A report that Dispatch accepted settles its task: Dispatch returns no
+// report of a task.
+func (w *workflowRuntime) markSettledTask(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
+	a, found := taskAttemptOf(snapshot, launch.Attempt)
+	if !found {
+		return nil
+	}
+	settled := !a.Current || taskReportReceipted(a, launch)
+	if settled == launch.Settled {
+		return nil
+	}
+	return w.bootStore.MarkTaskLaunchSettled(ctx, launch, settled)
 }
 
 func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaunch) error {
@@ -34,7 +52,11 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	}) {
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
-	if a.Current && !taskReportReceipted(a, launch) {
+	over := !a.Current || taskReportReceipted(a, launch)
+	w.custodyRefusals.settle(launch.TaskLaunch, over, slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		return slot.Attempt == launch.Attempt && !slot.LaunchReady
+	}))
+	if !over {
 		return nil
 	}
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, launch.Claim)

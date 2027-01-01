@@ -42,18 +42,37 @@ pass() { echo "ok $check ($((SECONDS - check_started))s)"; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 cleanup() {
-  local status=$?
+  local status=$? name
+  trap '' INT TERM
   if ! run_passed "$status" && [ -n "$kind_cluster" ]; then
-    kind_k -n legion get pods -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' \
-      >"$evidence/pods-at-failure.json" 2>"$evidence/pods-at-failure.error.txt" || status=1
-    kind_k -n legion get sandboxes -o json | jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' \
-      >"$evidence/sandboxes-at-failure.json" 2>"$evidence/sandboxes-at-failure.error.txt" || status=1
-    kind_k -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" || status=1
+    {
+      kind_k_capture 120 -n legion get pods -o json &&
+        jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid, creationTimestamp: .metadata.creationTimestamp}, status}]' <<<"$kind_sandbox_captured" \
+          >"$evidence/pods-at-failure.json"
+    } 2>"$evidence/pods-at-failure.error.txt" || echo "could not record the pods at the failure; see $evidence/pods-at-failure.error.txt" >&2
+    {
+      kind_k_capture 120 -n legion get sandboxes -o json &&
+        jq '[.items[] | {metadata: {name: .metadata.name, uid: .metadata.uid}, status}]' <<<"$kind_sandbox_captured" \
+          >"$evidence/sandboxes-at-failure.json"
+    } 2>"$evidence/sandboxes-at-failure.error.txt" || echo "could not record the Sandboxes at the failure; see $evidence/sandboxes-at-failure.error.txt" >&2
+    kind_k_within 120 -n legion get events -o json >"$evidence/events-at-failure.json" 2>"$evidence/events-at-failure.error.txt" ||
+      echo "could not record the events at the failure; see $evidence/events-at-failure.error.txt" >&2
   fi
-  docker rm -f -v "$driver" "$pg" >/dev/null 2>&1 || true
+  for name in "$driver" "$pg"; do
+    if ! kind_sandbox_remove_container "$name" && run_passed "$status"; then
+      check="the removal of container $name"
+      status=1
+    fi
+  done
   kind_broker_logs "$evidence/fake-broker.log"
-  kind_sandbox_teardown 0 "$evidence"
-  rm -rf "$work"
+  if ! kind_sandbox_teardown 0 "$evidence" && run_passed "$status"; then
+    check="the teardown of kind cluster $kind_cluster"
+    status=1
+  fi
+  if ! rm -rf -- "$work" && run_passed "$status"; then
+    check="the removal of the work directory $work"
+    status=1
+  fi
   run_verdict "$status" \
     "claude plugin layout kind e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
     "claude plugin layout kind e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
@@ -93,7 +112,8 @@ while read -r -a embed; do
     [[ $pattern =~ ^[A-Za-z0-9._-]+$ && $pattern != *_test.go ]] || fail "the driver's package embeds $pattern, which could take in a test file"
   done
 done <<<"$embeds"
-image=$(kind_sandbox_worker_image "$image_commit") || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
+kind_sandbox_worker_image "$image_commit" >/dev/null || fail "No worker image for $image_commit. For a change to the driver package's tests alone, set CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT to an ancestor that has one; otherwise publish one with gh workflow run release.yaml --ref main -f source_commit=$image_commit and wait for its test image publisher."
+image=$kind_sandbox_image
 [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || fail "the head image is not pinned by digest: $image"
 [ "$image" != "$old_image" ] || fail "the head and older images must differ"
 printf '%s\n' "$head" >"$evidence/head.txt"
@@ -138,9 +158,9 @@ pass
 
 begin build
 mkdir -p "$work/bin" "$work/tmp"
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e -o "$work/claude-plugin-layout.test" ./internal/daemon || fail "build the static driver"
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener || fail "build the static Envoy listener"
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
+CGO_ENABLED=0 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets || fail "build the static fixturebuckets"
 CGO_ENABLED=0 build_nats_server "$root/packages/envoy" "$nats_version" "$work/bin/nats-server" || fail "build nats-server $nats_version"
 cp -- "$(command -v kubectl)" "$work/bin/kubectl"
 docker run --rm --cpus 1 --memory 512m -v "$work:$work" --user "$(id -u):$(id -g)" "$kind_busybox" "$work/bin/kubectl" version --client=true >/dev/null ||
@@ -194,7 +214,9 @@ missing=$(go_tests_passed "$evidence/proof.log" "$test_name") || fail "no --- PA
 pass
 
 begin broker-registrations
-registrations=$(kind_broker_registrations)
+kind_broker_registrations ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+registrations=$kind_broker_registration_count
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"
 pass

@@ -78,42 +78,62 @@ func (r *stalledOpeningCacheRuntime) IssueRepositoryCacheWait(issue string, _ gh
 	return r.wait
 }
 
-func TestABreakingRoundWaitingForACacheTellsTheControllerWhereItNamesNoWaitingRole(t *testing.T) {
+const cacheOpeningWaitLine = "supervise: the pod update round waits for the replacement repository cache before opening"
+
+func TestABreakingRoundWaitingForACacheIsLoggedAndToldToNobody(t *testing.T) {
 	t.Parallel()
 	role := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(role))
 	rig.driftsBy(driftOf(runtime.DriftFloor))
-	first := errors.New("the replacement repository cache is failing")
-	caches := &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: first}
-	rig.s.runtime = caches
+	wait := errors.New("the replacement repository cache is failing")
+	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: wait}
 	rig.sweepsSettled(1)
-	rig.clock.advance(podUpdateGrace - time.Second)
-	rig.sweepsSettled(1)
-	if got := rig.podWaitHeldReasons(); len(got) != 0 {
-		t.Fatalf("the controller got %q before the cache held the opening for the grace period", got)
-	}
-	rig.clock.advance(time.Second)
+	rig.clock.advance(podUpdateGrace)
 	rig.sweepsSettled(2)
 	rig.wantNoRound("the cache has not become ready")
-	notices := rig.podWaitHeldReasons()
-	if len(notices) != 1 {
-		t.Fatalf("the breaking drift held before opening queued %d notices, want one even where no waiting role can be named", len(notices))
+	lines := loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine)
+	if len(lines) == 0 {
+		t.Fatalf("the sweeps logged no line of the cache wait; logs:\n%s", rig.logs.String())
 	}
-	for _, want := range []string{podUpdatePod, string(runtime.DriftFloor), first.Error()} {
-		if !strings.Contains(notices[0], want) {
-			t.Errorf("cache notice %q does not name %q", notices[0], want)
-		}
+	if line := lines[len(lines)-1]; line["issue"] != podUpdateIssue || line["round"] != podUpdateRound || line["pod"] != podUpdatePod ||
+		!strings.Contains(fmt.Sprint(line["reason"]), wait.Error()) {
+		t.Errorf("the line is %+v, want it to name %s, the round %s over %s and the cache's answer", line, podUpdateIssue, podUpdateRound, podUpdatePod)
 	}
-	caches.wait = errors.New("the replacement repository cache is still starting")
-	rig.sweepsSettled(2)
-	if got := rig.podWaitHeldReasons(); len(got) != 2 || !strings.Contains(got[1], caches.wait.Error()) {
-		t.Fatalf("notices for two cache answers = %q; want one for each", got)
+	rig.wantNoControllerNotice("the sweeps while the cache holds the round")
+}
+
+func TestACacheThatIsNotReadyIsLoggedOnlyWhileARoleWaitsForThePod(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	wait := errors.New("the replacement repository cache is failing")
+	rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt}, wait: wait}
+	refusals := rig.refuseLaunches()
+	rig.driftsBy(driftOf(runtime.DriftSessionStore))
+	pastTheGrace := func() []map[string]any {
+		rig.sweepsWithNoOtherWait(1)
+		rig.clock.advance(podUpdateGrace)
+		rig.sweepsWithNoOtherWait(1)
+		return loggedMessages(t, rig.logs.String(), cacheOpeningWaitLine)
 	}
-	caches.wait = first
-	rig.sweepsSettled(2)
-	if got := rig.podWaitHeldReasons(); len(got) != 2 {
-		t.Fatalf("a repeated cache answer produced another notice for the same pod: %q", got)
+	if lines := pastTheGrace(); len(lines) != 0 {
+		t.Fatalf("the sweeps logged the cache wait %+v while no role waits for the pod, want nothing", lines)
 	}
+	rig.wantNoRound("the sweeps while no role waits for the pod")
+	rig.goneRefused(refusals, claim.RoleTester, podUpdatePod, false)
+	lines := pastTheGrace()
+	if len(lines) != 2 {
+		t.Fatalf("the two sweeps while the tester's launch waits for the pod logged the cache wait %d times, want once at each sweep; logs:\n%s",
+			len(lines), rig.logs.String())
+	}
+	if line := lines[len(lines)-1]; line["issue"] != podUpdateIssue || line["round"] != podUpdateRound || line["pod"] != podUpdatePod ||
+		!strings.Contains(fmt.Sprint(line["reason"]), wait.Error()) {
+		t.Errorf("the line is %+v, want it to name %s, the round %s over %s and the cache's answer", line, podUpdateIssue, podUpdateRound, podUpdatePod)
+	}
+	rig.wantNoRound("the cache is not ready while the tester's launch waits for the pod")
+	if c := rig.claimOf(claim.RoleTester); podOf(c.AwaitsPod) != podUpdatePod {
+		t.Errorf("the tester waits on %+v, want its launch still waiting on the pod %s", c.AwaitsPod, podUpdatePod)
+	}
+	rig.wantNoControllerNotice("the sweeps while the cache holds the round the tester waits for")
 }
 
 func TestADrainingDriftOpensNoRound(t *testing.T) {
@@ -310,7 +330,7 @@ func TestABootRoundIsNotEndedWhileTheRecordCannotBeRead(t *testing.T) {
 func TestTheStalePluginLaneRelaunchesAClaimInAPodOnAnOlderImage(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true, contract: api.DaemonAPIVersion() - 1, owes: true},
 		readyWorker(claim.RoleTester),
 	)
 	rig.driftsBy(driftOf(runtime.DriftImage))
@@ -628,9 +648,9 @@ func TestAPodlessBootRoundWhoseReadKeepsFailingIsToldPastItsBound(t *testing.T) 
 	if asked := rig.byIssueAsks(); len(asked) != 0 {
 		t.Fatalf("the runtime was asked to replace the pod by issue %+v while nobody could read its drift, want nothing", asked)
 	}
-	notices := rig.notices()
-	if len(notices) != 1 || notices[0].Update == nil || notices[0].Update.Round != podUpdateRound {
-		t.Fatalf("past the bound the controller was told %+v, want one update-stalled notice of round %s", notices, podUpdateRound)
+	notices := rig.stallNotices()
+	if len(notices) != 1 || !strings.Contains(notices[0], "The update round "+podUpdateRound+" of "+podUpdateIssue) {
+		t.Fatalf("past the bound the issue's architect was told %q, want one notice of the stalled round %s", notices, podUpdateRound)
 	}
 }
 

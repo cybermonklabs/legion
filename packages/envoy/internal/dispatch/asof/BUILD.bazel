@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "asof",
     srcs = [
@@ -43,6 +45,8 @@ go_test(
         "cut_test.go",
         "decorator_test.go",
         "events_shadow_test.go",
+        "export_test.go",
+        "import_test.go",
         "indexes_test.go",
         "issue_needs_test.go",
         "payload_shapes_test.go",
@@ -70,12 +74,12 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
 )
@@ -94,4 +98,10 @@ exports_files(
 exports_files(
     ["testdata/bind-statements.txt"],
     visibility = ["//packages/envoy/internal/pgmigrate:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["testdata/payload_shapes.tsv"],
+    visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )

@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // elementVersions is what the manifest says of one element: from which schema version a build
@@ -69,13 +71,6 @@ func (e Element) unknownName() string {
 	return e.Name
 }
 
-// Versions is e's since and creatable_since in the installed manifest, each 1 where the manifest
-// says none, and false when the manifest does not declare e.
-func (e Element) Versions() (BlockElementVersions, bool) {
-	versions, declared := active.Load().versions[e]
-	return versions, declared
-}
-
 // compiledManifest is a manifest decoded, checked and indexed. It is built whole, off to the
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
@@ -107,7 +102,7 @@ type compiledManifest struct {
 	admitted map[string]map[string]bool
 	placed   map[string]bool
 	maxSince int
-	// json is the manifest as GET /api/v1/schema/blocks serves it (SchemaJSON), held as compiled
+	// json is the manifest as GET /api/v2/block-schema serves it (SchemaJSON), held as compiled
 	// so a reader takes the whole manifest in one load rather than encoding it again per request.
 	json          []byte
 	source        []byte
@@ -184,11 +179,12 @@ func (m *compiledManifest) keepsDefaultsOf(earlier *compiledManifest) bool {
 // compileManifest refuses. A value compileManifest refuses installs nothing, and the process
 // keeps the manifest it has. A value whose encoding is the installed manifest's own installs
 // nothing either, so what the process keeps under that manifest (ServedSchema) stays current.
+//
+// A build holds back by its own manifest what it may not create yet (AsServed), so a migration that
+// stages an element raises the store's version alone: the rule and its reason stand in
+// docs/site/src/content/docs/dispatch/server/processes.md, "Stored documents: the block schema".
 func Install(value BlockSchema) error {
-	if built := embedded.schema.Version; value.Version > built {
-		value = asOfVersion(value, built)
-	}
-	value.Nodes, value.Marks = embeddedElements(value.Version)
+	value = AsServed(value)
 	// The value is compiled from its encoding, which is also what SchemaJSON serves, so the
 	// manifest compileManifest normalizes in place shares no slice with value's caller.
 	encoded, err := json.Marshal(value)
@@ -451,7 +447,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		compiled.maxSince = max(compiled.maxSince, versions.Since)
 		if versions.CreatableSince > value.Version {
 			compiled.uncreatable[element] = true
-		} else {
+		} else if countsAsCreatable(element) {
 			compiled.creatable = max(compiled.creatable, versions.Since)
 		}
 		return nil
@@ -706,10 +702,16 @@ func AdmitDeclared(declared int, text string) error {
 		ErrSchema, ErrUnknownElement, declared, reads)
 }
 
-// SchemaCreatable returns R, the highest since among the elements this build may create: a build
-// whose SchemaVersion is R or more reads everything this build writes.
+// SchemaCreatable returns R, the highest since among the elements this build may create, but for
+// the link around a picture and its title (contracts.UncountedImageAttributes): a build whose
+// SchemaVersion is R or more reads everything else that this build writes, and one that does not
+// know those two reads the picture without them.
 func SchemaCreatable() int {
 	return active.Load().creatable
+}
+
+func countsAsCreatable(element Element) bool {
+	return element.Kind != NodeAttributeElement || element.Block != "image" || !slices.Contains(contracts.UncountedImageAttributes, element.Name)
 }
 
 func creatable(element Element) bool {
@@ -884,6 +886,12 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 // and InsertTableRows' rows. Its blocks have no place in held's order (heldMinutes).
 func refuseUncreatableFragment(nodes []*Node, held func() *Node) error {
 	return refuseUncreatableIn(nodes, held, false)
+}
+
+// RefuseUncreatable is what a write that puts written into held's document is refused for
+// (refuseUncreatableFragment).
+func RefuseUncreatable(written, held *Node) error {
+	return refuseUncreatableFragment([]*Node{written}, func() *Node { return held })
 }
 
 // refuseUncreatableIn is refuseUncreatable of nodes, the whole document a write stores where whole

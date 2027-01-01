@@ -28,6 +28,11 @@ func CreateStagedForTest() (restore func()) {
 	return func() { createStaged.Store(previous) }
 }
 
+// SetCreateStagedForTest turns on or off what CreateStagedForTest turns on, in a running test
+// process: its test-hook route calls it around the write that seeds a document with an element
+// this build stages, which no number of the store can make creatable (Install).
+func SetCreateStagedForTest(on bool) { createStaged.Store(on) }
+
 // ForgetDisplayTreesForTest empties this process's cache of display trees (displayCache), so the
 // next read of each text looks for its tree as a process that holds no tree does. The cache is the
 // whole process's, so a test calls it only where no other test of its process runs beside it.
@@ -38,7 +43,7 @@ func ForgetDisplayTreesForTest() {
 // UseManifestForTest makes manifest, a schema manifest in blocks.json's format, the one this
 // package reads and writes by, in place of the installed one, until restore is called. A test
 // uses it to act as a build whose manifest declares an element the embedded one does not, or
-// numbers it differently. GET /api/v1/schema/blocks keeps serving what it served before
+// numbers it differently. GET /api/v2/block-schema keeps serving what it served before
 // (SchemaJSON), the embedded file unless something installed another. The manifest is one
 // atomic value, so a swap races no reader, but an operation that reads it twice may read both
 // manifests: a test installs it before it starts what reads it. restore puts the manifest before

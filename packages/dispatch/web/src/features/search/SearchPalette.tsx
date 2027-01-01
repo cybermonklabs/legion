@@ -1,10 +1,12 @@
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { Field, Input, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Fragment,
@@ -13,6 +15,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -42,8 +45,6 @@ import {
   backdrop50,
   borderDefault,
   card,
-  inputClasses,
-  kbdHint,
   surfaceMutedBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -62,18 +63,20 @@ import { referenceTriggerProps } from "../refs/reference-trigger";
 import { type DispatchReferenceRoute, nodeRouteFromHref } from "../refs/routes";
 import { cutScope } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
-import { appKeymap, DIALOG_SCOPE, type KeymapAction, useKeymap } from "../shell/keymap";
-import { KeyHints } from "../shell/ShortcutHelp";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { KeyHints } from "../shell/KeyHints";
+import type { KeymapAction } from "../shell/keymap";
 import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { signedInLogin } from "../writes/write-store";
 import { useAnswerCardPreview } from "./AnswerCardPreference";
 import { AskHitStatus } from "./AskHitStatus";
-import { NEW_ISSUE_GROUP_ID, useNewIssueOffer } from "./NewIssueOffer";
+import { NEW_ISSUE_GROUP_ID, NewIssueSaid, useNewIssueOffer } from "./NewIssueOffer";
 import { barNoteClassName, type Offer, type OfferRow } from "./offer";
 import { reportOpenedHit } from "./opened-hits";
+import type { Opening } from "./opening";
 import { type RecentItem, readRecents } from "./recents";
 import { SearchOperators } from "./SearchOperators";
-import { SEND_TO_AGENT_GROUP_ID, useSendToAgentOffer } from "./SendToAgentOffer";
+import { SEND_TO_AGENT_GROUP_ID, SendToAgentSaid, useSendToAgentOffer } from "./SendToAgentOffer";
 import {
   type SearchBarFilters,
   type SearchFilterName,
@@ -147,10 +150,11 @@ function PaletteOption({
 }): ReactNode {
   return (
     <ReferenceHostIs host="control">
+      {/* biome-ignore lint/plugin/native-control: a base-ui ComboboxItem needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model. */}
       <div
         aria-selected={active}
         className={`relative isolate min-h-11 cursor-pointer border-b px-3 py-2 last:border-b-0 ${layout} ${
-          active ? selectedCardBorder : borderDefault
+          active ? `${selectedCardBorder} ${selectedCardBg}` : borderDefault
         }`}
         id={id}
         onClick={onSelect}
@@ -165,12 +169,6 @@ function PaletteOption({
         tabIndex={-1}
         {...(reference === undefined ? undefined : referenceTriggerProps(reference))}
       >
-        {active ? (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-0 -z-10 ${selectedCardBg}`}
-          />
-        ) : null}
         {children}
       </div>
     </ReferenceHostIs>
@@ -198,7 +196,8 @@ function ResultOption({
     textSourceKind(result.kind),
     result.id,
     result.owner.kind === "issue" ? result.owner.key : undefined,
-    result.question_document
+    result.question_document,
+    result.author?.kind
   );
   const deleted = postDeletion(result);
   const cut = snippetCut(result.snippet_tree);
@@ -216,13 +215,14 @@ function ResultOption({
         }`}
       >
         {kind === undefined ? null : <RefKindIcon kind={kind} />}
-        <span className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}>
+        <span
+          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+        >
           {kind === undefined ? result.kind : kindLabel(kind)}
         </span>
         {result.artifact === undefined ? null : (
           <span className="truncate">{result.artifact.name}</span>
         )}
-        {}
         <EditedMark at={result.edited_at} className="shrink-0" deleted={deleted} />
       </div>
       {deleted === null ? (
@@ -257,13 +257,13 @@ function ResultOption({
 
 function CommandOption({
   active,
-  hint,
+  children,
   id,
   label,
   onSelect,
 }: {
   active: boolean;
-  hint: ReactNode;
+  children: ReactNode;
   id: string;
   label: string;
   onSelect: () => void;
@@ -276,27 +276,41 @@ function CommandOption({
       onSelect={onSelect}
     >
       <span className={`min-w-0 truncate text-sm ${textPrimaryOnSurface}`}>{label}</span>
-      {hint}
+      {children}
     </PaletteOption>
   );
+}
+
+type CommandRow = ActionRow | OfferRow | ProjectRow | RecentRow;
+
+function CommandHint({ row }: { row: CommandRow }): ReactNode {
+  if (row.kind === "action") {
+    return <KeyHints keys={row.action.keys} />;
+  }
+  if (row.kind === "project") {
+    return (
+      <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>{row.project.key}</span>
+    );
+  }
+  return null;
 }
 
 interface CommandSection {
   id: string;
   label: string;
-  options: readonly {
-    hint: ReactNode;
-    label: string;
-    row: ActionRow | OfferRow | ProjectRow | RecentRow;
-  }[];
+  options: readonly { label: string; row: CommandRow }[];
 }
 
-function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
+function offerSection(
+  id: string,
+  label: string,
+  offer: Offer<unknown> | undefined
+): CommandSection {
   const row = offer?.row;
   return {
     id,
     label,
-    options: row === undefined ? [] : [{ hint: null, label: row.label, row }],
+    options: row === undefined ? [] : [{ label: row.label, row }],
   };
 }
 
@@ -316,22 +330,23 @@ function CommandGroup({
     <>
       <div
         aria-hidden="true"
-        className={`flex min-w-0 items-center border-b px-3 py-1.5 text-xs font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
+        className={`flex min-w-0 items-center border-b px-3 py-1 text-xs font-semibold ${borderDefault} ${surfaceMutedBg} ${textSecondaryOnSurfaceMuted}`}
         id={section.id}
         role="presentation"
       >
         {section.label}
       </div>
       <fieldset aria-labelledby={section.id} className="min-w-0">
-        {section.options.map(({ hint, label, row }) => (
+        {section.options.map(({ label, row }) => (
           <CommandOption
             active={row.id === activeId}
-            hint={hint}
             id={row.id}
             key={row.id}
             label={label}
             onSelect={() => onSelect(row)}
-          />
+          >
+            <CommandHint row={row} />
+          </CommandOption>
         ))}
       </fieldset>
     </>
@@ -405,12 +420,9 @@ function useSearchNarrowing({
             typed={{ accepts: "text", label: (text) => `Use ${text}` }}
           />
         ) : null}
-        {}
         {filters.updatedSince === undefined ? (
-          <label className={`inline-flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
-            Updated since
-            <input
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm ${inputClasses(true)}`}
+          <Field label="Updated since">
+            <Input
               onChange={(event) => {
                 const { value } = event.target;
                 if (Number(value.slice(0, 4)) >= 1000) {
@@ -419,7 +431,7 @@ function useSearchNarrowing({
               }}
               type="date"
             />
-          </label>
+          </Field>
         ) : null}
       </>
     ),
@@ -427,43 +439,51 @@ function useSearchNarrowing({
 }
 
 export function SearchPalette({
+  early,
   onClose,
-  open,
+  openedAt,
 }: {
+  early: EarlyWords;
   onClose: () => void;
-  open: boolean;
+  openedAt: Opening | undefined;
 }): ReactNode {
   const pendingAction = useRef<(() => void) | null>(null);
   useEffect(() => {
-    if (open) {
+    if (openedAt !== undefined) {
       return;
     }
     const run = pendingAction.current;
     pendingAction.current = null;
     run?.();
-  }, [open]);
+  }, [openedAt]);
 
-  if (!open) {
+  if (openedAt === undefined) {
     return null;
   }
   return (
     <PaletteDialog
+      early={early}
       onAction={(run) => {
         pendingAction.current = run;
       }}
       onClose={onClose}
+      openedAt={openedAt}
     />
   );
 }
 
 function PaletteDialog({
+  early,
   onAction,
   onClose,
+  openedAt,
 }: {
+  early: EarlyWords;
   onAction: (run: () => void) => void;
   onClose: () => void;
+  openedAt: Opening;
 }): ReactNode {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(early.text);
   const [active, setActive] = useState<{ readonly hits: string; readonly id: string | null }>({
     hits: "",
     id: null,
@@ -473,21 +493,12 @@ function PaletteDialog({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [filters, setFilters] = useState<SearchBarFilters>({});
-  const scope = useBarScope(query);
+  const scope = useBarScope(query, openedAt);
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login));
-  const [actions] = useState(() => appKeymap.actions());
+  const { actions } = openedAt;
   const dialog = useDialog<HTMLDivElement>({ initialFocusRef: inputRef, onClose, open: true });
-  useKeymap(DIALOG_SCOPE, [
-    {
-      effect: "moves the reader",
-      id: "search-close",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Close search",
-      run: onClose,
-    },
-  ]);
+  useTakeCaret(early, inputRef);
   const searchText = query.trim();
   const needle = searchText.toLowerCase();
   const tooShort = searchText.length < 2;
@@ -504,7 +515,7 @@ function PaletteDialog({
   } = useTieredSearch({ enabled: queryEnabled, request: narrowed, words: searchText });
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  const results = search.data?.results ?? emptyResults;
+  const results = search.data?.items ?? emptyResults;
   const broadened = search.data?.query?.broadened === true;
   const operators = broadened ? [] : searchOperators(search.data?.query?.operators);
   const degraded = search.data?.degraded;
@@ -531,7 +542,6 @@ function PaletteDialog({
         kind: "action",
       };
       return {
-        hint: <KeyHints keys={action.keys} />,
         label: action.label,
         leads: action.label.toLowerCase().startsWith(needle),
         row,
@@ -594,11 +604,7 @@ function PaletteDialog({
     {
       id: RECENT_GROUP_ID,
       label: "Recent",
-      options: recentRows.map((row) => ({
-        hint: null,
-        label: row.item.label,
-        row,
-      })),
+      options: recentRows.map((row) => ({ label: row.item.label, row })),
     },
     {
       id: ACTIONS_GROUP_ID,
@@ -608,15 +614,7 @@ function PaletteDialog({
     {
       id: PROJECTS_GROUP_ID,
       label: "Projects",
-      options: projectRows.map((row) => ({
-        hint: (
-          <span className={`shrink-0 font-mono text-xs ${textMutedOnSurface}`}>
-            {row.project.key}
-          </span>
-        ),
-        label: row.project.name,
-        row,
-      })),
+      options: projectRows.map((row) => ({ label: row.project.name, row })),
     },
   ];
   const newIssueSection = offerSection(NEW_ISSUE_GROUP_ID, "New issue", newIssue);
@@ -698,6 +696,13 @@ function PaletteDialog({
     }
     onClose();
   };
+  const entered = useRef(early.entered);
+  const openEntered = useEffectEvent(() => {
+    if (entered.current !== true) return;
+    entered.current = false;
+    if (activeRow?.kind === "recent" || activeRow?.kind === "project") selectRow(activeRow);
+  });
+  useEffect(() => openEntered(), []);
   const searchOut = waitingForQuery || (queryEnabled && search.isFetching);
   const firstMore = rows.length - footRows;
   const walkable = searchOut && activeIndex < firstMore ? firstMore : rows.length;
@@ -730,9 +735,11 @@ function PaletteDialog({
 
   return (
     <>
+      {/* biome-ignore lint/plugin/literal-style: the backdrop stays under the palette's filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      {}
+      {/* biome-ignore lint/plugin/literal-style: the palette stays under its own filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
       <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
+        {/* biome-ignore lint/plugin/native-control: a base-ui Dialog would trap focus out of the filter panel that AnchoredPanel portals to the body, and close on a press in it. */}
         <div
           aria-label="Search"
           aria-modal="true"
@@ -741,7 +748,6 @@ function PaletteDialog({
           role="dialog"
         >
           {scope.header}
-          {}
           <div className={`shrink-0 border-b p-3 ${borderDefault}`}>
             <ControlRow
               chips={narrowings.map(({ label, name }) => ({
@@ -769,7 +775,6 @@ function PaletteDialog({
               trigger={{ ...narrowing, count: narrowings.length }}
             />
           </div>
-          {}
           <div className={`shrink-0 border-b ${borderDefault}`}>
             <SearchOperators inUse={operators} />
           </div>
@@ -799,6 +804,7 @@ function PaletteDialog({
             </Suspense>
           ) : null}
           {rows.length === 0 ? null : (
+            // biome-ignore lint/plugin/native-control: a base-ui ComboboxList needs its own Combobox input, which would replace the search box's aria-activedescendant keyboard model.
             <div
               aria-label="Search results"
               className="max-h-[60vh] min-h-20 flex-1 overflow-y-auto"
@@ -832,12 +838,10 @@ function PaletteDialog({
                 const muted = header.status === "done";
                 return (
                   <Fragment key={header.id}>
-                    {}
-                    {}
                     <div
                       aria-hidden="true"
                       aria-label={`${header.key}: ${header.name}`}
-                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1.5 text-xs ${borderDefault} ${surfaceMutedBg} ${
+                      className={`flex min-w-0 items-center gap-2 border-b px-3 py-1 text-xs ${borderDefault} ${surfaceMutedBg} ${
                         muted ? textMutedOnSurfaceMuted : ""
                       }`}
                       data-status={header.status}
@@ -854,7 +858,6 @@ function PaletteDialog({
                       </span>
                       {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
-                    {}
                     <fieldset aria-labelledby={`search-group-${header.id}`} className="min-w-0">
                       {hitRows.map((row) => (
                         <ResultOption
@@ -880,9 +883,8 @@ function PaletteDialog({
               ))}
             </div>
           )}
-          {}
-          {sendToAgent?.said}
-          {newIssue?.said}
+          {sendToAgent === undefined ? null : <SendToAgentSaid {...sendToAgent.said} />}
+          {newIssue === undefined ? null : <NewIssueSaid {...newIssue.said} />}
           {tooShort ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>
               Type at least 2 characters
@@ -898,9 +900,7 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Search failed."
-                onRetry={() => {
-                  void search.refetch();
-                }}
+                onRetry={() => search.refetch()}
                 retrying={search.isFetching}
               />
             </div>
@@ -918,14 +918,11 @@ function PaletteDialog({
             <div className="shrink-0 p-3">
               <QueryError
                 message="Could not load projects."
-                onRetry={() => {
-                  void projects.refetch();
-                }}
+                onRetry={() => projects.refetch()}
                 retrying={projects.isFetching}
               />
             </div>
           ) : null}
-          {}
           {degraded ? (
             <p
               className={`shrink-0 px-3 pb-2 text-xs ${textMutedOnSurface}`}
@@ -934,6 +931,8 @@ function PaletteDialog({
             >
               {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
                 "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+                "Part of the meaning search did not run, so some results were found by their words only, and one that uses other words may be missing."
               ) : (
                 <>
                   Searching words only: meaning search{" "}
@@ -952,22 +951,21 @@ function PaletteDialog({
               {SEARCH_BROADENED_NOTICE}
             </p>
           ) : null}
-          {}
           <div
             className={`hidden shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-t px-3 py-2 text-xs pointer-fine:flex ${borderDefault} ${textMutedOnSurface}`}
             data-testid="search-keyboard-hints"
           >
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↑</kbd>
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>↓</kbd>
+              <Kbd>↑</Kbd>
+              <Kbd>↓</Kbd>
               to move
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Enter</kbd>
+              <Kbd>Enter</Kbd>
               to open
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className={`rounded px-1 py-0.5 font-medium ${kbdHint}`}>Esc</kbd>
+              <Kbd>Esc</Kbd>
               to close
             </span>
           </div>
