@@ -200,6 +200,8 @@ core.CheckResultInput excluded none
 core.CheckResultInput failed none
 core.CheckResultInput negative_control none
 core.CheckResultInput observed none
+core.CheckResultInput ran none
+core.CheckResultInput request_id none
 core.CheckResultInput role none
 core.CheckResultInput run none
 core.CheckResultInput run_branch none
