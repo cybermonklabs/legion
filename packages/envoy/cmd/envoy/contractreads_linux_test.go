@@ -267,6 +267,19 @@ func mapValues(m map[string]string) []string {
 	return values
 }
 
+func (c callEnv) vars(rig map[string]string) []string {
+	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s"}
+	for name, value := range rig {
+		if name != "HOME" {
+			vars = append(vars, name+"="+value)
+		}
+	}
+	for name, dir := range c.dirs {
+		vars = append(vars, name+"="+dir)
+	}
+	return vars
+}
+
 // expand replaces {HOME}, {XDG_CONFIG_HOME} and the other placeholders with the call's directories.
 func (c callEnv) expand(args []string) []string {
 	out := make([]string, len(args))
@@ -286,15 +299,7 @@ func (s *readsState) trace(bin string, env callEnv, args []string) traceRun {
 	if err := os.WriteFile(filepath.Join(env.work, "envoy.json"), []byte(`{"envoy":{"url":"`+rig.Env["ENVOY_URL"]+`"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	vars := []string{"PATH=/usr/bin:/bin", "ENVOY_TEST_ANCESTRY=omp", "ENVOY_TEST_SOCKET_TIMEOUT=2s"}
-	for name, value := range rig.Env {
-		if name != "HOME" {
-			vars = append(vars, name+"="+value)
-		}
-	}
-	for name, dir := range env.dirs {
-		vars = append(vars, name+"="+dir)
-	}
+	vars := env.vars(rig.Env)
 	runner := []string{}
 	sockets, err := os.MkdirTemp("", "reads-")
 	if err != nil {
@@ -616,4 +621,20 @@ func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 	}
 	fmt.Fprintf(ts.Stdout(), "%s: %d leaves of %d commands, %d calls\n", mode, len(leaves), len(doc.Commands), len(jobs))
 	report(ts, neg, problems)
+}
+
+func TestEachTracedCallSetsTheMallocArenaLimit(t *testing.T) {
+	vars := newCallEnv(t).vars(map[string]string{"ENVOY_URL": "http://127.0.0.1:9"})
+	if !slices.Contains(vars, "GLIBC_TUNABLES=glibc.malloc.arena_max=8") {
+		t.Fatalf("a traced call's environment has no fixed malloc arena limit: %q", vars)
+	}
+}
+
+func TestAReadOfTheOnlineCPUsIsBeyondTheBaselineInEachMode(t *testing.T) {
+	online := traced{"openat", "/sys/devices/system/cpu/online"}
+	for _, mode := range []string{"static", "dynamic"} {
+		if extra, _ := beyond([]traced{online}, map[string]bool{}, mode); !slices.Equal(extra, []string{online.String()}) {
+			t.Errorf("%s: %s beyond an empty baseline gives %q, want it named", mode, online, extra)
+		}
+	}
 }
