@@ -161,7 +161,7 @@ test("FO9: the first definite list answer retires every try and later wishes sti
   saveAll(rig);
   rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
   const first = rig.last("list");
-  rig.advance(5000);
+  rig.advance(10_000);
   const second = rig.last("list");
   rig
     .event({
@@ -216,8 +216,9 @@ test("FO10: an older definite no_list retires the repeat and begins one whole re
   saveAll(rig);
   rig.event({ kind: "changes", changes: [{ id: "end", topic: "T", kind: "unfollow" }] }).run();
   const older = rig.last("list");
-  rig.advance(5000);
+  rig.advance(10_000);
   const newer = rig.last("list");
+  expect(newer.call).toBeGreaterThan(older.call);
   const count = rig.calls("list").length;
   rig
     .event({

@@ -1,5 +1,6 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { SESSION } from "../session-judge/context";
+import { unansweredMs } from "../session-judge/facts";
 import { gapName } from "../session-judge/host";
 import type { SessionRequest } from "../session-judge/types";
 import type {
@@ -12,7 +13,6 @@ import { ranked } from "./ranked";
 import { attemptOf, isAfterWaits, pastOf, sessionOf, toldSince } from "./step-known";
 import type { World } from "./world";
 
-const UNANSWERED_MS = 5_000;
 const REQUEST_ID_BYTES = 50;
 
 const text = new TextDecoder();
@@ -157,7 +157,11 @@ function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boo
   ways.forEach((way, at) => {
     const isPresent = way.link.name === link?.name;
     const sentAt = way.kind === "live" || way.verb === "heartbeat" ? undefined : sentOf(way);
-    const isOut = isPresent && sentAt !== undefined && world.now - sentAt < UNANSWERED_MS;
+    const isOut =
+      isPresent &&
+      way.kind !== "live" &&
+      sentAt !== undefined &&
+      world.now - sentAt < unansweredMs(way.verb);
     if (isHealing && (way.kind !== "request" || !isPresent)) {
       if (isOut && way.kind !== "live") known.push({ verb: way.verb, rest: sentAt });
       return;

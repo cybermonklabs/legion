@@ -31,7 +31,7 @@ const cases = [
   {
     name: "a later changed answer does not revoke an unanswered whole-list request",
     start: "a read beside a lost list",
-    order: "time passes → an older list is answered → another program has stored a list",
+    order: "time passes → time passes → an older list is answered → another program has stored a list",
   },
   {
     name: "a no-list answer asked for before another log was heard cannot require a slept gap",
