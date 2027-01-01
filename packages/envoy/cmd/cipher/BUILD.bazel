@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags cipher_test_backoff
 # gazelle:build_tags cipher_test_time_unit
@@ -810,6 +810,18 @@ go_test_part(
         "git",
         "jq",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "cipher_moto_test",
+    size = "small",
+    of = "cipher_test",
+    deadline = 60,
+    local_tag = True,
+    services = ["moto"],
+    tag = "moto",
+    tags = ["x86_64"],
 )
 
 _MODULE_PLATFORMS = [
