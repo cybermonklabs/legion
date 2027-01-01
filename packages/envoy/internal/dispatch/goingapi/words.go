@@ -151,7 +151,7 @@ func called(list Operation, item map[string]any, of string, most int) string {
 		}
 		return called
 	}
-	label, _ := item[list.Label].(string)
+	label, _ := MemberAt(item, list.Label).(string)
 	if label = Cut(label, most); label == "" {
 		return ""
 	}
@@ -201,4 +201,18 @@ func (c Catalogue) calledAt(record string, item map[string]any, most int) string
 		of, _ = item["project"].(string)
 	}
 	return called(lists[0], item, of, most)
+}
+
+// MemberAt is the member of item that name names, where a name of members joined by dots names a
+// member of a member ("kind.id").
+func MemberAt(item map[string]any, name string) any {
+	held, rest, nested := strings.Cut(name, ".")
+	if !nested {
+		return item[name]
+	}
+	inner, isRecord := item[held].(map[string]any)
+	if !isRecord {
+		return nil
+	}
+	return MemberAt(inner, rest)
 }

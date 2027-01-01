@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"source as it stands and writes nothing, the access check included. Answers 200 the source. Needs the " +
 			"settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). 404 " +
 			"PROJECT_NOT_FOUND for a project that does not exist.",
-		Going:    goingapi.Declared{Row: "Take approved specs from", Words: goingSourceWords, Example: "take the approved specs of WEB from acme/specs on the main branch"},
+		Going:    goingapi.Declared{Row: "Take approved specs from", Heading: "Take approved specs for {key} from {owner}/{repo}", Words: goingSourceWords, Example: "take the approved specs of WEB from acme/specs on the main branch"},
 		Handler:  (&Server{Server: s}).putSpecSourceV2,
 		Resource: "spec-sources", Kind: core.KindItemForAPI, Key: "{owner}/{repo}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: putSpecSourceInput{}},

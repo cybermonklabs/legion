@@ -33,7 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"write stores nothing, and the write appends no event. Answers 200 {node, kind, action, to, from}, each end with " +
 			"its address, kind, state and visibility, from null but for a retarget.",
 		Going: goingapi.Declared{
-			Row: "Change the links of", Example: "link the login timeout requirement to the GDPR constraint",
+			Row: "Change the links of", Records: map[string]string{"id": "GET /lenses?on=dispatch://{key}", "to": "GET /lenses?on=dispatch://{key}", "from": "GET /lenses?on=dispatch://{key}"}, Example: "link the login timeout requirement to the GDPR constraint",
 			Words: map[string]string{"id": "part", "kind": "kind", "action": "action", "to": "target", "from": "earlier target"},
 		},
 		Handler:  (&Server{Server: s}).writePointerV2,

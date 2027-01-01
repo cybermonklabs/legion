@@ -284,6 +284,30 @@ func TestAMemberThatNamesARecordNamesAReadThatListsThem(t *testing.T) {
 	}
 }
 
+func TestARecordReadSendsOnlyTheQueryItTakesFilledFromThePathOfTheWrite(t *testing.T) {
+	t.Parallel()
+	lenses := Operation{Name: "GET /api/v2/lenses", Method: http.MethodGet, Pattern: "/api/v2/lenses", Query: []Parameter{{Name: "on"}}}
+	finding := Operation{Name: "POST /api/v2/issues/{key}/nodes/{id}/findings", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/nodes/{id}/findings",
+		Records: map[string]string{"id": lenses.Name + "?on=dispatch://{key}"}}
+	if _, err := New([]Operation{lenses, finding}, nil, nil); err != nil {
+		t.Fatalf("a catalogue refused a path value named by the lenses on the write's issue: %v", err)
+	}
+	for name, read := range map[string]string{"a key the read takes not": "?at=dispatch://{key}", "a path value the write has not": "?on=dispatch://{project}"} {
+		finding.Records = map[string]string{"id": lenses.Name + read}
+		if _, err := New([]Operation{lenses, finding}, nil, nil); err == nil || !strings.Contains(err.Error(), "sends "+lenses.Name+" the query") {
+			t.Errorf("a catalogue took a record read that sends %s: %v", name, err)
+		}
+	}
+	named, sent := RecordRead(lenses.Name + "?on=dispatch://{key}")
+	filled, known := FillQuery(sent, map[string]string{"key": "DEMO-7"})
+	if named != lenses.Name || !known || filled.Encode() != "on=dispatch%3A%2F%2FDEMO-7" {
+		t.Errorf("the read is %q with %v (%t), want the lenses on dispatch://DEMO-7", named, filled, known)
+	}
+	if _, known := FillQuery(sent, map[string]string{}); known {
+		t.Error("a query was filled from a path value not yet known")
+	}
+}
+
 func TestAPrefixNamesARecordMemberAndAChoiceDefaultsToOneOfItsWordedValues(t *testing.T) {
 	t.Parallel()
 	message := Operation{Name: "POST /api/v2/issues/{key}/messages", Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/messages",

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 )
@@ -16,14 +17,17 @@ import (
 // route, makes every write of it wait for the person, and gives it no Undo. Own names the person's
 // own act the route makes, which waits for them whatever Auto says. Records names the body members
 // that name a record, each with the read that lists the records it may name, as its method and
-// pattern ("GET /issues/{key}/comments"), and Prefix the text the write puts before the record it
+// pattern ("GET /issues/{key}/comments"), and names a path value the same way where the list before
+// it in the path is not that read; the read may carry a query, each value in braces a path value of
+// the write ("GET /lenses?on=dispatch://{key}"). Prefix is the text the write puts before the record it
 // names there ("target": "session:"); Fills names the body members that the bar fills for every
 // write of the route though its schema does not require them, so the bar asks the person for one it
 // cannot find, while a call may still leave them out;
 // Choices names the body members whose schema lists no values, each with the values a write of the
 // route gives it; People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
-// record that the bar shows a person choosing among them; Of is the pattern of the path that names
+// record that the bar shows a person choosing among them, a member of a member by both names joined
+// with a dot ("kind.id"); Of is the pattern of the path that names
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
 // that name, or else from its id or its key, and Noun what such a record is called in a person's
 // words ("document"). The bar reads such a list as the person to find the record a write's path
@@ -340,8 +344,8 @@ type Catalogue struct {
 
 // New orders the operations by name and holds them in one catalogue. It refuses two operations of
 // one name, an operation whose method or pattern is empty, a member of Records that names no
-// read of the catalogue, and a Copied whose read is no read of the catalogue that the write's own
-// path names.
+// read of the catalogue or sends it a query key it does not take or a path value the write has
+// not, and a Copied whose read is no read of the catalogue that the write's own path names.
 func New(operations []Operation, left []LeftOut, definitions map[string]json.RawMessage) (Catalogue, error) {
 	held := make([]Operation, len(operations))
 	copy(held, operations)
@@ -405,10 +409,21 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and that is a read", operation.Name, operation.Same)
 		}
 		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
-			read := operation.Records[member]
-			if at, named := index[read]; !named || held[at].Method != http.MethodGet {
+			read, sent := RecordRead(operation.Records[member])
+			at, named := index[read]
+			if !named || held[at].Method != http.MethodGet {
 				return Catalogue{}, fmt.Errorf("%s says its %s names a record that %s lists, and the catalogue holds no such read",
 					operation.Name, member, read)
+			}
+			for _, key := range slices.Sorted(maps.Keys(sent)) {
+				takes := slices.ContainsFunc(held[at].Query, func(parameter Parameter) bool { return parameter.Name == key })
+				unheld := slices.ContainsFunc(braced(sent[key]), func(name string) bool {
+					return !slices.Contains(placeholders(operation.Pattern), name)
+				})
+				if !takes || unheld {
+					return Catalogue{}, fmt.Errorf("%s sends %s the query %s=%v, and that read takes no such key or the write names no such path value",
+						operation.Name, read, key, sent[key])
+				}
 			}
 		}
 		if read := operation.Copied.Read; read != "" {
@@ -462,6 +477,57 @@ func (c Catalogue) Mounts() map[[2]string]bool {
 		}
 	}
 	return mounts
+}
+
+// RecordRead splits what Records names for a member into the name of the read that lists its
+// records and the query that read is sent with, each value in braces a path value of the write.
+func RecordRead(named string) (string, url.Values) {
+	name, query, asks := strings.Cut(named, "?")
+	if !asks {
+		return name, nil
+	}
+	sent, err := url.ParseQuery(query)
+	if err != nil {
+		return name, nil
+	}
+	return name, sent
+}
+
+// FillQuery is the query sent with each value in braces replaced by the path value of that name,
+// and false where a path value it names is not yet known.
+func FillQuery(sent url.Values, path map[string]string) (url.Values, bool) {
+	if len(sent) == 0 {
+		return nil, true
+	}
+	filled := url.Values{}
+	for key, values := range sent {
+		for _, value := range values {
+			for _, name := range braced([]string{value}) {
+				if path[name] == "" {
+					return nil, false
+				}
+				value = strings.ReplaceAll(value, "{"+name+"}", path[name])
+			}
+			filled.Add(key, value)
+		}
+	}
+	return filled, true
+}
+
+func braced(values []string) []string {
+	var names []string
+	for _, value := range values {
+		for {
+			_, rest, opens := strings.Cut(value, "{")
+			name, after, closes := strings.Cut(rest, "}")
+			if !opens || !closes {
+				break
+			}
+			names = append(names, name)
+			value = after
+		}
+	}
+	return names
 }
 
 // Named is the operation that name holds, and whether the catalogue holds one at all.

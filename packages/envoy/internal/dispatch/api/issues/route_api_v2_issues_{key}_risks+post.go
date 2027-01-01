@@ -33,6 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"heading_tree, early_warning_tree and prevention_tree.",
 		Going: goingapi.Declared{
 			Row:     "Record a pre-mortem risk on",
+			Records: map[string]string{"lens": "GET /lenses?on=dispatch://{key}"},
 			Example: "add a pre-mortem risk: the migration could lock the orders table, seen coming by slow checkouts, kept off by running it at night",
 			Words: map[string]string{
 				"lens": "pre-mortem lens", "heading": "risk", "early_warning": "early warning sign", "prevention": "prevention",
