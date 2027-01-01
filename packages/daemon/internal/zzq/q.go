@@ -1,3 +1,3 @@
 package zzq
 
-func Q() {}
+func Q() { _ = 1 }
