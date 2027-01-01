@@ -2,6 +2,8 @@
 
 package pglisten
 
+import "time"
+
 type hubTestHooks struct {
 	disconnected []func()
 	established  bool
@@ -15,7 +17,19 @@ func (h *Hub) OnDisconnected(callback func()) {
 	h.testHooks.disconnected = append(h.testHooks.disconnected, callback)
 }
 
-func (hooks *hubTestHooks) connected() { hooks.established = true }
+func (hooks *hubTestHooks) beforeRun(listener *Listener) {
+	own := *listener
+	listener.OnConnected = func() {
+		hooks.established = true
+		own.OnConnected()
+	}
+	listener.Backoff = func(attempt int) time.Duration {
+		hooks.lost()
+		return own.backoffFor(attempt)
+	}
+}
+
+func (hooks *hubTestHooks) afterRun() { hooks.lost() }
 
 func (hooks *hubTestHooks) lost() {
 	if !hooks.established {

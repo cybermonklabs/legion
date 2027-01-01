@@ -41,6 +41,7 @@ export const NAMED_PRESS_NAMES = [
   TIMING_MARK.issueComment,
   TIMING_MARK.liveSend,
 ] as const;
+export const PHONE_THREAD_ATTRIBUTE = "data-phone-thread";
 export const PRESS_LIMIT_MS = 15_000;
 export const FIRST_LOAD_BYTES_BOUND = 2_000_000;
 export const FIRST_SCREEN_BOUND_MS = 2_500;

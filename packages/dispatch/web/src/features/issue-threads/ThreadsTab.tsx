@@ -47,6 +47,7 @@ import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import { AskShortRow } from "../inbox/AskShortRow";
 import { outsideAskCard } from "../inbox/ask-card";
 import { InAskRowContext } from "../inbox/ask-writes";
+import { useBackToTheRow } from "../inbox/back-to-the-row";
 import { type InboxEntryState, inboxEntryState } from "../inbox/entry-state";
 import { ALL_GROUP_KEY } from "../inbox/grouping";
 import { HeadActsContext } from "../inbox/head-acts";
@@ -72,6 +73,7 @@ import { PanelShown } from "../shell/KeptPanel";
 import { isEditableTarget, type KeyBinding } from "../shell/keymap";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import type { DwellRef } from "../shell/useDwell";
+import { ListedAskContext } from "../writes/read-hold";
 import { HandoffPane } from "./HandoffPane";
 import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
@@ -730,6 +732,7 @@ function ThreadsOfIssue({
   const writtenHere = useRef<ReadonlyMap<string, number | null>>(new Map());
   const select = useCallback((selectId: string) => handle.current?.openRow(selectId), []);
   const paneList = useRef<HTMLElement>(null);
+  useBackToTheRow(() => paneList.current, tabShown);
   const listScroller = useRef<HTMLElement>(null);
   const holdScroller = useCallback((element: HTMLDivElement | null) => {
     listScroller.current = element;
@@ -828,6 +831,7 @@ function ThreadsOfIssue({
       loadingLine
     ) : list.error ? (
       <QueryError
+        error={list.failure}
         message="Couldn't load this issue's threads."
         onRetry={list.retry}
         retrying={list.retrying}
@@ -837,6 +841,7 @@ function ThreadsOfIssue({
         {list.partFailed || list.refreshFailed || list.detailFailed ? (
           <div className="mb-3">
             <QueryError
+              error={list.failure}
               message={
                 list.partFailed
                   ? "Couldn't load some of this issue's threads."
@@ -906,12 +911,14 @@ function ThreadsOfIssue({
     paneNote(opened, looped)
   ) : (
     <HeadActsContext value={headActs}>
-      <ThreadPane
-        key={openedRow.thread_id}
-        thread={openedRow}
-        turnActions={turnActions}
-        withinIssue={issueKey}
-      />
+      <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
+        <ThreadPane
+          key={openedRow.thread_id}
+          thread={openedRow}
+          turnActions={turnActions}
+          withinIssue={issueKey}
+        />
+      </ListedAskContext>
     </HeadActsContext>
   );
   const readingRow: InboxListRow | ReadingItem | undefined = composing
