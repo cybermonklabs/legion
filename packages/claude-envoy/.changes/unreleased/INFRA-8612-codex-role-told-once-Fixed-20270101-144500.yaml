@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Codex, an agent whose new thread waits for the role of an older one is told of it once. Before,
+  where the plugin had taken the role itself, the agent was told at the next heartbeat and again at
+  the end of the wait.
+time: 2027-01-01T14:45:00Z
+custom:
+  Issue: INFRA-8612

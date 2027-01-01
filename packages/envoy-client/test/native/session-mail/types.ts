@@ -189,6 +189,8 @@ export interface SessionRecord {
   maybe_up_to?: bigint;
   /** @internal The session has signed in over a handover. */
   woke?: true;
+  /** @internal The highest number of the log that its former reader had handled then, or confirmed in its own mailbox. */
+  former_handled?: { readonly log_id: string; readonly log_seq: bigint };
   handled?: SessionHandled;
   /** @internal What an operator gives again of this mailbox: the handled copies from `next` to `to`. */
   given_again?: {

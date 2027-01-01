@@ -7,6 +7,7 @@ import {
   pressMadeIn,
   scrollToNearest,
 } from "../../components/focus-place";
+import { AnchoringHold } from "../../lib/native-anchoring";
 import {
   moveTheBox,
   scrollportHeight,
@@ -15,7 +16,6 @@ import {
   whereTheReaderIs,
 } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
-import { AnchoringHold } from "./native-anchoring";
 import {
   type AnchorRow,
   beside,

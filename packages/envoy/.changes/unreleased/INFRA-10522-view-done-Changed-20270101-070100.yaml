@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A project's Issues list has two views, Open and Done, each with its count, and the tab Finished is gone.
+  Done lists the done issues, newest close first, with everything that Finished showed: plans and tasks, duration, attempts, failures, fixes, and ratings with their reasons.
+  It also has the search, filters, order and columns of the Issues list, and a filter for the time of the close.
+  After a lost connection, Done names the project by its key until the list of projects is read again, as Finished did.
+  The address of Finished (`/projects/{key}/finished`) opens Done.
+time: 2027-01-01T07:01:00Z
+custom:
+  Issue: INFRA-10522
