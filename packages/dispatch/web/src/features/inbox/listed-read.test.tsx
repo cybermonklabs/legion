@@ -18,6 +18,9 @@ import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/typ
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { readTogetherOptions } from "../refs/reference-queries";
+import type { ReadsTogether } from "../refs/reference-reads-together";
+import { askQuery } from "../refs/reference-target";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { ListedAskContext, type ReadHold, ReadHoldContext } from "../writes/read-hold";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -367,6 +370,66 @@ for (const status of [403, 404]) {
       }
     });
   }
+}
+
+for (const status of [403, 404]) {
+  test(`with the app's query client, a ${status} of the question's read under its lookup key keeps the listed words away at the first open, a lookup answered only from the question read's cached copy does not end that, and a lookup read that lands does`, async () => {
+    const client = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const lookup = askQuery("ask-1");
+    const listed = readOf(openAsk({ issue_key: "CORE-1" }));
+    await act(async () => {
+      await client
+        .fetchQuery({
+          ...lookup,
+          queryFn: () => Promise.reject(new ApiError(status, { error: "refused" })),
+          retry: false,
+        })
+        .catch(() => undefined);
+    });
+    client.removeQueries({ exact: true, queryKey: lookup.queryKey });
+    client.getQueryCache().build(client, {
+      meta: { ...lookup.meta, referenceReadAnswersSiblings: true },
+      queryKey: KEY,
+    });
+    client.setQueryData(KEY, listed);
+    const reads = mock(() => Promise.reject(new Error("read")));
+    let copied: unknown;
+    await act(async () => {
+      copied = await client.fetchQuery({
+        ...readTogetherOptions({ ...lookup }, { read: reads } as unknown as ReadsTogether),
+        staleTime: 0,
+      });
+    });
+    expect(copied).toBe(listed);
+    expect(reads).not.toHaveBeenCalled();
+    client.removeQueries({ exact: true, queryKey: KEY });
+    const pane = drawPane(client);
+    try {
+      await waitFor(() => expect(pane.attempts).toHaveLength(1));
+      await afterFrameAndTasks();
+      expect(drawnCard(pane.container), "at the first open, while the next read is out").toBeNull();
+    } finally {
+      pane.unmount();
+    }
+    await act(async () => {
+      await client.fetchQuery({
+        ...lookup,
+        queryFn: async () => readOf(openAsk({ issue_key: "CORE-1" })),
+        staleTime: 0,
+      });
+    });
+    client.removeQueries({ exact: true, queryKey: KEY });
+    const again = drawPane(client);
+    try {
+      expect(drawnCard(again.container)?.textContent, "after a lookup read has landed").toContain(
+        listed.ask.question
+      );
+    } finally {
+      again.unmount();
+      client.clear();
+    }
+  });
 }
 
 test("a listed question whose read fails while the connection is down stays readable, keeps the typed words, its send says what it waits for, and Retry brings the read", async () => {
