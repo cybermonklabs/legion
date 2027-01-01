@@ -7,8 +7,13 @@ import { configuredValue } from "./claude-session"
 export async function writeAtomicStateFile(file: string, contents: string): Promise<void> {
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
-  await writeFile(temporary, contents, { mode: 0o600 })
-  await rename(temporary, file)
+  try {
+    await writeFile(temporary, contents, { mode: 0o600 })
+    await rename(temporary, file)
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined)
+    throw error
+  }
 }
 
 /**

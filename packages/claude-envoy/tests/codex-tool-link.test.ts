@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { createConnection } from "node:net"
+import { constants as osConstants } from "node:os"
 import { join } from "node:path"
 import type { Readable, Writable } from "node:stream"
 import { captureEnvironment } from "@legion/test-fixtures/environment"
@@ -111,12 +112,17 @@ function socketDirectories(sockets: string): string[] {
 
 function start(
   sockets: string,
-  options: { step?: string; namespace?: boolean; foreign?: number } = {},
+  options: {
+    step?: string
+    namespace?: boolean
+    foreign?: number
+    faults?: Record<string, string>
+  } = {},
 ): Started {
   const state = join(root, `servers-${crypto.randomUUID()}`)
   mkdirSync(state)
   const args = [
-    ...(options.step === undefined ? [] : ["--preload", steps]),
+    ...(options.step === undefined && options.faults === undefined ? [] : ["--preload", steps]),
     program,
     state,
     ...(options.foreign === undefined ? [] : [String(options.foreign)]),
@@ -130,6 +136,7 @@ function start(
       ...NO_TRANSPILER_CACHE,
       TMPDIR: sockets,
       CODEX_TOOL_LINK_STEP: options.step ?? "",
+      ...options.faults,
     },
     stdio: ["pipe", "pipe", "inherit"],
   })
@@ -430,6 +437,46 @@ test("an owner that cannot publish its endpoint removes its socket directory", a
   const state = join(root, `here-${crypto.randomUUID()}`)
   mkdirSync(join(state, `1.${process.pid}.socket`), { recursive: true })
   await expect(servedHere(sockets, state)).rejects.toThrow()
+  expect(socketDirectories(sockets)).toEqual([])
+})
+
+test("an owner that cannot publish its endpoint leaves no staged endpoint in the state directory", async () => {
+  const sockets = makeSockets()
+  const state = join(root, `here-${crypto.randomUUID()}`)
+  mkdirSync(join(state, `1.${process.pid}.socket`), { recursive: true })
+  await expect(servedHere(sockets, state)).rejects.toThrow()
+  expect(readdirSync(state)).toEqual([`1.${process.pid}.socket`])
+})
+
+for (const refusal of ["EOPNOTSUPP", "ENOTSUP", "ENOLCK", "EINVAL", "EBADF"] as const) {
+  test(`an owner whose directory lock is refused with ${refusal} serves from a directory no sweep removes, and removes it when it closes`, async () => {
+    const sockets = makeSockets()
+    const live = await servedBy(
+      start(sockets, {
+        faults: { CODEX_TOOL_LINK_REFUSE: String(osConstants.errno[refusal]) },
+      }),
+    )
+    const [unswept, ...more] = socketDirectories(sockets)
+    expect(more).toEqual([])
+    expect(unswept).toMatch(/^codex-envoy-[A-Za-z0-9]{6}$/)
+    expect(live.socket).toBe(join(sockets, `${unswept}`, "tools.sock"))
+    await swept(sockets)
+    expect(socketDirectories(sockets)).toEqual([`${unswept}`])
+    expect(await connects(live.socket)).toBe("connected")
+    expect(await closed(live.owner)).toBe(0)
+    expect(socketDirectories(sockets)).toEqual([])
+  })
+}
+
+test("an owner that cannot open its new directory leaves it to the next owner's sweep", async () => {
+  const sockets = makeSockets()
+  const failed = start(sockets, { faults: { CODEX_TOOL_LINK_OPEN_FAILS: "EMFILE" } })
+  await until("the owner to fail to start", () => failed.owner.exitCode !== null)
+  expect(failed.owner.exitCode).not.toBe(0)
+  const [left, ...more] = socketDirectories(sockets)
+  expect(more).toEqual([])
+  expect(left).toMatch(/^codex-envoy-tools-[A-Za-z0-9]{6}$/)
+  await swept(sockets)
   expect(socketDirectories(sockets)).toEqual([])
 })
 
