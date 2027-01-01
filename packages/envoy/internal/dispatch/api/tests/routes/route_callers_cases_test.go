@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type mountedCase struct {
@@ -51,12 +52,38 @@ func (mount callerMount) servedBy(routes []core.ApiRouteForTest) (callerMount, b
 	for _, route := range routes {
 		for _, served := range callerMountsOf(route) {
 			if served.Name() == mount.Name() {
-				served.hook = mount.hook
-				return served, true
+				mount.route, mount.at = served.route, served.at
+				return mount, true
 			}
 		}
 	}
 	return callerMount{}, false
+}
+
+// The server of another sign-in builds each route again. A mount keeps there what it was dealt, so the
+// callers of that sign-in too are judged on a malformed request to a route that every caller is sent.
+func TestAMountKeepsWhatItWasDealtOnAnotherServer(t *testing.T) {
+	t.Parallel()
+	table, whole := apptest.ReadOnlyTable(), 0
+	for _, mount := range append(deployedCallerMounts(callerMounts(t)), callerHoldMounts(t, &core.Server{})...) {
+		if mount.socket {
+			continue
+		}
+		routes := table
+		if mount.at != nil {
+			routes = []core.ApiRouteForTest{mount.at.route}
+		}
+		served, ok := mount.servedBy(routes)
+		if !ok || served.Name() != mount.Name() || served.whole != mount.whole || served.hook != mount.hook || (served.at == nil) != (mount.at == nil) {
+			t.Errorf("%s, sent every caller %v, is found %v on another server as %s, sent every caller %v", mount.Name(), mount.whole, ok, served.Name(), served.whole)
+		}
+		if mount.whole && mount.at == nil {
+			whole++
+		}
+	}
+	if whole == 0 {
+		t.Fatal("no route without cases is sent every caller")
+	}
 }
 
 func (request callerRequest) toItsCase() callerRequest {
