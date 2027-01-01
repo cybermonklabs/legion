@@ -21,7 +21,6 @@ const asOnMain = "as on `main`"
 var unsafeWithReason = map[string]string{
 	"dispatch_session_visible(text)":         "every statement that lists a session calls it, and no such statement has a parallel plan on `main`, whose session_clause_visible is not parallel safe",
 	"dispatch_session_content_visible(text)": "as dispatch_session_visible, in the place of `main`'s session_content_visible",
-	"dispatch_search_coverage_facts()":       "it calls dispatch_session_visible(text), which is not parallel safe",
 	"dispatch_role_held_hidden(text,jsonb)":  "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
 	"dispatch_session_hidden(text,jsonb)":    "it calls session_clause_visible(text,jsonb,boolean), which is not parallel safe",
 	"dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamp with time zone,timestamp with time zone,text,integer,tid[],text[],jsonb)": "" +

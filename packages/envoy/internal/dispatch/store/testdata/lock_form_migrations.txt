@@ -180,3 +180,4 @@
 20270101140032_direct_post_policy_comment_blocks.up.sql
 20270101140033_direct_post_policy_comment_block_texts.up.sql
 20270101140034_direct_post_policy_comment_block_state.up.sql
+20270101203500_search_tables_closed.up.sql
