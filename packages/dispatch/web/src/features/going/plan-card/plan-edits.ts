@@ -21,6 +21,7 @@ export type EditorKind =
   | "check"
   | "choice"
   | "date"
+  | "labels"
   | "list"
   | "priority"
   | "status"
@@ -93,8 +94,8 @@ const SHAPES: ReadonlyArray<readonly [string, Shape]> = [
   ["reason", { kind: "text", label: "Reason" }],
   ["priority", { kind: "priority", label: PROPERTY_LABELS.priority }],
   ["assignee", { kind: "assignee", label: PROPERTY_LABELS.assignee }],
-  ["labels", { check: labelWords, kind: "list", label: PROPERTY_LABELS.labels }],
-  ["labels_add", { check: labelWords, kind: "list", label: "Labels to add" }],
+  ["labels", { check: labelWords, kind: "labels", label: PROPERTY_LABELS.labels }],
+  ["labels_add", { check: labelWords, kind: "labels", label: "Labels to add" }],
   ["blocked_by", { check: blockerKeys, kind: "list", label: PROPERTY_LABELS.blocked_by }],
   [
     "parent",
@@ -216,7 +217,7 @@ function valuesOf(value: unknown): Values {
     : {};
 }
 
-function listOf(words: string): readonly string[] {
+export function listOf(words: string): readonly string[] {
   const items = words
     .split(/[,\n]/u)
     .map((item) => item.trim())
@@ -292,7 +293,8 @@ function cleared(row: PlanRow, field: string): { readonly value: unknown } | und
 
 function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed {
   const trimmed = words.trim();
-  if (trimmed === "" || (shape.kind === "list" && listOf(trimmed).length === 0)) {
+  const listed = shape.kind === "list" || shape.kind === "labels";
+  if (trimmed === "" || (listed && listOf(trimmed).length === 0)) {
     const empty = cleared(row, field);
     if (empty !== undefined) return empty;
     const needs = field === "title" || field === "body" ? NEEDS_WORDS[row.class] : undefined;
@@ -311,6 +313,7 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
         : { refusal: EMPTY_WORDS.priority ?? "" };
     case "check":
       return { value: trimmed === "true" };
+    case "labels":
     case "list":
       return { value: listOf(trimmed) };
     default:
@@ -488,6 +491,14 @@ export function editedArguments(
     if (stable(parsed.value) !== stable(proposed(row, field))) values[field] = parsed.value;
   }
   return Object.keys(values).length === 0 ? undefined : values;
+}
+
+export function rowProject(row: PlanRow): string {
+  const named = valuesOf(row.arguments).project;
+  if (typeof named === "string" && named !== "") return named;
+  const key = row.issue ?? row.item;
+  const dash = key.indexOf("-");
+  return dash > 0 ? key.slice(0, dash) : key;
 }
 
 export function editHeld(row: PlanRow, edits: FieldEdits | undefined): string | undefined {
