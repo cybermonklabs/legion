@@ -1465,6 +1465,35 @@ func TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault(t *testing.T) {
 		issuestest.RequireStreamPoolClean(t, database, 0)
 	})
 
+	t.Run("between two parts of a block: write error", func(t *testing.T) {
+		handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+		const n = 1300
+		seedLongStreamIssues(t, database, "CUTPART", n)
+		logged := apitest.CaptureLog(t)
+		sink := &failingStreamWriter{ResponseRecorder: httptest.NewRecorder(), writeErr: errors.New("write reset by peer")}
+		sink.failWriteAt = func(int, []byte) bool { return sink.Body.Len() > 1000 }
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/issues?project=CUTPART", nil)
+		req.Header.Set("X-Dispatch-User", "alice")
+		req.Header.Set("Accept-Encoding", "gzip")
+		line, panicked := apitest.ServeWith(t, handler, logged, sink, req)
+		if panicked != http.ErrAbortHandler {
+			t.Fatalf("panic=%v, want http.ErrAbortHandler, which cuts the body", panicked)
+		}
+		member, err := gzip.NewReader(sink.Body)
+		if err != nil {
+			t.Fatalf("the cut body: %v", err)
+		}
+		body, err := io.ReadAll(member)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("the cut body ends with %v, want %v", err, io.ErrUnexpectedEOF)
+		}
+		requireCutListing(t, body, n, n/4)
+		if end, _ := horizontest.Field(line, "stream_end"); end != "write" {
+			t.Errorf("line %q: stream_end=%q, want write", line, end)
+		}
+		issuestest.RequireStreamPoolClean(t, database, 0)
+	})
+
 	t.Run("after first write: chain past IssueDepthCap", func(t *testing.T) {
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 		if _, err := database.Pool.Exec(t.Context(), `
@@ -2506,11 +2535,12 @@ func TestAStreamAnswersTheSnapshotItStarted(t *testing.T) {
 }
 
 // TestAStreamReadsAFirstBlockThenFullOnes holds the stream's sequence: its first fetch asks for the
-// keys of one largest block, 4,000. A list that ends there is one run and one block. A longer one writes
-// its first 50 issues first, and each fetch after that fills a run of 40,000. The stream ends at the
-// first fetch that returns fewer keys than it asked for. The values beside the rows are read once for a
-// run, and the rows in blocks of at most the largest. Each body, plain and with gzip, equals the one of
-// a block that holds every issue.
+// keys of one largest block, 4,000, and that of a priority's list for three, since its readers wait for
+// its last byte. A list that ends there is one run. A longer one writes its first 50 issues first, and
+// each fetch after that fills a run of 40,000. The stream ends at the first fetch that returns fewer
+// keys than it asked for. The values beside the rows are read once for a run, and the rows in blocks of
+// at most the largest, each asked for by its keys in sorted order. Each body, plain and with gzip,
+// equals the one of a block that holds every issue.
 func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 	t.Parallel()
 	rawDB := storetest.Open(t)
@@ -2547,6 +2577,9 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 				ran.runs = append(ran.runs, len(keys))
 			case statement.SQL == apiissues.IssueRowsQueryForTest:
 				ran.blocks = append(ran.blocks, len(keys))
+				if !slices.IsSorted(keys) {
+					t.Errorf("%s: a block asks for its rows by %v, want the keys sorted: PostgreSQL sorts them itself otherwise", filter, keys)
+				}
 			case isCursorFetch(statement.SQL):
 				asked, err := strconv.Atoi(strings.Fields(statement.SQL)[2])
 				if err != nil {
@@ -2564,8 +2597,8 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		want   sequence
 	}{
 		{"project=NONE", 0, sequence{asked: []int{4000}}},
-		{"advances=none-advances", 0, sequence{asked: []int{4000}}},
-		{"advances=none-advances&open=true", 0, sequence{asked: []int{4000}}},
+		{"advances=none-advances", 0, sequence{asked: []int{12000}}},
+		{"advances=none-advances&open=true", 0, sequence{asked: []int{12000}}},
 		{"project=USUAL", 60, sequence{[]int{4000}, []int{60}, []int{60}}},
 	} {
 		if _, ran := read(tc.filter, "identity", tc.issues); !reflect.DeepEqual(ran, tc.want) {
@@ -2595,6 +2628,32 @@ func TestAStreamReadsAFirstBlockThenFullOnes(t *testing.T) {
 		setIssueStreamRun(served, 6)
 		for _, coding := range []string{"identity", "gzip"} {
 			body, ran := read("project="+project, coding, tc.issues)
+			if !reflect.DeepEqual(ran, tc.want) {
+				t.Errorf("%s (%s): the stream asked for, ran and read %v keys, want %v", tc.name, coding, ran, tc.want)
+			}
+			if !bytes.Equal(body, whole) {
+				t.Errorf("%s (%s): the body differs from one block's:\n%s\nwant\n%s", tc.name, coding, body, whole)
+			}
+		}
+	}
+	for index, tc := range []struct {
+		name   string
+		issues int
+		want   sequence
+	}{
+		{"a priority of one block", 2, sequence{[]int{9}, []int{2}, []int{2}}},
+		{"a priority one issue short of three blocks", 8, sequence{[]int{9}, []int{8}, []int{3, 3, 2}}},
+		{"a priority of three blocks", 9, sequence{[]int{9, 13}, []int{2, 7}, []int{2, 3, 3, 1}}},
+	} {
+		project, priority := fmt.Sprintf("WHOLE%d", index), fmt.Sprintf("whole-%d", index)
+		seedSmallStreamIssues(t, rawDB, project, tc.issues)
+		seedSmallPriority(t, rawDB, priority, project)
+		setIssueStreamBlockSize(served, tc.issues+1)
+		whole, _ := read("advances="+priority, "identity", tc.issues)
+		setIssueStreamBlocks(served, 2, 3)
+		setIssueStreamRun(served, 20)
+		for _, coding := range []string{"identity", "gzip"} {
+			body, ran := read("advances="+priority, coding, tc.issues)
 			if !reflect.DeepEqual(ran, tc.want) {
 				t.Errorf("%s (%s): the stream asked for, ran and read %v keys, want %v", tc.name, coding, ran, tc.want)
 			}

@@ -450,7 +450,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			listing, viewerArgument := textsForViewer(r.Context(), priorityListings, priorityListingsLimited)
-			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil)
+			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil, priorityStreamFirstBlocks)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -480,7 +480,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
 	}
 	if streamed {
-		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster)
+		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster, 1)
 		return
 	}
 	var issues []displaymodel.IssueSummary
@@ -951,7 +951,6 @@ type IssueReadParts struct {
 
 	Blocks, openAsks, Children, CommentCount, ConversationNodes, DesignGates, ReferencedByCount, PullRequest, ApprovalGate bool `json:"-" dispatch:"private"`
 
-	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
 	PlanNeeds bool `json:"-" dispatch:"private"`
 }
 
@@ -1181,9 +1180,6 @@ func boundIssueReadAtCut(ctx context.Context, b *pgx.Batch) {
 	}
 }
 
-// readIssueDetails reads, in one batch, the details of what the first batch listed: the
-// artifacts' versions or heads, the asks' details, and, where childPlanNeeds is set, the stored
-// qualified plan needs of the children.
 func (s *Server) readIssueDetails(ctx context.Context, who model.Actor, read *IssueRead, artifacts issueArtifactsRead, childPlanNeeds bool) error {
 	batch := &pgx.Batch{}
 	listed := documentkit.ArtifactPointers(read.Artifacts)
@@ -1646,9 +1642,6 @@ func (r *IssueSummaryRow) Targets(leading ...any) []any {
 	return append(targets, &r.Issue.DueDate, &r.Issue.ClosedAt, &r.Issue.CancelledCloseSeq)
 }
 
-// summaryEligibility answers whether any blocker holds the issue, and the unmet blockers its
-// reader sees: a null among them is an unmet blocker the reader does not see
-// (issueKeyedSummaryJoins), which holds the issue and is named to nobody.
 func summaryEligibility(unmet []*string) model.IssueEligibility {
 	seen := make([]string, 0, len(unmet))
 	for _, key := range unmet {
@@ -1689,11 +1682,7 @@ func (r *IssueSummaryRow) ResolveWith(actors issuekit.ActorDecodeCache) (display
 
 type IssueDetail struct {
 	model.Issue
-	Blocks []string `json:"blocks,omitzero"`
-	// PlanNeeds is the issue's stored qualified plan needs into other issues and PlanNeededBy the
-	// other issues' stored qualified plan needs into it, each as model.IssuePlanNeed names them and
-	// in the order workflowstore.QualifiedNeedsOf and QualifiedNeedsInto answer them, less those
-	// whose far-end issue the caller cannot see; nil, and left out, where the read read none.
+	Blocks       []string               `json:"blocks,omitzero"`
 	PlanNeeds    *[]model.IssuePlanNeed `json:"plan_needs,omitempty"`
 	PlanNeededBy *[]model.IssuePlanNeed `json:"plan_needed_by,omitempty"`
 	model.IssueRouteReach

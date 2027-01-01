@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,6 +26,9 @@ const (
 	defaultIssueStreamBlockSize        = 50
 	defaultIssueStreamBlockCap         = 4000
 	defaultIssueStreamRun              = 40000
+	priorityStreamFirstBlocks          = 3
+	issueStreamParts                   = 3
+	issueStreamPartMinimum             = 250
 	DefaultIssueStreamStatementTimeout = 30 * time.Second
 	issueStreamWorkMem                 = "16MB"
 	// DefaultIssueStreamBound is the bound of one streamed listing (Deps.IssueStreamBound): twice
@@ -35,25 +40,33 @@ const (
 
 const issueStreamPlanSettings = `set_config('cursor_tuple_fraction', '1', true), set_config('work_mem', '` + issueStreamWorkMem + `', true), set_config('plan_cache_mode', 'force_custom_plan', true), ` + preferIndexReads
 
+type issueStreamPart struct {
+	text     entryJSON
+	deflated bytes.Buffer
+}
+
 type IssueStream struct {
-	S                      *core.Server `json:"-" dispatch:"private"`
-	w                      http.ResponseWriter
-	r                      *http.Request
-	line                   accesslog.Stream
-	listing                string
-	arguments              []any
-	Reader                 *IssueBlock `json:"-" dispatch:"private"`
-	keys                   []string
-	ended                  bool
-	keyed                  issueRun
-	read                   int
-	roster                 core.RouteRoster
-	now, deadline          time.Time
-	issues                 []displaymodel.IssueSummary
-	encoder                entryJSON
-	origins                *core.StreamOrigins
-	began, opened, flushed bool
-	written                int
+	S              *core.Server `json:"-" dispatch:"private"`
+	w              http.ResponseWriter
+	r              *http.Request
+	line           accesslog.Stream
+	listing        string
+	arguments      []any
+	Reader         *IssueBlock `json:"-" dispatch:"private"`
+	keys           []string
+	ended          bool
+	keyed          issueRun
+	read           int
+	roster         core.RouteRoster
+	now, deadline  time.Time
+	firstBlocks    int
+	issues         []displaymodel.IssueSummary
+	gzipped        bool
+	parts          []issueStreamPart
+	member         *core.GzipMember
+	origins        *core.StreamOrigins
+	began, flushed bool
+	written        int
 }
 
 func (s *Server) IssueStreamBound() time.Duration {
@@ -67,7 +80,7 @@ func BeginListingStream(w http.ResponseWriter, line accesslog.Stream, deadline t
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
+func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster, firstBlocks int) {
 	line := accesslog.StartStream(r.Context())
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
@@ -78,8 +91,8 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 		roster = &current
 	}
 	stream := &IssueStream{
-		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline,
-		origins: s.StreamOriginsFor(ctx, w),
+		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline, firstBlocks: firstBlocks,
+		gzipped: core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding), origins: s.StreamOriginsFor(ctx, w),
 	}
 	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
@@ -99,7 +112,7 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 	defer release()
 
 	statementBound := cmp.Or(stream.S.IssueStreamStatementTimeout, DefaultIssueStreamStatementTimeout)
-	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
+	first := max(cmp.Or(stream.S.IssueStreamBlockSize, defaultIssueStreamBlockSize), stream.firstBlocks*cmp.Or(stream.S.IssueStreamBlockCap, defaultIssueStreamBlockCap))
 	if err := read.begin(ctx, func(batch *pgx.Batch) {
 		store.QueueExec(batch, "set the limits of a streamed issue listing's transaction",
 			"select set_config('statement_timeout', $1, true), set_config('idle_in_transaction_session_timeout', $2, true), "+issueStreamPlanSettings,
@@ -206,28 +219,60 @@ func (stream *IssueStream) encode(ctx context.Context, tx pgx.Tx, issues []displ
 			return fmt.Errorf("hide the origins of agents in a streamed listing: %w", err)
 		}
 	}
-	out := &stream.encoder
+	if stream.parts == nil {
+		stream.parts = make([]issueStreamPart, min(max(len(issues)/issueStreamPartMinimum, 1), issueStreamParts))
+		if stream.gzipped && len(stream.parts) > 1 {
+			stream.member = &core.GzipMember{}
+		}
+	}
+	count := len(stream.parts)
+	duty.Each(count, func(place int) {
+		part := &stream.parts[place]
+		closes := last && place == count-1
+		part.encode(issues[place*len(issues)/count:(place+1)*len(issues)/count], !stream.began && place == 0, closes)
+		if stream.member != nil && part.text.err == nil {
+			part.deflate(closes)
+		}
+	})
+	for place := range stream.parts {
+		if err := stream.parts[place].text.err; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (part *issueStreamPart) encode(issues []displaymodel.IssueSummary, opens, closes bool) {
+	out := &part.text
 	out.out = out.out[:0]
+	if opens {
+		out.out = append(out.out, '[')
+	}
 	for index := range issues {
-		if stream.opened {
+		if index > 0 || !opens {
 			out.out = append(out.out, ',')
-		} else {
-			out.out = append(out.out, '[')
-			stream.opened = true
 		}
 		writeIssueSummaryJSON(out, &issues[index])
 		if out.err != nil {
-			return fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, out.err)
+			out.err = fmt.Errorf("encode the issue %s of a streamed listing: %w", issues[index].Key, out.err)
+			return
 		}
 	}
-	switch {
-	case !last:
-	case stream.opened:
+	if closes {
 		out.out = append(out.out, "]\n"...)
-	default:
-		out.out = append(out.out, "[]\n"...)
 	}
-	return nil
+}
+
+func (part *issueStreamPart) deflate(closes bool) {
+	part.deflated.Reset()
+	writer := core.AcquireDeflater(&part.deflated)
+	defer core.ReleaseDeflater(writer)
+	_, _ = writer.Write(part.text.out)
+	if closes {
+		_ = writer.Close()
+		return
+	}
+	_ = writer.Flush()
 }
 
 func (stream *IssueStream) hideOrigins(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary) error {
@@ -251,13 +296,16 @@ func (stream *IssueStream) write(ctx context.Context, last bool) error {
 		return err
 	}
 	if !stream.began {
+		if stream.member != nil {
+			stream.w.Header().Set("Content-Encoding", core.CompressedEncoding)
+		}
 		BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
 	}
-	written, err := stream.w.Write(stream.encoder.out)
-	stream.written += written
-	if err != nil {
-		return err
+	for place := range stream.parts {
+		if err := stream.writePart(&stream.parts[place], last && place == len(stream.parts)-1); err != nil {
+			return err
+		}
 	}
 	if !last && (stream.flushed || stream.written >= core.CompressibleMinimum) {
 		stream.flushed = true
@@ -266,6 +314,15 @@ func (stream *IssueStream) write(ctx context.Context, last bool) error {
 		}
 	}
 	return nil
+}
+
+func (stream *IssueStream) writePart(part *issueStreamPart, closes bool) error {
+	stream.written += len(part.text.out)
+	if stream.member != nil {
+		return stream.member.WritePart(stream.w, part.text.out, part.deflated.Bytes(), closes)
+	}
+	_, err := stream.w.Write(part.text.out)
+	return err
 }
 
 func (stream *IssueStream) fail(ctx context.Context, cause string, err error) {

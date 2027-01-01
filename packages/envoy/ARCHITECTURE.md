@@ -834,6 +834,12 @@ The four share one module, which pins their dependency versions, and one image; 
   The list asks which agents its reader sees in its own transaction, since many lists that each waited for a second pooled connection could wait for each other.
   After a question that fails, the list asks no more, and it hides every agent that it has no answer about, except the reader itself.
 
+- An unpaged issue list of 4,000 issues or more writes its first 50 issues early, since its readers wait for its first byte.
+  The list of one priority does so only from 12,000 issues, since its readers wait for its last byte and the early block costs it one more planning of the statement that reads the values beside the issues.
+  A list whose first block holds 500 issues or more encodes and compresses each of its blocks in two or three parts at one time, and its handler waits for all of them before it writes, so an issue that does not encode is still refused before the first byte.
+  Three parts leave most of a server's CPUs to other requests, and the parts start once the block's rows are read, so they hold no connection for longer.
+  The parts join into one gzip member (`core.GzipMember`), since a browser ignores what follows the first one.
+
 - Dispatch keeps the listener's answer, the list of agent sessions that judges each route, in one stored row that all its processes share.
   The reads of asks, `GET /api/v1/inbox`, `GET /api/v2/me/inbox`, the read of one issue and every issue list but a stream without `route_status` take the answer as it arrives; the server's background work stores it for every process.
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.

@@ -2,17 +2,14 @@ package conversationkit
 
 import (
 	"bytes"
-	"compress/flate"
 
 	"context"
 
 	"encoding/json"
 	"fmt"
 
-	"io"
 	"net/http"
 
-	"sync"
 	"time"
 	"unsafe"
 
@@ -362,20 +359,13 @@ func newCommentList(stamp core.CommentListStamp, createdAt time.Time, rows []*co
 	return built
 }
 
-var deflaters = sync.Pool{New: func() any {
-	writer, _ := flate.NewWriter(io.Discard, core.AnswerCompressionLevel)
-	return writer
-}}
-
 func compressCommentListPiece(rows []*core.CommentListRow, first bool, textLen int) core.CommentListPiece {
 	var deflated bytes.Buffer
 	deflated.Grow(textLen/8 + 64)
-	writer := deflaters.Get().(*flate.Writer)
-	defer deflaters.Put(writer)
-	writer.Reset(&deflated)
+	writer := core.AcquireDeflater(&deflated)
+	defer core.ReleaseDeflater(writer)
 	core.WriteCommentListText(writer, rows, first)
 	_ = writer.Flush()
-	writer.Reset(io.Discard)
 	return core.CommentListPiece{Rows: rows, First: first, TextLen: textLen, Deflated: deflated.Bytes()}
 }
 

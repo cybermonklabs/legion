@@ -12,9 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var AppendActorJSONForTest = appendActorJSON
 
 const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
@@ -26,7 +23,11 @@ const DefaultIssueStreamRunForTest = defaultIssueStreamRun
 func EncodeIssuesForTest(ctx apicontext.Context, origins *core.StreamOrigins, issues []displaymodel.IssueSummary) ([]byte, error) {
 	stream := &IssueStream{origins: origins}
 	err := stream.encode(ctx, nil, issues, true)
-	return stream.encoder.out, err
+	var text []byte
+	for place := range stream.parts {
+		text = append(text, stream.parts[place].text.out...)
+	}
+	return text, err
 }
 
 type DecisionReadingForTest = decisionReading
@@ -335,9 +336,6 @@ var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 
 var ZeroPriorityStatusCountsForTest = zeroPriorityStatusCounts
 
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var BacklogMoveLateralForTest = BacklogMoveLateral
 
 var ChangedAfterCursorForTest = changedAfterCursor
@@ -475,6 +473,3 @@ var V2OrdersForTest = v2Orders
 var ServerPrioritySideDropsForTest = func(s *core.Server, ctx apicontext.Context, levels []int16, none bool) bool {
 	return Of(s).prioritySideDrops(ctx, levels, none)
 }
-
-// What the tests of issues alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.

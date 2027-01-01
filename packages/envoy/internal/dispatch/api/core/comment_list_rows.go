@@ -7,7 +7,6 @@ import (
 	"container/list"
 
 	"crypto/rand"
-	"encoding/binary"
 
 	"hash/crc32"
 	"io"
@@ -81,13 +80,11 @@ type CommentList struct {
 type CommentListCache struct {
 	Limit int64 `json:"-" dispatch:"private"`
 
-	mu      sync.Mutex
-	held    int64
-	Items   map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
-	Order   *list.List                       `json:"-" dispatch:"private"`
-	evicted int
-	// generation counts the calls of Forget. A read takes it before its basis (CommentListBasis)
-	// and keeps its list only while it is the same (KeepFrom).
+	mu         sync.Mutex
+	held       int64
+	Items      map[CommentListKey]*list.Element `json:"-" dispatch:"private"`
+	Order      *list.List                       `json:"-" dispatch:"private"`
+	evicted    int
 	generation uint64
 }
 
@@ -272,7 +269,6 @@ func (l *CommentList) Gzipped() []byte {
 	}
 	answer.Write(commentListClose)
 	_, _ = checksum.Write([]byte("]\n"))
-	trailer := binary.LittleEndian.AppendUint32(nil, checksum.Sum32())
-	answer.Write(binary.LittleEndian.AppendUint32(trailer, uint32(l.Size)))
+	answer.Write(gzipTrailer(checksum.Sum32(), uint32(l.Size)))
 	return answer.Bytes()
 }
