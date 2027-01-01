@@ -90,6 +90,7 @@ var labelArms = map[string][]string{
 	"publish claim change to":                  {"7"},
 	"controller feed":                          {"8"},
 	"publish unsubscribe request to":           {"9"},
+	"publish check-in change to":               {"10"},
 }
 
 // armOf is the arm of the route table that chose dest: its label's arm, or, for the author label,
@@ -184,6 +185,10 @@ func pairPayloads(t *testing.T, eventType string) []namedPayload {
 		{"anchor.artifact_id", with("anchor", map[string]any{"artifact_id": document})},
 		{"in_reply_to", with("in_reply_to", message)},
 		{"session_id", with("session_id", "probe-named-session")},
+		{"check-in sessions", map[string]any{
+			"check_in_id": id, "thread_id": thread, "session_id": "probe-current-session",
+			"previous_session_id": "probe-previous-session", "state": "active", "change": "agent",
+		}},
 		{"named_targets", with("named_targets", []any{"session:probe-answer-party", "role:probe-role"})},
 		{"previous_claim", with("previous_claim", map[string]any{"actor": map[string]any{"kind": "session", "id": "probe-previous-claimant"}})},
 		{"artifact_id", with("artifact_id", document)},
@@ -522,6 +527,11 @@ func worldPayloads(eventType string, w worldIssue) []namedPayload {
 		return []namedPayload{{"the previous claim", map[string]any{
 			"previous_claim": map[string]any{"actor": map[string]any{"kind": "session", "id": worldPrevious}},
 		}}}
+	case model.CheckInChanged:
+		return []namedPayload{{"a reassigned check-in", model.CheckInChangedPayload{
+			CheckInID: w.notes, ThreadID: w.root, SessionID: worldNamed,
+			PreviousSessionID: worldPrevious, State: "active", Change: model.CheckInChangeAgent,
+		}}}
 	case "artifact.human_edited":
 		return []namedPayload{{"the notes", map[string]any{"artifact_id": w.notes}}}
 	}
@@ -574,7 +584,7 @@ func walkTheWholeSet(t *testing.T) {
 	}
 
 	recorded := storetest.ReadRecipientRows(t, database, ids)
-	forgetRecipients(t, database, ids)
+	storetest.ForgetRecipients(t, database, ids...)
 	answers, err := SelectWriteDestinations(ctx, t.Context, withHeldRoles(Deps{Store: database}), ids)
 	if err != nil {
 		t.Fatalf("the lookup path's answer for the whole set's events: %v", err)
@@ -711,7 +721,7 @@ func requireRecordedAsLookedUp(t *testing.T, database *store.Store, event model.
 	for _, row := range storetest.ReadRecipientRows(t, database, ids)[event.ID] {
 		recorded = append(recorded, choice{recipientKey{row.Kind, row.Addressee}, row.Reason})
 	}
-	forgetRecipients(t, database, ids)
+	storetest.ForgetRecipients(t, database, ids...)
 	for _, dest := range lookupPathDestinations(t, database, ids)[event.ID] {
 		if kind, addressee, ok := staticAddressee(dest); ok {
 			chosen = append(chosen, choice{recipientKey{kind, addressee}, dest.reason})
@@ -914,16 +924,4 @@ func insertUnmarkedEvent(t *testing.T, database *store.Store, event model.Event)
 		t.Fatalf("insert the %s on %s: %v", event.Type, *event.IssueKey, err)
 	}
 	return event
-}
-
-func forgetRecipients(t *testing.T, database *store.Store, ids []int64) {
-	t.Helper()
-	for _, statement := range []string{
-		`delete from event_recipients_written where event_id = any($1::bigint[])`,
-		`delete from event_recipients where event_id = any($1::bigint[])`,
-	} {
-		if _, err := database.Pool.Exec(t.Context(), statement, ids); err != nil {
-			t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
-		}
-	}
 }
