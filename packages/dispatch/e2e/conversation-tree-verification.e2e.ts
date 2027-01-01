@@ -1,9 +1,9 @@
 /** @stack real with ?conversation=tree, at 1440, 800 and 390 px: Spec gives each statement the
  *  count of its checks with its state, and the count opens Verification at that statement, focused
  *  and at the top, Back returns to Spec where it was; Verification draws each statement's state,
- *  each check's state and newest result, the earlier results behind one press, the checks that
- *  serve no statement last, and a filter by state; nothing in it moves from its first paint to the
- *  settled page. The results of check nodes are fed in the shape the checks read will give them. */
+ *  each check's state and newest result, the earlier results behind one press, and a filter by
+ *  state; nothing in it moves from its first paint to the settled page. A check that serves no
+ *  statement cannot be written (the server refuses it), so the unit tests draw that gap. The results of check nodes are fed in the shape the checks read will give them. */
 
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -29,6 +29,7 @@ const WIDTHS = [1440, 800, 390] as const;
 const WORDS = {
   draft: "A saved draft comes back after a reload.",
   offline: "The page works with the network off.",
+  quiet: "The page makes no sound.",
   tabs: "Two tabs never write over each other.",
   reload: "Reload the page with a draft open and read it back.",
   slow: "Open the page on a slow phone and read the first screen.",
@@ -155,6 +156,7 @@ test("Spec's check count opens Verification at its statement, Verification draws
     text: WORDS.offline,
     under,
   });
+  const quiet = await operate(key, { kind: "requirement", op: "create", text: WORDS.quiet, under });
   const check = (text: string, serves: readonly string[]) =>
     operate(key, {
       fields: { negative_control: "The words read back differ from the words typed." },
@@ -166,7 +168,7 @@ test("Spec's check count opens Verification at its statement, Verification draws
     });
   const reload = await check(WORDS.reload, [draft]);
   const twoTabs = await check(WORDS.twoTabs, [tabs]);
-  const slow = await check(WORDS.slow, []);
+  const slow = await check(WORDS.slow, [offline]);
   const standing = {
     checks: [
       blockOf(
@@ -199,10 +201,10 @@ test("Spec's check count opens Verification at its statement, Verification draws
   for (const width of WIDTHS) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/spec?conversation=tree`);
-    await expect(spec.locator("[data-view-requirement]")).toHaveCount(3);
+    await expect(spec.locator("[data-view-requirement]")).toHaveCount(4);
     await spec.screenshot({ path: join(place, `spec-${width}.png`) });
     await page.goto(`/issues/${key}/verification?conversation=tree`);
-    await expect(verification.locator("[data-view-requirement]")).toHaveCount(3);
+    await expect(verification.locator("[data-view-requirement]")).toHaveCount(4);
     await page.waitForTimeout(1000);
     await verification.screenshot({ path: join(place, `verification-${width}.png`) });
   }
@@ -219,7 +221,10 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(count(tabs), `${width}: the count and state of a statement not met`).toHaveText(
       "1 check · Not met"
     );
-    await soft(count(offline), `${width}: a statement with no check`).toHaveText(
+    await soft(count(offline), `${width}: a statement whose check has no result`).toHaveText(
+      "1 check · Unknown"
+    );
+    await soft(count(quiet), `${width}: a statement with no check`).toHaveText(
       "No check · Unknown"
     );
     const link = spec.locator(`[data-view-verify="${tabs}"]`);
@@ -257,13 +262,14 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(state(draft)).toHaveText("Met");
     await soft(state(tabs)).toHaveText("Not met");
     await soft(state(offline)).toHaveText("Unknown");
+    await soft(state(quiet)).toHaveText("Unknown");
+    await soft(
+      verification.locator(`[data-view-requirement="${quiet}"] [data-view-no-check]`)
+    ).toHaveCount(1);
     const checkState = (row: string) =>
       verification.locator(`[data-view-check="${row}"] [data-view-check-state]`).first();
     await soft(checkState(reload)).toHaveText("Passed");
     await soft(checkState(twoTabs)).toHaveText("Failed");
-    await soft(verification.locator(`[data-view-loose] [data-view-check="${slow}"]`)).toHaveCount(
-      1
-    );
     await soft(checkState(slow)).toHaveText("No result");
     soft(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
@@ -275,9 +281,8 @@ test("Spec's check count opens Verification at its statement, Verification draws
     await soft(lines).toHaveCount(2);
     await verification.locator('[data-view-filter="met"]').click();
     await soft(verification.locator("[data-view-requirement]")).toHaveCount(1);
-    await soft(verification.locator("[data-view-loose]")).toHaveCount(0);
     await verification.locator('[data-view-filter="all"]').click();
-    await soft(verification.locator("[data-view-requirement]")).toHaveCount(3);
+    await soft(verification.locator("[data-view-requirement]")).toHaveCount(4);
     await page.goBack();
     await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/spec`);
     await soft
