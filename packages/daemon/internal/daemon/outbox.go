@@ -3514,7 +3514,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		current := issue.GenerationOf(payload.Op, payload.Role)
 		if carriesPersonWait(payload) {
 			// The word belongs to its wait, and whether that still stands is asked below (waitTimeCurrent).
-			payload.Generation, payload.Tree = current, issue.Tree
+			// planted F1: the word keeps the generation it was queued in
 		}
 		if payload.Generation != current {
 			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
