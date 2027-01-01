@@ -54,8 +54,8 @@ func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 }
 
 // RowSecurityGaps answers since when row security is on, null while it is off, and all that Dispatch finds in the way of
-// the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back what would show a
-// hidden row, and the rest is for the operator to wait for. A private project waits for none of it.
+// the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back only what would
+// show a hidden row, and the operator sees to the rest. A private project waits for none of it.
 func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []string, err error) {
 	return s.rowSecurityGaps(ctx, rowSecurityConditions)
 }

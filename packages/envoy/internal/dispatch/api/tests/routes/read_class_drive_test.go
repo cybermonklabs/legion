@@ -197,7 +197,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		if world == nil {
 			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
 			world.SeedWrites(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			worlds[version] = world
 		}
 		writer := world.BrokerSend("the writing token", world.Writer)
