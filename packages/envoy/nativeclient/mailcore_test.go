@@ -31,6 +31,8 @@ type coreCase struct {
 	read     *coreRead
 	save     *mailSave
 	tokens   int
+	gone     []string
+	projects []string
 	lists    []native.SessionListRequest
 	reads    []coreRead
 	receipts []native.SessionReceiptRequest
@@ -79,8 +81,15 @@ func (w *coreCase) starts() {
 func (w *coreCase) connects(context string) {
 	w.t.Helper()
 	w.list, w.read = nil, nil
-	w.c.connect(context, []string{"P", "Q"}, false, w.now)
+	w.c.connect(context, holding(w.rights()), false, w.now)
 	w.pump()
+}
+
+func (w *coreCase) rights() []string {
+	if w.projects == nil {
+		return []string{"P", "Q"}
+	}
+	return w.projects
 }
 
 func (w *coreCase) reconnects(context string) {
@@ -103,6 +112,7 @@ func (w *coreCase) pump() {
 		if due.list.token {
 			w.tokens++
 		}
+		w.gone = append(w.gone, due.gone...)
 		if r := due.list.list; r != nil {
 			w.list = r
 			w.lists = append(w.lists, *r)
@@ -115,8 +125,7 @@ func (w *coreCase) pump() {
 			w.receipts = append(w.receipts, *r)
 		}
 		for _, g := range due.box.gives {
-			at := slices.IndexFunc(w.c.box.items, func(i *boxItem) bool { return i.key == g.key })
-			w.given = append(w.given, *w.c.box.items[at])
+			w.given = append(w.given, *w.c.box.itemAt(g.key))
 			w.c.box.gave(g.key, g.given, false, w.now)
 		}
 		if isIdle {
@@ -312,7 +321,7 @@ func TestMailCore_FO26_AFailedSaveComesAgainAsItWas(t *testing.T) {
 	}
 	w.passes(time.Second)
 	w.savesMissing(110, coverageWord{"P", at("10:00:00"), at("10:04:00")})
-	if !slices.Equal(w.save.list.topics, []string{topicA}) || w.save.projectRecord != `{"open":{}}` {
+	if !slices.Equal(w.save.list.topics, []string{topicA}) || w.save.projectRecord != `{"open":{},"projects":["P","Q"]}` {
 		t.Fatalf("the save comes again with the topics %q and the record %s", w.save.list.topics, w.save.projectRecord)
 	}
 	w.persist()
@@ -356,7 +365,7 @@ func TestMailCore_FO26_ALossOfNoListWaitsForTheNextList(t *testing.T) {
 	w.follows(topicB)
 	w.now = at("10:04:00")
 	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList, Lacks: lacking(true, "P")})
-	if w.save == nil || !w.save.listWasAsked || w.save.list != nil || len(w.save.missing) != 0 || w.save.projectRecord != `{"open":{}}` {
+	if w.save == nil || !w.save.listWasAsked || w.save.list != nil || len(w.save.missing) != 0 || w.save.projectRecord != `{"open":{},"projects":["P","Q"]}` {
 		t.Fatalf("the host is to save %+v, want the mark without the loss", w.save)
 	}
 	w.persist()
@@ -457,9 +466,9 @@ func TestMailCore_FO26_ALossKeepsTheRightsAndTheTimeOfItsAnswer(t *testing.T) {
 	}
 	w.now = at("10:07:00")
 	w.c.disconnect()
-	w.c.connect("fresh", []string{"Q"}, false, w.now)
+	w.c.connect("fresh", holding([]string{"Q"}), false, w.now)
 	w.hostGives()
-	w.savesMissing(100, coverageWord{"P", at("10:00:00"), at("10:04:00")})
+	w.savesMissing(100, coverageWord{"P", at("10:00:00"), at("10:04:00")}, coverageWord{project: "P", since: at("10:07:00")})
 }
 
 func TestMailCore_HB11_WhatConfirmsTheList(t *testing.T) {

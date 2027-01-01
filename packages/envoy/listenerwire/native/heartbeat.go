@@ -32,6 +32,9 @@ type HeartbeatMailRequest struct {
 // ListRead says fan-out read that number and id. Only with the library's own list and Gaps false does
 // this heartbeat confirm the list stood when sent.
 // A mailbox absent from Newest is no longer read; its number and copies not yet at the host are dropped.
+// GivenAgain says that a copy given again, or one that came late, is not confirmed. In one heartbeat about
+// every ten minutes it also says that a copy told as missing can still come, or that what a move lost is not
+// judged yet.
 type HeartbeatMail struct {
 	State          string
 	MailboxID      string

@@ -452,9 +452,8 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-dispatch-v$CODEX_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
-      # The worker image embeds pi-envoy, pi-legion and claude-envoy
-      # (codex-envoy derives from claude-envoy). Only those families gate the
-      # worker; cipher, dispatch and codex-envoy publish independently.
+      # The worker image embeds pi-envoy, pi-legion, pi-dispatch and claude-envoy.
+      # Only those four families gate the worker; the rest publish independently.
       - name: Allow the worker image
         id: worker_ready
         if: >-

@@ -3,8 +3,8 @@
 # must fail: TestAnUnseenCopyIsToldOnlyByAPageThatBeginsAboveIt/below_the_copy
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -128,7 +128,7 @@
- 		b.from = b.behind(got.entry, b.from)
+@@ -125,7 +125,7 @@
+ 		b.from = b.behind(got.Entry, b.from)
  	}
  	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 -		if number <= b.from.Seq {
