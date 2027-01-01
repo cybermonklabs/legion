@@ -457,6 +457,63 @@ func TestAMergeOfMainHoldsTheMergerOnceTheSettingIsOff(t *testing.T) {
 	}
 }
 
+// TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs is a plan change while the gate keeps
+// the carry of the delivery's receipt at the merge of main F, as proof waits there for its decider
+// (R41). A plan change that changes a task that separately merges ends the kept carry of a join,
+// whether or not an approval stood behind it, and keeps the kept carry of a delivery of one task.
+// Which of the two a carry is comes from its receipt's stored attempt inputs, as the gate's
+// MergeContributors reads them, not from a walk of the plan: an attests edge from join's attempt to
+// an attempt of other, a task that produces work and does not merge separately, makes join a join
+// though no need in the plan names other; and a plan that makes join need other keeps the kept carry
+// of the receipt that joined nothing.
+func TestAPlanChangeEndsTheKeptCarryOfAJoinByItsStoredInputs(t *testing.T) {
+	t.Parallel()
+	other := map[string]any{"id": "other", "role": "implementer", "merges": false}
+	for _, row := range []struct {
+		name        string
+		storedInput bool
+		next        []map[string]any
+		wantKept    int64
+	}{
+		{"a review added to a join by its stored input", true, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 0},
+		{"a review added to a delivery of one task", false, []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("late-review")}, 1},
+		{"a plan that makes the delivery's task need other", false, []map[string]any{apitest.WithFields(apitest.JoinedTask(), map[string]any{"needs": []string{"other"}})}, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRigWith(t, true)
+			f := r.f
+			plan := func(tasks ...map[string]any) {
+				t.Helper()
+				f.SetPlan(t, append(slices.Clone(tasks), other, apitest.ReviewOfJoin("review"),
+					map[string]any{"id": "test", "role": "tester", "attests": []string{"join"}},
+					map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review", "test"}})...)
+			}
+			r.mergerMergesMain(t)
+			if _, err := r.gate.ResultsAt(t.Context(), f.Issue.Key, r.forward, mergewindowtest.Repo, r.base, apitest.SettlementPull); err != nil {
+				t.Fatalf("the gate at the merge of main %s: %v", r.forward, err)
+			}
+			r.Settle(t)
+			if carries, kept := r.sourceCarries(t, r.forward); carries != 1 || kept != 1 {
+				t.Fatalf("at the merge of main %s the gate recorded %d carries of the delivery's receipt %s, %d of them kept; want one, kept while proof waits", r.forward, carries, r.receipt, kept)
+			}
+			plan(apitest.JoinedTask())
+			if _, kept := r.sourceCarries(t, r.forward); kept != 1 {
+				t.Fatalf("a plan that adds other and changes no task that merges left %d kept carries of %s at %s; want the one kept carry", kept, r.receipt, r.forward)
+			}
+			if row.storedInput {
+				input := f.Take(t, "other", f.Team)
+				r.h.Exec(`insert into workflow_task_attempt_inputs (issue_key, attempt, input_attempt, attests) values ($1, $2::uuid, $3::uuid, true)`,
+					f.Issue.Key, r.join, input)
+			}
+			plan(row.next...)
+			if _, kept := r.sourceCarries(t, r.forward); kept != row.wantKept {
+				t.Fatalf("%s: %d kept carries of %s at %s after the plan change; want %d", row.name, kept, r.receipt, r.forward, row.wantKept)
+			}
+		})
+	}
+}
+
 func (r *approvalCommitRig) sourceCarries(t *testing.T, head string) (int64, int64) {
 	t.Helper()
 	carries := apitest.CountRows(t, r.f.Database, `select count(*) from workflow_task_carried_heads
