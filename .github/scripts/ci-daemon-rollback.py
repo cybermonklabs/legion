@@ -792,7 +792,7 @@ def plan(base, merge, unknown=True):
     when unknown is None and the closure is unknown."""
     paths = changed_paths(base, merge)
     reasons = []
-    check = [path for path in paths if path.startswith(CHECK)]
+    check = [path for path in paths if path.startswith(CHECK) and path != REPLAY_PACKAGES]
     migrations = [path for path in paths if path.startswith(MIGRATIONS)]
     if CI in paths:
         # A blob:none clone, as the plan job's, fetches each file it reads by itself: a diff that counts
