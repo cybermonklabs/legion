@@ -15,6 +15,7 @@ go_library(
         "give_again.go",
         "handover.go",
         "index.go",
+        "leaving.go",
         "list.go",
         "list_base.go",
         "list_base_read.go",
@@ -23,6 +24,7 @@ go_library(
         "list_write.go",
         "mailbox_recovery.go",
         "move.go",
+        "names.go",
         "page.go",
         "receipt.go",
         "reconcile.go",
@@ -34,6 +36,7 @@ go_library(
         "stretch.go",
         "topic_list.go",
         "topics.go",
+        "unseen.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/catchup/mailrules",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -48,6 +51,7 @@ go_test(
         "gap_test.go",
         "give_again_test.go",
         "handover_test.go",
+        "leaving_test.go",
         "list_base_normalize_test.go",
         "list_base_test.go",
         "list_base_write_test.go",
@@ -72,6 +76,7 @@ go_test(
         "list_write_test.go",
         "mailbox_recovery_test.go",
         "move_test.go",
+        "names_test.go",
         "page_record_test.go",
         "page_test.go",
         "receipt_test.go",
@@ -89,6 +94,7 @@ go_test(
         "topics_bounds_test.go",
         "topics_bus_test.go",
         "topics_test.go",
+        "unseen_test.go",
         "whole_wanted_test.go",
     ],
     args = [
@@ -102,7 +108,10 @@ go_test(
         "ENVOY_LIST_RULE_MODEL",
         "ENVOY_LIST_RULE_STATES",
     ],
-    deps = ["//packages/envoy/internal/bus"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/listenerwire/native",
+    ],
 )
 
 # keep

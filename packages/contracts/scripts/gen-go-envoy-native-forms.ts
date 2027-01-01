@@ -96,6 +96,8 @@ function goType(forms: Forms, field: FormField): string {
       return "json.RawMessage";
     case "mentions":
       return "map[string]string";
+    case "projects":
+      return "[]string";
     default:
       return "string";
   }
@@ -138,18 +140,18 @@ function conditions(
   standing: Standing,
   side: "read" | "write"
 ): { readonly allowed: string; readonly required: string } {
-  const { field, gate, unless, optionalWith, absentWith } = standing;
+  const { field, gate, unless, optionalWith, absentWith, onlyWith } = standing;
   const open = gate === undefined ? [] : [`v.${gate.go} > 0`];
   const unblocked: string[] = [];
   if (unless !== undefined) unblocked.push(isZero(forms, unless));
-  if (absentWith !== undefined) {
-    const [word, holding] = absentWith;
-    unblocked.push(
-      side === "read"
-        ? `!r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
-        : `v.${word.go} != ${JSON.stringify(holding)}`
-    );
-  }
+  const holds = (word: FormField, holding: string, not: boolean): string =>
+    side === "read"
+      ? `${not ? "!" : ""}r.holds(${JSON.stringify(word.name)}, ${JSON.stringify(holding)})`
+      : `v.${word.go} ${not ? "!=" : "=="} ${JSON.stringify(holding)}`;
+  if (absentWith !== undefined)
+    unblocked.push(...absentWith[1].map((word) => holds(absentWith[0], word, true)));
+  if (onlyWith !== undefined)
+    unblocked.push(...onlyWith[1].map((word) => holds(onlyWith[0], word, false)));
   return {
     allowed: all([...(field.kept ? [] : open), ...unblocked]),
     required: field.optional
@@ -211,6 +213,8 @@ function readExpression(field: FormField): string {
       return `r.matching(${k}, validOriginProject, "a project key or empty")`;
     case "project_key":
       return `r.matching(${k}, projectKeyPattern.MatchString, "a project key")`;
+    case "projects":
+      return `readProjects(r, ${k}, ${bound(field)})`;
     case "envelope":
       return `r.envelope(${k}, ${bound(field)})`;
     default:
@@ -272,6 +276,7 @@ export function goPlainText(field: FormField, value: string): string {
     case "prior_id":
     case "digest":
     case "word":
+    case "subject":
     case "project":
     case "project_key":
       return value;
@@ -315,6 +320,9 @@ function writeStatement(forms: Forms, name: string, field: FormField): string {
         break;
       case "mentions":
         write = `o.raw(${k}, writeMentions(${value}))`;
+        break;
+      case "projects":
+        write = `o.texts(${k}, ${value})`;
         break;
       case "text":
       case "subject":

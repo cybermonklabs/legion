@@ -3,12 +3,12 @@
 # must fail: TestANewSessionsLaterTopicsRemainUnstored
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -234,7 +234,7 @@
- 					out.Refused = append(out.Refused, TopicRefusal{topic, "list_full", ""})
+@@ -242,7 +242,7 @@
  					continue
  				}
--			} else if r.Whole && !out.NewSession && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
-+			} else if r.Whole && !slices.ContainsFunc(next.Waiting, func(w WaitingTopic) bool { return w.Topic == topic }) {
- 				next.Waiting = append(next.Waiting, WaitingTopic{topic, f.At})
- 				if topicBytes(next.TopicList) > topicListMaxBytes {
- 					next.Waiting = next.Waiting[:len(next.Waiting)-1]
+ 				next.Topics = append(next.Topics, topic)
+-			case r.Whole && !out.NewSession:
++			case r.Whole:
+ 				if full(topic) {
+ 					continue
+ 				}

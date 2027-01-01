@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -16,8 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session, as a writer in the thread, of its document or of the issue's spec; a reply that mentions it still does, " +
 			"the holder of the issue's claim or route still gets every reply, and a later comment of it in the thread rejoins " +
 			"it. {id} is any comment of the thread, its first or a reply. A session's own credential leaves for itself, and a " +
-			"credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one a " +
-			"secrets-broker token proved last for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person " +
+			"credential holding the person scope for any session, though a token, unlike a browser's sign-in, is refused one " +
+			"that now acts for another person (403 ACTOR_SESSION_MISMATCH); a bearer that holds no person " +
 			"scope names its session in actor, and acting on another session is 403 FOLLOWER_FORBIDDEN. 204, also for a " +
 			"session that never followed the thread, whose leave is recorded, and for one that has left it, which writes " +
 			"nothing. 404 COMMENT_NOT_FOUND, once the follower rule admits the caller, for an id no comment has, or a comment " +
@@ -30,10 +31,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathCommentForAPI, SessionPath: "session_id",
 		IDs: conversations.V2CommentIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, followerSessionBlankRefusal, followOfAnotherSessionRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversations.CommentMissingRefusal, apiasks.FollowerSessionBlankRefusal, apiasks.FollowOfAnotherSessionRefusal,
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
 			{Condition: apicode.ThreadWithoutRoot, Code: apicode.ThreadRootless},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

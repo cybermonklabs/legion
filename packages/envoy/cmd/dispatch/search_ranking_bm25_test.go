@@ -46,6 +46,14 @@ func execForTest(t *testing.T, conn *pgx.Conn, statements ...string) {
 	}
 }
 
+func notesForTest(t *testing.T, conn *pgx.Conn) (notes, held int) {
+	t.Helper()
+	if err := conn.QueryRow(testwait.Context(t), `select count(*), count(*) filter (where written >= pg_snapshot_xmin(pg_current_snapshot())) from search_items_unwritten`).Scan(&notes, &held); err != nil {
+		t.Fatal(err)
+	}
+	return notes, held
+}
+
 func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
@@ -65,6 +73,22 @@ func TestABootOnADatabaseWithBM25IndexesRanksWithBM25AtOnce(t *testing.T) {
 	requireReadPath(t, session, process.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "wide", "narrow")
 	process.requireNoBuiltinRanking(t)
 	process.stopped(t)
+	if notes, _ := notesForTest(t, session); notes == 0 {
+		t.Error("a worker with the lists of each kind cleared the notes of the saved rows, want them left")
+	}
+	testwait.Until(t, "no transaction as old as a saved row's to run, which would keep its note", func() (int, bool) {
+		_, held := notesForTest(t, session)
+		return held, held == 0
+	})
+
+	oneList := startDispatchProcessWith(t, databaseURL, dispatchOptions{SigningKey: multiprocessSigningKey, Env: map[string]string{searchKeywordListSetting: "one"}})
+	oneList.waitHealthy(t)
+	requireReadPath(t, session, oneList.awaitRankedItems(t, "/api/v1/search", rankedKeywords, "", items), "one-wide", "one-narrow")
+	testwait.Until(t, "the worker with the one list to write the indexes out and clear the notes", func() (int, bool) {
+		notes, _ := notesForTest(t, session)
+		return notes, notes == 0
+	})
+	oneList.stopped(t)
 
 	execForTest(t, session, "drop index search_items_bm25_comment")
 	holdKey(t, session, store.SearchIndexLockKey)

@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -167,7 +168,7 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 			}
 			continue
 		}
-		if stored := apitest.DecodeBody[core.MarkV2ForTest](t, response).SnoozedUntil; stored == nil || !apitest.ParseTimestamp(t, *stored).Equal(probe.until) {
+		if stored := apitest.DecodeBody[inbox.MarkV2ForTest](t, response).SnoozedUntil; stored == nil || !apitest.ParseTimestamp(t, *stored).Equal(probe.until) {
 			t.Errorf("snooze %s: answered %s, want snoozed_until %s", probe.name, response.Body.String(), probe.until.Format(time.RFC3339Nano))
 		}
 	}

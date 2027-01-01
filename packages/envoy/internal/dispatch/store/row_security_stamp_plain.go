@@ -28,7 +28,7 @@ func anyOf(conditions []string) string {
 
 func (l RowSecurityList) hasPlainStamp(name string) bool {
 	table := l[name]
-	return table.GenericPlanStamp && table.Class == RowSecurityLink && table.EachTarget && !table.Writer && !table.TargetOnly &&
+	return table.PlainStamp && table.Class == RowSecurityLink && table.EachTarget && !table.Writer && !table.TargetOnly &&
 		!table.SourceRule && table.SourceRuleFor == "" && !l.stampGuardsParent(name) &&
 		!slices.ContainsFunc(table.ownMarkers(), func(marker string) bool { return !table.marksMissingSource(marker) }) &&
 		!slices.ContainsFunc(table.Parents, func(edge RowSecurityParent) bool { return edge.Second }) &&

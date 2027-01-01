@@ -1,0 +1,20 @@
+{"Time":"2026-12-31T02:09:21.946896149Z","Action":"start","Package":"example.test/actualframes"}
+{"Time":"2026-12-31T02:09:21.966214542Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor"}
+{"Time":"2026-12-31T02:09:21.966311807Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor","Output":"=== RUN   TestSuccessor\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966365729Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor/group"}
+{"Time":"2026-12-31T02:09:21.966368381Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group","Output":"=== RUN   TestSuccessor/group\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966375302Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor/group/one"}
+{"Time":"2026-12-31T02:09:21.966378328Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/one","Output":"=== RUN   TestSuccessor/group/one\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966385075Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/one","Output":"--- PASS: TestSuccessor/group/one (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966387931Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor/group/one","Elapsed":0}
+{"Time":"2026-12-31T02:09:21.966397066Z","Action":"run","Package":"example.test/actualframes","Test":"TestSuccessor/group/two"}
+{"Time":"2026-12-31T02:09:21.966399743Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Output":"=== RUN   TestSuccessor/group/two\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966403182Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Output":"--- PASS: TestSuccessor/group/two (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.96640563Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor/group/two","Elapsed":0}
+{"Time":"2026-12-31T02:09:21.966408863Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor/group","Output":"--- PASS: TestSuccessor/group (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966410918Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor/group","Elapsed":0}
+{"Time":"2026-12-31T02:09:21.96641405Z","Action":"output","Package":"example.test/actualframes","Test":"TestSuccessor","Output":"--- PASS: TestSuccessor (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.966416887Z","Action":"pass","Package":"example.test/actualframes","Test":"TestSuccessor","Elapsed":0}
+{"Time":"2026-12-31T02:09:21.966419429Z","Action":"output","Package":"example.test/actualframes","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-31T02:09:21.971200336Z","Action":"output","Package":"example.test/actualframes","Output":"ok  \texample.test/actualframes\t0.024s\n"}
+{"Time":"2026-12-31T02:09:21.971233965Z","Action":"pass","Package":"example.test/actualframes","Elapsed":0.024}

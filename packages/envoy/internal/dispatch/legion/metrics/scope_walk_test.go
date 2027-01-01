@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -45,8 +46,7 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 	observe := func(project, key, field, value string) {
 		t.Helper()
 		moment++
-		exec(`insert into legion_observations (project, issue_key, field, value, observed_at) values ($1, $2, $3, $4::jsonb, $5)`,
-			project, key, field, value, after(float64(moment)/60))
+		exec(legionseed.One, project, key, field, value, after(float64(moment)/60))
 	}
 	tree := func(key, value string) { observe("TREES", key, legion.FieldTree, value) }
 
@@ -79,11 +79,10 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 		select 'U-' || n, 'TREES', 1000 + n, 'An unrelated issue', 'in_progress', lpad((1000 + n)::text, 8, '0'),
 			case when n % 2 = 0 then 'U-' || (n - 1) end, '{"kind":"user","id":"alice"}'::jsonb, $2
 		from generate_series(1, $1::int) as n`, unrelated, after(-1))
-	exec(`
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+	exec(legionseed.Insert+`
 		select 'TREES', 'U-' || n, field, value, $2
 		from generate_series(1, $1::int) as n,
-			lateral (values ('tree', to_jsonb('U-' || (n - (n + 1) % 2))), ('phase', '"testing"'::jsonb)) as observed (field, value)`,
+			lateral (values ('tree', to_jsonb('U-' || (n - (n + 1) % 2))), ('phase', '"testing"'::jsonb)) as observed (field, value)`+legionseed.Project,
 		unrelated, after(-1))
 	exec(`analyze issues, legion_current`)
 	return database
@@ -277,8 +276,8 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	database := scopeHistory(t, 0)
 	ctx := t.Context()
-	const write = `insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('TREES', 'T-9', 'tree', to_jsonb((select string_agg(md5(n::text), '') from generate_series(1, 313) as n)), $1)`
+	const write = legionseed.Insert + `
+		values ('TREES', 'T-9', 'tree', to_jsonb((select string_agg(md5(n::text), '') from generate_series(1, 313) as n)), $1)` + legionseed.Project
 	func() {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -333,8 +332,8 @@ func TestTheDepthOfAnIssueCountsAParentOutsideItsTree(t *testing.T) {
 	exec(`insert into issues (key, project_key, number, title, status, rank, parent_key, created_by, created_at)
 		values ('INFRA-9', 'INFRA', 9, 'A middle issue', 'in_progress', 'v', 'INFRA-1', '{"kind":"user","id":"alice"}'::jsonb, $1)`, after(-1))
 	exec(`update issues set parent_key = 'INFRA-9' where key = 'INFRA-2'`)
-	exec(`insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ('INFRA', 'INFRA-9', $1, '"INFRA-10"'::jsonb, $2), ('INFRA', 'INFRA-2', $1, '"INFRA-1"'::jsonb, $2)`, legion.FieldTree, after(0.5))
+	exec(legionseed.Insert+`
+		values ('INFRA', 'INFRA-9', $1, '"INFRA-10"'::jsonb, $2), ('INFRA', 'INFRA-2', $1, '"INFRA-1"'::jsonb, $2)`+legionseed.Project, legion.FieldTree, after(0.5))
 
 	whole, err := ReadProject(ctx, database.Pool, "INFRA", after(24))
 	if err != nil {

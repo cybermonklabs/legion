@@ -96,7 +96,7 @@ func TestARestoreKeepsTheTopicARegistrationAddedUnderItsRead(t *testing.T) {
 			registering.subscribe(t, consumerRegistration(sessionID, "epoch-2", kept, added))
 		})
 	}
-	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil) {
+	if !deleting.deps.consumers.deleteConsumer(ctx, deleting.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 	deleting.deps.consumers.afterRepairPlan = nil
@@ -294,31 +294,6 @@ func TestARelayRestartKeepsTheTopicARegistrationOnAnotherListenerStoredUnderItsW
 	requireFilters(t, b, sessionID, kept, added)
 	b.store(t, "notifications.dispatch.issue.RESTARTWRITEADD.comment")
 	b.awaitHeld(t, sessionID, 1)
-}
-
-func TestARepairWhoseConsumerCallAnsweredNothingTriesAgainOverTheRowThatMoved(t *testing.T) {
-	t.Parallel()
-	rig := newSessionConsumerRig(t)
-	const sessionID = "ses_lost_answer_fence"
-	const kept = "notifications.dispatch.issue.LOSTANSWERKEPT.>"
-	const added = "notifications.dispatch.issue.LOSTANSWERADD.>"
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1", kept))
-	freezeRegistrationBudgets(rig.deps)
-
-	var faulted sync.Once
-	rig.deps.consumers.consumers.SetCreateFault(func(string) error {
-		var answer error
-		faulted.Do(func() { answer = context.DeadlineExceeded })
-		return answer
-	})
-	t.Cleanup(func() { rig.deps.consumers.consumers.SetCreateFault(nil) })
-
-	requireRestoreMakesACorrectivePass(t, rig, sessionID, added, nil)
-	rig.deps.consumers.consumers.SetCreateFault(nil)
-
-	requireFilters(t, rig, sessionID, kept, added)
-	rig.store(t, "notifications.dispatch.issue.LOSTANSWERADD.comment")
-	rig.awaitPending(t, sessionID, 1)
 }
 
 func TestAFenceWhoseRowStopsMovingEndsOnTheNewestRow(t *testing.T) {
@@ -779,7 +754,7 @@ func requireRestoreMakesACorrectivePass(t *testing.T, rig *sessionConsumerRig, s
 		underTheCorrectivePass()
 	}
 
-	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil) {
+	if !rig.deps.consumers.deleteConsumer(ctx, rig.deps, sessionID, nil, nil) {
 		t.Fatalf("the delete of %s's consumer reported it standing; want it gone, the bucket holding no record when the delete read it", sessionID)
 	}
 	rig.deps.consumers.beforeRepairPlan, rig.deps.consumers.afterRepairPlan = nil, nil

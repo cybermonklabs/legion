@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -301,13 +302,13 @@ func requireIntakesRefused(t *testing.T, stop func(), err error, connected []str
 	}
 }
 
-func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
+func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var connected []string
 	connect := func(name string) (*envoybustest.Client, error) {
 		connected = append(connected, name)
-		if name != ciRecordWatchConnectionName {
+		if name != ciRecordWatchConnectionName && name != pullIntakeConnectionName {
 			return nil, fmt.Errorf("unexpected intake connection %q", name)
 		}
 		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
@@ -316,7 +317,7 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 	leases := deliveryTestIntakeLeases(t, pool)
 	held := func() string {
 		t.Helper()
-		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name`)
+		rows, err := pool.Query(ctx, `select name from duty_holds where expires_at > now() order by name collate "C"`)
 		if err != nil {
 			t.Fatalf("read the holds: %v", err)
 		}
@@ -335,40 +336,100 @@ func TestIntakesWithoutTheAppStartOnlyTheCIRecordWatch(t *testing.T) {
 		t.Fatalf("without a pool: connections %v, holds %q; want neither", connected, held())
 	}
 
-	t.Run("a dependency the CI record watch needs is refused before it connects", func(t *testing.T) {
+	t.Run("a missing lease is refused before connecting", func(t *testing.T) {
 		var refusedConnects []string
 		stop, err := StartIntakes(ctx, IntakeDeps{
 			Connect: func(name string) (*envoybustest.Client, error) {
 				refusedConnects = append(refusedConnects, name)
 				return nil, errors.New("connected")
 			},
-			Pool: pool,
+			Pool: pool, Broker: events.NewBroker(), Attributor: NewAttributor(),
 		})
-		requireIntakesRefused(t, stop, err, refusedConnects, "the CI record watch needs Leases (the delivery durable's)")
+		requireIntakesRefused(t, stop, err, refusedConnects, "the CI record watch and pull request intake need Leases (the delivery durable's)")
+	})
+
+	js := publisher.JS()
+	stream := testnatsstream.NotificationsStream
+	shared := deliveryConsumerConfig(tuningFor(t))
+	if _, err := js.AddConsumer(stream, &shared); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish("notifications.github.acme.widgets.workflow.build.completed", []byte(`{}`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the workflow event to reach the shared durable's backlog", func() (string, bool) {
+		info, err := js.ConsumerInfo(stream, shared.Durable)
+		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.NumPending == 1
 	})
 
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stop, err = StartIntakes(watchCtx, IntakeDeps{Connect: connect, Pool: pool, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
+	logs := captureIntakeLogs(t)
+	capHeadWriteDeliveriesAt(t, 1)
+	stop, err = startIntakes(watchCtx, tuningFor(t), IntakeDeps{Connect: connect, Pool: pool, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "only the CI record watch to take its hold", func() (string, bool) {
+	testwait.Until(t, "the CI record watch and pull request durable to take their holds", func() (string, bool) {
 		holds := held()
-		return holds, holds == ciRecordWatchHoldName
+		return holds, holds == intakeHoldName(bus.DispatchPullRequestDurable)+","+ciRecordWatchHoldName
 	})
-	if !slices.Equal(connected, []string{ciRecordWatchConnectionName}) {
-		t.Errorf("without the app: connections %v; want only %q", connected, ciRecordWatchConnectionName)
+	if !slices.Equal(connected, []string{ciRecordWatchConnectionName, pullIntakeConnectionName}) {
+		t.Errorf("without a GitHub reader: connections %v, want the CI record watch and pull request intake", connected)
+	}
+
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint reject_pull_write check (number <> 91) not valid`); err != nil {
+		t.Fatal(err)
+	}
+	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, mergeEnvelope(91, watchH1))
+	testwait.Until(t, "the pull intake to acknowledge the exhausted write", func() (string, bool) {
+		info, err := js.ConsumerInfo(stream, bus.DispatchPullRequestDurable)
+		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.AckFloor.Stream >= seq
+	})
+	var owed int
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("an exhausted pull intake write left %d owed deliveries, want one, err = %v", owed, err)
+	}
+	if !slices.ContainsFunc(logs(), func(line map[string]any) bool {
+		return line["level"] == "INFO" && line["msg"] == eventSavedLine &&
+			strings.Contains(fmt.Sprint(line["error"]), "reject_pull_write")
+	}) {
+		t.Error("the exhausted pull intake write did not log the saved envelope")
+	}
+	if _, err := pool.Exec(ctx, `alter table pull_request_heads drop constraint reject_pull_write`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into applied_deliveries (delivery_id, effect, applied_at)
+		values ('old-pull-event', $1, now() - interval '8 days'),
+		       ('old-reader-head', $2, now() - interval '8 days')
+	`, effectPullRequestEvent, effectPullRequestHead); err != nil {
+		t.Fatal(err)
+	}
+	NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReplayPullRequestsWithoutReader(true).runOnce(ctx)
+	if heads := count(t, ctx, pool, `select count(*) from pull_request_heads where number = 91 and state = 'merged'`); heads != 1 {
+		t.Fatalf("the pass without a reader recovered %d merged pull request heads, want one", heads)
+	}
+	if err := pool.QueryRow(ctx, `select count(*) from delivery_owed_envelopes`).Scan(&owed); err != nil || owed != 1 {
+		t.Fatalf("the recovered head left %d owed deliveries, want one for the reader, err = %v", owed, err)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-pull-event'`); got != 0 {
+		t.Errorf("the pass without a reader left %d expired pull event effects, want none", got)
+	}
+	if got := count(t, ctx, pool, `select count(*) from applied_deliveries where delivery_id = 'old-reader-head'`); got != 1 {
+		t.Errorf("the pass without a reader left %d reader head effects, want one", got)
 	}
 	cancel()
-	testwait.Returns(t, "the stop of the CI record watch", stop)
+	testwait.Returns(t, "the stop of the CI record watch and pull request intake", stop)
 	if holds := held(); holds != "" {
 		t.Errorf("holds after stopping the watch = %q, want none", holds)
 	}
-	for _, durable := range []string{consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable} {
-		if _, err := publisher.JS().ConsumerInfo(testnatsstream.NotificationsStream, durable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
-			t.Errorf("%s with no GitHub App: %v, want no such durable", durable, err)
-		}
+	info, err := js.ConsumerInfo(stream, shared.Durable)
+	if err != nil || info.PushBound || info.NumPending != 2 || info.Delivered.Consumer != 0 {
+		t.Errorf("without a GitHub reader the shared durable = %+v, %v; want an unbound durable with both events pending", info, err)
+	}
+	if _, err := js.ConsumerInfo(stream, consumernames.DispatchJobDurable); !errors.Is(err, natsgo.ErrConsumerNotFound) {
+		t.Errorf("job durable without a GitHub reader: %v, want no such durable", err)
 	}
 }
 

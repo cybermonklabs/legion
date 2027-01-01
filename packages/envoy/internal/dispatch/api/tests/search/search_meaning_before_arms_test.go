@@ -27,7 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	apisearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -156,7 +157,7 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				(*api.ServerReadWorkersForTest(served)).Wait()
 			}()
 			apitest.CreateTestProject(t, handler, beforeArmsLarge, beforeArmsSmall, beforeArmsHidden)
-			setEmbeddingsTriggers(t, ctx, database, "disable", "meaning_vectors_insert", "meaning_vectors_update")
+			setTableTriggers(t, ctx, database, "embeddings", "disable", "meaning_vectors_insert", "meaning_vectors_update")
 			withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
 				for _, rows := range []beforeArmsRows{
 					{beforeArmsLarge, 1, 120, 10, beforeArmsArc, 0.60, 0.30},
@@ -169,8 +170,9 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 					rows.write(t, database)
 				}
 			})
-			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
-			apitest.SeedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
+			setTableTriggers(t, ctx, database, "embeddings", "enable", "meaning_vectors_insert", "meaning_vectors_update")
+			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
+			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)
 			apitest.SeedExec(t, database, "a few documents", `insert into artifacts (project_key, issue_key, slug, name, kind, created_by)
@@ -258,9 +260,9 @@ func (m *beforeArmsMode) send(t *testing.T, method, target string, body any, rea
 	response := apitest.WantStatus(t, method+" "+target+" as "+reader, apitest.DispatchRequest(t, m.handler, method, target, body, reader), http.StatusOK)
 	api.ServerDetachedForTest(m.served).Wait()
 	sent := m.tracer.take()
-	pids := map[uint32]bool{}
+	pids, past := map[uint32]bool{}, strings.Contains(target, "as_of=")
 	for _, statement := range sent {
-		if statement.sql == core.MeaningArmsExportSQLForTest {
+		if !past && statement.sql == searchkit.MeaningArmsExportSQLForTest {
 			t.Errorf("%s %s exported its snapshot", method, target)
 		}
 		if beforeArmsRanks(statement.sql) {
@@ -308,7 +310,7 @@ func beforeArmsAnswer(t *testing.T, target, body string) (lines, items []string)
 	var capped bool
 	var degraded string
 	if strings.HasPrefix(target, "/api/v2/") {
-		var page apiMoveSearch.SearchResultsV2ForTest
+		var page apisearch.SearchResultsV2ForTest
 		if err := json.Unmarshal([]byte(body), &page); err != nil {
 			t.Fatalf("decode the answer of %s: %v", target, err)
 		}
@@ -343,7 +345,7 @@ func beforeArmsBound(statement string, arguments []any) []any {
 func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement string, arguments []any, settings []string, read func(rows pgx.Rows) (T, error)) T {
 	t.Helper()
 	ctx := t.Context()
-	tx, err := database.Pool.BeginTx(ctx, core.PresentSearchTxForTest)
+	tx, err := database.Pool.Snapshot(ctx)
 	if err != nil {
 		t.Fatalf("begin %s: %v", what, err)
 	}
@@ -363,6 +365,23 @@ func beforeArmsQuery[T any](t *testing.T, database *store.Store, what, statement
 		t.Fatalf("read %s: %v", what, err)
 	}
 	return answer
+}
+
+func beforeArmsCounted(t *testing.T, database *store.Store, what string, sent []forcedWalkSent, arguments []any) []any {
+	t.Helper()
+	for _, count := range sent {
+		if !strings.HasPrefix(count.sql, bm25CountSQLStart) {
+			continue
+		}
+		last := len(arguments) - 1
+		if _, number := arguments[last].(int64); !number {
+			t.Fatalf("%s bound %T as its page's last argument, want the number of matches", what, arguments[last])
+		}
+		arguments[last] = beforeArmsQuery(t, database, what+"'s count", count.sql, forcedWalkArgs(count.args), nil, func(rows pgx.Rows) (int64, error) {
+			return pgx.CollectExactlyOneRow(rows, pgx.RowTo[int64])
+		})
+	}
+	return arguments
 }
 
 func beforeArmsRequireSame(t *testing.T, what string, got, want []string) {
@@ -413,42 +432,42 @@ func (f beforeArmsForm) words(t *testing.T) string {
 }
 
 func beforeArmsForms() []beforeArmsForm {
-	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apiMoveSearch.SearchMaxLimitForTest)
+	query := fmt.Sprintf("q=%s&limit=%d", beforeArmsWord, apisearch.SearchMaxLimitForTest)
 	v1, v2 := "/api/v1/search/results?"+query, "/api/v2/search-results?"+query
-	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apiMoveSearch.SearchMaxLimitForTest)
+	named := fmt.Sprintf("/api/v1/search/results?q=%s+%s-7&limit=%d", beforeArmsWord, beforeArmsLarge, apisearch.SearchMaxLimitForTest)
 	large, small := "&project="+beforeArmsLarge, "&project="+beforeArmsSmall
 	from := "&from=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	window := from + "&to=" + url.QueryEscape(beforeArmsBase.Add(110*time.Minute+30*time.Second).Format(time.RFC3339))
 	since := "&updated_since=" + url.QueryEscape(beforeArmsBase.Format(time.RFC3339))
 	forms := []beforeArmsForm{
-		{"every project", v1, "every all", core.SearchShapeMeaningEveryForTest, false, true},
-		{"every project, naming an issue", named, "every all", core.SearchShapeMeaningEveryForTest, false, true},
-		{"one project", v1 + large, "scoped all", core.SearchShapeMeaningScopedForTest, false, true},
-		{"one project, naming an issue", named + large, "scoped all", core.SearchShapeMeaningScopedForTest, false, true},
-		{"one project whose walks come back short", v1 + small, "scoped all", core.SearchShapeMeaningScopedForTest, false, false},
-		{"several projects", v2 + large + small, "several all", core.SearchShapeMeaningScopedForTest, false, true},
-		{"every project, by one author", v1 + "&author=alice", "joined all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"every project, of one status", v1 + "&status=todo", "joined all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"every project, updated since", v1 + since, "joined all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"one project, by one author", v1 + "&author=alice" + large, "joined all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"one project whose walks come back short, by one author", v1 + "&author=alice" + small, "joined all", core.SearchShapeMeaningJoinedForTest, false, false},
-		{"several projects, updated since", v2 + large + small + from, "several joined all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"every project in a date window", v2 + window, "joined until all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"several projects in a date window", v2 + large + small + window, "several joined until all", core.SearchShapeMeaningJoinedForTest, false, true},
-		{"every project at a past time", v1, "past every all ranked", core.SearchShapeMeaningAsOfForTest, true, true},
-		{"one project at a past time", v1 + large, "past scoped all ranked", core.SearchShapeMeaningAsOfScopedForTest, true, true},
-		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", core.SearchShapeMeaningAsOfForTest, true, true},
-		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", core.SearchShapeMeaningAsOfScopedForTest, true, true},
+		{"every project", v1, "every all", searchkit.SearchShapeMeaningEveryForTest, false, true},
+		{"every project, naming an issue", named, "every all", searchkit.SearchShapeMeaningEveryForTest, false, true},
+		{"one project", v1 + large, "scoped all", searchkit.SearchShapeMeaningScopedForTest, false, true},
+		{"one project, naming an issue", named + large, "scoped all", searchkit.SearchShapeMeaningScopedForTest, false, true},
+		{"one project whose walks come back short", v1 + small, "scoped all", searchkit.SearchShapeMeaningScopedForTest, false, false},
+		{"several projects", v2 + large + small, "several all", searchkit.SearchShapeMeaningScopedForTest, false, true},
+		{"every project, by one author", v1 + "&author=alice", "joined all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"every project, of one status", v1 + "&status=todo", "joined all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"every project, updated since", v1 + since, "joined all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"one project, by one author", v1 + "&author=alice" + large, "joined all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"one project whose walks come back short, by one author", v1 + "&author=alice" + small, "joined all", searchkit.SearchShapeMeaningJoinedForTest, false, false},
+		{"several projects, updated since", v2 + large + small + from, "several joined all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"every project in a date window", v2 + window, "joined until all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"several projects in a date window", v2 + large + small + window, "several joined until all", searchkit.SearchShapeMeaningJoinedForTest, false, true},
+		{"every project at a past time", v1, "past every all ranked", searchkit.SearchShapeMeaningAsOfForTest, true, true},
+		{"one project at a past time", v1 + large, "past scoped all ranked", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
+		{"every project at a past time, by one author", v1 + "&author=alice", "past every all whole", searchkit.SearchShapeMeaningAsOfForTest, true, true},
+		{"one project at a past time, by one author", v1 + "&author=alice" + large, "past scoped all whole", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true},
 	}
-	for index, kind := range core.SearchIndexedKindsForTest {
-		arm, only := core.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
+	for index, kind := range searchkit.SearchIndexedKindsForTest {
+		arm, only := searchkit.SearchMeaningUnindexedKindsForTest&(1<<index) == 0, v1+"&kind="+kind
 		forms = append(forms,
-			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, core.SearchShapeMeaningEveryForTest, false, arm},
-			beforeArmsForm{"one project, " + kind + " alone", only + large, "scoped " + kind, core.SearchShapeMeaningScopedForTest, false, arm})
+			beforeArmsForm{"every project, " + kind + " alone", only, "every " + kind, searchkit.SearchShapeMeaningEveryForTest, false, arm},
+			beforeArmsForm{"one project, " + kind + " alone", only + large, "scoped " + kind, searchkit.SearchShapeMeaningScopedForTest, false, arm})
 		if arm {
 			forms = append(forms,
-				beforeArmsForm{"every project at a past time, " + kind + " alone", only, "past every " + kind + " ranked", core.SearchShapeMeaningAsOfForTest, true, true},
-				beforeArmsForm{"one project at a past time, " + kind + " alone", only + large, "past scoped " + kind + " ranked", core.SearchShapeMeaningAsOfScopedForTest, true, true})
+				beforeArmsForm{"every project at a past time, " + kind + " alone", only, "past every " + kind + " ranked", searchkit.SearchShapeMeaningAsOfForTest, true, true},
+				beforeArmsForm{"one project at a past time, " + kind + " alone", only + large, "past scoped " + kind + " ranked", searchkit.SearchShapeMeaningAsOfScopedForTest, true, true})
 		}
 	}
 	return forms
@@ -458,13 +477,13 @@ func beforeArmsArmRows(t *testing.T, database *store.Store, what, statement stri
 	t.Helper()
 	head, _, _ := strings.Cut(statement, beforeArmsPage)
 	bound := slices.Clone(beforeArmsBound(head, arguments))
-	unread := core.SearchParamsUnreadForTest(head, len(bound))
+	unread := searchkit.SearchParamsUnreadForTest(head, len(bound))
 	for _, number := range unread {
 		bound[number-1] = nil
 	}
 	arms := "select * from meaning_issue union all select * from meaning_ask union all select * from meaning_message"
-	return beforeArmsQuery(t, database, what, head+core.MeaningArmsUnreadSQLForTest(unread)+
-		"select * from ("+arms+") a("+core.MeaningArmColumnNamesForTest+") order by a.kind, a.r desc, a.id", bound, settings,
+	return beforeArmsQuery(t, database, what, head+searchkit.MeaningArmsUnreadSQLForTest(unread)+
+		"select * from ("+arms+") a("+searchkit.MeaningArmColumnNamesForTest+") order by a.kind, a.r desc, a.id", bound, settings,
 		func(rows pgx.Rows) ([]string, error) {
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
 				values, err := row.Values()
@@ -492,10 +511,10 @@ func requireMainsSearches(t *testing.T, past bool) {
 				}
 				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
 				got, _ := beforeArmsAnswer(t, target, body)
-				arguments := beforeArmsBound(statement, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args))
+				arguments := beforeArmsBound(statement, beforeArmsCounted(t, database, form.name, sent, forcedWalkArgs(beforeArmsSent(t, form.name, sent, beforeArmsPage).args)))
 				read := func(settings []string) []string {
 					found := beforeArmsQuery(t, database, form.name, statement, arguments, settings, func(rows pgx.Rows) (displaymodel.SearchResponse, error) {
-						return core.ScanSearchRowsForTest(rows, form.words(t), apiMoveSearch.SearchMaxLimitForTest, 0, false)
+						return searchkit.ScanSearchRowsForTest(rows, form.words(t), apisearch.SearchMaxLimitForTest, 0, false)
 					})
 					return beforeArmsLines(found.Results, found.Total, found.Reachable, found.TotalCapped)
 				}
@@ -540,6 +559,8 @@ func TestASearchBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 // TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows holds a search at a past time to
 // main's statement with its arms read exactly: such a search compares every text, so it finds the
 // nearest windows that main's walk leaves out. The control shows that the walk does leave them out.
+// A search at a past time reads on a second connection whichever way the vector arms are set, so it
+// alone may export its snapshot.
 func TestASearchAtAPastTimeBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 	t.Parallel()
 	requireMainsSearches(t, true)
@@ -579,7 +600,7 @@ func TestARelatedCheckBeforeTheVectorArmsRunAnswersMainsRows(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				arguments := []any{embed.Literal(apitest.QueryVector()), project.key, identity, core.SearchMeaningFloorForTest, contracts.SearchKindDepth,
+				arguments := []any{embed.Literal(apitest.QueryVector()), project.key, identity, searchkit.SearchMeaningFloorForTest, contracts.SearchKindDepth,
 					refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
 				what := "the leg to projects other than " + project.key
 				read := func(settings []string) []string {
@@ -655,7 +676,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 		}
 		cut := beforeArmsCut(t, database, mode.served)
 		for _, kind := range []string{"issue", "ask", "message"} {
-			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apiMoveSearch.SearchMaxLimitForTest)
+			present := fmt.Sprintf("/api/v1/search/results?q=%s&kind=%s&limit=%d", beforeArmsWord, kind, apisearch.SearchMaxLimitForTest)
 			for _, search := range []struct {
 				name, target string
 				whole        bool
@@ -695,7 +716,7 @@ func TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow(t *testing.T) {
 				for _, item := range slices.Concat(made.Related, made.OtherProjects) {
 					items = append(items, item.Kind+" "+item.ID)
 				}
-				if len(made.Related) == 0 || made.Search != core.RelatedMeaningAndKeywords {
+				if len(made.Related) == 0 || made.Search != searchkit.RelatedMeaningAndKeywords {
 					t.Errorf("the check as %s offers %v, searched by %s; want related items by meaning and keywords", reader, items, made.Search)
 				}
 				return items
@@ -781,7 +802,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 			response := get(t, token, path)
 			found := apitest.DecodeBody[displaymodel.SearchResponse](t, response)
 			api.ServerDetachedForTest(rig.Served).Wait()
-			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, core.SearchShapeVectorsForTest) != arms {
+			if shape := oneSearchRecord(t, rig.Database, "id = $1::uuid", found.SearchID).Shape; strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) != arms {
 				t.Fatalf("GET %s ran as %q, want the arms over meaning_vectors run: %t", path, shape, arms)
 			}
 			return response, found
@@ -815,7 +836,7 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 		at := slices.IndexFunc(related.Related, func(item displaymodel.WriteSuggestion) bool {
 			return item.Kind == "document" && item.ID == plan.ID
 		})
-		if at < 0 || related.Search != core.RelatedMeaningAndKeywords {
+		if at < 0 || related.Search != searchkit.RelatedMeaningAndKeywords {
 			t.Fatalf("the related check did not find the plan %s with its meaning stage: %s", plan.ID, response.Body)
 		}
 		requireSnippet("the related check", related.Related[at].Snippet, string(related.Related[at].SnippetTree))

@@ -1,22 +1,8 @@
 package gcp
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
-	"math/big"
-	"os"
-	"path/filepath"
-	"testing"
-	"time"
-
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/natsversion"
@@ -29,6 +15,7 @@ var (
 	ShellCommandUntilTheTestDeadline = shellCommandUntilTheTestDeadline
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
+	NewDispatchMigrateJob            = newDispatchMigrateJob
 )
 
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -71,7 +58,7 @@ func HubAuthorization(users []NATSUserArgs, listenerMachineID, listenerNKey stri
 // protected subject, with the seeded listener declared at listenerPath, for the test of how it
 // names the hub's own listener's user and the session user.
 func RefuseProtectedSubjects(auth core.Authorization, listenerPath string) error {
-	return refuseProtectedSubjects(auth, &listenerUser{path: listenerPath})
+	return auth.RefuseProtectedSubjects(listenerPath)
 }
 
 // AuthorizationRefusal is both hubs' naming of a refusal of their authorization's render.
@@ -297,6 +284,10 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 	return renderKubeconfig(endpoint, ca, name)
 }
 
+func RefuseGkeCluster(endpoint, ca, name string) error {
+	return refuseGkeCluster(endpoint, ca, name)
+}
+
 func DispatchListenerEnvError(hostname, url string) error {
 	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
@@ -329,33 +320,4 @@ func RefuseClusteredHubFile(authConf, natsImage string, rule natsversion.HubRule
 	s := clusteredHubSettings{name: "envoy-nats", fileConfigMap: "envoy-nats-config-example", authConf: authConf}
 	s.images.nats = natsImage
 	return refuseClusteredHubFile(s, rule)
-}
-
-// WebsocketTLS writes a certificate for the hub's WebSocket listener and its key into a directory of its own,
-// as tls.crt and tls.key, and gives the client's configuration that takes that certificate alone.
-func WebsocketTLS(t *testing.T) (string, *tls.Config) {
-	t.Helper()
-	dir := t.TempDir()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "nats.internal.example"},
-		DNSNames:     []string{"nats.internal.example"},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-		IsCA:         true, BasicConstraintsValid: true,
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	require.NoError(t, err)
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	require.NoError(t, err)
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.crt"), certPEM, 0o600))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "tls.key"), pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600))
-	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(certPEM))
-	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }

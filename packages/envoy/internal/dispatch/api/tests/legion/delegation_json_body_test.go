@@ -13,7 +13,8 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -22,7 +23,7 @@ import (
 
 func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := testserver.NewDelegationAPIRig(t)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "One JSON value")
 	operations := delegationOperations("/api/v2", rig.Scene(t, own))
 	operationOf := func(route core.ApiRouteForTest) (operation apitest.DelegationOperation, values core.StepPathForTest) {
@@ -53,14 +54,12 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), length
 		return rig.Serve(request)
 	}
-	delegates := func(route core.ApiRouteForTest) bool {
-		return route.Version == core.ApiV2ForTest && route.Delegation != ""
-	}
-	visits := apptest.VisitsOf(t, true, delegates)
+	walked := 0
 	for _, route := range apptest.ReadOnlyTable() {
-		if !delegates(route) {
+		if route.Version != core.ApiV2ForTest || route.Delegation == "" {
 			continue
 		}
+		walked++
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
 			operation, values := operationOf(route)
 			if values == nil {
@@ -68,7 +67,7 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 			}
 			requireCheck := func(what, body, code string) {
 				t.Helper()
-				advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, class, *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{
+				advice := testserver.DirectStepAdvice(t, rig.BrokerTokenRig, class, *requestkit.NewPlannedStepForTest(requestkit.PlannedStepFieldsForTest{
 					Route: &route, Path: operation.Path, Values: values, Body: []byte(body),
 				}))
 				if advice.Step.Verdict == "allowed" || advice.Step.Code != code {
@@ -103,7 +102,9 @@ func TestADelegatedBodyIsOneJSONValue(t *testing.T) {
 				}
 			}
 			delegationUnchanged(t, rig, before, "a body that is not one JSON value")
-			visits.Add(route)
 		})
+	}
+	if walked == 0 {
+		t.Fatal("the route table holds no route to walk")
 	}
 }

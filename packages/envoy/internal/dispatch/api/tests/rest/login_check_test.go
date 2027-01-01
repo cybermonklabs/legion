@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
@@ -113,11 +113,10 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	bob := "bob"
 	writes := 0
-	visits := apptest.VisitsOf(t, false, func(route core.ApiRouteForTest) bool { return route.Method != http.MethodGet })
-	for _, route := range testserver.ServedRoutes(served) {
+	for _, route := range api.ServerRoutesForTest(served) {
 		if route.Method == http.MethodGet {
 			continue
 		}
@@ -133,7 +132,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			path = append(path, segment)
 		}
 		callers := []string{"alice"}
-		if len(api.CallerRuleScopesForTest(route.Caller)) == 0 {
+		if len(requestkit.CallerRuleScopesForTest(route.Caller)) == 0 {
 			callers = append(callers, "agent-token")
 		}
 		for _, caller := range callers {
@@ -151,7 +150,6 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}
 		}
-		visits.Add(route)
 	}
 	if writes == 0 {
 		t.Fatal("the routes table holds no write route")

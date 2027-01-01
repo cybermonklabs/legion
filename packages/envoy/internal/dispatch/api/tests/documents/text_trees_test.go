@@ -134,7 +134,7 @@ func TestEveryWriteOfAStoredTextStoresItsDisplayTree(t *testing.T) {
 	})
 
 	t.Run("a review with a reason", func(t *testing.T) {
-		reviewed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews",
+		reviewed := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews",
 			map[string]any{"state": "changes_requested", "reason": reviewReason}, "alice")
 		if reviewed.Code != http.StatusCreated {
 			t.Fatalf("review the document: status=%d body=%s", reviewed.Code, reviewed.Body.String())
@@ -158,7 +158,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 	}
 
 	t.Run("a new issue's spec and a named version over it", func(t *testing.T) {
-		named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 			map[string]string{"summary": "the plan as it stands"}, "alice")
 		if named.Code != http.StatusCreated {
 			t.Fatalf("write a named version: status=%d body=%s", named.Code, named.Body.String())
@@ -172,7 +172,7 @@ func TestDocumentWritesLeaveTheirDisplayTreeToTheFirstRead(t *testing.T) {
 
 	t.Run("a document upload", func(t *testing.T) {
 		uploaded := testserver.UploadIssueDocument(t, handler, issue.Key, "Design notes.md", apitest.UnshownText("# Design\n\nThe **notes** are here.\n"))
-		firstReadStores(t, "an uploaded document", "/api/v1/artifacts/"+uploaded.ID+"/text", testserver.DocumentMarkdown(t, handler, uploaded.ID))
+		firstReadStores(t, "an uploaded document", "/api/v2/artifacts/"+uploaded.ID+"?include=text", testserver.DocumentMarkdown(t, handler, uploaded.ID))
 	})
 }
 

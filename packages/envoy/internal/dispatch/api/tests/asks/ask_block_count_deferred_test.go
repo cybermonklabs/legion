@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -60,11 +61,11 @@ func settleDeferredCitation(t *testing.T, markdown string) deferredCitation {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A long document", markdown)
 	ask := testwait.Until(t, "the question block q1 to settle into an ask (the ask last listed)", func() (string, bool) {
-		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks?state=all", nil, "alice")
+		listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?state=all&limit=200", nil, "alice")
 		if listed.Code != http.StatusOK {
 			t.Fatalf("list the issue's asks: status=%d body=%s", listed.Code, listed.Body.String())
 		}
-		for _, opened := range apitest.DecodeBody[[]model.Ask](t, listed) {
+		for _, opened := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, listed).Items {
 			if opened.BlockID != nil && *opened.BlockID == "q1" {
 				return opened.ID, true
 			}

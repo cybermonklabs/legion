@@ -10,19 +10,28 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/sjawhar/legion/atefake"
+	"github.com/sjawhar/legion/atefake/internal/fork/preview"
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 )
 
 const defaultAddr = "127.0.0.1:8543"
-const usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl create|get|suspend|resume|revert|delete|crash|drain|terminate [flags]"
+
+var ctlOps = []string{"create", "get", "suspend", "resume", "revert", "delete", "crash", "drain", "terminate"}
+
+var usage = "usage: legion-atefake serve --listen ADDR --state DIR [--config FILE] | ctl " + strings.Join(ctlOps, "|") + " [flags]"
+
+var errPreviewNotCreate = errors.New("--preview applies to create only")
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -130,12 +139,11 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return errors.New(usage)
 	}
 	op := args[0]
-	switch op {
-	case "create", "get", "suspend", "resume", "revert", "delete", "crash", "drain", "terminate":
-	case "-h", "--help":
+	switch {
+	case op == "-h" || op == "--help":
 		fmt.Fprintln(out, usage)
 		return nil
-	default:
+	case !slices.Contains(ctlOps, op):
 		return fmt.Errorf("unknown ctl operation %q", op)
 	}
 	fs := flag.NewFlagSet("ctl "+op, flag.ContinueOnError)
@@ -145,6 +153,7 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	name := fs.String("actor", "", "actor name")
 	uid := fs.String("uid", "", "expected actor UID (reads the current UID if omitted)")
 	template := fs.String("template", "local", "template name for create")
+	optIn := fs.Bool("preview", false, "send the "+preview.Header+" header with create, which a create from a template with an external volume needs")
 	worker := fs.String("worker", "local", "worker name for drain or terminate")
 	deadline := fs.Duration("timeout", 10*time.Second, "RPC deadline")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -153,6 +162,9 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	workerOp := op == "drain" || op == "terminate"
 	if fs.NArg() != 0 || !workerOp && *name == "" {
 		return errors.New("actor operations require --actor NAME; worker operations use --worker NAME")
+	}
+	if *optIn && op != "create" {
+		return errPreviewNotCreate
 	}
 	if err := loopback(*addr); err != nil {
 		return err
@@ -176,6 +188,9 @@ func ctl(ctx context.Context, args []string, out, errOut io.Writer) error {
 	var result proto.Message
 	switch op {
 	case "create":
+		if *optIn {
+			ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
+		}
 		result, err = c.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: *space, Name: *name}, ActorTemplate: &ateapi.ObjectRef{Atespace: *space, Name: *template}}})
 	case "get":
 		result, err = c.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})

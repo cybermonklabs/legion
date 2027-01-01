@@ -15,7 +15,7 @@
     },
     "attempts": {
       "items": {
-        "$ref": "#/components/schemas/TaskAttempt"
+        "$ref": "#/components/schemas/WorkflowAttemptRead"
       },
       "type": "array"
     },
@@ -148,6 +148,7 @@
     }
   },
   "required": [
+    "attempts",
     "status",
     "labeled",
     "parent",

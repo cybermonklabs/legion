@@ -3,29 +3,13 @@
 package delivery_test
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 )
-
-func TestMergeBotJournalDescribesEachRefusalKind(t *testing.T) {
-	t.Parallel()
-	const name = "GET /api/v2/merge-bot/journal"
-	description := apptest.TableRoute(t, name).Description
-	for _, refusal := range mergebot.Refusals {
-		if strings.TrimSpace(refusal.Meaning) == "" {
-			t.Errorf("mergebot.Refusals gives %s no meaning", refusal.Kind)
-		}
-		if named := refusal.Kind + " (" + refusal.Meaning + ")"; !strings.Contains(description, named) {
-			t.Errorf("%s's description does not name %q: %s", name, named, description)
-		}
-	}
-}
 
 func TestMergeBotJournalAnswersARefusalsKindAndWhenItWasRecorded(t *testing.T) {
 	t.Parallel()

@@ -37,10 +37,14 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_sockets":                       false,
 	"envoy_dispatch_document_editors":              false,
 	"envoy_dispatch_room_resident_bytes":           false,
+	"envoy_dispatch_room_charged_bytes":            false,
+	"envoy_dispatch_live_heap_bytes":               false,
 	"envoy_dispatch_room_append_queue_max_updates": false,
 	"envoy_dispatch_room_sync_sends_total":         false,
 	"envoy_dispatch_room_sync_drops_total":         false,
 	"envoy_dispatch_room_bus_sends_total":          false,
+	"envoy_dispatch_block_index_left_total":        false,
+	"envoy_dispatch_block_index_owed_seconds":      true,
 	"envoy_dispatch_room_bus_drops_total":          false,
 	"envoy_dispatch_ci_oldest_unread_head_seconds": false,
 	"envoy_dispatch_ci_unread_undated_heads":       false,
@@ -51,9 +55,10 @@ var newSeries = map[string]bool{
 	"envoy_dispatch_db_table_bytes":                false,
 	"envoy_dispatch_db_index_bytes":                false,
 	"envoy_dispatch_db_sizes_read_at_seconds":      false,
+	"envoy_dispatch_github_snippet_wait_seconds":   true,
 }
 
-var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index"}
+var newSeriesLabels = []string{"type", "destination", "kind", "channel", "event", "projection", "outcome", "result", "table", "index", "operation", "write", "reason", "actor"}
 
 type labelScale struct{ projects, issues, sessions, roles, people int }
 
@@ -93,6 +98,7 @@ func TestNewSeriesLabelsAreBounded(t *testing.T) {
 }
 
 var undrivenSeries = map[string]string{
+	"envoy_dispatch_block_index_owed_seconds":   "every write here indexes its own version; the series carries no label (TestAWriteThatLeavesItsIndexWakesThePassThatCompletesIt)",
 	"envoy_dispatch_ci_unread_undated_heads":    "the server has no GitHub App, so it runs no CI reconcile; the series carries no label (TestOldestUnreadHeadAgeIsServedByEveryProcess)",
 	"envoy_dispatch_webhook_projection_seconds": "no GitHub message reaches the delivery intake; its event and projection labels are closed sets (TestAHeadAndACheckStatesWriteAreTimed)",
 }
@@ -181,6 +187,9 @@ func newSeriesLabelSets(t *testing.T, scale labelScale) map[string]map[string]bo
 	text := scrapeMetrics(t, process)
 	if got := metricSample(t, text, store.CIReceiptsSetAsideMetric); got != float64(scale.issues) {
 		t.Errorf("%s = %v, want %d seeded receipts", store.CIReceiptsSetAsideMetric, got, scale.issues)
+	}
+	if got := metricSample(t, text, "envoy_dispatch_live_heap_bytes"); got <= 0 {
+		t.Errorf("envoy_dispatch_live_heap_bytes = %v, want what the server's last collection found in use", got)
 	}
 	return scrapeNewSeries(t, text)
 }

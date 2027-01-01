@@ -113,7 +113,7 @@ func narrowStoredProjects(t *testing.T, sessions *session.SessionRegistry, sessi
 func privateRecordMessage(t *testing.T, project string) bus.SessionMessage {
 	t.Helper()
 	subject := contracts.PrivateSubject(project, contracts.DispatchRecordTopicPrefix+project+"."+project+"-1.plan.recorded")
-	return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "private"}), subject, "")}
+	return bus.SessionMessage{Subject: subject, Data: dispatchEventFrame(t, project, "plan.recorded", map[string]string{"body": "private"}, subject, "")}
 }
 
 func forwardedFrom(origin, sessionID string, data []byte) bus.SessionMessage {
@@ -475,7 +475,7 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	repositories := newEdgeRepositories(reader.server.URL, listenerBrokerAccount(edgeAccountToken), []string{"INFRA", "PRIV"}, newEdgeWithheldCounter(rig.met), rig.harness.config.logger)
 	public := func(project string) bus.SessionMessage {
 		subject := contracts.DispatchRecordTopicPrefix + project + "." + project + "-1.plan.recorded"
-		return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "public"}), subject, "")}
+		return bus.SessionMessage{Subject: subject, Data: dispatchEventFrame(t, project, "plan.recorded", map[string]string{"body": "public"}, subject, "")}
 	}
 	private := privateRecordMessage(t, "PRIV")
 	for _, row := range []struct {

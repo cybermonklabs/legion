@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 )
 
 func TestEveryQuestionReachesAPerson(t *testing.T) {
@@ -49,11 +49,11 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 
 	for index, owner := range owners {
 		if owner.issueKey != "" {
-			open(index, apitest.CreateIssueAsk(t, handler, owner.issueKey, "A question on "+owner.name),
-				"POST /api/v1/issues/{key}/asks")
+			open(index, apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+owner.issueKey+"/asks",
+				"A question on "+owner.name), "POST /api/v2/issues/{key}/asks")
 		} else {
-			open(index, apitest.CreateSnoozeAsk(t, handler, "/api/v1/artifacts/"+owner.document+"/asks",
-				"A question on "+owner.name), "POST /api/v1/artifacts/{id}/asks")
+			open(index, apitest.CreateSnoozeAsk(t, handler, "/api/v2/artifacts/"+owner.document+"/asks",
+				"A question on "+owner.name), "POST /api/v2/artifacts/{id}/asks")
 		}
 		blockQuestion := "Which chain reaches a person on " + owner.name + "?"
 		written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+owner.document+"/edits", map[string]any{
@@ -74,7 +74,7 @@ func TestEveryQuestionReachesAPerson(t *testing.T) {
 			"POST /api/v1/artifacts/{id}/approval-requests")
 	}
 
-	rows := map[string]core.InboxAskForTest{}
+	rows := map[string]inbox.InboxAskForTest{}
 	for _, row := range testserver.InboxFor(t, handler, "alice", "") {
 		rows[row.ID] = row
 	}

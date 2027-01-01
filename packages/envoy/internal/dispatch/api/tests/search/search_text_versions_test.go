@@ -108,14 +108,11 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	keywordSettleDocument(t, handler, documents, issue.PrimaryArtifactID, "after-delete")
 	history.keep("the answered ask's block leaves the document")
 	if _, err := database.Pool.Exec(ctx, `
-		update asks
-		   set state = 'resolved', answer = null,
-		       resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		         'kind', 'retracted',
 		         'reason', 'removed from the document in version 9',
 		         'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
-		         'at', now())
-		 where id = $1`, askID); err != nil {
+		         'at', now()))`, askID); err != nil {
 		t.Fatalf("write the retraction an older build's settlement wrote: %v", err)
 	}
 	apitest.WantStatus(t, "write the answered ask's block back", apitest.DispatchRequest(t, handler, http.MethodPost,
@@ -247,12 +244,16 @@ func TestTheKeywordTableHoldsEachVersionOfEachItem(t *testing.T) {
 	}
 }
 
+// A batch of the fill takes up to 500 events, and the test needs two batches beside the requests
+// after the first.
+const keywordBacklogOfThreeBatches = 1100
+
 // If this test fails because it is brittle, delete it.
 func TestTheKeywordFillWritesWhileTheServerAnswers(t *testing.T) {
 	t.Parallel()
 	filled, quiet := newKeywordServer(t), newKeywordServer(t)
-	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, 2000)
-	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, 2000)
+	backlog := seedKeywordBacklog(t, filled.database, filled.deps.Events, keywordBacklogOfThreeBatches)
+	seedKeywordBacklog(t, quiet.database, quiet.deps.Events, keywordBacklogOfThreeBatches)
 	last := backlog[len(backlog)-1].ID
 
 	turns := newKeywordBatchTurns()

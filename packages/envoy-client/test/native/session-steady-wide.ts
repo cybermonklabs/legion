@@ -18,7 +18,7 @@ for (const setup of all) {
   const paces = played(setup);
   const kinds = tooOften(setup, paces);
   if (kinds.length === 0) continue;
-  const round = knownRound(setup, kinds);
+  const round = knownRound(setup, paces);
   if (round === undefined) {
     found += 1;
     console.log(`FOUND ${pacesText(paces, kinds)} | ${textOf(setup)}`);

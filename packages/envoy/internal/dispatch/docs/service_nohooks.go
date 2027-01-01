@@ -67,7 +67,7 @@ func (*serviceSeams) runBeforeIndexCheck(string) {}
 
 func (*serviceSeams) runAfterLiveChange() {}
 
-func (*serviceSeams) runAfterAskedRead(string) {}
+func (*serviceSeams) runAfterDocumentRead(string) {}
 
 func (*serviceSeams) runBeforeSettleCommit(string) {}
 
@@ -92,6 +92,8 @@ func (*serviceSeams) runAfterRoomClosePinned(string) {}
 func (*serviceSeams) runAfterRoomClosed(string) {}
 
 func (*serviceSeams) runBeforeFailedEviction(string) {}
+
+func (*serviceSeams) runAfterCommitFailed(string) {}
 
 func (*serviceSeams) runAwaitingCloseFrames(string) {}
 
@@ -123,6 +125,8 @@ func (*serviceSeams) runAfterRetireLeft(string) {}
 
 func (*serviceSeams) runAwaitingRetirement(string) {}
 
+func (*serviceSeams) runAwaitingLoads(string) {}
+
 func (*serviceSeams) runInServiceTransaction(*crdt.Transaction) {}
 
 func (*serviceSeams) runBeforePeerApply(string) {}
@@ -148,8 +152,6 @@ func (*serviceSeams) runAfterSettleTreeRead(string, *pmdoc.Node) {}
 func (*serviceSeams) runBeforeSettleVersionRender(string, *pmdoc.Node, bool) {}
 
 func (*serviceSeams) runAfterSettleVersionRead(string, bool) {}
-
-func (*serviceSeams) runAfterBlockIndexWrite(_ string, err error) error { return err }
 
 func (*serviceSeams) runAfterSettleCommitFailed(string, error) {}
 

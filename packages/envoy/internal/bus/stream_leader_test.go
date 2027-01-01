@@ -56,7 +56,7 @@ func raiseAsAnotherProgram(t *testing.T, ctx context.Context, js nats.JetStreamC
 	if err != nil {
 		t.Fatalf("another program's read of %s: %v", bucket, err)
 	}
-	if _, err := raiseStream(ctx, slog.Default(), js, info, 3); err != nil {
+	if _, err := raiseStream(ctx, slog.Default(), plainCalls{js}, info, 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestAStartThatFindsAJustRaisedStreamAnswersOnceItHasALeader(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	wait := rowWait(t)
 	startOnCluster(t, cluster, WithReplicas(1)).Close()
-	if _, err := raiseStream(wait, slog.Default(), js, rowRead(t, wait, js, Stream), 3); err != nil {
+	if _, err := raiseStream(wait, slog.Default(), plainCalls{js}, rowRead(t, wait, js, Stream), 3); err != nil {
 		t.Fatalf("another program's raise: %v", err)
 	}
 	client := startOnCluster(t, cluster, WithReplicas(3))
@@ -339,7 +339,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), plainCalls{script}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()
@@ -349,6 +349,77 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	}
 	if script.after < 2 {
 		t.Fatalf("the start read the stream %d times after the create was answered with no leader, want at least 2: the read that found no leader and the one that found it", script.after)
+	}
+}
+
+type copiesAtEachRead struct {
+	nats.JetStreamContext
+	mu       sync.Mutex
+	config   nats.StreamConfig
+	copies   []int
+	loseSend bool
+	raised   bool
+	waits    int
+}
+
+func (s *copiesAtEachRead) StreamInfo(stream string, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.copies) > 0 {
+		s.config.Replicas, s.copies = s.copies[0], s.copies[1:]
+	}
+	info := servingStreamInfo(stream)
+	info.Config = s.config
+	if s.raised {
+		s.waits++
+		if s.waits == 1 {
+			info.Cluster.Leader, info.Cluster.LeaderSince = "", nil
+		}
+	}
+	return info, nil
+}
+
+func (s *copiesAtEachRead) UpdateStream(cfg *nats.StreamConfig, _ ...nats.JSOpt) (*nats.StreamInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.config = *cfg
+	if s.loseSend {
+		s.loseSend = false
+		s.config.MaxAge = time.Minute
+		return nil, nats.ErrTimeout
+	}
+	s.raised = true
+	return &nats.StreamInfo{Config: s.config}, nil
+}
+
+func TestAStartWaitsForTheLeaderOfCopiesRaisedSinceAnyOfItsReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		copies   []int
+		loseSend bool
+	}{
+		{name: "lowered since the start's read, and raised by its update", copies: []int{3, 1}},
+		{name: "raised by another start since the start's read", copies: []int{1, 3}},
+		{name: "raised by its update that drew no answer, and another setting changed since", copies: []int{3, 1}, loseSend: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
+			script := &copiesAtEachRead{config: cfg, copies: row.copies, loseSend: row.loseSend}
+			script.config.MaxAge = time.Minute
+			if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), plainCalls{script}, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
+				t.Fatalf("a start that updates the stream: %v", err)
+			}
+			script.mu.Lock()
+			defer script.mu.Unlock()
+			if script.config.Replicas != 3 || script.config.MaxAge != cfg.MaxAge {
+				t.Fatalf("the start left %d copies and the age %s, want 3 and %s", script.config.Replicas, script.config.MaxAge, cfg.MaxAge)
+			}
+			if script.waits != 2 {
+				t.Fatalf("after its update the start read the stream %d times, want 2: the read that found no leader and the one that found it", script.waits)
+			}
+		})
 	}
 }
 

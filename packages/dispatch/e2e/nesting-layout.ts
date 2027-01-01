@@ -238,8 +238,8 @@ export async function seedView(
     return {
       path: `/priorities/${priority.id}`,
       stored: async () => {
-        const { priorities } = await listPriorities({}, TREES);
-        return treeOf(priorities?.find((one) => one.id === priority.id)?.description_tree);
+        const priorities = await listPriorities(TREES);
+        return treeOf(priorities.find((one) => one.id === priority.id)?.description_tree);
       },
       view,
     };

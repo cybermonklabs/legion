@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -152,6 +153,9 @@ func TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument(t *testing.T) {
 				t.Fatalf("encoding differs\n got: %s\nwant: %s", got, want)
 			}
 			assertTokenSpans(t, tree.name, tree.tree, got, spans)
+			if written := writtenTokenOf(t, tree.tree); !bytes.Equal(written, want) {
+				t.Fatalf("written in pieces\n got: %s\nwant: %s", written, want)
+			}
 		})
 	}
 }
@@ -234,6 +238,10 @@ func assertTokenJSONAsEncodingJSON(t *testing.T, name string, tree *Node) {
 	if (gotErr == nil) != (wantErr == nil) {
 		t.Fatalf("%s: error %v, encoding/json's %v", name, gotErr, wantErr)
 	}
+	var written bytes.Buffer
+	if err := tree.WriteToken(&written); wantErr != nil && (err == nil || err.Error() != wantErr.Error()) || wantErr == nil && (err != nil || !bytes.Equal(written.Bytes(), want)) {
+		t.Fatalf("%s: written in pieces: %v\n got: %s\nwant: %s", name, err, written.Bytes(), want)
+	}
 	if wantErr != nil {
 		if gotErr.Error() != wantErr.Error() || tokenErrorClass(gotErr) != tokenErrorClass(wantErr) {
 			t.Fatalf("%s: error %T %q, encoding/json's %T %q", name, gotErr, gotErr, wantErr, wantErr)
@@ -285,11 +293,11 @@ func TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings(t *testing.T) {
 	tree := func(marks []Mark) *Node {
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "x", Marks: marks}}}}}
 	}
-	forward, err := tree(marks).TokenJSON()
+	forward, err := EncodeTokenJSON(tree(marks), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	backward, err := tree(reversed).TokenJSON()
+	backward, err := EncodeTokenJSON(tree(reversed), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,11 +315,11 @@ func TestEncodeTokenJSONLeavesOutServerOwnedAttributes(t *testing.T) {
 	}
 	answered := cloneNode(open)
 	answered.Children[0].Attrs.Block["state"] = "answered"
-	openToken, err := open.TokenJSON()
+	openToken, err := EncodeTokenJSON(open, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answeredToken, err := answered.TokenJSON()
+	answeredToken, err := EncodeTokenJSON(answered, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +337,7 @@ func TestEncodeTokenJSONReportsTheAttributesErrorBeforeTheMarks(t *testing.T) {
 		Attrs: Attrs{carried: carriedAttrs{"weight": make(chan string)}},
 		Marks: []Mark{{Type: "strong", Attrs: MarkAttrs{carried: carriedAttrs{"c": make(chan int)}}}},
 	}}}}}
-	_, err := tree.TokenJSON()
+	_, err := EncodeTokenJSON(tree, nil)
 	var unsupported *json.UnsupportedTypeError
 	if !errors.As(err, &unsupported) || err.Error() != "json: unsupported type: chan string" {
 		t.Fatalf("error = %T %v, want the attributes' unsupported chan string", err, err)

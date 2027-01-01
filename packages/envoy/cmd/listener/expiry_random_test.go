@@ -261,7 +261,7 @@ func newRandomListener(t *testing.T, url string, at func(time.Time) time.Time) *
 	relay.relays.clock = l.clock
 	read := time.Now()
 	l.access = newPrivateRigWith(t, privateRigOptions{relay: relay, now: func() time.Time { return read }})
-	l.access.relays.setOwned(false)
+	l.access.relays.clearOwned(nil)
 	l.rig = unwalkedExpiryRigOn(t, l.access.relayRig)
 	l.open(t)
 	l.rig.send = func(t *testing.T, body string) *httptest.ResponseRecorder {
@@ -333,7 +333,7 @@ func (s *randomSchedule) store() {
 		}
 		data := marshalListenerEnvelope(s.t, listenerTestEnvelope(subject, fmt.Sprintf("expiry-random-%d", len(s.steps))))
 		if project != "" {
-			data = routed(s.t, issueEvent(project, "comment.created", comment(project+"-1", "a comment")), subject, "")
+			data = dispatchComment(s.t, project, "a comment", subject, "")
 		}
 		ack, err := s.js.Publish(subject, data)
 		if err != nil {
@@ -710,7 +710,7 @@ func (s *randomSchedule) read(listener *randomListener) {
 	s.wind(listener)
 	s.logf("read at listener %d, finishing %v", slices.Index(s.listeners, listener), finishes)
 	began := time.Now()
-	listener.rig.relays.setOwned(true)
+	listener.rig.relays.setOwned(endlessTerm())
 	for _, host := range live {
 		s.repeats(host)
 		notices := host.notices
@@ -749,7 +749,7 @@ func (s *randomSchedule) read(listener *randomListener) {
 		host.resume = max(host.resume, finishes[host.id])
 		host.told = host.told && (finishes[host.id] == 0 || host.notices > notices)
 	}
-	listener.rig.relays.setOwned(false)
+	listener.rig.relays.clearOwned(nil)
 	testwait.Eventually(s.t, "the listener's relays to end", func() bool {
 		listener.rig.relays.runs.mu.Lock()
 		defer listener.rig.relays.runs.mu.Unlock()

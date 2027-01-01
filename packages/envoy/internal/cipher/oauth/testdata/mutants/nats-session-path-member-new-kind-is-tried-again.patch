@@ -2,14 +2,14 @@
 # package: ./internal/cipher/oauth/
 # must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/no-kind
 # must fail: TestAnUnreadKindRefusesOnlyTheClientThatAsks/new-kind
---- a/packages/envoy/internal/cipher/oauth/member_word.go
-+++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -38,8 +38,6 @@
- 		return string(member), nil
+--- a/packages/envoy/internal/cipher/oauth/exchange.go
++++ b/packages/envoy/internal/cipher/oauth/exchange.go
+@@ -1020,8 +1020,6 @@
+ 	switch {
  	case errors.Is(err, dispatchread.ErrBrokerRefused):
- 		return "", refusedByDispatch(err)
--	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
--		return "", unknownMemberKind(err)
- 	default:
- 		return "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
+ 		return refusedByDispatch(err)
+-	case errors.Is(err, projectaccess.ErrUnknownMemberKind) && !errors.Is(err, projectaccess.ErrKeptLimited):
+-		return unknownMemberKind(err)
  	}
+ 	return unreadKind(unreachable, err)
+ }

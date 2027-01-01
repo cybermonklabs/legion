@@ -1,3 +1,4 @@
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import {
   heartbeatFence,
   newSession,
@@ -24,6 +25,8 @@ import { arrive, closeLink, receive, sendBeat } from "./world-wire";
 
 const START_MS = 1_800_000_000_000;
 const MOST_STEPS_AT_ONCE = 200;
+/** @internal The heartbeat of a new connection counts as a repeated one, which can take the place of the regular one that is due so soon. */
+const TAKES_ITS_PLACE_MS = 2_000;
 
 export const REACHES = [
   "a page of hidden copies only",
@@ -54,6 +57,8 @@ export class World implements Seen {
   canJudgeTopics: boolean;
   beats = 0;
   beatBy: number | undefined;
+  /** @internal When the last regular heartbeat of this program went out. */
+  regularAt: number | undefined;
   calls = 0;
   reads = 0;
   moment: Moment | undefined;
@@ -123,6 +128,7 @@ export class World implements Seen {
     this.canJudgeTopics = from.canJudgeTopics;
     this.beats = from.beats;
     this.beatBy = from.beatBy;
+    this.regularAt = from.regularAt;
     this.calls = from.calls;
     this.reads = from.reads;
     this.moment = from.moment;
@@ -157,7 +163,7 @@ export class World implements Seen {
     this.state = state;
     this.at = at;
     countsReads(this, before, acts);
-    const words = acts.flatMap((act) => carriesOut(this, act) ?? []);
+    const words = acts.flatMap((act) => carriesOut(this, act, acts) ?? []);
     for (const word of words) this.take(word());
   }
 
@@ -186,6 +192,7 @@ export class World implements Seen {
     this.link = { name, version: 0, level: this.level };
     this.take({ kind: "up", under: this.#under() });
     this.link = { ...this.link, version: heartbeatFence(this.state, this.now).connection };
+    if (this.#isRegularDue(TAKES_ITS_PLACE_MS)) this.#goesRegular();
     this.settle();
   }
 
@@ -233,8 +240,22 @@ export class World implements Seen {
     this.comes(this.ways.length - 1);
   }
 
+  /** @internal A regular heartbeat goes out. An order may play it at any time, since the time of the last one before the order is open. */
   beat(): void {
     sendBeat(this);
+    this.#goesRegular();
+    this.settle();
+  }
+
+  #isRegularDue(early = 0): boolean {
+    const { ended, now, regularAt = -Infinity } = this;
+    return ended?.isGone !== true && now >= regularAt + SESSION_HEARTBEAT_MS - early;
+  }
+
+  #goesRegular(): void {
+    this.regularAt = this.now;
+    this.judge.regular(this.now);
+    this.take({ kind: "beat" });
   }
 
   next(): number | undefined {
@@ -247,7 +268,10 @@ export class World implements Seen {
   passes(to: number): void {
     this.now = to;
     this.own.passes(to);
-    if (this.beatBy !== undefined && this.beatBy <= to && this.link !== undefined) this.beat();
+    if (this.beatBy !== undefined && this.beatBy <= to && this.link !== undefined) {
+      sendBeat(this);
+      if (this.#isRegularDue()) this.#goesRegular();
+    }
     this.settle();
   }
 }

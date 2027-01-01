@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -216,6 +217,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				Role: "implementer", Token: "legion-test-test-1-implementer", Harness: runtime.BackendOmp, StartedAt: time.Now(), RecordedAt: time.Now()}})
 			return err
 		},
+		"store Store.GatewayClassesOf": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.GatewayClassesOf(ctx, testpg.Project, []string{"A-1"})
+			return err
+		},
 		"store Store.BindTaskProcessAt": func(ctx context.Context, _ pgx.Tx) error {
 			return st.BindTaskProcessAt(ctx, launch, locator)
 		},
@@ -239,6 +244,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return st.RememberOutsideTaskGrants(ctx, []store.OutsideTaskGrant{
 				{Issue: "B-1", Task: taskID, Attempt: rowID, TeamRun: rowID, Team: "A-1"},
 			})
+		},
+		"store Store.ReserveRunningTaskLaunch": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ReserveRunningTaskLaunch(ctx, launch.TaskLaunch, rowID, worker, 1)
+			return err
 		},
 		"store Store.ReserveOutsideTaskTake": func(ctx context.Context, _ pgx.Tx) error {
 			_, err := st.ReserveOutsideTaskTake(ctx, "A-1", rowID, "B-1", taskID, 1, "test approval")
@@ -326,6 +335,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			}
 			return nil
 		},
+		"store Store.RetireObsoleteWorkAtBoot": func(ctx context.Context, _ pgx.Tx) error {
+			return st.RetireObsoleteWorkAtBoot(ctx, "TEST", time.Now())
+		},
 		"store Store.ShownIssuesTx": func(ctx context.Context, tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, selectedClaimSeed); err != nil {
 				return err
@@ -352,6 +364,45 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 				return fmt.Errorf("the scheduled roots = %v, want %v", got, want)
 			}
 			return nil
+		},
+		// The actor owner methods cannot join the transaction that readUnder gives them: each opens a transaction of
+		// its own, which takes no scope, so the sweep sees only that each sends a statement.
+		// TestEachActorOwnerMethodRunsInTheFactsTransaction runs each in a fact, with records that reach its paths.
+		"store Store.ReserveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ReserveActorOwner(ctx, store.ActorOwner{Atespace: "legion-test", Name: "test-1-aaaaaaaa", Project: testpg.Project,
+				Kind: store.ActorOwnerIssue, Key: "TEST-1",
+				ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}})
+			return err
+		},
+		"store Store.BindActorUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.BindActorUID(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa", "uid-1")
+			return err
+		},
+		"store Store.ActorOwnerByUID": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.ActorOwnerByUID(ctx, testpg.Project, "uid-1")
+			return err
+		},
+		"store Store.LiveActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, _, err := st.LiveActorOwner(ctx, testpg.Project, store.ActorOwnerIssue, "TEST-1")
+			return err
+		},
+		"store Store.ActorOwners": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ActorOwners(ctx, testpg.Project)
+			return err
+		},
+		"store Store.ChangeActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.ChangeActorOwner(ctx, testpg.Project, "uid-1", 1, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+				return state, nil
+			})
+			return err
+		},
+		"store Store.MarkActorDeleted": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1")
+			return err
+		},
+		"store Store.CloseUnboundActorOwner": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := st.CloseUnboundActorOwner(ctx, testpg.Project, "legion-test", "test-1-aaaaaaaa")
+			return err
 		},
 	}
 }
@@ -392,6 +443,7 @@ var silentRefusals = []string{
 	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepPendingStartTotals",
 	"record Postgres.KeepStartTotals",
 	"record Postgres.LandOwnWriteAsker",
 	"record Postgres.LatestRunPullRequest",
@@ -626,17 +678,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 func fenceReadCalls(t *testing.T) (*store.Store, *sqlcheck.Tracer, map[string]readCall) {
 	t.Helper()
 	trace := &sqlcheck.Tracer{All: true}
-	dsn, err := url.Parse(testpg.Clone(t, "legion_record_test"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dsn.RawQuery = strings.TrimPrefix(dsn.RawQuery+"&lock_timeout=100ms", "&")
-	st, err := store.OpenGated(context.Background(), dsn.String(), pg.Gate{}, trace)
-	if err != nil {
-		t.Fatalf("open the traced store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	testpg.ForProject(st.Pool())
+	st := fenceStore(t, trace)
 	pods, err := st.PodRecordsOf(testpg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -655,6 +697,231 @@ func fenceReadCalls(t *testing.T) (*store.Store, *sqlcheck.Tracer, map[string]re
 	}
 	delete(calls, "store Store.BuildClaimIndexes")
 	return st, trace, calls
+}
+
+// fenceStore opens a store on a clone of the record test's database, whose statements tracer sees.
+func fenceStore(t *testing.T, tracer pgx.QueryTracer) *store.Store {
+	t.Helper()
+	dsn, err := url.Parse(testpg.Clone(t, "legion_record_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dsn.RawQuery = strings.TrimPrefix(dsn.RawQuery+"&lock_timeout=100ms", "&")
+	st, err := store.OpenGated(context.Background(), dsn.String(), pg.Gate{}, tracer)
+	if err != nil {
+		t.Fatalf("open the traced store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	testpg.ForProject(st.Pool())
+	return st
+}
+
+// sentStatement is one statement that a traced store sent: its SQL, the backend that ran it, and whether its context
+// held a scope of the tree lock, as the context of a fact's transaction does.
+type sentStatement struct {
+	sql   string
+	pid   uint32
+	taken bool
+}
+
+// statementLog keeps every statement that a store sends, where the read fence's tracer keeps only the reads of tree
+// state across the project. It passes each statement on to a read fence tracer, whose count readUnder reads. That
+// tracer sees this file as the sender of each statement, so it classes none of them.
+type statementLog struct {
+	*sqlcheck.Tracer
+	mu   sync.Mutex
+	sent []sentStatement
+}
+
+func (l *statementLog) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	held := treelock.HeldOf(ctx)
+	l.mu.Lock()
+	l.sent = append(l.sent, sentStatement{sql: data.SQL, pid: conn.PgConn().PID(), taken: held != nil && held.Taken()})
+	l.mu.Unlock()
+	return l.Tracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (l *statementLog) mark() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.sent)
+}
+
+// actorOwnerStatements returns the statements sent since mark that name actor_owners.
+func (l *statementLog) actorOwnerStatements(mark int) []sentStatement {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var named []sentStatement
+	for _, sent := range l.sent[mark:] {
+		if strings.Contains(sent.sql, "actor_owners") {
+			named = append(named, sent)
+		}
+	}
+	return named
+}
+
+type actorStep struct {
+	name string
+	call func(ctx context.Context, st *store.Store) error
+}
+
+// actorSteps calls each actor owner method once, in an order in which each call reaches the path that writes or reads
+// a record: fenceSeed records the issue B-1 of TEST, and the steps before each call write the record it needs.
+func actorSteps() []actorStep {
+	issue := store.ActorOwner{Atespace: "legion-test", Name: "b-1-aaaaaaaa", Project: testpg.Project, Kind: store.ActorOwnerIssue, Key: "B-1",
+		ActorOwnerState: store.ActorOwnerState{Template: "legion-actor", IntendedState: store.ActorRunning}}
+	controller := issue
+	controller.Name, controller.Kind, controller.Key = "controller-aaaaaaaa", store.ActorOwnerController, testpg.Project
+	reached := func(ok bool, err error, what string) error {
+		if err == nil && !ok {
+			return errors.New(what)
+		}
+		return err
+	}
+	return []actorStep{
+		{"store Store.ReserveActorOwner", func(ctx context.Context, st *store.Store) error {
+			_, inserted, err := st.ReserveActorOwner(ctx, issue)
+			return reached(inserted, err, "the reservation wrote no record")
+		}},
+		{"store Store.BindActorUID", func(ctx context.Context, st *store.Store) error {
+			bound, err := st.BindActorUID(ctx, testpg.Project, issue.Atespace, issue.Name, "uid-1")
+			return reached(bound.UID == "uid-1", err, "the bind wrote no UID")
+		}},
+		{"store Store.ActorOwnerByUID", func(ctx context.Context, st *store.Store) error {
+			_, found, err := st.ActorOwnerByUID(ctx, testpg.Project, "uid-1")
+			return reached(found, err, "the read found no record")
+		}},
+		{"store Store.LiveActorOwner", func(ctx context.Context, st *store.Store) error {
+			_, found, err := st.LiveActorOwner(ctx, testpg.Project, store.ActorOwnerIssue, issue.Key)
+			return reached(found, err, "the read found no record")
+		}},
+		{"store Store.ActorOwners", func(ctx context.Context, st *store.Store) error {
+			owners, err := st.ActorOwners(ctx, testpg.Project)
+			return reached(len(owners) == 1, err, "the read found no record")
+		}},
+		{"store Store.ChangeActorOwner", func(ctx context.Context, st *store.Store) error {
+			changed, err := st.ChangeActorOwner(ctx, testpg.Project, "uid-1", 2, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
+				state.IntendedState, state.DeleteReason = store.ActorDeleted, store.ActorDeleteCleanup
+				return state, nil
+			})
+			return reached(changed.Revision == 3, err, "the change wrote no record")
+		}},
+		{"store Store.MarkActorDeleted", func(ctx context.Context, st *store.Store) error {
+			closed, err := st.MarkActorDeleted(ctx, testpg.Project, "uid-1")
+			return reached(closed.DeletedAt != nil, err, "the close wrote no deletion time")
+		}},
+		{"store Store.ReserveActorOwner of the controller", func(ctx context.Context, st *store.Store) error {
+			_, inserted, err := st.ReserveActorOwner(ctx, controller)
+			return reached(inserted, err, "the reservation wrote no record")
+		}},
+		{"store Store.CloseUnboundActorOwner", func(ctx context.Context, st *store.Store) error {
+			closed, err := st.CloseUnboundActorOwner(ctx, testpg.Project, controller.Atespace, controller.Name)
+			return reached(closed.DeletedAt != nil, err, "the close wrote no deletion time")
+		}},
+	}
+}
+
+// inFact runs call in a fact under scope, as the daemon runs one: in a transaction that takes scope first, and again
+// under the exclusive barrier where the write fence refuses a write. It returns the backend of each attempt.
+func inFact(st *store.Store, scope treelock.Scope, what string, call func(ctx context.Context) error) ([]uint32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var pids []uint32
+	err := store.TransactScoped(ctx, st.Pool(), what, scope, func(ctx context.Context, tx pgx.Tx) error {
+		var pid int64
+		if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+			return err
+		}
+		pids = append(pids, uint32(pid))
+		return call(ctx)
+	})
+	return pids, err
+}
+
+func seedFence(t *testing.T, st *store.Store) {
+	t.Helper()
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := tx.Exec(t.Context(), fenceSeed)
+		must(t, err)
+	})
+}
+
+// The sweep of TestEveryProjectReadOfTreeStateRefusesUnderATreeScope calls each actor owner method with a transaction
+// that the method cannot join, and on a database with no actor record. This test runs each method where the daemon runs
+// it, in a fact that holds the tree A, with records that reach each method's path. The read fence's tracer sees no
+// read of tree state across the project that the fact's scope refuses. And each statement that names actor_owners runs
+// in the fact's transaction: under the fact's scope, on the backend of one of the fact's attempts. Each check has a
+// control that it can fail: the tracer classes a read that the plan names, and the sweep's route fails the second.
+func TestEachActorOwnerMethodRunsInTheFactsTransaction(t *testing.T) {
+	t.Parallel()
+	trees, exclusive := treelock.ForTrees("A"), treelock.Exclusive()
+	t.Run("no read of tree state across the project", func(t *testing.T) {
+		t.Parallel()
+		st, trace, calls := fenceReadCalls(t)
+		seedFence(t, st)
+		mark := trace.Mark()
+		if _, err := readUnder(st, trace, &exclusive, calls["record Postgres.LiveIssues"]); err != nil {
+			t.Fatalf("record Postgres.LiveIssues under Exclusive(): %v", err)
+		}
+		if !slices.ContainsFunc(trace.Since(mark), func(read sqlcheck.Read) bool { return read.Taken && read.Err == nil }) {
+			t.Fatal("the tracer classed no statement of record Postgres.LiveIssues under Exclusive() as a read of tree state across the project, and the plan names it as one: it cannot see such a read")
+		}
+		for _, step := range actorSteps() {
+			mark := trace.Mark()
+			if _, err := inFact(st, trees, step.name, func(ctx context.Context) error { return step.call(ctx, st) }); err != nil {
+				t.Errorf("%s in a fact that holds the tree A: %v", step.name, err)
+				continue
+			}
+			for _, read := range trace.Since(mark) {
+				if read.Refused || read.Err != nil {
+					t.Errorf("%s in a fact that holds the tree A sent a read of tree state across the project, or one the trace cannot class: %s", step.name, read)
+				}
+			}
+		}
+	})
+	t.Run("each statement in the fact's transaction", func(t *testing.T) {
+		t.Parallel()
+		log := &statementLog{Tracer: &sqlcheck.Tracer{}}
+		st := fenceStore(t, log)
+		seedFence(t, st)
+		inTheFact := func(sent sentStatement, pids []uint32) bool { return sent.taken && slices.Contains(pids, sent.pid) }
+		for _, step := range actorSteps() {
+			mark := log.mark()
+			pids, err := inFact(st, trees, step.name, func(ctx context.Context) error { return step.call(ctx, st) })
+			if err != nil {
+				t.Errorf("%s in a fact that holds the tree A: %v", step.name, err)
+				continue
+			}
+			named := log.actorOwnerStatements(mark)
+			if len(named) == 0 {
+				t.Errorf("%s in a fact sent no statement that names actor_owners: the test cannot see where its statements run", step.name)
+			}
+			for _, sent := range named {
+				if !inTheFact(sent, pids) {
+					t.Errorf("%s sent %q on the backend %d, with a scope taken: %t; want it in the fact's transaction, under its scope, on the backend of one of its attempts %v",
+						step.name, sent.sql, sent.pid, sent.taken, pids)
+				}
+			}
+		}
+		// The control is the sweep's route: the sweep takes its scope on a transaction of its own and gives it to the
+		// method, which cannot join it and opens another. There, each statement of the method fails the check above.
+		var sweep int64
+		mark := log.mark()
+		if _, err := readUnder(st, log.Tracer, &trees, func(ctx context.Context, tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&sweep); err != nil {
+				return err
+			}
+			_, _, err := st.ActorOwnerByUID(ctx, testpg.Project, "uid-1")
+			return err
+		}); err != nil {
+			t.Fatalf("store Store.ActorOwnerByUID by the sweep's route: %v", err)
+		}
+		named := log.actorOwnerStatements(mark)
+		if len(named) == 0 || slices.ContainsFunc(named, func(sent sentStatement) bool { return inTheFact(sent, []uint32{uint32(sweep)}) }) {
+			t.Errorf("store Store.ActorOwnerByUID by the sweep's route sent %+v; want each statement outside the sweep's transaction (backend %d), which the check above refuses",
+				named, sweep)
+		}
+	})
 }
 
 func checkFenceRead(t *testing.T, st *store.Store, trace *sqlcheck.Tracer, name string, call readCall) bool {

@@ -42,6 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"children, the number of unstarted descendants without their own card for which this is the nearest ancestor card. " +
 			"The Legion package defines these rules and the waiting line in SlotUse, CardWaiting, and WaitingLine. " +
 			"The header gives slots in use, the slot cap, queue length, and the last daemon read and its error. " +
+			"A caller who does not see every project gets the last read that is about projects they see, and one fixed sentence for its error. " +
 			"The header gives p0_holders, the daemon's count of P0 holders, whose slots do not count toward the cap. " +
 			"It is null, not zero, when the daemon's newest recorded state gives no count. " +
 			"telemetry carries every flow number, each a row of a telemetry store view as the store answered it; Dispatch computes none. " +
@@ -50,7 +51,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"events.stage_stats and events.issue_type_summaries for the project over window, the seven days up to the read. " +
 			"telemetry.state is configured when the store answered, not_configured when the deployment sets no telemetry reader, " +
 			"with the note \"telemetry not configured\", or while the project is private, when Dispatch sends the store no query and the note gives that reason, " +
-			"and failed when a read failed, with the error in the note; " +
+			"and failed when a read failed, with the error in the note, " +
+			"which for a caller who does not see every project says only that the read failed; " +
 			"the four lists are then empty and the rest of the board is served. " +
 			"A public project's board can hold a card of a private project: Dispatch sends the store no query about that card's issue, " +
 			"the lists hold no row of it, and the note of the configured state says so. " +

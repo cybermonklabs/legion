@@ -38,6 +38,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
+import { JumpToLatest } from "../../components/JumpToLatest";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -597,7 +598,7 @@ function SlashCommands({
       adapter={adapter}
       aria-label="Slash commands"
       char={SLASH}
-      className={`absolute right-0 bottom-full left-0 z-10 mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
+      className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
       matcher={matcher}
     >
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
@@ -846,7 +847,7 @@ export function AgentTranscript({
     [gapControls]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
-  const jumpRef = useRef<HTMLButtonElement>(null);
+  const jumpRef = useRef<HTMLDivElement>(null);
   useFootInset(jumpRef, front && !follow.atEnd, "page");
   return (
     <ErrorBoundary region="this conversation" resetKey={resetKey}>
@@ -912,15 +913,14 @@ export function AgentTranscript({
           />
         </ThreadPrimitive.Viewport>
         {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md shadow-lg">
-            <Button
-              data-testid="jump-to-latest"
-              onClick={follow.jumpToEnd}
-              ref={jumpRef}
-              variant="primary"
-            >
-              {`Jump to latest${follow.newCount === 0 ? "" : ` · ${follow.newCount} new`}`}
-            </Button>
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+            <JumpToLatest
+              fresh={follow.newCount}
+              jump={() => {
+                follow.jumpToEnd();
+                return null;
+              }}
+            />
           </div>
         )}
       </div>

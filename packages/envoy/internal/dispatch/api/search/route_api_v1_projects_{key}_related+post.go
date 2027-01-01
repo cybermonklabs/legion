@@ -24,14 +24,14 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"JSON body.",
 		core.MaxJSONRequestBytes>>20, contracts.IssueTitleMax, core.RouteDescriptionNumbers.Sprintf("%d", contracts.IssueTitleMax),
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).postRelated(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).postRelated(arg0, arg1)
 	},
 	GoingExempt:    core.GoingWriteNoToolYet,
 	Successor:      core.SuccessorIs(http.MethodPost, "/projects/{key}/related-searches"),
 	WriteClass:     core.ScopeProjectForAPI,
 	DelegationRead: true,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: core.RelatedRequest{},
+		Status: http.StatusOK, Response: displaymodel.Suggestions{}, Request: RelatedRequest{},
 	},
 })

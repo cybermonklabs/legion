@@ -11,11 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +31,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		testserver.SafeHorizon(t, served)
 	}
 	const project = "ASOA"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
 	apitest.PublishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	issue := apitest.AsOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Name the cut",
@@ -144,7 +144,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 		request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue.Key, nil)
 		refusal := func() (refused any) {
 			defer func() { refused = recover() }()
-			api.ServeAtCutForTest(recorder, request, route, apptest.TableRoute(t, route).AbsentFields, cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
+			requestkit.ServeAtCutForTest(recorder, request, route, testserver.DeclaredAbsent(route), cut, accesslog.CutFromAsOf, func(w http.ResponseWriter, r *http.Request) {
 				asof.LeaveOut(r.Context(), "/route_status", "/title")
 				core.WriteJSON(w, http.StatusOK, map[string]string{"title": "Name the cut"})
 			})
