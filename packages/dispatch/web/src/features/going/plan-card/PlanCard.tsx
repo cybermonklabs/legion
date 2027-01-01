@@ -62,7 +62,7 @@ import { PlainText } from "../../refs/plain-text";
 import { issueSummaryQuery } from "../../refs/reference-target";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
-import { AnswerBlock } from "../blocks/AnswerBlock";
+import { AnswerBlocks } from "../blocks/AnswerBlock";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import type { ValueEdits } from "./call-values";
 import { Sparkle } from "./DoRow";
@@ -1887,11 +1887,8 @@ function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
   );
 }
 
-function RunBlocks({ blocks }: { readonly blocks: readonly GoingBlockData[] }): ReactNode {
-  return blocks.map((block, at) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: an answer's blocks carry no id and never reorder.
-    <AnswerBlock block={block} key={`${at}-${block.kind}`} />
-  ));
+function RunBlocks({ model }: { readonly model: RunModel }): ReactNode {
+  return <AnswerBlocks asOf={model.endedAt} blocks={model.blocks} />;
 }
 
 function SpokenStatus({ model }: { readonly model: RunModel }): ReactNode {
@@ -1962,7 +1959,7 @@ export function TurnView({
       <RequestHeading corrections={model.corrections} words={model.words} />
       {replaced ? <p className={`self-start ${QUIET_CHIP}`}>Replaced</p> : null}
       <Steps model={model} />
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
@@ -2138,7 +2135,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
           {PLAN_MOVED_WORDS}
         </p>
       ) : null}
-      <RunBlocks blocks={model.blocks} />
+      <RunBlocks model={model} />
       {model.answer === undefined ? null : <RunWords model={model} words={model.answer} />}
       {plan === undefined ||
       phase === "working" ||
