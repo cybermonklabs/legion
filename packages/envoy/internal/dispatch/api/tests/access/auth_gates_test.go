@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -189,6 +190,15 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	asController.SaySession(controller, own.Key, apitest.BrokerTestSession)
 
 	issue := "/api/v1/issues/" + own.Issue
+	recorded := func(verdict string) string {
+		return apitest.RecordBranchResultAsPerson(t, rig.Handler, own.Issue, person, apitest.ResultBody("k2", verdict, apitest.HeadCommit, nil)).ID
+	}
+	failed, passed := recorded("fail"), recorded("pass")
+	apitest.SeedExec(t, rig.Database, "let the later result replace the earlier one", hiddenSupersession, passed, failed)
+	apitest.SeedExec(t, rig.Database, "a refused close, as an older build stored it", `
+		insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, code, reason, revision)
+		values ($1, gen_random_uuid(), 1, '{"kind":"user","id":"alice"}', 'refused', $2, $3, 1)`,
+		own.Issue, apicode.CloseDefectOpen.Name(), own.Issue+" stays open: its defects "+failed+" still need tasks.")
 	gone := apitest.UploadDocument(t, rig.Handler, issue, "gone.md", apitest.DeletedDocumentText("gone.md", "gone_ask")).Artifact
 	testserver.AwaitSettled(t, rig.Database, gone.ID)
 	apitest.MarkDeleted(t, rig.Database, gone.ID, 1)
@@ -342,6 +352,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a credential's change of an issue's status", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
 		{What: "a credential's result of a check", Gate: "core.IssueProject", Status: http.StatusOK, Send: by(apitest.ScopedToken, http.MethodPost, issue+"/results/dry-run", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))},
 		{What: "a credential's retraction of a result", Gate: "core.IssueProject", Status: http.StatusCreated, Send: by(apitest.ScopedToken, http.MethodPost, "/api/v1/results/"+own.Result+"/retract", map[string]any{"reason": "It read another commit."})},
+		{What: "a person's retraction of a result that explains an earlier one", Gate: "core.SeesResult", Status: http.StatusOK,
+			Send: asPerson(http.MethodPut, "/api/v2/results/"+passed+"/state", map[string]any{"state": "retracted", "reason": "It read another commit."})},
+		{What: "a person's read of a refused close that an older build stored", Gate: "core.defectsOfOlderRefusal", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, workflow+"/close", nil)},
+		{What: "a person's comment, whose answer names the events they see", Gate: "core.(*Server).seenWriteEvents", Status: http.StatusCreated,
+			Send: asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "Which events does it write?"})},
 		{What: "a credential's read of a head's checks", Gate: "delivery.(*Server).getCIVerification", Status: http.StatusNotFound, Send: by(apitest.ScopedToken, http.MethodGet, apitest.CiVerificationPath(own.Issue, apitest.CiVerificationHead()), nil)},
 		{What: "a person's stream of an ask's rewrite", Gate: "asks.(*Reads).InProjectOf", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v2/asks/"+own.Ask+"/rewrites/stream", nil)},
 		{What: "an approve-only token's answer to an ask", Gate: "api.askKind", Status: http.StatusForbidden, Send: func() *httptest.ResponseRecorder {

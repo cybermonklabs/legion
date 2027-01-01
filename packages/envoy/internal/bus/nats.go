@@ -314,8 +314,8 @@ func WithStreamMessageReads() ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMessageReads = true })
 }
 
-func WithPublishRefusalsUnlogged() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.publishRefusalsUnlogged = true })
+func WithPublishRefusalsUnlogged() DialOption {
+	return func(o *connectOpts) { o.publishRefusalsUnlogged = true }
 }
 
 func withLossAtOnce() ConnectOption {
@@ -598,6 +598,9 @@ func prepareDial(ctx context.Context, name string, urls []string, environment fu
 		return nil, err
 	}
 	settings := opts.connectionSettings(credential)
+	if opts.publishRefusalsUnlogged {
+		settings = allOf(settings, unloggedPublishRefusals(func(*nats.Conn, error) {}))
+	}
 	lines := newCallbackLines(opts.logger, name)
 	callbacks := connectCallbacks{notConnected: opts.notConnected, eachAddress: opts.background && opts.connectionChanged != nil, firstRound: opts.firstRound}
 	dial := func(first nats.Option) (*nats.Conn, error) {
@@ -1727,8 +1730,7 @@ func (c *Client) resendRefusedCore(subscription *recoverableSubscription) error 
 	c.subscriptionsMu.Lock()
 	if subscription.active == sub {
 		if c.Conn == conn && reconnectsOf(conn) == reconnects {
-			late, _ := heard.find(conn, refusesSubscription(attempt.refusedBy))
-			subscription.refused = late != nil
+			subscription.refused = heard.refused(conn, attempt.refusedBy) != nil
 		}
 	}
 	c.subscriptionsMu.Unlock()
@@ -1768,6 +1770,9 @@ func (c *Client) sendCore(registration recoverableSubscription, heard *errorWatc
 	ctx, cancel := context.WithTimeout(context.Background(), coreSendAnswerWait)
 	defer cancel()
 	refusal = heard.subscriptionRefusal(ctx, conn, reconnects, registration.refusedBy)
+	if errors.Is(refusal, context.DeadlineExceeded) {
+		refusal = fmt.Errorf("the server's answer was not clear within %s: %w", coreSendAnswerWait, refusal)
+	}
 	if conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
 		c.releaseAttempt(conn, sub)
 		return nil, nil, errSendSuperseded
