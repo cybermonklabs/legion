@@ -74,7 +74,8 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 }
 
 // EditAskPreflightInput describes an edit of an ask and the images that will be uploaded before it.
-// It takes no delete_count: the preflight stores nothing in a document, so it has no count to check.
+// It takes no delete_count and no words_revision: the preflight stores nothing, and the edit itself
+// checks the count of deletes and the revision of the words that it was made over as it writes.
 type EditAskPreflightInput struct {
 	EditAskChange
 	AskedOf *string            `json:"asked_of"`

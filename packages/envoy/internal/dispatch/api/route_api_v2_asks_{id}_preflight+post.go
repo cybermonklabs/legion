@@ -13,7 +13,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/asks/{id}/preflight", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Description: "Check a change of an open ask, and the image uploads planned before it, as the uploads and " +
-			"PATCH /api/v2/asks/{id} would check them now. The body is the PATCH's, plus uploads. pictures names images " +
+			"PATCH /api/v2/asks/{id} would check them now. The body is the PATCH's without delete_count and " +
+			"words_revision, which the PATCH checks as it writes, plus uploads. pictures names images " +
 			"already uploaded. Each upload names the file it will send, which is also its caption, and is one more " +
 			"picture after pictures, in order; without pictures, the uploads alone are the ask's pictures. Dispatch " +
 			"gives each upload the address its upload to the ask's issue or project would get once the earlier uploads " +
