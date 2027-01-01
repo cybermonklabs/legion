@@ -1,5 +1,7 @@
 -- create trigger takes SHARE ROW EXCLUSIVE on user_threads, which each write of the table waits for
--- and no read does.
+-- and no read does. So the wait for the lock ends after 1.5 s, and the runner then tries again. The limit
+-- exceeds deadlock_timeout, 1 s by default, because only then does PostgreSQL cancel a routine autovacuum
+-- of the table that holds the lock back.
 --
 -- The function runs as its owner, who needs to read kind, id and made_at of graph_nodes, and id and
 -- answer of asks.
@@ -30,6 +32,8 @@ end;
 $$;
 
 revoke all on function public.user_threads_item_time() from public;
+
+set local lock_timeout = '1500ms';
 
 create trigger user_threads_item_time before insert on public.user_threads
   for each row
