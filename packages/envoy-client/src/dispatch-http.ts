@@ -133,6 +133,7 @@ import {
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
   TRANSACTION_TIMEOUT,
+  WRITE_CONFLICT,
 } from "@legion/contracts";
 import {
   type AnswerAskStateInput,
@@ -141,6 +142,7 @@ import {
   type ArtifactV2,
   type AskFollower,
   type AskWriteV2,
+  type CheckInReminderRecord,
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
@@ -160,8 +162,12 @@ import {
   type PageOfReferenceRowV2,
   type PrioritiesV2,
   type ProjectV2,
+  type RecordCheckInReminderInput,
+  type RecordedCheckInReminder,
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
+  type SessionCheckInsView,
+  type SessionCheckInView,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -281,6 +287,8 @@ type RefusalMembers = { readonly [Member in RefusalMember]: DispatchServiceError
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"];
   readonly deleteCount: DispatchServiceErrorShape["delete_count"];
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
 };
 
 export type StatusChangeOfTree = StatusChangeInput &
@@ -297,6 +305,8 @@ export class DispatchServiceError extends Error {
   readonly unguardedBlocks: DispatchServiceErrorShape["unguarded_blocks"] | undefined;
   readonly deleteCount: DispatchServiceErrorShape["delete_count"] | undefined;
   readonly queryKey: string | undefined;
+  readonly dueAt: string | undefined;
+  readonly now: string | undefined;
   readonly textRefusal: boolean;
   readonly hint: string | undefined;
 
@@ -320,6 +330,8 @@ export class DispatchServiceError extends Error {
     this.unguardedBlocks = details.unguardedBlocks;
     this.deleteCount = details.deleteCount;
     this.queryKey = details.queryKey;
+    this.dueAt = details.dueAt;
+    this.now = details.now;
     this.textRefusal = details.textRefusal ?? false;
     this.hint = details.hint;
   }
@@ -448,6 +460,8 @@ function boundEnding(code: string, attempts: number, key: string | undefined): s
       return `Dispatch stopped ${attempts === 1 ? "the write" : "that attempt"} before its commit, so it wrote nothing, and ${again}.`;
     case TRANSACTION_OUTCOME_UNKNOWN:
       return `Dispatch's bound of one server transaction ended while its commit ran, so its outcome is unknown, and ${again}.`;
+    case WRITE_CONFLICT:
+      return `another write stopped ${attempts === 1 ? "this one" : "that attempt"} before it finished, and ${again}.`;
     default:
       return undefined;
   }
@@ -517,7 +531,11 @@ export class DispatchAnswerNotKeptError extends Error {
   }
 }
 
-function asErrorShape(value: unknown): DispatchServiceErrorShape & { readonly key?: unknown } {
+function asErrorShape(value: unknown): DispatchServiceErrorShape & {
+  readonly key?: unknown;
+  readonly due_at?: unknown;
+  readonly now?: unknown;
+} {
   return typeof value === "object" && value !== null ? value : {};
 }
 
@@ -832,6 +850,29 @@ export interface IssueReadOptions {
 export const LIST_KEPT_CHANGING =
   "The list kept changing while it was read. Run the command again.";
 
+export type SessionCheckIn = Readonly<SessionCheckInView>;
+export type SessionCheckIns = Readonly<SessionCheckInsView>;
+export type CheckInReminder = Readonly<CheckInReminderRecord>;
+
+export type RecordReminderResult =
+  | ({ readonly kind: "recorded" } & Readonly<RecordedCheckInReminder>)
+  | { readonly kind: "not_due"; readonly due_at: string; readonly now: string }
+  | { readonly kind: "answer_unavailable" }
+  | { readonly kind: "refused"; readonly code: string };
+
+const CHECK_IN_NOT_DUE = "CHECK_IN_NOT_DUE";
+
+// Each refusal says that this check-in takes no reminder until a person changes it; a caller that
+// tries again sooner gets the same answer.
+const CHECK_IN_RECORD_REFUSALS: ReadonlySet<string> = new Set([
+  "CHECK_IN_OTHER_SESSION",
+  "CHECK_IN_REMOVED",
+  "ISSUE_CLOSED",
+  "CHECK_IN_PAUSED",
+  "CHECK_IN_NOT_FOUND",
+  "ISSUE_NOT_FOUND",
+]);
+
 const ISSUE_EVENTS_PAGE_MAX = 200;
 
 export const DISPATCH_TOOL_DEADLINE_MS = 60_000;
@@ -1132,6 +1173,8 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     unguardedBlocks: shape.unguarded_blocks,
     deleteCount: typeof shape.delete_count === "number" ? shape.delete_count : undefined,
     queryKey: typeof shape.key === "string" ? shape.key : undefined,
+    dueAt: typeof shape.due_at === "string" ? shape.due_at : undefined,
+    now: typeof shape.now === "string" ? shape.now : undefined,
   };
 }
 
@@ -2909,6 +2952,45 @@ export class DispatchClient {
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
     return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+  }
+
+  async sessionCheckIns(session: string): Promise<SessionCheckIns> {
+    return this.#json("GET", ["api", "v2", "agents", session, "check-ins"]);
+  }
+
+  async recordCheckInReminder(
+    session: string,
+    issueKey: string,
+    checkInId: string,
+    key: string = crypto.randomUUID()
+  ): Promise<RecordReminderResult> {
+    try {
+      const input: RecordCheckInReminderInput = {
+        check_in_id: checkInId,
+        actor: { kind: "session", id: session },
+      };
+      const recorded = await this.#write<RecordedCheckInReminder>(
+        "POST",
+        ["api", "v2", "issues", issueKey, "check-in", "reminders"],
+        WRITE_ROWS.recordCheckInReminder,
+        input,
+        { key }
+      );
+      return { kind: "recorded", ...recorded };
+    } catch (error) {
+      if (
+        error instanceof DispatchWriteLandedError &&
+        (error.code === IDEMPOTENCY_KEY_COMMITTED || error.code === IDEMPOTENCY_ANSWER_NOT_KEPT)
+      ) {
+        return { kind: "answer_unavailable" };
+      }
+      if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+      if (error.code === CHECK_IN_NOT_DUE && error.dueAt !== undefined && error.now !== undefined) {
+        return { kind: "not_due", due_at: error.dueAt, now: error.now };
+      }
+      if (CHECK_IN_RECORD_REFUSALS.has(error.code)) return { kind: "refused", code: error.code };
+      throw error;
+    }
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {

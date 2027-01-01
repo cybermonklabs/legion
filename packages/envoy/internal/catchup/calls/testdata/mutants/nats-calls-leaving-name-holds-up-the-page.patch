@@ -3,12 +3,11 @@
 # must fail: TestAFinishedNameHoldsUpNothingInItsMinute
 --- a/packages/envoy/internal/catchup/calls/mail.go
 +++ b/packages/envoy/internal/catchup/calls/mail.go
-@@ -200,7 +200,7 @@
- 			if err != nil {
- 				return nil, 0, err
+@@ -219,6 +219,7 @@
+ 			if found[i].finished, found[i].onlyAsked, err = each.finished(m.settings.Clock.Now().UnixMilli()); err != nil {
+ 				return nil, err
  			}
--			if finished {
-+			if finished && at.Record.Leaving == nil {
- 				continue
- 			}
- 			picked = append(picked, each)
++			found[i].finished = found[i].finished && at.Record.Leaving == nil
+ 		}
+ 		return found, nil
+ 	})
