@@ -65,8 +65,10 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * - any other query is fetched now, or, where the tabs of the browser share a budget of such
  *   starts (`api/background-budget.ts`), once the budget grants it one, or one for each page that
  *   a list holds: until then it keeps the fetch it owes, so a person's own fetch of it starts at
- *   once and pays the debt. What people write on the issue (`WORDS`) starts first, then the rest
- *   of what the page shows, then what its components report off the screen.
+ *   once and pays the debt. A read that a known event names starts before every other read owed,
+ *   such as those of an incomplete replay. In each of these two parts, what people write on the
+ *   issue (`WORDS`) starts first, then the rest of what the page shows, then what its components
+ *   report off the screen; of two alike, the one owed for longer.
  *
  * When a fetch takes longer than the interval, the in-flight rule wins: the next fetch starts when
  * it settles. A refresh is owed from the moment it is asked for, and any fetch that begins later -
@@ -109,16 +111,17 @@ export interface RefreshTarget {
 export type RefreshCheck = (data: unknown, query: Query, client?: QueryClient) => boolean;
 
 interface DeferredCheck {
+  readonly named: boolean;
   readonly requestedAt: number;
   readonly when: readonly RefreshCheck[];
 }
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
 // `fetch` action), which queries have a fetch of all they hold out (`walks`), the moment each owed
-// refresh was asked for, the timer that will start a refresh the interval holds back, and the
-// checks waiting for the response of a fetch that is out (a first load or a refetch) to land. Every
-// entry of a hash leaves when its query is removed, but for `owners`, the refresh listeners of each
-// `ownQuery` owner, which their owners remove.
+// refresh was asked for, which of those a known event named (`named`), the timer that will start a
+// refresh the interval holds back, and the checks waiting for the response of a fetch that is out
+// (a first load or a refetch) to land. Every entry of a hash leaves when its query is removed, but
+// for `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove.
 // `unhold` is the subscription to `focusManager` held while the hidden page holds a fetch back,
 // and only then, so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
@@ -126,6 +129,7 @@ interface SchedulerState {
   readonly walks: Set<string>;
   readonly settled: Map<string, number>;
   readonly owed: Map<string, number>;
+  readonly named: Set<string>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
@@ -162,6 +166,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
     claiming: false,
     deferred: new Map(),
     inboxTimer: undefined,
+    named: new Set(),
     owed: new Map(),
     owners: new Map(),
     started: new Map(),
@@ -248,6 +253,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
       const data = query.state.data;
       if (data !== undefined && check?.when.some((when) => when(data, query)) === true) {
         owe(state, query, check.requestedAt);
+        if (check.named) putFirst(state, hash);
       }
     }
     if (action.type === "success" && action.manual !== true) {
@@ -258,6 +264,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
         const composedAfter = started !== undefined && started > check.requestedAt;
         if (!composedAfter && check.when.some((when) => when(query.state.data, query))) {
           owe(state, query, check.requestedAt);
+          if (check.named) putFirst(state, hash);
         }
       }
     }
@@ -485,11 +492,12 @@ function readyRequests(state: SchedulerState, queryClient: QueryClient): Query[]
     else queries.push(query);
   }
   const rank = (queries: readonly Query[]) => {
+    const part = queries.some((query) => state.named.has(query.queryHash)) ? 0 : 3;
     const shown = queries.filter(
       (query) => queryScreenState(queryClient, query.queryHash) !== "off"
     );
-    if (shown.length === 0) return 2;
-    return shown.some((query) => WORDS.has(String(query.queryKey[0]))) ? 0 : 1;
+    if (shown.length === 0) return part + 2;
+    return part + (shown.some((query) => WORDS.has(String(query.queryKey[0]))) ? 0 : 1);
   };
   return [...requests.values()].sort((first, second) => rank(first) - rank(second));
 }
@@ -564,10 +572,15 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
  *  fetch. */
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
+  state.named.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;
   }
+}
+
+function putFirst(state: SchedulerState, hash: string): void {
+  if (state.owed.has(hash)) state.named.add(hash);
 }
 
 /** Schedules `drive` for a query `ms` from now, holding its timer until then. */
@@ -599,14 +612,15 @@ export function refreshOnFocus(queryClient: QueryClient, queryKey: QueryKey, del
   if (state.owed.has(hash)) driveAfter(state, queryClient, hash, delay);
 }
 
-export function refreshQueries(queryClient: QueryClient, targets?: readonly RefreshTarget[]): void {
-  const state = schedulerFor(queryClient);
+function queriesReached(
+  queryClient: QueryClient,
+  targets: readonly RefreshTarget[] | undefined,
+  discard: Set<Query>
+): Map<Query, true | RefreshCheck[]> {
   const cache = queryClient.getQueryCache();
-  const requestedAt = Date.now();
   // One entry per query, however many targets reach it: `true` when one reaches it whatever its
   // data, else every predicate that does.
   const reached = new Map<Query, true | RefreshCheck[]>();
-  const discard = new Set<Query>();
   if (targets === undefined) {
     for (const query of cache.getAll()) {
       // No Dispatch event changes GitHub's answer. Explicit refreshes, window focus and each
@@ -640,29 +654,46 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
       }
     }
   }
+  return reached;
+}
+
+export function refreshQueries(
+  queryClient: QueryClient,
+  targets?: readonly RefreshTarget[],
+  named: readonly RefreshTarget[] = []
+): void {
+  const state = schedulerFor(queryClient);
+  const requestedAt = Date.now();
+  const discard = new Set<Query>();
+  const judged = (from: readonly RefreshTarget[] | undefined, byEvent: boolean): Query[] => {
+    const due: Query[] = [];
+    for (const [query, condition] of queriesReached(queryClient, from, discard)) {
+      if (isLiveQuery(query)) {
+        continue;
+      }
+      if (condition !== true) {
+        // A fetch is out: its response replaces the data here, so the test waits for it.
+        if (query.state.fetchStatus !== "idle") {
+          const pending = state.deferred.get(query.queryHash);
+          state.deferred.set(query.queryHash, {
+            named: byEvent || pending?.named === true,
+            requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
+            when: [...(pending?.when ?? []), ...condition],
+          });
+          continue;
+        }
+        if (!condition.some((when) => when(query.state.data, query))) {
+          continue;
+        }
+      }
+      due.push(query);
+    }
+    return due;
+  };
   // Judge all checks ready now before any mark or fetch, so this refresh's marks decide none.
   // A check with a fetch out is judged on its answer, after this refresh's marks.
-  const accepted: Query[] = [];
-  for (const [query, condition] of reached) {
-    if (isLiveQuery(query)) {
-      continue;
-    }
-    if (condition !== true) {
-      // A fetch is out: its response replaces the data here, so the test waits for it.
-      if (query.state.fetchStatus !== "idle") {
-        const pending = state.deferred.get(query.queryHash);
-        state.deferred.set(query.queryHash, {
-          requestedAt: Math.max(pending?.requestedAt ?? requestedAt, requestedAt),
-          when: [...(pending?.when ?? []), ...condition],
-        });
-        continue;
-      }
-      if (!condition.some((when) => when(query.state.data, query))) {
-        continue;
-      }
-    }
-    accepted.push(query);
-  }
+  const ofEvents = new Set(judged(named, true));
+  const accepted = [...new Set([...ofEvents, ...judged(targets, false)])];
   // A refresh's reads may be sent a few at a time, in the order it owes them: what the reader sees
   // goes first. The sort is stable, so each part keeps its order.
   accepted.sort(
@@ -689,5 +720,6 @@ export function refreshQueries(queryClient: QueryClient, targets?: readonly Refr
     for (const listener of [...(state.owners.get(query.queryHash) ?? [])]) {
       listener();
     }
+    if (ofEvents.has(query)) putFirst(state, query.queryHash);
   }
 }

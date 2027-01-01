@@ -8,6 +8,7 @@ import { createElement, type ReactNode } from "react";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
 import { issuePageOf } from "../features/project/issue-page-fixture";
@@ -17,11 +18,13 @@ import { useQueriesOnScreen } from "../features/shell/useQueriesOnScreen";
 import { resetReadObservation } from "../lib/read-observation";
 import { BackgroundBudget } from "./background-budget";
 import { createApiClient, REQUEST_DEADLINE_MS } from "./client";
+import { useEventFeed } from "./event-feed";
 import { everyIssue } from "./issue-pages";
+import { liveSocketFor } from "./live-socket";
 import { DispatchQueryClient, readAfresh } from "./query-client";
 import { owedRefreshes, refreshQueries, trackQueryFetches } from "./query-refresh";
 import { BACKGROUND_BURST, backgroundRead, limitBackgroundReads, readingAs } from "./read-purpose";
-import type { IssueSummary } from "./types";
+import type { DispatchEvent, IssueSummary } from "./types";
 
 const realImmediate = globalThis.setImmediate;
 const realDatabases = globalThis.indexedDB;
@@ -505,18 +508,25 @@ test("a big list's background walk holds no page slot while it waits, so a perso
   expect(listed).toBe(2_000);
 });
 
-test("what people write starts first, then what the page shows, then what is off the screen", async () => {
+test("reads that an event names start first, and in each part what people write, then what the page shows, then what is off the screen", async () => {
   const screen = installIntersectionObserver();
   const client = page();
   for (const queryKey of [
     ["issue", "OFF"],
     ["issue", "SHOWN"],
     ["conversation-tree", "WORDS"],
+    ["issue", "NAMED-OFF"],
+    ["issue", "NAMED-SHOWN"],
+    ["conversation-tree", "NAMED-WORDS"],
   ]) {
     const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
     stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
   }
-  const card = renderHook(() => useQueriesOnScreen([["issue", "OFF"]]), {
+  const offScreen = [
+    ["issue", "OFF"],
+    ["issue", "NAMED-OFF"],
+  ];
+  const card = renderHook(() => useQueriesOnScreen(offScreen), {
     wrapper: ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children),
   });
@@ -527,15 +537,142 @@ test("what people write starts first, then what the page shows, then what is off
     act(() => screen.hide(element));
     await emptyBudget();
     sent = [];
+    refreshQueries(client, undefined, [
+      { queryKey: ["issue", "NAMED-OFF"] },
+      { queryKey: ["issue", "NAMED-SHOWN"] },
+      { queryKey: ["conversation-tree", "NAMED-WORDS"] },
+    ]);
+    await advance(6_000);
+    expect(sent.map(({ path }) => path.split("/")[4])).toEqual([
+      "NAMED-WORDS",
+      "NAMED-SHOWN",
+      "NAMED-OFF",
+      "WORDS",
+      "SHOWN",
+      "OFF",
+    ]);
+    sent = [];
     refreshQueries(client);
-    await advance(3_000);
-    expect(sent.map(({ path }) => path.split("/")[4])).toEqual(["WORDS", "SHOWN", "OFF"]);
+    await advance(6_000);
+    expect(sent.map(({ path }) => path.split("/")[4])).toEqual([
+      "WORDS",
+      "NAMED-WORDS",
+      "SHOWN",
+      "NAMED-SHOWN",
+      "OFF",
+      "NAMED-OFF",
+    ]);
   } finally {
     unwatch?.();
     card.unmount();
     screen.restore();
   }
 });
+
+test("of two reads alike, the one owed for longer starts first, also when it is asked for again or an event names it later", async () => {
+  const client = page();
+  for (const key of ["A", "B", "C", "D"]) {
+    stops.push(new QueryObserver(client, issueQuery(key)).subscribe(() => undefined));
+  }
+  await advance(3_000);
+  await emptyBudget();
+  sent = [];
+  for (const key of ["A", "B", "C", "D", "A"]) {
+    refreshQueries(client, [{ queryKey: ["issue", key] }]);
+    await advance(20, 20);
+  }
+  for (const key of ["D", "C"]) {
+    refreshQueries(client, [], [{ queryKey: ["issue", key] }]);
+    await advance(20, 20);
+  }
+  await advance(5_000);
+  expect(sent.map(({ path }) => path.split("/")[4])).toEqual(["C", "D", "A", "B"]);
+});
+
+test("a read that an event names while its answer is out starts first once that answer needs it", async () => {
+  const client = page();
+  let answer = Promise.resolve();
+  const named = {
+    queryFn: async () => {
+      const issue = await createApiClient().getIssueSummary("NAMED");
+      await answer;
+      return issue;
+    },
+    queryKey: ["issue", "NAMED"],
+  };
+  stops.push(new QueryObserver(client, issueQuery("OTHER")).subscribe(() => undefined));
+  stops.push(new QueryObserver(client, named).subscribe(() => undefined));
+  await advance(3_000);
+  const out = Promise.withResolvers<void>();
+  answer = out.promise;
+  void client.refetchQueries({ queryKey: named.queryKey });
+  await advance(2_000);
+  await emptyBudget();
+  sent = [];
+  refreshQueries(client, [{ queryKey: ["issue", "OTHER"] }]);
+  refreshQueries(client, [], [{ queryKey: named.queryKey, when: () => true }]);
+  await advance(100);
+  out.resolve();
+  await advance(3_000);
+  expect(sent.map(({ path }) => path.split("/")[4])).toEqual(["NAMED", "OTHER"]);
+});
+
+test.each([
+  { delay: 0, when: "with" },
+  { delay: 50, when: "in the batch of" },
+  { delay: 200, when: "after" },
+])(
+  "a correction of an issue's status that comes $when an incomplete replay starts before the words that the replay owes",
+  async ({ delay }) => {
+    const sockets = installFakeLiveSockets();
+    const client = page();
+    client.setQueryData(["whoami"], { event_head: "5", kind: "user", login: "alice" });
+    for (const queryKey of [
+      ["asks", "ASKS"],
+      ["comments", "COMMENTS"],
+      ["conversation-tree", "TREE"],
+      ["issue-messages", "MESSAGES"],
+      ["issue-summary", "CORE-1"],
+    ]) {
+      const queryFn = () => createApiClient().getIssueSummary(queryKey[1] ?? "");
+      stops.push(new QueryObserver(client, { queryFn, queryKey }).subscribe(() => undefined));
+    }
+    await advance(3_000);
+    await emptyBudget();
+    sent = [];
+    const feed = renderHook(() => useEventFeed(), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    });
+    try {
+      const socket = sockets.latest();
+      act(() => socket.open());
+      const { sub } = socket.subscribed("events");
+      act(() => socket.receive({ type: "events_start", sub, since: "6", replay_complete: false }));
+      await advance(delay);
+      const event = {
+        actor: { id: "bob", kind: "user" },
+        created_at: "2026-09-23T00:00:00Z",
+        id: 7,
+        issue_key: "CORE-1",
+        notify: true,
+        payload: { ancestors: [], changed: ["status"], key: "CORE-1", title: "A title" },
+        project: "CORE",
+        seq: 7,
+        type: "issue.updated",
+      } as unknown as DispatchEvent;
+      act(() => socket.receive({ type: "event", sub, id: "7", event }));
+      await advance(5_000);
+      expect(
+        sent.filter(({ read }) => read === "background").map(({ path }) => path.split("/")[4])
+      ).toEqual(["CORE-1", "ASKS", "COMMENTS", "TREE", "MESSAGES"]);
+    } finally {
+      feed.unmount();
+      liveSocketFor(client).close();
+      sockets.restore();
+    }
+  }
+);
 
 test("Try again in a subagent's transcript ends the wait of the read that the page started", async () => {
   const view = renderHook(

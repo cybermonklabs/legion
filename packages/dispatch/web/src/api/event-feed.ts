@@ -132,6 +132,7 @@ export function useEventFeed({
     let lastWholeCacheRefresh = Number.NEGATIVE_INFINITY;
     let wholeCacheTrailing: number | undefined;
     let pending: RefreshTarget[] = [];
+    let named: RefreshTarget[] = [];
     trackQueryFetches(queryClient);
     const uncount = TEST_HOOKS
       ? countHeldRefreshes(
@@ -147,11 +148,13 @@ export function useEventFeed({
       flush = window.setTimeout(() => {
         flush = undefined;
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
+        const ofEvents = dedupeRefreshTargets(named);
         pendingAll = false;
         pending = [];
+        named = [];
         if (targets === undefined || accessChanged) live.resubscribeHidden();
         accessChanged = false;
-        refreshQueries(queryClient, targets);
+        refreshQueries(queryClient, targets, ofEvents);
       }, BATCH_WINDOW_MS);
     };
 
@@ -171,16 +174,19 @@ export function useEventFeed({
       }, remaining);
     };
 
-    const queueRefresh = (targets: readonly RefreshTarget[]) => {
+    const queueNamed = (targets: readonly RefreshTarget[]) => {
       // A discard does not wait for the batch, so no answer read before an access change stays
       // on screen for the batch window.
       const immediate = targets.filter(({ discardData }) => discardData === true);
       if (immediate.length > 0) {
-        refreshQueries(queryClient, immediate);
+        refreshQueries(queryClient, [], immediate);
       }
-      if (!pendingAll) {
-        pending.push(...targets.filter(({ discardData }) => discardData !== true));
-      }
+      named.push(...targets.filter(({ discardData }) => discardData !== true));
+      scheduleFlush();
+    };
+
+    const queueUnknown = (raw: unknown) => {
+      if (!pendingAll) pending.push(...unknownEventTargets(raw));
       scheduleFlush();
     };
 
@@ -211,7 +217,7 @@ export function useEventFeed({
           typeof raw === "object" && raw !== null && "type" in raw ? raw.type : undefined;
         if (typeof type !== "string" || !isEventType(type)) {
           requireEventReload();
-          queueRefresh(unknownEventTargets(raw));
+          queueUnknown(raw);
           return;
         }
         const event = raw as DispatchEvent;
@@ -230,7 +236,7 @@ export function useEventFeed({
         } catch (error) {
           console.error("event feed: an event this page cannot read", raw, error);
           requireEventReload();
-          queueRefresh(unknownEventTargets(raw));
+          queueUnknown(raw);
           return;
         }
         try {
@@ -250,7 +256,7 @@ export function useEventFeed({
         } catch (error) {
           console.error("event feed: an event this page could not apply", raw, error);
         }
-        queueRefresh(targets);
+        queueNamed(targets);
       },
     });
     const stopFocus = focusManager.subscribe((focused) => {
@@ -268,6 +274,7 @@ export function useEventFeed({
       window.clearTimeout(flush);
       window.clearTimeout(wholeCacheTrailing);
       pending = [];
+      named = [];
       uncount?.();
     };
   }, [queryClient, wholeCacheRefreshMs]);

@@ -521,10 +521,6 @@ class ReferencedByReads implements ReferencedByRead {
       retry: false,
       window: reach,
     });
-    this.#runForAPerson();
-  }
-
-  #runForAPerson(): void {
     const query = this.#client.getQueryCache().get(this.hashes[0]);
     if (query !== undefined && query.state.fetchStatus !== "idle") promote(lastReadContext(query));
     void this.#run();
@@ -556,7 +552,7 @@ class ReferencedByReads implements ReferencedByRead {
             window: failed.window,
           }
     );
-    this.#runForAPerson();
+    void this.#run();
   }
 
   heard(event: QueryCacheNotifyEvent): void {
