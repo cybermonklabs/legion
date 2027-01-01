@@ -53,14 +53,15 @@ export class PiModelDoor {
       const called = await this.toolCall(input);
       if (called) return called;
     }
-    return fetch(`${this.model.url}${pathname}${search}`, {
+    // Bun ends a silent answer after five minutes, and the model can hold a turn for longer.
+    const asks: RequestInit & { readonly timeout: false } = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       signal: request.signal,
-      // Bun ends a silent answer after five minutes, and the model can hold a turn for longer.
       timeout: false,
-    });
+    };
+    return fetch(`${this.model.url}${pathname}${search}`, asks);
   }
   private asked(messages: readonly Json[]): AskedCall | undefined {
     const last = messages.findLast(({ role }) => role === "user");

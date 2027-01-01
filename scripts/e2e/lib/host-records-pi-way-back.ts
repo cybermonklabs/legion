@@ -271,7 +271,7 @@ export interface LostProject {
 }
 
 /** A private project with one issue, and the operator's change that takes it from the agents' pods. */
-export async function losesProject(scenarios: Pick<PiScenarios, "rig" | "relay">, services: Services): Promise<LostProject> {
+export async function losesProject(scenarios: { readonly rig: { readonly dispatch: string }; readonly relay: Pick<PiScenarios["relay"], "ensureIssue"> }, services: Services): Promise<LostProject> {
   const issue = await scenarios.relay.ensureIssue(PRIVATE, "An issue of a private project");
   await asThePerson(scenarios, "PUT", `/api/v2/projects/${PRIVATE}/access`, { visibility: "private" });
   return {

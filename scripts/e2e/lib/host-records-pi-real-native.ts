@@ -723,6 +723,93 @@ export async function piClearsAgainOnNative(scenarios: PiScenarios, dir: string)
   assert.equal(slow, 0, `${slow} of ${CLEARS} first messages showed more than ${FIRST_MAIL_MS} ms after the handover`);
 }
 
+/** Longer than the 5 seconds that Oh My Pi waits at a `/clear` for the old session's mail to end. */
+const RECORDS_SILENT_MS = 12_000;
+
+/**
+ * The session's saved records answer no read for 12 seconds, and in that time the person starts a new conversation. One message waits unread
+ * behind a running turn. The program lives, the waiting message shows once, and the new conversation gets its own message once.
+ */
+export async function piClearsWhileItsRecordsAreSilent(scenarios: PiScenarios, dir: string): Promise<void> {
+  servicesOf(scenarios);
+  const { relay, model, door } = scenarios;
+  const host = scenarios.pi(dir);
+  const log = (): string => host.programLog().slice(-3_000);
+  const before = await startNative(scenarios, host);
+  await until("the first conversation to have its list on native", async () => ((await before.list()) !== undefined ? true : undefined), 180_000, log);
+  await Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
+  const handled = marker("handled-before-the-clear");
+  let sentAt = Date.now();
+  await relay.publish(host.id, handled);
+  await arrives(scenarios, host, before, handled, sentAt);
+  const { pid } = await host.state();
+  const unwatch = relay.watchTurns(host.id);
+  const { busy } = await scenarios.busyTurn(host).finally(unwatch);
+  const unread = marker("unread-at-the-clear");
+  let cleared: Cleared;
+  let silent: Json;
+  try {
+    await relay.publish(host.id, unread);
+    await until("the mailbox to hold the unread message", async () => ((await before.copies(unread)).length > 0 ? true : undefined), 120_000);
+    await Bun.sleep(QUIET_MS);
+    if (door.requests(unread).length > 0) throw new Refusal("The agent read the message before the /clear");
+    const events = async (): Promise<readonly Json[]> => asJsonl(await host.file("events"));
+    const from = (await events()).length;
+    await host.control("read", "hold");
+    const silentFrom = Date.now();
+    const clearing = clearsAndRegisters(scenarios, host, [host.id], 0);
+    clearing.catch(() => undefined);
+    await Bun.sleep(RECORDS_SILENT_MS);
+    const lives = await attempt(host.state());
+    const asked = (await events()).slice(from).filter(({ operation }) => operation === "read");
+    silent = { ms: Date.now() - silentFrom, readsAsked: asked.map(({ at, binding }) => ({ afterMs: at - silentFrom, session: binding?.sessionId ?? null })), lives: "answer" in lives ? lives.answer.pid === pid : String(lives.error).slice(0, 400) };
+    record(join(host.dir, "silent.jsonl"), { at: Date.now(), ...silent });
+    console.log(`native-clear-silent ${JSON.stringify(silent)}`);
+    assert.equal(silent.lives, true, `The program ended at a /clear while its records did not answer: ${log()}`);
+    if (asked.length === 0) throw new Refusal("No read of the records was asked for while they were silent, so the /clear shows nothing about that");
+    await host.clearControl();
+    cleared = await clearing;
+  } finally {
+    await host.clearControl().catch(() => undefined);
+    model.release(busy);
+  }
+  const { session, clearedAt, registered, answered } = cleared;
+  const registeredAt = await registered;
+  const answeredAfterMs = await answered;
+  const all = [handled, unread];
+  const rowsIn = async (of: string, words: string): Promise<number> => matching(asJsonl(piRows(await host.journal(of), of)), of, words).length;
+  const own = marker("first-after-the-clear");
+  sentAt = Date.now();
+  await relay.publish(session, own);
+  all.push(own);
+  const shownMs = await until("the new conversation to show its own message", async () => ((await rowsIn(session, own).catch(() => 0)) > 0 ? Date.now() - sentAt : undefined), 180_000, log);
+  await until("a conversation to show the unread message", async () => ((await rowsIn(session, unread)) + (await rowsIn(host.id, unread)) > 0 ? true : undefined), 180_000, log).catch(() => null);
+  await (await host.promptStarted("HOST-RECORDS-START-AFTER-THE-SILENCE"))();
+  const again = await clearsAndRegisters(scenarios, host, [host.id, session], 0);
+  await again.registered;
+  const answeredAgainAfterMs = await again.answered;
+  const last = marker("first-after-one-more-clear");
+  await relay.publish(again.session, last);
+  all.push(last);
+  await until("the next conversation to show its own message", async () => ((await rowsIn(again.session, last).catch(() => 0)) > 0 ? true : undefined), 180_000, log);
+  await Bun.sleep(LATE_COPY_MS);
+  await host.capture("final-native");
+  const sessions = [host.id, session, again.session];
+  for (const [place, each] of sessions.entries()) writeFileSync(join(host.dir, `conversation-${place}.jsonl`), await host.journal(each), { mode: 0o600 });
+  const counts = Object.fromEntries(await Promise.all(all.map(async (words) => [words, await Promise.all(sessions.map((each) => rowsIn(each, words)))] as const)));
+  const told = asJsonl(piRows(await host.journal(session), session)).map((row) => JSON.stringify(row)).filter((row) => /may be missing|or earlier|were not kept|not be read/.test(row)).map((row) => row.slice(0, 700));
+  const found = { silent, registeredAfterMs: registeredAt - clearedAt, answeredAfterMs, shownMs, answeredAgainAfterMs, counts, readByTheModel: door.requests(unread).length, samePid: (await host.state()).pid === pid, told };
+  record(join(host.dir, "silent-verdict.jsonl"), { at: Date.now(), ...found });
+  console.log(`native-clear-while-silent ${JSON.stringify(found)}`);
+  if (relay.failure) throw relay.failure;
+  assert.equal(found.samePid, true, "The program is another one than before the /clear");
+  assert.deepEqual(counts[handled], [1, 0, 0], "The handled message does not show once, in its own conversation");
+  assert.equal((counts[unread] ?? []).reduce((sum, rows) => sum + rows, 0), 1, "The message that was unread at the /clear does not show once");
+  assert(found.readByTheModel > 0, "No agent read the message that was unread at the /clear");
+  assert.deepEqual(counts[own], [0, 1, 0], "The new conversation's message does not show once there");
+  assert.deepEqual(counts[last], [0, 0, 1], "The next conversation's message does not show once there");
+}
+
 const REGISTERED_AFTER_MS = [0, 5_000, 120_000];
 const FIRST_MAIL_MAX_MS = 240_000;
 const SENT_EVERY_MS = 500;

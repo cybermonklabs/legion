@@ -84,7 +84,7 @@ import {
   piRetriedInTheOtherMode,
   piRetryKilledAtTheRow,
 } from "./host-records-retry-in-the-other-mode";
-import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
+import { piBeginsOnNative, piClearsAgainOnNative, piClearsOnNative, piClearsWhileItsRecordsAreSilent, piClearsRegisteredLate, piKilledOnNative, piMovesToNative } from "./host-records-pi-real-native";
 import { piGoesBackToTheRelay, piStopsAfterTheWayBack } from "./host-records-pi-way-back";
 import { piEndsWithUnreadMail, piGapsOnNative, piOriginOnNative, piLosesAProject, piMovesThereAndBack } from "./host-records-pi-native-checks";
 import { roleMessage } from "./host-records-role";
@@ -274,6 +274,7 @@ const table: readonly (Omit<PiSchedule, "host"> & { readonly run?: Run })[] = [
   { case: "follows", name: "native-ends-unread", placement: ["local"], run: piEndsWithUnreadMail },
   { case: "follows", name: "native-origin", placement: ["local"], run: piOriginOnNative },
   { case: "follows", name: "native-there-and-back", placement: ["local"], run: piMovesThereAndBack },
+  { case: "follows", name: "native-clears-silent", placement: ["local"], run: piClearsWhileItsRecordsAreSilent },
   { case: "follows", name: "native-paced", placement: ["local"], run: piPacedOnNative },
   { case: "follows", name: "topics-asked-by-name", placement: ["local"] },
   { case: "follows", name: "asked-while-a-person-ends", placement: ["local"] },
