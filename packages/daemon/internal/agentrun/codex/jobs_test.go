@@ -782,7 +782,7 @@ func TestCallSaysWhatCodexTellsOfATool(t *testing.T) {
 		want   agentrun.ToolCall
 	}{
 		"a tool of a server":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"db: query","rawInput":{"server":"db","tool":"query","arguments":{}}}`, agentrun.ToolCall{Name: "db.query"}},
-		"a shown subagent":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Start subagent child","rawInput":{"agentThreadId":"t-1","activityKind":"started"}}`, agentrun.ToolCall{Name: "Start subagent child", Waits: true}},
+		"a shown subagent":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"Start subagent child","rawInput":{"agentThreadId":"t-1","activityKind":"started"}}`, agentrun.ToolCall{Name: "subagent", Waits: true}},
 		"an older command":    {`{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"make","_meta":{"terminal_info":{"terminal_id":"call_1"}}}`, agentrun.ToolCall{Beside: true}},
 		"a change of a file":  {`{"sessionUpdate":"tool_call","toolCallId":"call_1","kind":"edit","title":"Edit a.go"}`, agentrun.ToolCall{}},
 		"the end of any call": {`{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}`, agentrun.ToolCall{}},

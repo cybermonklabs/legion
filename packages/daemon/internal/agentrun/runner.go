@@ -441,7 +441,7 @@ func (r *runner) goOn() error {
 		return nil
 	}
 	if debt, _ := r.journal.Owed(); debt.End.Overdue != nil {
-		return r.begin(journal.KindWork, "", cancelledPrompt(*debt.End.Overdue, r.calls.open(), r.anew && r.hasTask()))
+		return r.begin(journal.KindWork, "", cancelledPrompt(debt, r.calls.open(), r.anew && r.hasTask()))
 	}
 	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
 }

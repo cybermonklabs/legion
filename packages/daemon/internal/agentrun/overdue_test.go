@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,7 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-const wasCancelled = "Your last turn was cancelled"
+const (
+	wasCancelled      = "Your last turn was cancelled"
+	wasCancelledAgain = "A turn of yours was cancelled"
+)
 
 func limited(t *testing.T, play func(*agentruntest.Turn) agentruntest.Outcome) *rig {
 	r := newRig(t)
@@ -300,6 +304,55 @@ func TestAProgramThatIgnoresTheCancelIsEndedAndTheNextRunGoesOnOnce(t *testing.T
 	})
 }
 
+// Nobody knows whether the agent read the words of a turn that was cut, so the next turn says them again.
+func TestTheNextTurnNamesTheCancelledCallAgainWhenTheNewTurnWasCut(t *testing.T) {
+	t.Parallel()
+	for name, cut := range map[string]func(*rig){
+		"the launcher died": (*rig).dies,
+		"the program died":  func(r *rig) { r.crash(); r.launch() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				var turns atomic.Int32
+				r := limited(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					switch turns.Add(1) {
+					case 1:
+						turn.Use("Bash", "make deploy", nil)
+					case 4:
+						return agentruntest.Outcome{}
+					}
+					return turn.Hold()
+				})
+				r.launch()
+				r.turn("m1", "Do it.").next()
+				pass(time.Hour + time.Minute)
+				wantPrompts(t, r, "Do it.", wasCancelled)
+				for range 2 {
+					cut(r)
+					pass(time.Minute)
+				}
+				wantPrompts(t, r, "Do it.", wasCancelled, wasCancelledAgain, wasCancelledAgain)
+				for _, prompt := range r.prompts()[2:] {
+					for _, want := range []string{"the tool call `make deploy` (Bash)", "within 1h0m0s", "you can have read this before", again} {
+						if !strings.Contains(prompt, want) {
+							t.Errorf("the prompt is %q, want it to say %q", prompt, want)
+						}
+					}
+				}
+				const interrupted = launcherwire.EndReasonInterrupted
+				wantReasons(t, r, interrupted, interrupted, interrupted, launcherwire.EndReasonCompleted)
+				for i, end := range r.daemon.ends() {
+					if (end.Overdue != nil) != (i == 0) {
+						t.Errorf("end %d names the call %+v, want the call in the end of the cancelled turn alone", i, end.Overdue)
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestAStopCountsMoreThanTheCancelOfACall(t *testing.T) {
 	t.Parallel()
 	for _, first := range []string{"the stop", "the cancel"} {
@@ -350,6 +403,29 @@ func TestATurnOfTheProgramIsCancelledToo(t *testing.T) {
 		r.wantCancelFor(call, "Bash")
 		wantPrompts(t, r, wasCancelled)
 		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
+	})
+}
+
+func TestATurnOfTheProgramWhoseCallWasAnsweredAfterTheCancelIsOver(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := limited(t, does(nil))
+		r.launch()
+		go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			call := turn.Use("Bash", "make", nil)
+			<-turn.Done()
+			turn.Answer(call)
+			return agentruntest.Outcome{}
+		})
+		pass(time.Hour + time.Minute)
+		if sent := cancels(r); sent != 1 {
+			t.Fatalf("the program got %d cancels, want one", sent)
+		}
+		wantPrompts(t, r)
+		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		if over := r.daemon.ends()[0].Overdue; over != nil {
+			t.Errorf("the end of the turn names the call %+v, want none: it has its answer", over)
+		}
 	})
 }
 

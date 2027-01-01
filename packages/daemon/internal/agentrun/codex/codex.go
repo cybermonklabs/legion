@@ -245,7 +245,7 @@ func (c *Codex) Call(update acpclient.Update) agentrun.ToolCall {
 	case read.Input.Server != "":
 		name = read.Input.Server + "." + read.Input.Tool
 	case waits:
-		name = read.Title
+		name = "subagent"
 	}
 	return agentrun.ToolCall{Name: name, Waits: waits, Beside: read.Name == "exec_command" || read.Meta.Terminal != nil}
 }

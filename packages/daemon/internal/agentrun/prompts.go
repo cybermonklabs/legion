@@ -94,20 +94,28 @@ func interruptedPrompt(calls []journal.Call, hasTask bool) []acp.ContentBlock {
 	return []acp.ContentBlock{acp.TextBlock(text + goOn(hasTask))}
 }
 
-func cancelledPrompt(overdue journal.Overdue, calls []journal.Call, taskAgain bool) []acp.ContentBlock {
+func cancelledPrompt(debt journal.Debt, calls []journal.Call, taskAgain bool) []acp.ContentBlock {
+	overdue := *debt.End.Overdue
 	since := overdue.Since.UTC().Format(time.RFC3339)
 	what := fmt.Sprintf("a call of the model, which began at %s, did not end within %s.", since, overdue.Limit)
 	if overdue.ID != journal.ModelCall {
 		what = fmt.Sprintf("the tool call `%s` (%s), which began at %s, did not end within %s.",
 			strings.ReplaceAll(cmp.Or(overdue.Title, overdue.Name), "\n", " "), overdue.Name, since, overdue.Limit)
 	}
-	text := "Your last turn was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
+	which := "Your last turn"
+	if debt.Retold {
+		which = "A turn of yours"
+	}
+	text := which + " was cancelled, because one call in it did not end: " + what + " Nobody stopped your work on purpose."
+	if debt.Retold {
+		text += " The turn after it was interrupted, so you can have read this before. Check what you did since then, before you do it again."
+	}
 	if overdue.ID != journal.ModelCall {
 		text += "\n\nThe call can have had its effect or not, so check what it did. When you need it again, run it so that it ends: give it a time limit, or let it run in the background."
 	}
 	calls = slices.DeleteFunc(slices.Clone(calls), func(known journal.Call) bool { return known.ID == overdue.ID })
 	if len(calls) > 0 {
-		text += "\n\nThese other tool calls of that turn had no answer either, so check what they did too:\n"
+		text += "\n\nThese other tool calls had no answer either, so check what they did too:\n"
 		for _, known := range calls {
 			text += "\n- `" + strings.ReplaceAll(known.Title, "\n", " ") + "`"
 		}

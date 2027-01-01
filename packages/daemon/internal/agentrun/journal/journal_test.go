@@ -1606,6 +1606,49 @@ func TestATurnCancelledForAnOverdueCallIsOwedWithThatCall(t *testing.T) {
 	}
 }
 
+func TestAnInterruptedTurnAfterACancelledOneStillOwesTheCancelledCall(t *testing.T) {
+	t.Parallel()
+	const interrupted = launcherwire.EndReasonInterrupted
+	call := Overdue{ID: "toolu_1", Name: "Bash", Title: "sleep infinity", Since: start, Limit: time.Hour}
+	for name, tc := range map[string]struct {
+		later        []Kind
+		last         launcherwire.EndReason
+		owed, retold bool
+	}{
+		"the turn that told of it":                  {later: []Kind{KindWork}, last: interrupted, owed: true, retold: true},
+		"a turn of the program":                     {later: []Kind{KindProgram}, last: interrupted, owed: true},
+		"both, and the turn of the program is last": {later: []Kind{KindWork, KindProgram}, last: interrupted, owed: true, retold: true},
+		"the turn that told of it completed":        {later: []Kind{KindWork, KindWork}, last: launcherwire.EndReasonCompleted},
+		"a person stopped the one that told it":     {later: []Kind{KindWork}, last: launcherwire.EndReasonStopped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			turn, err := r.BeginTurn(KindWork, "", "", "")
+			r.must(err)
+			r.must(r.Cancel(turn.ID, call))
+			r.end(turn.ID, interrupted)
+			for i, kind := range tc.later {
+				turn, err = r.BeginTurn(kind, "", "", "")
+				r.must(err)
+				r.reopen()
+				reason := interrupted
+				if i == len(tc.later)-1 {
+					reason = tc.last
+				}
+				if end := r.end(turn.ID, reason); end.Overdue != nil {
+					t.Errorf("the end of turn %d names the call %+v, want the cancelled turn's end alone to name it", i, end.Overdue)
+				}
+			}
+			r.reopen()
+			debt, owed := r.Owed()
+			if owed != tc.owed || owed && (debt.End.Turn != turn.ID || debt.End.Overdue == nil || *debt.End.Overdue != call || debt.Retold != tc.retold) {
+				t.Errorf("Owed = %+v, %v with the call %+v; want owed %v, and the call retold %v", debt, owed, debt.End.Overdue, tc.owed, tc.retold)
+			}
+		})
+	}
+}
+
 func TestTheOpenCallsOfACancelOutliveTheLauncher(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

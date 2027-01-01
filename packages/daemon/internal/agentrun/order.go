@@ -170,8 +170,8 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	if ending.Reason == launcherwire.EndReasonCompleted && t.compacting.status == acp.CompactionStatusFailed {
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: t.compacting.failure}
 	}
-	if t.cancelled() && (ending.Reason == launcherwire.EndReasonStopped || ending.Reason == launcherwire.EndReasonFailed || t.kind == journal.KindProgram ||
-		ending.Reason == launcherwire.EndReasonCompleted && !t.replied) {
+	answered := ending.Reason == launcherwire.EndReasonCompleted && t.replied
+	if t.cancelled() && !answered && (ending.Reason != launcherwire.EndReasonInterrupted || t.kind == journal.KindProgram) {
 		ending.Reason = launcherwire.EndReasonInterrupted
 		return &ending
 	}
@@ -341,7 +341,7 @@ func (r *runner) saveEnd(t *turn) error {
 	r.past++
 	if debt, _ := r.journal.Owed(); debt.End.Turn == t.id {
 		r.failed = t
-		if debt.End.Overdue != nil && !r.closing {
+		if end.Overdue != nil && !r.closing {
 			r.owed, r.anew, r.calls = t.id, false, owedCalls(debt.Calls)
 		}
 	}

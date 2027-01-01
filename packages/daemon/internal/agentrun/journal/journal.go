@@ -204,10 +204,12 @@ type Call struct {
 // Debt is the work that the launcher owes. End is the end of the turn that it takes up again: it goes
 // on with a turn that was interrupted, and tries a failed one again when Retry says so. Calls are the
 // tool calls without an answer that EndTurn got with an interrupted end: the last 20 of them, with
-// each title cut at 200 characters.
+// each title cut at 200 characters. An interrupted turn that came after a cancelled one keeps that one's
+// Overdue, because nobody knows whether the agent read of it. Retold says that the agent can have read of it.
 type Debt struct {
-	End   End    `json:"end"`
-	Calls []Call `json:"calls,omitempty"`
+	End    End    `json:"end"`
+	Calls  []Call `json:"calls,omitempty"`
+	Retold bool   `json:"retold,omitempty"`
 }
 
 const (
@@ -934,7 +936,7 @@ func (j *Journal) Owed() (Debt, bool) {
 	if debt == nil || debt.End.Conversation != j.state.Conversation.ID {
 		return Debt{}, false
 	}
-	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls)}, true
+	return Debt{End: copied([]End{debt.End})[0], Calls: slices.Clone(debt.Calls), Retold: debt.Retold}, true
 }
 
 // Given says whether an end already got the key of this report or wait, also after the journal has

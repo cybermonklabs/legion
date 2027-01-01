@@ -149,6 +149,7 @@ func (s *state) window(start time.Time) Window {
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
+	before := s.Owed
 	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
 		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
@@ -165,6 +166,10 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 	case launcherwire.EndReasonInterrupted:
 		if len(end.Saved) == 0 || end.Overdue != nil {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
+			if before != nil && end.Overdue == nil && before.End.Conversation == end.Conversation {
+				s.Owed.End.Overdue = before.End.Overdue
+				s.Owed.Retold = before.End.Overdue != nil && (before.Retold || kind == KindWork)
+			}
 		}
 	case launcherwire.EndReasonFailed:
 		s.Retry.Failures++
