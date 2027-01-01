@@ -674,6 +674,7 @@ test(ROWS.heldWrite, async ({ page }) => {
   test.setTimeout(120_000);
   const scene = await seedDrawerIssue();
   const key = scene.issue;
+  for (const child of scene.children.slice(1)) await patchIssue(child, { status: "done" });
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
   const sent: string[] = [];
   await page.route(`**/api/v1/issues/${key}`, async (route) => {

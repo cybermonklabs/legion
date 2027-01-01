@@ -11,6 +11,7 @@ import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import { AuthGate } from "../../app";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { samplePage } from "../conversation-tree/tree-fixtures";
 import { issueDetails } from "./decisions-filter/decisions-fixtures";
@@ -283,3 +284,16 @@ test.each([
   drawAt(1440, `/issues/${KEY}${what}`);
   await screen.findByRole("tab", { name: tab, selected: true });
 });
+
+test.each([
+  ["the new page", `/issues/${KEY}/plan${NEW}`, true],
+  ["today's page", `/issues/${KEY}/plan`, false],
+] as const)(
+  "on %s the body column beside the docked Details holds the foot's end room",
+  async (_, at, holds) => {
+    drawAt(1440, at);
+    const body = await screen.findByTestId("issue-body");
+    expect(body.hasAttribute(DOCUMENT_SCROLL_ATTRIBUTE)).toBe(holds);
+    expect(body.classList.contains("xl:pb-6")).toBe(holds);
+  }
+);

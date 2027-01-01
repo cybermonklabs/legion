@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 
 import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import type { IssueFrameProps, IssuePageFrame } from "../issue/issue-frame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
@@ -44,6 +45,11 @@ export const NEW_FRAME: IssuePageFrame = {
   Frame: NewIssueFrame,
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,
+  body: {
+    attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
+    // biome-ignore lint/plugin: the end room the shell gives every other page
+    className: "pb-32 xl:pb-6",
+  },
   contentsInSheet: true,
   dashboard: "new",
   detailsHoldHistory: true,

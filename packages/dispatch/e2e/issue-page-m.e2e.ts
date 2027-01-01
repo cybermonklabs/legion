@@ -7509,9 +7509,9 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
 
     const query = "?issue_page=new#runs";
     await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
-    await expect(page).toHaveURL(`/issues/${seeded.key}/plan${query}`);
+    await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
-      .locator("[data-plan-body]")
+      .getByTestId("plan-tab")
       .locator("details[open]", {
         has: page.getByText("Other task runs", { exact: true }),
       });
