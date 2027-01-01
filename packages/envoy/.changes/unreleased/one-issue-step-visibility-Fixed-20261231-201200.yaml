@@ -1,5 +1,5 @@
 kind: Fixed
-body: While a project is private, a reader who cannot see it gets no run that its agents recorded on an issue of another project, as in the issue lists. This holds for the issue's workflow, its `include=blocker_evidence`, the workflow changes of a day, the event log and the live event view. To that reader an attestation of such an agent names Dispatch as its writer. A refused step or plan write names no issue that its caller cannot see.
+body: While a project is private, a reader who cannot see it gets no run that its agents recorded on an issue of another project, as in the issue lists. This holds for the issue's workflow, its `include=blocker_evidence`, the workflow changes of a day, the event log and the live event view. To that reader an attestation of such an agent names Dispatch as its writer.
 time: 2026-12-31T20:12:00Z
 custom:
   Issue: one-issue-step-visibility

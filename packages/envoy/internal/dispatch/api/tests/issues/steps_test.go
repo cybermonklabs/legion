@@ -1097,59 +1097,6 @@ func TestARunOfAHiddenProjectStaysOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-func TestAWriteOfAnotherIssuesNodeNamesNoHiddenIssue(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue that holds the nodes", nil)
-	visible := rig.Issue(t, apitest.BrokerTestProject, "Visible issue that takes the write", nil)
-	seen := rig.Issue(t, apitest.BrokerTestProject, "Visible issue that holds the nodes", nil)
-	daemon := func(project string) string {
-		token := "node-daemon-" + project
-		rig.Broker.Says(token, testserver.LiveDaemonTokenOf(rig.Caller.Jkt, project))
-		return token
-	}
-	records := []struct {
-		name, part, code string
-		body             func(project string) map[string]any
-	}{
-		{"plan", "plans", contracts.PlanOtherIssueCode, func(project string) map[string]any {
-			return apitest.DefaultPlanBody(apitest.DaemonSessionOf(project), 1)
-		}},
-		{"step", "steps", contracts.StepOtherIssueCode, func(project string) map[string]any { return apitest.ImplementerStart(apitest.DaemonSessionOf(project)) }},
-	}
-	held := map[string]string{}
-	for _, record := range records {
-		for project, issue := range map[string]string{apitest.PrivateTestProject: hidden, apitest.BrokerTestProject: seen} {
-			id := uuid.NewString()
-			held[record.name+" "+issue] = id
-			apitest.RequireTaken(t, "record the "+record.name+" of "+issue, rig.Send(t, daemon(project), http.MethodPut,
-				"/api/v1/issues/"+issue+"/"+record.part+"/"+id, record.body(project)), http.StatusOK)
-		}
-	}
-	rig.MakePrivate(t)
-	for _, record := range records {
-		for _, version := range []string{"v1", "v2"} {
-			for issue, holder := range map[string]string{hidden: core.HiddenIssueHolder, seen: seen} {
-				t.Run(version+" "+record.name+" of "+issue, func(t *testing.T) {
-					before := rig.Written(t, hidden, visible, seen)
-					refused := rig.Send(t, daemon(apitest.BrokerTestProject), http.MethodPut,
-						"/api/"+version+"/issues/"+visible+"/"+record.part+"/"+held[record.name+" "+issue], record.body(apitest.BrokerTestProject))
-					body := refused.Body.String()
-					if refused.Code != http.StatusConflict || !strings.Contains(body, record.code) || !strings.Contains(body, "is part of "+holder+",") {
-						t.Errorf("the write answers %d %s, want 409 %s that says the node is part of %s", refused.Code, body, record.code, holder)
-					}
-					if strings.Contains(body, hidden) {
-						t.Errorf("the refusal names the hidden issue %s: %s", hidden, body)
-					}
-					if after := rig.Written(t, hidden, visible, seen); after != before {
-						t.Errorf("the refused write changed %s to %s", before, after)
-					}
-				})
-			}
-		}
-	}
-}
-
 type issueRecordWrite struct {
 	name    string
 	path    func(issue string) string

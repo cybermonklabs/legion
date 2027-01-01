@@ -214,7 +214,6 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		put = workflowstore.PutOwnAcceptance
 	}
 	written, set, err := put(r.Context(), tx, write, actor, time.Now())
-	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrStepUnmade):
 		core.WriteError(w, r, unmade, err.Error())
@@ -222,8 +221,8 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	case errors.Is(err, workflowstore.ErrStepInput):
 		core.WriteError(w, r, apicode.StepInput, err.Error())
 		return
-	case errors.As(err, &other):
-		s.writeOtherIssueRefusal(w, r, tx, apicode.StepOtherIssue, other)
+	case errors.Is(err, workflowstore.ErrStepOtherIssue):
+		core.WriteError(w, r, apicode.StepOtherIssue, otherIssueText(r.Context(), err))
 		return
 	case errors.Is(err, workflowstore.ErrStepOtherWriter):
 		core.WriteError(w, r, apicode.StepWriter, err.Error()+"; otherwise "+core.IssueDaemonText("a step record", key))
@@ -246,19 +245,6 @@ func (s *Server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
 		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
 	}, record)
-}
-
-func (s *Server) writeOtherIssueRefusal(w http.ResponseWriter, r *http.Request, q store.Queryer, code apicode.Code, other *workflowstore.OtherIssueError) {
-	seen, err := core.SeenIssueKeys(r.Context(), q, []string{other.Issue})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	holder := other.Issue
-	if len(seen) == 0 {
-		holder = core.HiddenIssueHolder
-	}
-	core.WriteError(w, r, code, other.Message(holder))
 }
 
 func (s *Server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {

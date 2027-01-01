@@ -263,7 +263,7 @@ func putStep(ctx context.Context, tx pgx.Tx, write StepWrite, actor model.Actor,
 		return Step{}, nil, unmadeError{refusal(ErrStepInput, "step %s holds no node yet, and this write, which would make it, does not name its %s: the first write of a step names its task, kind, step, role and generation",
 			id, strings.Join(missing, ", "))}
 	case errors.As(err, &other):
-		return Step{}, nil, &OtherIssueError{refusal: ErrStepOtherIssue, node: "step " + id, Issue: other.issue, named: write.Issue}
+		return Step{}, nil, &OtherIssueError{refusal: ErrStepOtherIssue, record: "step " + id, Issue: other.issue, named: write.Issue}
 	case errors.Is(err, errOtherMaker):
 		return Step{}, nil, fmt.Errorf("%w: step %s was made by another writer, and this writer writes only an acceptance it made itself", ErrStepOtherWriter, id)
 	case err != nil:
@@ -322,6 +322,22 @@ var errOtherMaker = errors.New("the node was made by another writer")
 type nodeOfAnotherIssue struct{ issue string }
 
 func (other *nodeOfAnotherIssue) Error() string { return "the node is part of " + other.issue }
+
+// OtherIssueError refuses a write of a record that is part of Issue under the name of another issue.
+type OtherIssueError struct {
+	refusal       error
+	record, named string
+	Issue         string
+}
+
+func (e *OtherIssueError) Error() string { return e.Naming(e.Issue) }
+
+func (e *OtherIssueError) Unwrap() error { return e.refusal }
+
+// Naming is the text of the refusal with holder in the place of Issue.
+func (e *OtherIssueError) Naming(holder string) string {
+	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.record, holder, e.named)
+}
 
 // writtenNode is a node row as a write leaves it: its attributes and the actor whose write made it,
 // each as the row holds it.

@@ -46,7 +46,6 @@ package workflowstore
 
 import (
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -183,7 +182,8 @@ func RecordFields(set []string) []string {
 
 // The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
 // the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
-// tasks.
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
@@ -215,24 +215,6 @@ var (
 	// ErrPlanOtherIssue is a plan write of an id whose node is part of another issue.
 	ErrPlanOtherIssue = errors.New("the plan is a plan of another issue")
 )
-
-// OtherIssueError is ErrStepOtherIssue or ErrPlanOtherIssue (errors.Is) with the issue that the node is part of. Its text
-// names that issue, which the write's caller may not see.
-type OtherIssueError struct {
-	Issue   string
-	refusal error
-	node    string
-	named   string
-}
-
-func (e *OtherIssueError) Unwrap() error { return e.refusal }
-
-func (e *OtherIssueError) Error() string { return e.Message(e.Issue) }
-
-// Message is the refusal in words that call the node's issue holder.
-func (e *OtherIssueError) Message(holder string) string {
-	return fmt.Sprintf("%v: %s is part of %s, and this write names %s", e.refusal, e.node, holder, e.named)
-}
 
 // Step is one run of one step, as its node holds it. Place is the step's place in its task, the
 // attribute `step`: from 1 for kind step, 0 for a retro and a merge; it is not named Step, which
@@ -363,6 +345,7 @@ type PlanDocument struct {
 // Document left zero states none, as a default plan's does. The project is set once, never
 // required.
 // CancelAll permits an explicitly empty tasks list after the selector validates the cancellations.
+// PassesOverOwner lets a default plan replace an owner's plan, as PutPlan says.
 type PlanWrite struct {
 	ID, Issue           string
 	Group               string
@@ -373,6 +356,7 @@ type PlanWrite struct {
 	TextEditBaseVersion *int
 	Tasks               []PlanTask
 	CancelAll           bool
+	PassesOverOwner     bool
 }
 
 // IssuePlan is one finished issue of a project as the read of the project answers it
