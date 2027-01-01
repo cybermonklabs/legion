@@ -128,6 +128,15 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 			handOver(t, a)
 			seen := a.read()
 			a.rig.comesBack(t)
+			if a.laterEpoch {
+				testwait.Eventually(t, "the new reader to park the copy of an earlier delivery epoch for its holder", func() bool {
+					return slices.ContainsFunc(a.rig.copies(t, bus.KeptRoleOrdinarySubject(passRole)), func(parked contracts.Envelope) bool {
+						return parked.EventID == a.event.EventID
+					})
+				})
+				sweepKeptRoleLanes(testwait.Context(t), *a.rig.deps.delivery, newKeptRoleSweep())
+				awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
+			}
 			return seen
 		}},
 	} {
