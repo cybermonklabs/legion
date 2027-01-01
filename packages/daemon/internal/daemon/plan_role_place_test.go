@@ -149,6 +149,10 @@ func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
 	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{defined("auditor", stepplan.TypeImplementation)}}
 	w.expectPlanAgents(snapshot)
 	want("the plan gives another type to the role of an agent that started from a file", team, "auditor", "")
+	snapshot.Attempts[0].Launches[0].RoleType = ""
+	w.expectPlanAgents(snapshot)
+	want("nobody recorded the type of the agent that started from a file", team, "auditor", "")
+	snapshot.Attempts[0].Launches[0].RoleType = string(stepplan.TypeReview)
 	snapshot.Plan.Tasks[0] = defined("auditor", stepplan.TypeReview)
 	w.expectPlanAgents(snapshot)
 	want("the plan gives the same type to the role of an agent that started from a file", team, "auditor", appauth.Review)
