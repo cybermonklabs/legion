@@ -931,6 +931,10 @@ const NOT_TRIED: &[(&str, &str)] = &[
     ("SYS_vfork", "as fork"),
     ("SYS_clone", "as fork"),
     ("SYS_clone3", "as fork"),
+    (
+        "SYS_io_submit",
+        "only who reads from an output of its own shows it, and `what_comes_in_by_standard_error_is_a_gap` has that",
+    ),
     ("SYS_prctl", "only units have use for it, and it says only who takes in an orphan"),
     ("SYS_setfsgid", "a namespace that anybody may make has one user and one group, so there is nobody else to become"),
     ("SYS_setfsuid", "as setfsgid"),
@@ -990,7 +994,7 @@ const NUMBERS: &[(&str, i64)] = numbers! {
     SYS_creat SYS_execve SYS_execveat SYS_exit SYS_exit_group SYS_faccessat SYS_faccessat2 SYS_fanotify_mark
     SYS_fchmod SYS_fchmodat SYS_fchmodat2 SYS_fchown SYS_fchownat SYS_fcntl
     SYS_fgetxattr SYS_flistxattr SYS_flock SYS_fork SYS_fremovexattr SYS_fsetxattr SYS_fsmount SYS_futimesat SYS_getcwd SYS_getdents SYS_getdents64
-    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_ioctl SYS_ioprio_get SYS_kill
+    SYS_getpgid SYS_getpriority SYS_getsid SYS_getxattr SYS_inotify_add_watch SYS_io_submit SYS_ioctl SYS_ioprio_get SYS_kill
     SYS_lchown SYS_lgetxattr SYS_link SYS_linkat SYS_listen SYS_listxattr SYS_llistxattr SYS_lremovexattr SYS_lsetxattr
     SYS_lstat SYS_mkdir SYS_mkdirat SYS_mknod SYS_mknodat SYS_mount SYS_move_mount SYS_newfstatat SYS_open SYS_openat
     SYS_openat2 SYS_pidfd_open SYS_pidfd_send_signal SYS_pivot_root SYS_prctl SYS_prlimit64 SYS_process_vm_readv
@@ -1257,6 +1261,7 @@ fn what_the_kernel_did_not_make_is_not_the_units_own() {
         for (how, name, reads) in [
             ("open", "n", "n"),
             ("open-new", "n", "n"),
+            ("open-empty", "n", "n"),
             ("no-descriptor", "n", "n"),
             ("mkdir", "n", "n/x"),
             ("takes-away", "had", "had"),
@@ -1347,6 +1352,38 @@ fn what_is_where_a_directory_did_not_go_is_a_question() {
                 asked.iter().any(|one| one["ask"]["dir"][0] == *to && one["ask"]["dir"][1] == serde_json::json!([]));
             if !gaps.is_empty() || !is_asked || !is_listed {
                 wrong.push(format!("{way}, {to}: {gaps:?}, {asked:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Who has a file open reads it with no call that names it. Before a call that changes it or takes its place, the recorder takes a last look at
+/// it. If the kernel refuses the call, that was not the last one: somebody else can still write there, and the unit reads that. Nor is what he
+/// writes the unit's own then, for whoever asks for it by its name.
+#[test]
+fn what_a_unit_holds_open_is_looked_at_again_where_the_kernel_changed_nothing() {
+    let mut wrong = Vec::new();
+    for way in ways() {
+        for how in ["nothing", "unlink", "away", "over", "directory", "write", "empty", "cut", "mode", "times"] {
+            for comes in [false, true] {
+                let scratch = common::Scratch::new("holds");
+                scratch.write("full/x", "A");
+                let record = record_of(way, &scratch.at, &["holds", how], Stdio::null(), || {
+                    waits_until(way, &scratch.at.join("ready"));
+                    if comes {
+                        scratch.write("full/x", "B");
+                    }
+                    fs::write(scratch.at.join("go-on"), "").unwrap();
+                });
+                let said = fs::read_to_string(scratch.at.join("out")).unwrap();
+                assert_eq!(said, if comes { "ABB" } else { "AAA" }, "{way}, {how}");
+                let (_, mut gaps) = gaps_of(&record);
+                gaps.retain(|gap| !gap.starts_with("moved: go-on: "));
+                if gaps.iter().any(|gap| gap.starts_with("moved: full/x: ")) != comes || gaps.len() > 1 {
+                    wrong
+                        .push(format!("{way}, {how}, somebody writes there: {comes}: {gaps:?}, {:?}", record["asked"]));
+                }
             }
         }
     }

@@ -1863,6 +1863,7 @@ pub fn main() {
             let (done, error) = match s(1) {
                 "open" => (open(hidden, O_RDWR | O_CREAT, 0o600), EFAULT),
                 "open-new" => (open(hidden, O_RDWR | O_CREAT | O_EXCL, 0o600), EFAULT),
+                "open-empty" => (creat(hidden, 0o600), EFAULT),
                 "mkdir" => (mkdir(hidden, 0o700), EFAULT),
                 "takes-away" => {
                     must(unlink(name.as_ptr()) as _, "unlink");
@@ -1909,6 +1910,35 @@ pub fn main() {
             println!("{:?}", std::fs::rename("own", s(1)).map_err(|error| error.raw_os_error()));
             println!("{}", std::fs::read_to_string(format!("{}/{}", s(1), s(2))).unwrap());
         }
+        // Reads a file and keeps it open. The kernel refuses a call that was to change that place. Later it reads the file once more.
+        "holds" => unsafe {
+            let (held, hidden) = (must(open(c"full/x".as_ptr(), O_RDONLY) as _, "open"), hides("full/x"));
+            let reads = || {
+                let mut text = [0u8; 9];
+                let got = must(pread(held, text.as_mut_ptr().cast(), text.len(), 0) as _, "pread");
+                print!("{}", String::from_utf8_lossy(&text[..got as usize]));
+            };
+            reads();
+            std::fs::write("own", "own").unwrap();
+            std::fs::create_dir("owndir").unwrap();
+            let (done, error) = match s(1) {
+                "nothing" => (-1, 0),
+                "unlink" => (unlink(hidden), EFAULT),
+                "away" => (rename(hidden, c"other".as_ptr()), EFAULT),
+                "over" => (rename(c"own".as_ptr(), hidden), EFAULT),
+                "directory" => (rename(c"owndir".as_ptr(), c"full".as_ptr()), ENOTEMPTY),
+                "write" => (open(hidden, O_RDWR), EFAULT),
+                "empty" => (open(hidden, O_WRONLY | O_CREAT | O_TRUNC, 0o644), EFAULT),
+                "cut" => (truncate(hidden, 0), EFAULT),
+                "mode" => (chmod(hidden, 0o755), EFAULT),
+                "times" => (utimes(hidden, std::ptr::null()), EFAULT),
+                other => panic!("no such call: {other}"),
+            };
+            assert!(done == -1 && (error == 0 || *__errno_location() == error), "{}", s(1));
+            waits_for_somebody();
+            reads();
+            print!("{}", std::fs::read_to_string("full/x").unwrap());
+        },
         // Opens what it is told to open, as somebody's terminal, and reads a line there.
         "reads-a-line" => unsafe {
             let fd = must(open(c(s(1)).as_ptr(), O_RDONLY | O_NOCTTY) as _, "open");

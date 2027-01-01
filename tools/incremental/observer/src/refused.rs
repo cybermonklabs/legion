@@ -20,13 +20,15 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Sender, channel};
 
-/// A call of the unit. All but the last three can change what is at the name `n`.
+/// A call of the unit. All but the reads can change what is at the name `n`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     /// Opens `n` and makes it where nothing is there.
     Open,
     /// The same, and it fails where something is there.
     New,
+    /// The same, and it takes away all that is in it.
+    Empty,
     Mkdir,
     /// Moves a file of the unit's own there.
     MoveFile,
@@ -39,13 +41,18 @@ enum Kind {
     ReadBelow,
     /// Opens `n/f` and makes it where nothing is there.
     OpenBelow,
+    /// Gives `n` other rights.
+    Mode,
+    /// Reads once more by the descriptor of the read before it. The recorder hears of no such call.
+    Again,
 }
 
 use Kind::*;
 
-const ALL: [Kind; 10] = [Open, New, Mkdir, MoveFile, MoveDir, Unlink, Rmdir, Read, ReadBelow, OpenBelow];
+/// The calls that are tried where nothing is at `n` before the unit.
+const ALL: [Kind; 11] = [Open, New, Empty, Mkdir, MoveFile, MoveDir, Unlink, Rmdir, Read, ReadBelow, OpenBelow];
 
-/// What somebody else puts at `n` where nothing is there.
+/// What somebody else puts at `n`, or writes to what is there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Stranger {
     Nobody,
@@ -55,18 +62,29 @@ enum Stranger {
 }
 
 impl Stranger {
-    fn comes(self, root: &Path) {
-        // Whole at once, as by a move.
-        let (new, n) = (root.with_extension("new"), root.join("n"));
+    /// Makes ready what he puts there. What he only made when he comes could have the number and all times of what the unit took away just then.
+    fn makes(self, root: &Path) {
+        let new = root.with_extension("new");
+        let _ = fs::remove_dir_all(&new).or_else(|_| fs::remove_file(&new));
         match self {
-            Self::Nobody => return,
+            Self::Nobody => {}
             Self::File(says) => fs::write(&new, says).unwrap(),
             Self::Dir(says) => {
                 fs::create_dir(&new).unwrap();
                 fs::write(new.join("f"), says).unwrap();
             }
         }
-        fs::rename(new, n).unwrap();
+    }
+
+    /// Writes to the file that is there, or puts there what he has, whole at once.
+    fn comes(self, root: &Path) {
+        let n = root.join("n");
+        let in_it = if n.is_dir() { n.join("f") } else { n.clone() };
+        match self {
+            Self::Nobody => {}
+            Self::File(says) | Self::Dir(says) if in_it.exists() => fs::write(in_it, says).unwrap(),
+            _ => fs::rename(root.with_extension("new"), n).unwrap(),
+        }
     }
 }
 
@@ -87,11 +105,23 @@ fn gave(result: i64) -> i64 {
     if result < 0 { -i64::from(std::io::Error::last_os_error().raw_os_error().unwrap()) } else { result }
 }
 
+/// What a file holds that is open here.
+fn text_of(fd: i64) -> String {
+    let mut bytes = [0_u8; 16];
+    let got = unsafe { pread64(fd as i32, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
+    usize::try_from(got).map_or("a directory".to_owned(), |n| format!("{:?}", String::from_utf8_lossy(&bytes[..n])))
+}
+
+fn is_read(kind: Kind) -> bool {
+    matches!(kind, Read | ReadBelow | Again)
+}
+
 impl Names {
     /// Makes the root empty, with what the unit makes before its first call at `n`, and with what was there before the unit.
     fn start(&self, calls: &[Does], was: Stranger) {
         let _ = fs::remove_dir_all(&self.root);
         fs::create_dir(&self.root).unwrap();
+        was.makes(&self.root);
         was.comes(&self.root);
         for (at, (kind, _)) in calls.iter().enumerate() {
             match kind {
@@ -121,6 +151,7 @@ impl Names {
         match kind {
             Open => (SYS_open, vec![n], opens(O_RDWR | O_CREAT)),
             New => (SYS_open, vec![n], opens(O_RDWR | O_CREAT | O_EXCL)),
+            Empty => (SYS_open, vec![n], opens(O_RDWR | O_CREAT | O_TRUNC)),
             Mkdir => (SYS_mkdir, vec![n], 0o755),
             MoveFile | MoveDir => (SYS_rename, vec![text(&self.own(at)), n], 0),
             Unlink => (SYS_unlink, vec![n], 0),
@@ -128,13 +159,18 @@ impl Names {
             Read => (SYS_open, vec![n], opens(O_RDONLY)),
             ReadBelow => (SYS_open, vec![below], opens(O_RDONLY)),
             OpenBelow => (SYS_open, vec![below], opens(O_RDWR | O_CREAT)),
+            Mode => (SYS_chmod, vec![n], 0o755),
+            Again => (SYS_pread64, vec![], 0),
         }
     }
 
-    /// The kernel makes this call, or refuses it. Gives its answer and what the program learns by that.
-    fn makes(&self, at: usize, (kind, is_refused): Does) -> (i64, String) {
+    /// The kernel makes this call, or refuses it. Gives its answer and what the program learns by that. `held` is what the last read opened.
+    fn makes(&self, at: usize, (kind, is_refused): Does, held: Option<i64>) -> (i64, String) {
         if is_refused {
             return (-i64::from(EMFILE), "refused".to_owned());
+        }
+        if kind == Again {
+            return (0, held.map_or("nothing".to_owned(), text_of));
         }
         let (nr, paths, flags) = self.call(at, kind);
         let result = match &paths[..] {
@@ -146,26 +182,23 @@ impl Names {
         if nr != SYS_open || gave < 0 {
             return (gave, gave.to_string());
         }
-        let mut bytes = [0_u8; 16];
-        let got = unsafe { pread64(gave as i32, bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        (
-            gave,
-            usize::try_from(got)
-                .map_or("a directory".to_owned(), |n| format!("{:?}", bytes[..n].escape_ascii().to_string())),
-        )
+        (gave, text_of(gave))
     }
 
     /// What the program learns where this is there before its start, and nobody comes.
     fn learns(&self, calls: &[Does], was: Stranger) -> Vec<String> {
         self.start(calls, was);
-        let learns = |(at, call): (usize, &Does)| {
-            let (gave, says) = self.makes(at, *call);
+        let (mut open, mut held, mut learned) = (Vec::new(), None, Vec::new());
+        for (at, call) in calls.iter().enumerate() {
+            let (gave, says) = self.makes(at, *call, held);
             if gave >= 3 {
-                unsafe { close(gave as i32) };
+                open.push(gave);
+                held = if is_read(call.0) { Some(gave) } else { held };
             }
-            says
-        };
-        calls.iter().enumerate().map(learns).collect()
+            learned.push(says);
+        }
+        open.into_iter().for_each(|fd| _ = unsafe { close(fd as i32) });
+        learned
     }
 
     /// Whether each question has this answer, where this is at `n` and the unit has not begun.
@@ -236,15 +269,17 @@ impl Run {
     }
 }
 
-/// Runs these calls once. At each moment at which more than one thing can come next, `choose` takes one by how many there are.
+/// Runs these calls once, with this at `n` before them. At each moment at which more than one thing can come next, `choose` takes one by how
+/// many there are.
 fn run(
     names: &Names,
     threads: &Threads,
     calls: &[Does],
-    stranger: Stranger,
+    (was, stranger): (Stranger, Stranger),
     choose: &mut dyn FnMut(usize) -> usize,
 ) -> Run {
-    names.start(&[], Stranger::Nobody);
+    names.start(&[], was);
+    stranger.makes(&names.root);
     let world = World::new(Settings { root: names.root.clone(), ..Settings::default() }, &[], String::new());
     let take = |tid: i32, nr: c_long, paths: &[CString], flags: u64| {
         let args = match paths {
@@ -299,6 +334,7 @@ fn run(
     let (mut answers, mut has_come) = (BTreeMap::new(), stranger == Stranger::Nobody);
     // One signal is enough.
     let (mut taken, mut made, mut was_ended) = (0, 0, false);
+    let (mut held, mut is_changed) = (None, false);
     loop {
         // The word of each call that the kernel is through with, or the next call itself.
         let mut next: Vec<Next> = open.keys().filter(|at| **at < made).map(|at| Next::Hears(*at)).collect();
@@ -310,8 +346,14 @@ fn run(
         } else if taken < calls.len() {
             next.push(Next::Takes(taken));
         }
-        // Nobody asks for what comes after the last call.
-        if !has_come && made < calls.len() && fs::symlink_metadata(names.n()).is_err() {
+        // Nobody asks for what comes after the last call. He writes only to what was there before the unit, and not in the moment in which
+        // the unit changes that: the README says of both what the recorder does not see.
+        let is_free = if was == Stranger::Nobody {
+            fs::symlink_metadata(names.n()).is_err()
+        } else {
+            !is_changed && (taken == made || is_read(calls[made].0) || calls[made].1)
+        };
+        if !has_come && made < calls.len() && is_free {
             next.push(Next::Comes);
         }
         if next.is_empty() {
@@ -321,14 +363,10 @@ fn run(
         order.push(one);
         match one {
             Next::Comes => {
-                // What he makes within the same tick of the clock can have the number and all times of what the unit took away.
-                let now = crate::mem::file_tick();
-                while crate::mem::file_tick() == now {
-                    std::thread::sleep(std::time::Duration::from_micros(200));
-                }
                 stranger.comes(&names.root);
                 has_come = true;
             }
+            Next::Takes(at) if calls[at].0 == Again => taken += 1,
             Next::Takes(at) => {
                 let (nr, paths, flags) = &called[at];
                 let all = take(threads.all[at].0, *nr, paths, *flags);
@@ -338,8 +376,10 @@ fn run(
                 }
             }
             Next::Makes(at) => {
-                let (gave, says) = names.makes(at, calls[at]);
+                let (gave, says) = names.makes(at, calls[at], held);
                 answers.insert(at, gave);
+                is_changed |= gave >= 0 && !is_read(calls[at].0);
+                held = if gave >= 3 && is_read(calls[at].0) { Some(gave) } else { held };
                 learned.push(says);
                 made += 1;
             }
@@ -416,8 +456,22 @@ struct Sums {
     wrong: Vec<String>,
 }
 
+/// What the kernel said already for one group of calls: where the answers of a record hold, by those answers, and what the calls give then.
+#[derive(Default)]
+struct Said {
+    holds: BTreeMap<(String, Stranger), bool>,
+    learns: BTreeMap<Stranger, Vec<String>>,
+}
+
 impl Sums {
-    fn add(&mut self, names: &Names, calls: &[Does], stranger: Stranger, run: &Run) {
+    fn add(
+        &mut self,
+        names: &Names,
+        calls: &[Does],
+        (had, stranger): (Stranger, Stranger),
+        run: &Run,
+        said: &mut Said,
+    ) {
         self.runs += 1;
         if !run.gaps.is_empty() {
             if !run.order.contains(&Next::Comes) {
@@ -432,13 +486,15 @@ impl Sums {
             return;
         }
         self.kept[usize::from(run.order.contains(&Next::Comes))] += 1;
-        for was in [Stranger::Nobody, Stranger::File("B"), Stranger::File("C"), Stranger::Dir("B"), Stranger::Dir("C")]
-        {
-            if names.hold(&run.facts, was) {
-                let learns = names.learns(calls, was);
-                if learns != run.learned {
+        let texts = ["A", "B", "C"];
+        let all = texts.map(Stranger::File).into_iter().chain(texts.map(Stranger::Dir));
+        let facts = format!("{:?}", run.facts);
+        for was in all.chain([Stranger::Nobody]) {
+            if *said.holds.entry((facts.clone(), was)).or_insert_with(|| names.hold(&run.facts, was)) {
+                let learns = said.learns.entry(was).or_insert_with(|| names.learns(calls, was));
+                if *learns != run.learned {
                     self.wrong.push(format!(
-                        "{calls:?} and {stranger:?}, in the order {:?}: it learned {:?}, and the record holds with {was:?} at the start, where it learns {learns:?}",
+                        "{calls:?} after {had:?} and with {stranger:?}, in the order {:?}: it learned {:?}, and the record holds with {was:?} at the start, where it learns {learns:?}",
                         run.order, run.learned
                     ));
                     return;
@@ -447,16 +503,15 @@ impl Sums {
         }
     }
 
-    fn goes(&mut self, which: Which, names: &Names, threads: &Threads, calls: &[Does]) {
-        for stranger in [Stranger::Nobody, Stranger::File("B"), Stranger::Dir("B")] {
-            each(which, calls, |choose| {
-                let run = run(names, threads, calls, stranger, choose);
-                // Without him it is an order of nobody.
-                if stranger == Stranger::Nobody || run.order.contains(&Next::Comes) {
-                    self.add(names, calls, stranger, &run);
-                }
-            });
-        }
+    fn goes(&mut self, which: Which, names: &Names, threads: &Threads, calls: &[Does], scene: (Stranger, Stranger)) {
+        let mut said = Said::default();
+        each(which, calls, |choose| {
+            let run = run(names, threads, calls, scene, choose);
+            // Without him it is an order of nobody.
+            if scene.1 == Stranger::Nobody || run.order.contains(&Next::Comes) {
+                self.add(names, calls, scene, &run, &mut said);
+            }
+        });
     }
 
     fn and(mut self, other: Self) -> Self {
@@ -499,13 +554,28 @@ fn names(worker: usize) -> Names {
     Names { root }
 }
 
-/// Goes through the orders of each of these groups of calls, on all processors.
-fn goes_through(groups: &[Vec<Does>], which: Which) -> Sums {
+/// What is there before the unit, and what somebody else puts there or writes to it.
+const EMPTY: &[(Stranger, Stranger)] = &[
+    (Stranger::Nobody, Stranger::Nobody),
+    (Stranger::Nobody, Stranger::File("B")),
+    (Stranger::Nobody, Stranger::Dir("B")),
+];
+const FULL: &[(Stranger, Stranger)] = &[
+    (Stranger::File("A"), Stranger::Nobody),
+    (Stranger::File("A"), Stranger::File("B")),
+    (Stranger::Dir("A"), Stranger::Nobody),
+    (Stranger::Dir("A"), Stranger::Dir("B")),
+];
+
+/// Goes through the orders of each of these groups of calls, many at once.
+fn goes_through(groups: &[Vec<Does>], which: Which, scenes: &[(Stranger, Stranger)]) -> Sums {
     let next = AtomicUsize::new(0);
     let one = |worker: usize| {
         let (names, threads, mut sums) = (names(worker), Threads::new(5), Sums::default());
-        while let Some(calls) = groups.get(next.fetch_add(1, Relaxed)) {
-            sums.goes(which, &names, &threads, calls);
+        loop {
+            let at = next.fetch_add(1, Relaxed);
+            let Some(calls) = groups.get(at / scenes.len()) else { break };
+            sums.goes(which, &names, &threads, calls, scenes[at % scenes.len()]);
         }
         let _ = fs::remove_dir_all(&names.root);
         sums
@@ -536,7 +606,7 @@ fn part(groups: Vec<Vec<Does>>, all: Which, step: usize, few: usize) -> (Vec<Vec
 fn keeps_nothing_wrong(what: &str, groups: Vec<Vec<Does>>, all: Which, step: usize, few: usize) {
     let with_a_read = |calls: Vec<Does>| [Read, ReadBelow].map(|last| [&calls[..], &[(last, false)]].concat());
     let (groups, which) = part(groups.into_iter().flat_map(with_a_read).collect(), all, step, few);
-    let sums = goes_through(&groups, which);
+    let sums = goes_through(&groups, which, EMPTY);
     sums.says(what);
     assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
     assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
@@ -571,11 +641,26 @@ fn no_late_word_keeps_what_somebody_else_put_there() {
         // One that only looks there in between.
         [(Open, true), (Read, false), (Read, false)],
         [(MoveDir, true), (ReadBelow, false), (ReadBelow, false)],
+        [(Empty, true), (Read, false), (Read, false)],
         // A directory that the kernel does not move.
         [(MoveDir, true), (Open, true), (ReadBelow, false)],
     ];
-    let sums = goes_through(&groups.map(Vec::from), Which::All);
+    let sums = goes_through(&groups.map(Vec::from), Which::All, EMPTY);
     sums.says("a late word");
+    assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
+    assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
+}
+
+/// The unit reads what was there before it, and keeps it open. Then comes each call that can change that place, and the unit reads the file once
+/// more, by its descriptor or by its name. If the kernel refused the call, the place is the unit's as little as before.
+#[test]
+fn no_refused_call_ends_the_look_at_what_was_there_before() {
+    let changes = answered().into_iter().filter(|(kind, _)| !is_read(*kind)).chain([(Mode, false), (Mode, true)]);
+    let firsts = |one: Does| [Read, ReadBelow].map(|first| [(first, false), one]);
+    let lasts = |two: [Does; 2]| [Again, Read, ReadBelow].map(|last| [&two[..], &[(last, false)]].concat());
+    let groups: Vec<_> = changes.flat_map(firsts).flat_map(lasts).collect();
+    let sums = goes_through(&groups, Which::All, FULL);
+    sums.says("there before");
     assert!(sums.kept.iter().all(|kept| *kept > 0), "nothing was kept, so this shows nothing");
     assert!(sums.wrong.is_empty(), "{} orders keep what somebody else put there", sums.wrong.len());
 }

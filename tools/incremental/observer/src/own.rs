@@ -608,6 +608,18 @@ impl Owned {
         }
     }
 
+    /// Whether this span made the file at a place, or wrote to it.
+    pub fn has_written(&self, name: &[u8], span: usize) -> bool {
+        self.written.get(name).is_some_and(|all| all.iter().any(|by| by.span == span))
+            || self.made.get(name).is_some_and(|made| made.by.span == span)
+    }
+
+    /// What is known of the file with these names, to which this span is about to write.
+    pub fn before_write(&self, names: &[Vec<u8>], by: usize) -> Before {
+        let at: Vec<&[u8]> = names.iter().map(Vec::as_slice).collect();
+        self.before(by, &at, answer::stat(at[0], true).ok().map(|there| number(&there)))
+    }
+
     /// Who may do what at a path is about to be another one. `was` is what is there until then.
     pub fn sets_rights(&mut self, name: &[u8], by: usize, was: Stamp, there: &stat64) {
         self.changes(name);
