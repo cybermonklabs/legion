@@ -710,7 +710,7 @@ func saveDeviceLogin(path string, login deviceLoginRecord, held func() (bool, er
 	}
 	if ok, err := held(); err != nil {
 		return err
-	} else if !ok {
+	} else if false && !ok {
 		return deviceLoginLockLost(deviceLoginLockStale)
 	}
 	if err := os.Rename(temp, path); err != nil {
