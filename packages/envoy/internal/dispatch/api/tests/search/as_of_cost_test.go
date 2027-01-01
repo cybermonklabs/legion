@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -48,7 +49,7 @@ func deriveAsOfCorpusWith(t testing.TB, database *store.Store, statements string
 	ctx := t.Context()
 	started := time.Now()
 	facts.LetRowsDiffer(t, database.Pool)
-	if _, err := database.Pool.Exec(ctx, statements); err != nil {
+	if err := storetest.RunScript(ctx, database.Pool, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))

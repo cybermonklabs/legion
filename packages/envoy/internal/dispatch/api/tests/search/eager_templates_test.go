@@ -73,6 +73,10 @@ var (
 		"TestTheRecordNamesOneListWithItsOwnTime",
 		"TestWorkBeforeAColdGraphsWalkTakesNoneOfItsTime",
 	}
+	readerCostUsers = []string{
+		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt",
+		"TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList",
+	}
 	cutReadsCorpusUsers = []string{
 		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
 		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
@@ -140,7 +144,8 @@ func eagerTemplates() []storetest.Filled {
 	hidden := filledInMain(func(t testing.TB) storetest.Filled { return walkTwinHiddenFilled(t, base) })
 	filtered := filledInMain(filteredBaseFilled)
 	kept := filledInMain(keptBaseFilled)
-	return selectedTemplates([]madeTemplate{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}})
+	readerCost := filledInMain(readerCostFilled)
+	return selectedTemplates([]madeTemplate{{base, walkTwinBaseUsers}, {hidden, walkTwinHiddenUsers}, {filtered, filteredBaseUsers}, {kept, keptBaseUsers}, {readerCost, readerCostUsers}})
 }
 
 func besideTemplates() []storetest.Filled {
