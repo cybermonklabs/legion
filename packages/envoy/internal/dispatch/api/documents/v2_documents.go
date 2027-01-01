@@ -23,6 +23,7 @@ import (
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -112,11 +113,11 @@ type artifactListV2Query struct {
 type projectArtifactsV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
-	Issue          QueryFilter[string] `query:"issue"`
-	Slug           string              `query:"slug"`
-	Reference      *string             `query:"reference"`
-	IncludeDeleted bool                `query:"include_deleted"`
-	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	Issue          routing.QueryFilter[string] `query:"issue"`
+	Slug           string                      `query:"slug"`
+	Reference      *string                     `query:"reference"`
+	IncludeDeleted bool                        `query:"include_deleted"`
+	Include        []string                    `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
 
 type agentArtifactsV2Query struct {
@@ -124,8 +125,8 @@ type agentArtifactsV2Query struct {
 	Slug           string `query:"slug"`
 }
 
-var agentArtifactListAuthority = core.AuthorityRuleForAPI{
-	Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "slug"}, Absent: true, Scopes: core.RouteScopeSet{model.ScopePerson},
+var agentArtifactListAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
 }
 
 func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +145,7 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -262,7 +263,7 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row)
+	routing.WriteJSON(w, http.StatusOK, row)
 }
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
@@ -285,7 +286,7 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row)
+	routing.WriteJSON(w, http.StatusOK, row)
 }
 
 type ApprovalRequestV2 struct {
@@ -318,7 +319,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, path)
+	routing.WriteJSON(w, http.StatusOK, path)
 }
 
 type artifactCommentsV2Query struct {
@@ -467,7 +468,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
 		}
 	})
-	core.WriteJSON(w, http.StatusOK, listed)
+	routing.WriteJSON(w, http.StatusOK, listed)
 }
 
 type artifactReviewsV2Query struct {
@@ -490,7 +491,7 @@ func (s *Server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(listed.Items, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
 }
 
 type artifactReviewV2Input struct {
@@ -533,7 +534,7 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -550,7 +551,7 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 
 type artifactVersionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
+	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
@@ -590,7 +591,7 @@ func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		versions[i].Authors = core.VisibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
 }
 
 func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
@@ -752,7 +753,7 @@ func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
 }
 
-var V2ArtifactList = core.ListBoundsForAPI{}
+var V2ArtifactList = routing.ListBounds{}
 
 func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
 	return documentkit.ArtifactV2Include{Text: slices.Contains(include, "text"), Blocks: slices.Contains(include, "blocks")}
@@ -830,7 +831,7 @@ func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
 }
 
 func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) {
@@ -898,7 +899,7 @@ type ArtifactUploadV2 struct {
 	Version  model.Version          `json:"version"`
 }
 
-func FormUploadInput(body documentkit.JsonArtifactUpload, file *core.UploadFile) (documentkit.ArtifactUploadInput, error) {
+func FormUploadInput(body documentkit.JsonArtifactUpload, file *routing.UploadFile) (documentkit.ArtifactUploadInput, error) {
 	switch {
 	case body.Primary != nil:
 		return documentkit.ArtifactUploadInput{}, core.Errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
@@ -943,5 +944,5 @@ func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
-	core.WriteJSON(w, status, reply)
+	routing.WriteJSON(w, status, reply)
 }
