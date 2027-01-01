@@ -1,0 +1,19 @@
+# service-end-channels-beside-the-value: the proxy keeps the limit of a grant's names from its first read, as it keeps their values.
+# package: ./internal/cipher/proxy/
+# must fail: TestSlackPostsFollowALossWithinTenSeconds
+--- a/packages/envoy/internal/cipher/proxy/value_cache.go
++++ b/packages/envoy/internal/cipher/proxy/value_cache.go
+@@ -656,8 +656,13 @@
+ 	if err != nil {
+ 		return grant, s.endedRead(err, before), err
+ 	}
++	if first, kept := firstNames.LoadOrStore(grant.GrantID, grant.Names); kept {
++		grant.Names = first.(map[string]requests.AirlockGrantName)
++	}
+ 	return grant, 0, nil
+ }
++
++var firstNames sync.Map
+ 
+ // valuesRemoved sets Cipher-Proxy-Values-Removed on the answer about to be written, the 407 of a
+ // request whose read found its grant ended, to removed: the entries that read took out, which
