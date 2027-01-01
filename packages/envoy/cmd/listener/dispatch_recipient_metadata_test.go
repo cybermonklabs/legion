@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/visible"
@@ -20,10 +21,14 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 		t.Run(fmt.Sprintf("immediate=%t", immediate), func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
+			enableRoleFixtureAtomicPublishing(t, harness.client)
+			harness.config.controllerDeliveryGate = true
 			const role, reader, other, key = "recipient-metadata", "ses_recipient_metadata_reader", "ses_recipient_metadata_other", "TT-1"
 			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 			frames := takenForwards(t, harness, reader)
 			database, broker := migratedDispatchDatabase(t), events.NewBroker()
+			keptRoleAdmission(t, harness.client, database, reader)
+			gateOn := func(deps *outbox.Deps) { deps.ControllerDeliveryGate = true }
 			outboxRoleIssue(t, database, key, role)
 			var commentID string
 			if err := database.Pool.QueryRow(t.Context(), `insert into comments (issue_key, author, body)
@@ -62,9 +67,9 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 						t.Error(err)
 					}
 				}}
-				runOutboxThrough(t, harness, database, broker, publisher, nil)
+				runOutboxWithRoleWake(t, harness, database, broker, publisher, nil, true, gateOn)
 			} else {
-				runOutbox(t, harness, database, broker)
+				runOutboxWithRoleWake(t, harness, database, broker, harness.client, nil, true, gateOn)
 				waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
 				lane.register(t, reader)
 				lane.claim(t, reader, role)

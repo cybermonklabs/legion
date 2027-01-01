@@ -250,7 +250,10 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
 		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
 		ended := endedOriginCopy{path: originCopyLane, role: "ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
-		if err := ended.end(rig.ctx, cfg); err != nil {
+		enableRoleFixtureAtomicPublishing(t, client)
+		noticeCfg := cfg
+		enableOriginSizeNoticeAdmission(t, &noticeCfg, client)
+		if err := ended.end(rig.ctx, noticeCfg); err != nil {
 			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
 		}
 		notificationsTTLStored(t, client, "too-large origin dead letter", noticeLane(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {

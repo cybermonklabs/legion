@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -173,11 +174,14 @@ func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.
 	dispatch := keyedReaderWriter(t, uri)
 	harness := newListenerDeliveryHarnessOn(t, reader)
 	listenerHarness := newListenerDeliveryHarnessOn(t, writer)
+	enableRoleFixtureAtomicPublishing(t, reader)
+	listenerHarness.config.controllerDeliveryGate = true
 	d := listenerHarness.publishDeps(t)
 	database := migratedDispatchDatabase(t)
 	broker := events.NewBroker()
 	const keptRole, forwardRole, holder = "keyed-pair-kept", "keyed-pair-forward", "ses_keyed_pair_holder"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, forwardRole, nil)
+	keptRoleAdmission(t, reader, database, holder)
 	keptEvent := outboxRoleEvent(t, database, broker, "TT-1", keptRole)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into issues (key, project_key, number, title, route, created_by, rank)
@@ -186,7 +190,7 @@ func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.
 		t.Fatal(err)
 	}
 	forwardEvent := outboxIssueEvent(t, database, broker, "TT-2", "c0ec5f20-3e2e-4cf0-a913-cb089585f01a", "for the role's current holder")
-	runOutboxThrough(t, harness, database, broker, dispatch, nil)
+	runOutboxWithRoleWake(t, harness, database, broker, dispatch, nil, true, func(deps *outbox.Deps) { deps.ControllerDeliveryGate = true })
 	testwait.Eventually(t, "the actual keyed outbox to settle both role publications", func() bool {
 		return publishedEventAt(t, database, keptEvent.ID) != nil && publishedEventAt(t, database, forwardEvent.ID) != nil
 	})
@@ -222,6 +226,7 @@ func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.
 	writer.Close()
 	restarted := keyedReaderWriter(t, uri)
 	restartedHarness := newListenerDeliveryHarnessOn(t, restarted)
+	restartedHarness.config.controllerDeliveryGate = true
 	restartedDeps := restartedHarness.publishDeps(t)
 	keyedProofPass(t, restartedDeps, keptItem)
 	keyedProofPass(t, restartedDeps, original)
