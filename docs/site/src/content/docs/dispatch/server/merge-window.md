@@ -134,10 +134,9 @@ A read ends a repair owed before it began only for a pull request it read whole:
 A repair owed again during the read, one of a pull request that the read passed over (one that GitHub reports as needing a review or with changes requested, where the merge bot is off), and one of a pull request that the read left part unread stay owed.
 The `dispatch: merge window repository repair` line's `left` field lists what a partial read left: `repairs_past_bound` (more pull requests owed than `windowRepairReads`), `repair_read_failed`, or `events_behind` (events not applied through the pass's start), the only one of them that leaves `read_at`.
 The window uses a conflict result only at the pull request’s current head and base commit, with one exception.
-After a push to the default branch, the last result of a pull request into it at the same head counts, with the checks of its test merge, until GitHub gives a newer one, also while GitHub answers `UNKNOWN`.
-That ends at a read 10 minutes or more after the first one that got `UNKNOWN`, where none between them got a result (`mergewindow.ConflictAnswerLimit`).
+After a push to the default branch, the last result of a pull request into it counts, with the checks of its test merge, until a newer read replaces it.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the head of the default branch, where the readiness repair reads it at once.
-Where no earlier result counts, an `UNKNOWN` answer leaves that pull request’s conflict result unread.
+An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
@@ -263,7 +262,7 @@ No other unread fact sets a retry of its own, though the retry of another issue'
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 GitHub drops its conflict result (`mergeable`) for many pull requests at each push to the default branch, and computes it again only once it is asked, so the next read can answer `UNKNOWN`.
-Where no earlier result counts, a pull request holds another one until GitHub answers, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
+Until it answers again, a pull request holds another one, or keeps it Not judged, only where some answer would let it: the window judges the facts that GitHub did give with the best answer to the one it owes.
 So a pull request whose required check failed or has no run at its head holds nothing meanwhile, and where the merge bot is on, neither does one that its own CI, its design gate or its issue's results keep out.
 One whose required check still runs holds nothing meanwhile either, except within its repository's running-holder limit, where it may still become a holder.
 One that nothing else keeps out may be ready, so the other pull request is Not judged until GitHub answers.

@@ -119,10 +119,12 @@ func init() {
 	// Under the fast setting, the landing makes the merge call of a member whose conflict answer is
 	// UNKNOWN at once, as a landing whose one-minute wait the fast setting shortened would. 1c's
 	// fast check must then fail on a measured gap below specMinuteLow, not on "no gap measured".
+	// Without t-landing-wait the landing waits for such a member in landingMemberReady's case of an
+	// unread fact (land.go), so the control answers ready before that case.
 	runtimeControls[specFastControl] = runtimeControl{"rehearsal-1c", "i-unknown", "server", []runtimeMutation{{runtimeBot + "land.go",
-		"\tcase !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:",
+		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:",
 		"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact == LeftOutFactMergeable && b.Intervals == FastIntervals():\n\t\treturn checks, nil, nil\n" +
-			"\tcase !r.Ready && r.Fact == LeftOutFactMergeable && pr.GitHubReadiness.ConflictUnanswered:"}}}
+			"\tcase !r.Ready && r.Reason == LeftOutFactNotRead && r.Fact != LeftOutFactIssueResults:"}}}
 }
 
 // specRehearsalStart skips a case that the planted fault or control is not for, and stops a run
