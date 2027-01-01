@@ -2,7 +2,7 @@ package store
 
 import (
 	"slices"
-	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -74,20 +74,23 @@ func TestARowThatIsMadeWhileAReturnIsTakenOverGetsItsTopics(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
-	reg := openRegistry(t, conn)
-	_, kv := rawInterestBucket(t, conn)
 	const sessionID, back = "ses_made_meanwhile", "notifications.dispatch.issue.KEY-2.>"
 	own := contracts.LegacyAgentSubject(sessionID)
-	var made sync.Once
-	now := reg.now
-	reg.now = func() time.Time {
-		made.Do(func() {
-			if _, err := kv.Put(sessionID, []byte(`{"session_id":"`+sessionID+`","machine_id":"m1","updated_at":1,"topics":["`+own+`"]}`)); err != nil {
-				t.Error(err)
-			}
-		})
-		return now()
+	var makeRow atomic.Pointer[func()]
+	reg := openRegistry(t, conn, WithClock(func() time.Time {
+		if act := makeRow.Swap(nil); act != nil {
+			(*act)()
+		}
+		return registryClockStart
+	}))
+	_, kv := rawInterestBucket(t, conn)
+	act := func() {
+		if _, err := kv.Put(sessionID, []byte(`{"session_id":"`+sessionID+`","machine_id":"m1","updated_at":1,"topics":["`+own+`"]}`)); err != nil {
+			t.Error(err)
+		}
 	}
+	waitFor(t, reg.roleWatcher.Ready)
+	makeRow.Store(&act)
 	row, err := reg.TakeReturn(t.Context(), sessionID, 8, []string{back}, true, nil)
 	if want := []string{own, back}; err != nil || row.Stay != 8 || row.Stopped || !slices.Equal(row.Topics, want) {
 		t.Fatalf("the row is %+v, %v; want the topics %v of the stay 8", row, err, want)
