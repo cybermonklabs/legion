@@ -6,7 +6,7 @@
 //
 // LoadLastSeq answers "no message" when it cannot load the block that holds a subject's last
 // message, so the leader's expected-last-subject-sequence check takes a write that expects 0 over a
-// subject that holds a message. A Case names one such write (Case.Row, Case.Record, Case.Owner),
+// subject that holds a message. A Case names one such write (Case.Row, Case.Record, Case.Issue),
 // the subject it writes and two Contenders, each a writer of that record through Envoy's own code
 // on a connection of its own. Run runs the case under each of the three faults (Faults):
 //
@@ -191,16 +191,16 @@ var Faults = []Fault{LeaderCopy, EveryCopy, Transient}
 type Case struct {
 	// Row is the write's row of the inventory of such writes (A4, C1, B9), Writer the program that
 	// writes it there (asks.WriterListener, asks.WriterCatchUp, asks.WriterFanOut or
-	// asks.WriterRoleService), Record what the write stores, and Owner the issue whose code it is.
+	// asks.WriterRoleService), Record what the write stores, and Issue the issue that records the row.
 	// A row is keyed by its label and its writer together, since two programs write rows of one
 	// label: the listener's A4 and the role service's A4 are two rows.
-	Row, Writer, Record, Owner string
-	// NamedOutcome is the outcome the row's owner names for it, one of the three harms or the
-	// row's own effect, and NamedOutcomeSource where the owner names it. Each trial's record
+	Row, Writer, Record, Issue string
+	// NamedOutcome is the outcome that the row's issue names, one of the three harms or the
+	// row's own effect, and NamedOutcomeSource where the issue names it. Each trial's record
 	// carries both, so a reader of the report knows what the case's planted controls must show.
 	NamedOutcome, NamedOutcomeSource string
 	// ControlsShow is the harm, one of harmNames, that the case's planted controls together must
-	// show on a build without the fix, the outcome its owner names (NamedOutcome) as a harm; ""
+	// show on a build without the fix, the outcome its issue names (NamedOutcome) as a harm; ""
 	// for a case whose every control shows no harm (Expectation.None), which needs no control.
 	ControlsShow string
 	// Account, Stream and Subject are where the write stores the record: the account's name ("$G"
@@ -250,7 +250,7 @@ type Case struct {
 	// control must then meet.
 	NoRead string
 	// Expect is what each planted control shows: the kind of harm its plant produces, or None.
-	// Harm of Envoy's code is declared in asks.Declared alone, by row, owner and shape, which Run
+	// Harm of Envoy's code is declared in asks.Declared alone, by row, issue and shape, which Run
 	// adds here; by default Envoy's code and the faulted read show no harm. The judge fails a trial
 	// whose outcome differs from its expectation, either way.
 	Expect map[Trial]Expectation
@@ -285,12 +285,11 @@ type Expectation struct {
 }
 
 // expectations are c's expectations: its own, of its planted controls, and each harm of Envoy's
-// code that declared (asks.Declared) declares for its row, by label and writer both, its owner and
+// code that declared (asks.Declared) declares for its row, by label and writer both, its issue and
 // its shape. The judge takes the writer from c, so a declaration of another program's row of the
-// same label never reaches c. They refuse a case that names no shape, or no outcome of its owner's
-// or no source for it, and an expectation of no trial of the case, of a harm that is none of
-// harmNames, or of a control that shows none and harms both; each refusal is a *finding that names
-// the rule it breaks.
+// same label never reaches c. They refuse a case that names no shape, or no outcome or no source
+// for it, and an expectation of no trial of the case, of a harm that is none of harmNames, or of a
+// control that shows none and harms both; each refusal is a *finding that names the rule it breaks.
 func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
 	refuse := func(id rule, format string, args ...any) (map[Trial]Expectation, error) {
 		return nil, &finding{rule: id, text: fmt.Sprintf(format, args...)}
@@ -299,7 +298,7 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 		return refuse(ruleNoShape, "row %s's case names no shape: give AfterLanding or BeforeLanding", c.Row)
 	}
 	if c.NamedOutcome == "" || c.NamedOutcomeSource == "" {
-		return refuse(ruleNoNamedOutcome, "row %s's case names no outcome of its owner's or no source for it: give NamedOutcome and NamedOutcomeSource", c.Row)
+		return refuse(ruleNoNamedOutcome, "row %s's case names no outcome or no source for it: give NamedOutcome and NamedOutcomeSource", c.Row)
 	}
 	writers := []string{asks.WriterListener, asks.WriterCatchUp, asks.WriterFanOut, asks.WriterRoleService}
 	if !slices.Contains(writers, c.Writer) {
@@ -319,7 +318,7 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 		expect[trial] = want
 	}
 	for _, d := range declared {
-		if d.Row != c.Row || d.Owner != c.Owner || d.Shape != string(c.Shape) {
+		if d.Row != c.Row || d.Issue != c.Issue || d.Shape != string(c.Shape) {
 			continue
 		}
 		trial := Trial{Fault: Fault(d.Fault), Placement: Placement(d.Placement), Variant: Envoy}
@@ -424,7 +423,7 @@ type Outcome struct {
 	Row    string `json:"row"`
 	Writer string `json:"writer"`
 	Record string `json:"record"`
-	Owner  string `json:"owner"`
+	Issue  string `json:"issue"`
 	// NamedOutcome and NamedOutcomeSource are the case's (Case.NamedOutcome).
 	NamedOutcome       string `json:"named_outcome"`
 	NamedOutcomeSource string `json:"named_outcome_source"`
@@ -559,7 +558,7 @@ func linkedCommit(version string) string {
 func (c Case) outcome(test string, run Trial, head string, files window.Head) Outcome {
 	version := os.Getenv(window.EnvNATSVersion)
 	return Outcome{
-		Test: test, Row: c.Row, Writer: c.Writer, Record: c.Record, Owner: c.Owner,
+		Test: test, Row: c.Row, Writer: c.Writer, Record: c.Record, Issue: c.Issue,
 		NamedOutcome: c.NamedOutcome, NamedOutcomeSource: c.NamedOutcomeSource,
 		Fault: run.Fault, Placement: string(run.Placement), Variant: string(run.Variant),
 		Head: head, Subject: c.Subject, Reads: c.Reads,
