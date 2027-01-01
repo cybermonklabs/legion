@@ -93,6 +93,8 @@ func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ strin
 	return r.PublishAsync(item)
 }
 
+func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
+
 func (r *recorder) Probe(time.Duration) error { return nil }
 
 func (r *recorder) sent(eventID string) []string {
@@ -1021,7 +1023,7 @@ func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
 			t.Helper()
 			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
 				return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
-					FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleAnswerState, ToKind: graphstore.KindValue, ToID: to,
+					FromKind: graphstore.KindAsk, FromID: ask, Attribute: graphstore.TupleAnswerState, ToKind: graphstore.KindValue, ToID: to,
 					At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
 				}})
 			}); err != nil {

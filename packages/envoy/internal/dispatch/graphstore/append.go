@@ -2,6 +2,7 @@ package graphstore
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -21,10 +22,45 @@ type appending struct {
 	appended *int64
 	run      string
 	changes  []Tuple
+	derived  func(index int) bool
 }
 
 func queueAppend(b *store.WriteBatch, write appending) {
-	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
+	asWriter, asOwner := write.split()
+	queueAppendPart(b, asWriter)
+	if asOwner.tuples > 0 || len(asOwner.nodes) > 0 {
+		store.QueueAsOwner(b, store.OwnerStatesDerivedGraph, func(b *store.WriteBatch) { queueAppendPart(b, asOwner) })
+	}
+}
+
+func (w appending) split() (asWriter, asOwner appending) {
+	nodes, actors := actorNodes(w.nodes)
+	var kept, owned []int
+	for index := range w.tuples {
+		if w.derived != nil && w.derived(index) || actorFact(w.tuple(index)) {
+			owned = append(owned, index)
+		} else {
+			kept = append(kept, index)
+		}
+	}
+	if len(owned) == 0 && len(actors) == 0 {
+		return w, appending{}
+	}
+	asWriter, asOwner = w.part(nodes, kept), w.part(actors, owned)
+	asOwner.changes = nil
+	return asWriter, asOwner
+}
+
+func (w appending) part(nodes []Node, tuples []int) appending {
+	whole := w.tuple
+	w.nodes, w.tuples = nodes, len(tuples)
+	w.tuple = func(index int) Tuple { return whole(tuples[index]) }
+	w.baseAt, _ = slices.BinarySearch(tuples, w.baseAt)
+	return w
+}
+
+func queueAppendPart(b *store.WriteBatch, write appending) {
+	if write.tuples == 0 && len(write.changes) == 0 && (len(write.nodes) == 0 || write.mark == 0 && !write.sentinel) {
 		return
 	}
 	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
@@ -266,17 +302,17 @@ func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct
 	for index, node := range nodes {
 		madeBy, err := writers.encode(node.MadeBy)
 		if err != nil {
-			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("encode writer of node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
 		value, err := PartiesValue(node.Parties)
 		if err != nil {
-			return nil, fmt.Errorf("node %s/%s: %w", node.Kind, node.ID, err)
+			return nil, fmt.Errorf("node %s/%s: %w", node.Type.Kind(), node.ID, err)
 		}
-		kinds[index], ids[index] = node.Kind, node.ID
+		kinds[index], ids[index] = node.Type.Kind(), node.ID
 		visibilities[index], states[index] = node.Visibility, node.State
 		projects[index], parties[index] = node.Project, value
 		madeAts[index], madeBys[index] = node.MadeAt, madeBy
-		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Kind, node.ID)
+		causes[index], skips[index] = node.SourceEvent, ownedAttributes(own, node.Type.Kind(), node.ID)
 		if cause != nil {
 			causes[index] = *cause
 		}
@@ -292,10 +328,10 @@ func statedAttributes(tuples int, tuple func(index int) Tuple) map[baseAttribute
 	stated := make(map[baseAttribute]struct{})
 	for index := range tuples {
 		held := tuple(index)
-		if held.ToKind != KindValue || !IsBaseAttribute(held.Kind) {
+		if held.ToKind != KindValue || !IsBaseAttribute(held.Name()) {
 			continue
 		}
-		stated[baseAttribute{held.FromKind, held.FromID, held.Kind}] = struct{}{}
+		stated[baseAttribute{held.FromKind, held.FromID, held.Name()}] = struct{}{}
 	}
 	return stated
 }

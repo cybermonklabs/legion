@@ -140,6 +140,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/agents/suspend":                         noBody,
 		"POST /legion/v1/agents/resume":                          noBody,
 		"POST /legion/v1/issues/pod-update":                      reads("issue"),
+		"POST " + issueRetryPath:                                 reads("issue"),
 		"POST /legion/v1/project/pause":                          reads("reason"),
 		"POST /legion/v1/project/resume":                         reads("grantId"),
 		"POST /legion/v1/project/p0-bound":                       reads("reason"),
@@ -183,6 +184,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
+		"POST " + OperatorActorDeleteRoute:                       reads("issue"),
 	}
 
 	served := (&server{}).routes()

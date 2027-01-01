@@ -992,10 +992,9 @@ function expectNoApprovalState(container: HTMLElement): void {
 }
 
 function expectWaitingState(item: HTMLElement, label: string, readOut = label): void {
-  const pill = within(item).getByText(label);
-  expect(pill).toHaveAttribute("data-request-awaits");
-  expect(pill).toHaveAttribute("title", readOut);
-  expect(pill.textContent).toBe(readOut);
+  const state = within(item).getByText(label).closest("[data-request-awaits]");
+  expect(state).toHaveAttribute("title", readOut);
+  expect(state?.textContent).toBe(readOut);
   expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
 }
 
@@ -1263,7 +1262,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
     const room = line.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
     if (room === null) throw new Error("the line keeps no room for the state");
-    expect(room.className).toContain("rounded-full");
+    expect(room.textContent).toBe("Awaiting approval");
     expect(room.className).toContain("invisible");
     expect<HTMLElement | null>(requestDocumentsHost()).toBe(line);
 
@@ -3851,13 +3850,12 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
-test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
-  const user = userEvent.setup();
+test("a decision whose document was refused while an older text of it was cached offers no Retry and opens it on the next read", async () => {
   getArtifactText.mockRejectedValue(
     new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
   );
   const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
-  const { runtime, view } = renderPane({
+  const { client, runtime, view } = renderPane({
     ask: decisionAsk(),
     createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
     seed: (client) => seedDocument(client, document()),
@@ -3865,13 +3863,14 @@ test("a decision whose document was refused while an older text of it was cached
   try {
     const failure = await screen.findByRole("alert");
     expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(within(failure).queryByRole("button", { name: "Retry" })).toBeNull();
     getArtifactText.mockResolvedValue({
       markdown: "",
       token: "",
       unsettled: true,
       version: null,
     });
-    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await act(() => client.refetchQueries({ queryKey: ["artifact", "artifact-1", "text"] }));
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {

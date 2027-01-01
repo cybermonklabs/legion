@@ -12,8 +12,11 @@ var leakguardLsRemoteOrigin string
 
 var leakguardClock leakguard.Clock
 
+var leakguardPrivateCopyBase string
+
 func leakguardOptions(options leakguard.Options) leakguard.Options {
 	options.Curl, options.LsRemoteOrigin, options.Clock = leakguardCurl, leakguardLsRemoteOrigin, leakguardClock
+	options.PrivateCopyBase = leakguardPrivateCopyBase
 	return options
 }
 

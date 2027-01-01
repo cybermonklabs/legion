@@ -68,23 +68,15 @@ func TestARowWrittenBetweenTwoFilesOfTheReleaseEndsWithTheLastKeys(t *testing.T)
 	}
 }
 
-// TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: the tables of contentStampedAlone take writes without a
-// stamp while the tables that take keys from them have theirs. A change of a parent passes such a row by, and the key
-// fill comes after the last migration.
+// TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys: production wrote rows into the tables of contentStampedAlone
+// while these had no stamp yet and the tables that take keys from them had theirs. A change of a parent passes such a row
+// by, and the key fill comes after the last migration.
 func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
-	const others = 20261229080211
-	database := openMigratedTestStore(t, others)
-	stamped := readNames(t, database.Pool, `select tgrelid::regclass::text from pg_catalog.pg_trigger where tgname = 'zz_row_security_stamp'`)
+	database := openTestStore(t)
 	var followers []string
 	for name, table := range RowSecurityClasses {
-		if slices.Contains(contentStampedAlone, name) {
-			if slices.Contains(stamped, name) {
-				t.Fatalf("%s has its stamp at migration %d, so no row is written before it", name, others)
-			}
-			continue
-		}
-		if slices.Contains(stamped, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
+		if !slices.Contains(contentStampedAlone, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
 			followers = append(followers, name)
 		}
 	}
@@ -93,6 +85,12 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		t.Fatalf("the tables that take keys from %v are %v, want %v: write a row of each new one below", contentStampedAlone, followers, want)
 	}
 	tables := slices.Concat(contentStampedAlone, followers)
+	stamps := func(turn string) {
+		for _, name := range contentStampedAlone {
+			changeRow(t, database, "alter table "+name+" "+turn+" trigger zz_row_security_stamp")
+		}
+	}
+	stamps("disable")
 	seedContentProjects(t, database)
 	seedContentCatalog(t, database, tables)
 	for _, statement := range []string{
@@ -113,11 +111,10 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	}
 	for _, name := range tables {
 		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataOf(t, name).Complete+") is not true") == 0 {
-			t.Errorf("every row of %s has its keys at migration %d, so the fill has nothing to do", name, others)
+			t.Errorf("every row of %s has its keys, so the fill has nothing to do", name)
 		}
 	}
-	migrateAbove(t, database, others, latestVersion)
-	changeRow(t, database, unpauseKeyFill)
+	stamps("enable")
 	fillRowSecurityKeys(t, database)
 	requireRowSecurityExpectedKeys(t, database, tables)
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
@@ -132,13 +129,15 @@ const firstOfRequestRoles = "20261225163000"
 var writtenAgain = map[string]string{
 	"function artifacts_row_security_propagate":                        "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                            "the release that made it answers for a table without error_author, which a later release adds",
-	"function events_controller_feed":                                  "both write the same events, and the later one only asks first whether a controller can receive one",
+	"function delivery_runs_changed":                                   "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
+	"function events_controller_feed":                                  "each writes its feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, and the third names no strategic priority",
 	"function events_controller_feed_lock":                             "the later one only locks fewer projects, and no row keeps a lock",
-	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project",
+	"function events_row_security_stamp":                               "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project, and the events of replies from before a later one get their keys from a step of the key fill",
 	"function issue_facts_row_security_stamp":                          "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function issue_blocker_deliveries":                                "the later one gives the same answers with the text of the shared merge walk, and the function only reads",
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
+	"function check_states_owe_merge_basis":                            "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
 	"function dispatch_viewer_parties":                                 "the first one gives fewer names of a reader, and no row keeps what it answered",
 	"function messages_row_security_stamp":                             "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 	"function qualified_need_fleet_shares_graph":                       "the first one stands in a release of its own, and no row keeps what it answered",
@@ -149,10 +148,11 @@ var writtenAgain = map[string]string{
 	"function dispatch_session_reader_person":                          "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_role_for_build":                                 "the release that made it answers its own servers by the first form",
 	"function search_coverage_artifact_versions_refresh":               "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
-	"function session_clause_visible":                                  "the first one takes a row that only a migration made for a record of a session, and no row keeps what it answered",
-	"function session_content_visible":                                 "the first one answers a full member by fewer records, and no row keeps what it answered",
+	"function session_clause_visible":                                  "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
+	"function session_content_visible":                                 "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
 	"function workflow_sync_step":                                      "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":              "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
+	"view event_delivery":                                              "a view holds no row, and the later one only adds a column after those of the first one",
 	"view workflow_review_checks_owed":                                 "a view holds no row, so nothing keeps what the first one answered",
 	"function workflow_truncate_step_order":                            "the first one also empties two tables that a later release turns into views",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":        "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
@@ -161,10 +161,64 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
-	"20270101084000_search_records_policies.up.sql":        "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
-	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
-	"20270101125500_insert_pass.up.sql":                    "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
+	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
+	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101160000_going_rows_closed.up.sql":               "the first forms leave a row of the command bar that nobody can place without second projects, and the key fill walks those tables again",
+	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
+	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
+}
+
+// writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
+func writtenForDirectPosts() map[string]string {
+	again := maps.Clone(writtenAgain)
+	for reason, objects := range map[string][]string{
+		"the first one gives a row the same keys unless it is a direct post or names one, and such a row gets its keys from the steps of direct posts": {
+			"function broadcasts_row_security_stamp", "function comment_block_state_row_security_stamp", "function comment_block_texts_row_security_stamp",
+			"function comment_blocks_row_security_stamp", "function comment_deliveries_row_security_stamp",
+			"function comment_fallback_copies_row_security_stamp", "function comment_mentions_row_security_stamp",
+			"function comment_thread_follows_row_security_stamp", "function comments_row_security_stamp", "function delivery_intents_row_security_stamp",
+			"function embedding_window_states_row_security_stamp", "function embeddings_row_security_stamp", "function going_events_row_security_stamp",
+			"function going_request_posts_row_security_stamp", "function going_request_sources_row_security_stamp",
+			"function item_person_mentions_row_security_stamp", "function kept_delivery_expiries_row_security_stamp",
+			"function post_body_history_row_security_stamp", "function request_keys_row_security_stamp", "function search_items_row_security_stamp",
+			"function search_text_versions_row_security_propagate", "function search_text_versions_row_security_stamp",
+			"function search_text_versions_spec_row_security_stamp", "function user_threads_row_security_stamp",
+			"function write_suggestions_row_security_stamp", "trigger zz_row_security_stamp on comment_block_state",
+			"trigger zz_row_security_stamp on comment_block_texts", "trigger zz_row_security_stamp on comment_blocks",
+			"trigger zz_row_security_stamp on comment_deliveries", "trigger zz_row_security_stamp on comment_fallback_copies",
+			"trigger zz_row_security_stamp on comment_mentions", "trigger zz_row_security_stamp on comment_thread_follows",
+			"trigger zz_row_security_stamp on comments", "trigger zz_row_security_stamp on search_text_versions",
+			"trigger zz_row_security_stamp_unfilled on comment_block_state", "trigger zz_row_security_stamp_unfilled on comment_block_texts",
+			"trigger zz_row_security_stamp_unfilled on comment_blocks", "trigger zz_row_security_stamp_unfilled on comment_deliveries",
+			"trigger zz_row_security_stamp_unfilled on comment_fallback_copies", "trigger zz_row_security_stamp_unfilled on comment_mentions",
+			"trigger zz_row_security_stamp_unfilled on comment_thread_follows", "trigger zz_row_security_stamp_unfilled on comments",
+			"trigger zz_row_security_stamp_unfilled on search_text_versions",
+		},
+		"no row keeps what the first one answered": {
+			"function dispatch_comment_anchor_keys", "function dispatch_comment_block_anchor_keys", "function dispatch_comment_receipt_event_keys",
+			"function dispatch_comment_search_keys", "function dispatch_direct_message_keys", "function dispatch_session_failed_delivery_event_keys",
+			"function dispatch_status_comments", "function dispatch_text_version_search_keys",
+		},
+		"the first one judges the columns that stand then, and the later one also the owner and the further projects that these files add": {
+			"policy dispatch_row_security on comment_block_state", "policy dispatch_row_security on comment_block_texts",
+			"policy dispatch_row_security on comment_blocks", "policy dispatch_row_security on comment_deliveries",
+			"policy dispatch_row_security on comment_fallback_copies", "policy dispatch_row_security on comment_mentions",
+			"policy dispatch_row_security on comment_thread_follows", "policy dispatch_row_security on comments",
+			"policy dispatch_row_security on search_text_versions",
+		},
+		"the first one marks a comment as changed when nothing but its later key columns changes": {
+			"function comments_watermark",
+		},
+		"the first ones pass on the project of a comment alone, and no comment before the direct posts has an owner or gives its broadcast a project": {
+			"function comments_row_security_propagate",
+		},
+	} {
+		for _, object := range objects {
+			again[object] = reason
+		}
+	}
+	return again
 }
 
 var (
@@ -210,14 +264,14 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			files[name] = heldMigration(t, at)
 		}
 	}
-	again := writtenByMore(files)
+	again, reasons := writtenByMore(files), writtenForDirectPosts()
 	for _, object := range slices.Sorted(maps.Keys(again)) {
 		unexplained := slices.DeleteFunc(slices.Clone(again[object]), func(file string) bool { return writtenAgainBy[file] != "" })
-		if writtenAgain[object] == "" && len(unexplained) > 1 {
+		if reasons[object] == "" && len(unexplained) > 1 {
 			t.Errorf("%v write %s: write it once, in its last form, where what it reads exists, or say in writtenAgain why not", again[object], object)
 		}
 	}
-	for object := range writtenAgain {
+	for object := range reasons {
 		if again[object] == nil {
 			t.Errorf("only one file writes %s by now, and writtenAgain still names it", object)
 		}

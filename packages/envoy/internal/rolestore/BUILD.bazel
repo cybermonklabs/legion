@@ -65,6 +65,7 @@ go_test(
         "seen_test.go",
         "split_test.go",
         "spoiled_test.go",
+        "unreadable_lease_test.go",
     ],
     args = [
         "-test.skip",
@@ -72,12 +73,14 @@ go_test(
     ],  # keep
     deadline = 60,  # keep
     embed = [":rolestore"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/kvwatch/kvwatchtest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/roles",
@@ -91,6 +94,7 @@ go_test(
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

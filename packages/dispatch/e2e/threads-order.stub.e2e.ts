@@ -11,6 +11,7 @@ import { expect, type Page } from "@playwright/test";
 
 import type { Body } from "../web/src/api/paths";
 import { answers, type Endpoint, UnmodelledRequest } from "./fake/endpoint";
+import { issueEndpoints } from "./fake/endpoints/issues";
 import { shellEndpoints } from "./fake/endpoints/shell";
 import { threadEndpoints } from "./fake/endpoints/threads";
 import { agentSession, askThread, person, project } from "./fake/world";
@@ -124,7 +125,7 @@ async function openTarget(page: Page) {
   return targetThread;
 }
 
-const endpoints = [...shellEndpoints, ...threadEndpoints];
+const endpoints = [...shellEndpoints, ...threadEndpoints, ...issueEndpoints];
 const askTest = fixtured(
   [
     ...endpoints,
