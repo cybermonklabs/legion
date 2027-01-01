@@ -28,8 +28,10 @@ import {
   documentTransport,
   editorMemory,
   installEditorHandles,
+  placeCaret,
   typeAtEnd,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
   keptEditEntry,
@@ -192,7 +194,6 @@ for (const broken of HISTORIES) {
   test(`a document rebuilt after ${broken} broke holds its text once when four pages of the old history connect again`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     const document = await savedEditDocument("Rebuilt notes");
     if (broken === "the second of its updates") await editTwice(document.id, "Rebuilt notes");
     const unsentText = "Typed and not sent.";
@@ -267,6 +268,57 @@ for (const broken of HISTORIES) {
   });
 }
 
+for (const { quote, where } of [
+  { quote: SHOWS, where: "at the end of a line" },
+  { quote: "Written before", where: "inside a line" },
+]) {
+  // SLOW(>=2s): a page holds a cursor in a document whose history breaks, and connects again after its rebuild
+  test(`a page whose cursor stood ${where} writes no key into the rebuilt document until the person clicks into it`, async ({
+    browser,
+  }) => {
+    const document = await savedEditDocument("Rebuilt under a cursor");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await installEditorHandles(page);
+      const transport = await documentTransport(page);
+      await openWritable(page, document);
+      await placeCaret(page, "after", quote);
+      await expect(documentEditor(page)).toBeFocused();
+      transport.hold();
+      await transport.sever();
+      await breakHistory(document.id, "its one update");
+      await rebuild(page, document.id);
+      await transport.release();
+      await textStandsOnce(document.id, [page], [transport]);
+      const { markdown } = await getArtifactText(document.id);
+
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await nextFrames(page);
+      await expect(documentEditor(page)).not.toBeFocused();
+      await page.keyboard.type("c2 heldword");
+      await expect(
+        page.getByRole("status").filter({ hasText: "Click into the text to type on" })
+      ).toBeVisible();
+      await expect(page.locator("body")).not.toContainText("heldword");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /^Priority of .* No priority$/u })
+      ).toBeVisible();
+      expect((await getArtifactText(document.id)).markdown).toBe(markdown);
+
+      await documentEditor(page).getByText(SHOWS).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Typed on.");
+      await expect
+        .poll(async () => (await getArtifactText(document.id)).markdown)
+        .toBe(markdown.replace(SHOWS, `${SHOWS} Typed on.`));
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 async function editsAfterRebuild(
   context: BrowserContext,
   document: SavedEditDocument,
@@ -302,7 +354,6 @@ async function editsAfterRebuild(
 test("a page opened after a rebuild edits, goes offline, edits and connects again, also after a second rebuild and where the new text is empty", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const document = await savedEditDocument("Fresh notes");
   const empty = { ...(await savedEditDocument("Emptied notes", "EMPTIED")), shows: "" };
   const alice = await asUser(browser, "alice");
@@ -388,7 +439,6 @@ async function insertRefusedList(page: Page, words: string): Promise<void> {
 test("a copy of the old document that only the tab's memory holds is set aside after a rebuild, unsaved", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const document = await savedEditDocument("Memory notes");
   const taken = "Typed and good.";
   const refused = "A list in a paragraph.";
@@ -510,7 +560,6 @@ test("a page names the saved version that a rebuild started from and says that l
 test("an Inbox pane that fell back to its question while its document could not load shows the rebuilt document when the window gets the focus", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const question = "Which window does the replay read?";
   await createProject({ key: "PANE", name: "Pane rebuild" });
   const decision = async (name: string, words: string) => {
@@ -545,6 +594,8 @@ test("an Inbox pane that fell back to its question while its document could not 
     await expect(documentEditor(page)).toHaveCount(0);
 
     await rebuild(page, broken.id);
+    await expect(failure).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
     await expect(documentEditor(page)).toContainText(SHOWS);

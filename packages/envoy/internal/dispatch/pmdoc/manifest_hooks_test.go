@@ -1005,7 +1005,7 @@ func TestPlanTaskSkillsAndDocsAreLists(t *testing.T) {
 		name, value string
 	}{
 		{"skills", "[&#x22;developing-ci&#x22;]"},
-		{"docs", "[&#x22;README.md&#x22;,&#x22;docs/testing.md&#x22;]"},
+		{"docs", "[&#x22;README.md&#x22;,&#x22;CONTRIBUTING.md&#x22;]"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			element := Element{Kind: AttributeElement, Block: "plan_task", Name: row.name}
