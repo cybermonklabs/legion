@@ -41,6 +41,7 @@ type localPane struct {
 	locator   runtime.Locator
 	pid       int
 	log       string
+	standIn   bool
 	done      chan struct{}
 }
 
@@ -313,9 +314,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
 	}
 
-	argv, pairs, err := r.agentCommand(spec, boot, promptFile)
-	if err != nil {
-		return runtime.Locator{}, err
+	standIn := r.standsIn != nil && r.standsIn(spec.Claim)
+	argv, pairs := slices.Clone(standInCommand), []string(nil)
+	if !standIn {
+		if argv, pairs, err = r.agentCommand(spec, boot, promptFile); err != nil {
+			return runtime.Locator{}, err
+		}
 	}
 	var stateHome string
 	if r.stateHome != nil {
@@ -350,7 +354,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
 	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, done: make(chan struct{}),
+		spec: spec, cmd: cmd, pid: pid, log: logPath, standIn: standIn, done: make(chan struct{}),
 		locator: runtime.Locator{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,
@@ -389,9 +393,6 @@ func bootTokenFile(stateDir string, spec runtime.SpawnSpec) runtime.SecretFile {
 var standInCommand = []string{"sleep", "86400"}
 
 func (r *localRuntime) agentCommand(spec runtime.SpawnSpec, bootToken runtime.SecretFile, promptFile string) (argv, pairs []string, err error) {
-	if r.standsIn != nil && r.standsIn(spec.Claim) {
-		return slices.Clone(standInCommand), nil, nil
-	}
 	if runtime.Of(spec.Backend) != runtime.BackendClaude {
 		argv = []string{
 			r.legion, "worker-shim",
@@ -530,7 +531,11 @@ func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 			cancel()
 		}
 	}
-	if waitGone(pane, localStopGrace) {
+	if pane.standIn {
+		if !pane.running() {
+			return nil
+		}
+	} else if waitGone(pane, localStopGrace) {
 		return nil
 	}
 	_ = r.kill(-pane.pid, syscall.SIGTERM)
