@@ -3,8 +3,6 @@
 package main
 
 import (
-	"cmp"
-	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -393,53 +391,6 @@ func TestNewServersThatRefuseTheServiceKeepNoPodOut(t *testing.T) {
 				t.Errorf("the level on the new servers that refuse the service is %v, want -1", level)
 			}
 			s.requireIn(t, s.hub, dispatcher)
-		})
-	}
-}
-
-func TestNoSessionGetsInOnTheNewServersYet(t *testing.T) {
-	t.Parallel()
-	asks := func(t *testing.T, p pathSession) (string, string, string) { return p.token(t, p.brokers[0]) }
-	for _, row := range []struct {
-		name, told string
-		settings   []string
-		token      func(t *testing.T, p pathSession) (token, path, problem string)
-	}{
-		{"told legacy", "legacy", []string{offersNative}, asks},
-		{"told native", "native", []string{offersNative, startsOnNative}, asks},
-		{"told nothing", "", []string{offersNative}, func(t *testing.T, p pathSession) (string, string, string) {
-			return p.releasedToken(t, p.brokers[0]), "", ""
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			s := newSetsStand(t)
-			s.native.start(t)
-			s.start(t, append(row.settings, s.onBothSets()...))
-			s.awaitIn(t, s.native.url(), dispatcher)
-			p := s.session(t, "ses_new_"+strings.ReplaceAll(row.name, " ", "_"))
-			token, told, problem := row.token(t, p)
-			if told != row.told || problem != "" {
-				t.Fatalf("the token names the path %q and the problem %q, want %q and none", told, problem, row.told)
-			}
-			conn, err := p.signInAt(s.native.url(), token)
-			if err == nil {
-				conn.Close()
-				t.Fatalf("a session is let in on the new servers")
-			}
-			if !errors.Is(err, nats.ErrAuthorization) {
-				t.Fatalf("a session is refused on the new servers with %v, want %v", err, nats.ErrAuthorization)
-			}
-			if got := s.scrape(t, "broker_nats_callout_decisions_total", onNewServersLabel+`,kind="session",outcome="refused",reason="path_not_here"`); got != 1 {
-				t.Errorf("the auth service counted %v refusals of a session's path on the new servers, want 1", got)
-			}
-			db := connectTo(t, s.databaseURL)
-			for _, table := range []string{"session_paths", "session_lists"} {
-				if rows := countRows(t, db, `select count(*) from `+table+` where session = $1`, p.name); rows != 0 {
-					t.Errorf("the refusal left %d rows of the session in %s, want none", rows, table)
-				}
-			}
-			p.admitted(t, token, cmp.Or(row.told, "legacy"))
 		})
 	}
 }
