@@ -4,7 +4,9 @@
 // KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
 // stated by one value tuple and held on the node row, which is the projection of its tuples
 // (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
-// nothing deletes one.
+// nothing deletes one. A run that the daemon makes of a task of a task-form plan has no node unless
+// the daemon imported it: an attempt of the task holds it, with its starts and its reports.
+// IssuesRuns answers the runs of an issue whichever form holds them.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -19,13 +21,13 @@
 // the variant together or neither. A plan's source, document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
-// of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
+// of an issue answer each run with its number, which no write stores (IssuesRuns), and the plan of
 // its newest run (NewestPlan); the read of a project (ProjectPlans) answers each of its finished
 // issues with its plan, its ratings, its time, its count of failed steps, its count of fixes, and
 // the experiment and the variant the step records of its newest run name, nil where they name
-// none. That read also counts each issue's runs against their set model. A run's write that
-// appends a tuple signals its issue on RunsChannel at its commit, and IssueRunsRevision counts the
-// tuples of an issue's runs, which each such commit raises.
+// none. That read also counts each issue's runs against their set model. A node's write that
+// appends a tuple signals its issue on RunsChannel at its commit, and a write of an attempt's run
+// appends an event of its issue, so IssueRunsRevision rises with each such commit.
 //
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
@@ -317,7 +319,7 @@ type StepRead struct {
 	PullRequests []StepPullRequest
 	Document     *report.StepPlanDocument
 
-	recorded *StepPullRequest // the pull request that the step node names
+	recorded *StepPullRequest
 }
 
 // PlanTask is the saved task definition. A nil Needs or Attesters means the

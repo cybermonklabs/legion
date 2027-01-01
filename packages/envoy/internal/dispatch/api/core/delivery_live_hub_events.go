@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 type hubEventLog struct {
@@ -236,6 +237,13 @@ func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now 
 		h.dirtyIssueLocked(g, key, p0, now)
 	case "architecture.synced":
 		h.dirtyAllLocked(g, now, deliveryMarkEvent)
+	}
+	if event.IssueKey != nil && workflowstore.TellsOfRun(event.Type) {
+		for _, view := range g.views {
+			if LegionLiveView(view.spec.kind) && view.spec.issue == *event.IssueKey {
+				h.markDirtyLocked(g, view, now, deliveryMarkLegionRun)
+			}
+		}
 	}
 	if event.Actor.Kind == "session" && event.Actor.ID != "" {
 		origin := event.Actor.Origin

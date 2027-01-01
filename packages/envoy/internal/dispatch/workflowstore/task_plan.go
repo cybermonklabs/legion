@@ -479,9 +479,11 @@ func taskWaitName(wait taskWait) string {
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
 // reasons gives the cancel reason of each removed task by its id.
-func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
+// It answers the tasks whose run it changed: one whose start it retired, or whose passed report it
+// made stale.
+func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) ([]string, error) {
 	if !selected.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	generated := selected.generatedTasks()
 	keys := make([]string, len(selected.Tasks), len(selected.Tasks)+len(generated))
@@ -497,9 +499,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		keys, slugs, defects = append(keys, key), append(slugs, key), append(defects, "")
 		merges = append(merges, false)
 	}
-	reopened, err := reopenCancelledTasks(ctx, tx, issue, keys)
+	reopened, runs, err := reopenCancelledTasks(ctx, tx, issue, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
@@ -507,7 +509,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		for _, task := range previous.Tasks {
 			body, err := json.Marshal(task)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			old[task.TaskKey()] = string(body)
 		}
@@ -516,7 +518,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		key := keys[i]
 		body, err := json.Marshal(task)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
@@ -538,7 +540,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			or slot.fixes_defect is distinct from excluded.fixes_defect or slot.merges is distinct from excluded.merges
 	`, issue, keys, slugs, defects, merges)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(old) > 0 {
 		removed := make([]string, 0, len(old))
@@ -547,7 +549,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		given, err := json.Marshal(reasons)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		_, err = tx.Exec(ctx, `
 			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
@@ -555,31 +557,34 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
 		`, issue, removed, given)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := workflow.FinishFailureRounds(ctx, tx); err != nil {
-			return err
+		staled, err := workflow.FinishFailureRounds(ctx, tx)
+		if err != nil {
+			return nil, err
 		}
+		runs = append(runs, staled...)
 	}
-	return TaskReadinessChanged(ctx, tx, selected, changed)
+	slices.Sort(runs)
+	return slices.Compact(runs), TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
 // completed release) must precede new custody. Retire ended launches so any later
 // report from the original binding is kept as history, not a current result.
-func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []string) (map[string]bool, error) {
+func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []string) (map[string]bool, []string, error) {
 	rows, err := tx.Query(ctx, `select task_key from workflow_task_slots
 		where issue_key = $1 and cancelled and task_key = any($2::text[])`, issue, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cancelled, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(cancelled) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	reopening := make(map[string]bool, len(cancelled))
 	for _, key := range cancelled {
@@ -587,7 +592,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 	}
 	workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, attempt := range workflow.Attempts {
 		if !reopening[attempt.TaskKey] {
@@ -595,7 +600,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 		}
 		for _, launch := range attempt.Launches {
 			if !launch.Retired && launch.EndedAt == nil {
-				return nil, refusal(ErrPlanInput, "task %s cannot be re-added before launch %d of attempt %s ends", attempt.TaskKey, launch.Number, attempt.ID)
+				return nil, nil, refusal(ErrPlanInput, "task %s cannot be re-added before launch %d of attempt %s ends", attempt.TaskKey, launch.Number, attempt.ID)
 			}
 		}
 	}
@@ -606,15 +611,25 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			// as its slot is cancelled, so the other members can settle it.
 			if a != nil && reopening[a.TaskKey] && !slices.Contains(round.Released, id) &&
 				(a.Report == nil || a.Decision == "waiting") {
-				return nil, refusal(ErrPlanInput, "task %s cannot be re-added before failure round %s settles", a.TaskKey, round.ID)
+				return nil, nil, refusal(ErrPlanInput, "task %s cannot be re-added before failure round %s settles", a.TaskKey, round.ID)
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `update workflow_run_launches l set retired = true
-		from workflow_task_attempts a
-		where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired`,
+	rows, err = tx.Query(ctx, `
+		with retired as (
+			update workflow_run_launches l set retired = true
+			from workflow_task_attempts a
+			where a.issue_key = $1 and a.task_key = any($2::text[]) and l.issue_key = a.issue_key and l.run_id = a.id and not l.retired
+			returning a.id, a.task_id
+		)
+		select distinct r.task_id from retired r
+		where exists (select from workflow_run_launches l where l.issue_key = $1 and l.run_id = r.id and l.session <> '')`,
 		issue, cancelled)
-	return reopening, err
+	if err != nil {
+		return nil, nil, err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return reopening, runs, err
 }
 
 func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) error {

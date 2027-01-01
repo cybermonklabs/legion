@@ -50,7 +50,6 @@ func withAttempts(steps []Step) []StepRead {
 	return numberRuns(reads)
 }
 
-// numberRuns gives each run its place among the runs of the same task, step and kind, from 1.
 func numberRuns(runs []StepRead) []StepRead {
 	type place struct {
 		task, kind string
@@ -234,14 +233,15 @@ func textOrNull(value string) *string {
 	return &value
 }
 
-// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that the
-// issue has a run of a step written at or after since, the SQL of a timestamptz. Each write of a
+// StepWrittenSince is a predicate of a statement over issueKey, the SQL of an issue's key: that a
+// step node of the issue was written at or after since, the SQL of a timestamptz. Each write of a
 // run appends its facts as `value` tuples of the run's node stamped with the write's moment
 // (appendTuples), so a start, an end, a rating, an experiment or a commit counts from when it was
 // written, whatever time it states. It reads the `part_of` tuples into the issue as readSteps
-// does. A run's write appends no event of the issue (the step.recorded its route appends is a row
+// does. A node's write appends no event of the issue (the step.recorded its route appends is a row
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
-// asks this beside that column.
+// asks this beside that column. A run that an attempt of a task holds needs no such question: each
+// write of it appends an event of the issue, which moves that column.
 func StepWrittenSince(issueKey, since string) string {
 	return `exists (select 1 from workflow_tuples t
 			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
@@ -393,16 +393,25 @@ func PlanOfIssue(ctx context.Context, q store.Queryer, issue, id string) (Plan, 
 // so the count rises with each commit of such a write and never falls. The live view of the issue's
 // Legion state carries it, and moves on RunsChannel, which the same writes signal.
 //
+// A run that an attempt of a task holds has no such tuple. Each write that begins, changes or ends
+// one appends an event of the issue, so for an issue that has an attempt the revision also counts
+// the seq of the newest event of runEventTypes, on which the live view moves too.
+//
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
 // issue's runs hold the issue's owner lock shared (api/steps.go's lockRecordedIssue), so neither
 // waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
-// the later seq, and the newest seq then stays where it was when the other write lands.
+// the later seq, and the newest seq then stays where it was when the other write lands. An event's
+// seq has no such gap: its append counts up the issue's own row, and so waits for the one before it.
 //
-// It reads RunTuplesOf of the issue, so the count costs the issue's own runs' tuples and nothing
-// else.
+// It costs the tuples of the issue's own runs, and for an issue that has an attempt the events after
+// the newest one that it counts.
 func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
-	rows, err := q.Query(ctx, `select `+RunTuplesOf("$1"), issue)
+	rows, err := q.Query(ctx, `select `+RunTuplesOf("$1")+` + case when exists (
+			select from workflow_task_attempts where issue_key = $1
+		) then coalesce((
+			select seq from events where issue_key = $1 and type = any($2) order by seq desc limit 1
+		), 0) else 0 end`, issue, runEventTypes)
 	if err != nil {
 		return 0, fmt.Errorf("read the runs' revision of %s: %w", issue, err)
 	}
@@ -451,6 +460,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
 	standing := `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
 	nativeVisible := `($7::text[] is null or a.team_project in ('', $1) or a.team_project = any($7))`
+	nativeRan := `exists (select from workflow_run_launches s where s.issue_key = a.issue_key and s.run_id = a.id and s.session <> '')`
 	// Positional records name the writer, not a team_project column. Use the same
 	// provenance as DispatchWorkflowActor.HiddenFrom.
 	daemonProject := func(session string) string {
@@ -481,7 +491,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+standing+`
 				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
-					and `+nativeVisible+`
+					and `+nativeVisible+` and `+nativeRan+`
 			)
 		), listed as (
 			select k.key, k.title, k.closed_at
@@ -508,7 +518,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
 				(p.attributes->>'`+AttributeGeneration+`')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
 			from listed l
-			join workflow_task_attempts a on a.issue_key = l.key and `+nativeVisible+`
+			join workflow_task_attempts a on a.issue_key = l.key and `+nativeVisible+` and `+nativeRan+`
 			left join workflow_run_reports r on `+standing+`
 			left join workflow_run_launches reported
 				on reported.issue_key = r.issue_key and reported.run_id = r.run_id and reported.launch = r.launch
@@ -1047,7 +1057,7 @@ func PlanTuplesOf(issue string) string {
 }
 
 // RunTuplesOf is the SQL term that counts the tuples of the runs of one issue, the issue whose key
-// the SQL expression issue gives (issueTuplesOf): the revision of its runs (IssueRunsRevision).
+// the SQL expression issue gives (issueTuplesOf): the part of IssueRunsRevision that step nodes make.
 func RunTuplesOf(issue string) string {
 	return issueTuplesOf(KindStep, issue)
 }

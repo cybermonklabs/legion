@@ -68,7 +68,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
+	if _, err := workflowstore.SyncTaskPlan(ctx, tx, issue, nil, &plan, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
@@ -527,7 +527,7 @@ func seedTaskReadinessPulls(t *testing.T, pulls []taskReadinessPushPull) (*Windo
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, taskReadinessPushIssue, nil, &plan, nil); err != nil {
+	if _, err := workflowstore.SyncTaskPlan(ctx, tx, taskReadinessPushIssue, nil, &plan, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, pull := range pulls {

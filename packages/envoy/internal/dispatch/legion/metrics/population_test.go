@@ -3,15 +3,22 @@ package metrics
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func TestMain(m *testing.M) {
@@ -139,6 +146,77 @@ func seedTitledEvent(t *testing.T, database *store.Store, issue string, seq int,
 	if _, err := database.Pool.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 		values ($1, $2, 'comment.created', $3::jsonb, '{}'::jsonb, false, $4)`, issue, seq, actor, at); err != nil {
 		t.Fatalf("seed %s's %s event on %s: %v", session, title, issue, err)
+	}
+}
+
+func TestARunOfTheNewFormIsARunOfItsRole(t *testing.T) {
+	t.Parallel()
+	database := corpus(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
+			t.Fatalf("seed (%s): %v", sql, err)
+		}
+	}
+	exec(`insert into projects (key, name, default_assignee) values ('TEAM', 'TEAM', 'alice')`)
+	attempt := func(id, team, role, session string, start float64, decision string) {
+		t.Helper()
+		exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('INFRA-2', 'default/' || $1::text, $1)`, role)
+		exec(`insert into workflow_task_attempts
+			(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+			values ('INFRA-2', $1::uuid, 'default/' || $3::text, $3, gen_random_uuid(), $2, '', 0,
+				jsonb_build_object('id', $3::text, 'role', $3::text, 'type', 'testing'), $4)`, id, team, role, after(start))
+		exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ('INFRA-2', $1::uuid, 1, $1, 'task', 0, 1, $2, gen_random_uuid())`, id, session)
+		if decision == "" {
+			return
+		}
+		receipt := uuid.NewString()
+		exec(`insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+			values ($1::uuid, 'INFRA-2', $2::uuid, 1, 'The work.', $3, '', '{}', $3)`, receipt, id, decision)
+		exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			values ('INFRA-2', (select max(seq) + 1 from events where issue_key = 'INFRA-2'), $1, '{"kind":"session","id":"s-worker"}',
+				jsonb_build_object('receipt', $2::text, 'run', $3::text), false, $4)`, report.Event, receipt, id, after(start+1))
+	}
+	imported := uuid.NewString()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, _, err := workflowstore.PutStep(t.Context(), tx, workflowstore.StepWrite{
+			ID: imported, Issue: "INFRA-2", Task: new("porter"), Place: new(1), Kind: new(workflowstore.StepKindStep),
+			Role: new("porter"), Generation: new(int64(1)), StartedAt: new(after(4)),
+		}, model.Actor{Kind: "session", ID: "legion-daemon:INFRA"}, after(4))
+		return err
+	}); err != nil {
+		t.Fatalf("seed the node of the imported run: %v", err)
+	}
+	attempt(uuid.NewString(), "INFRA", "passer", "s-passer", 1, "pass")
+	attempt(uuid.NewString(), "INFRA", "returner", "s-returner", 2, "fail")
+	attempt(uuid.NewString(), "INFRA", "runner", "s-runner", 3, "")
+	attempt(imported, "INFRA", "porter", "s-porter", 4, "fail")
+	attempt(uuid.NewString(), "TEAM", "guest", "s-guest", 5, "pass")
+	attempt(uuid.NewString(), "INFRA", "unstarted", "", 6, "")
+	attempt(uuid.NewString(), "INFRA", "tester", "s-tester", 7, "pass")
+
+	population, err := ReadProject(t.Context(), database.Pool, "INFRA", after(24))
+	if err != nil {
+		t.Fatalf("read the population: %v", err)
+	}
+	got := map[string]string{}
+	for _, run := range population.Issues["INFRA-2"].Runs {
+		if got[run.Role] != "" {
+			t.Errorf("the run of the %s is read twice", run.Role)
+		}
+		end := "runs"
+		if run.End != nil {
+			end = fmt.Sprintf("ends %g", run.End.Sub(day).Hours())
+		}
+		got[run.Role] = fmt.Sprintf("starts %g, %s, returned %t", run.Start.Sub(day).Hours(), end, run.Returned)
+	}
+	want := map[string]string{
+		"passer": "starts 1, ends 2, returned false", "returner": "starts 2, ends 3, returned true", "runner": "starts 3, runs, returned false",
+		"porter": "starts 4, ends 5, returned true", "guest": "starts 5, ends 6, returned false",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the runs of INFRA-2 are %v, want each run of a role of the plan that a session started: %v", got, want)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -230,6 +231,10 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		answer, appending = withEvents.answer, withEvents.Events
 	}
 	if changed {
+		if err := checkkit.OweCIAttesters(ctx, tx, key); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {
 			changedTask = slot.ID

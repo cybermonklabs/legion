@@ -25,7 +25,7 @@ func TestAReaddedTaskLosesItsPreviousCancellationReason(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(t.Context())
-		if err := SyncTaskPlan(t.Context(), tx, issue, previous, selected, reasons); err != nil {
+		if _, err := SyncTaskPlan(t.Context(), tx, issue, previous, selected, reasons); err != nil {
 			t.Fatal(err)
 		}
 		if err := tx.Commit(t.Context()); err != nil {

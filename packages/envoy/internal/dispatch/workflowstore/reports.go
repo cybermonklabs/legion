@@ -110,12 +110,29 @@ func (run ReportRun) BindLaunch(ctx context.Context, tx pgx.Tx, launch RunLaunch
 	return err
 }
 
-func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) error {
-	_, err := tx.Exec(ctx, `
+// RetireRunLaunch retires a start and answers whether this call did it.
+func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64, result string) (bool, error) {
+	retired, err := tx.Exec(ctx, `
 		update workflow_run_launches set retired = true, end_result = nullif($4::text, '')
 		where issue_key = $1 and run_id = $2 and launch = $3 and not retired
 	`, issue, run, launch, result)
-	return err
+	return retired.RowsAffected() > 0, err
+}
+
+// RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
+// that no session started and for a run that no attempt holds.
+func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, error) {
+	var task string
+	err := q.QueryRow(ctx, `
+		select a.task_id from workflow_task_attempts a
+		where a.issue_key = $1 and a.id = $2::uuid and exists (
+			select from workflow_run_launches l where l.issue_key = a.issue_key and l.run_id = a.id and l.session <> ''
+		)
+	`, issue, run).Scan(&task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return task, err
 }
 
 func SealRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {

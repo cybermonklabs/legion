@@ -196,7 +196,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 			return err
 		}
 	}
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+	if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return err
 	}
 	return TaskReadinessChanged(ctx, tx, w.Plan, []string{w.Slot(a.TaskKey).ID})
@@ -313,9 +313,11 @@ func (w *TaskWorkflow) saveFailureRound(ctx context.Context, tx pgx.Tx, r TaskFa
 }
 
 // FinishFailureRounds reopens failed, undelivered work only once all owed checks have settled.
-func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error {
+// It answers the tasks whose passed report it made stale.
+func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) ([]string, error) {
 	var changed []string
 	var finished []string
+	var staled []string
 	for _, r := range w.FailureRounds {
 		waiting := false
 		for _, id := range r.Members {
@@ -343,7 +345,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			r.Reports = unionTaskIDs(r.Reports, []string{a.Report.ID})
 		}
 		if err := w.saveFailureRound(ctx, tx, r); err != nil {
-			return err
+			return nil, err
 		}
 		if waiting {
 			continue
@@ -355,10 +357,10 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			if w.Open && selectedAttempt(slot, a) && slot.ClosedAt == nil && task != nil && task.TaskKey() == slot.Key && !a.Delivered {
 				attempt, err := w.newTaskAttempt(ctx, tx, slot, *task, a.TeamRun, a.TeamProject, a.Inputs, "")
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if err := w.linkRound(ctx, tx, attempt, r.ID); err != nil {
-					return err
+					return nil, err
 				}
 				slot.Attempt = attempt
 				changed = append(changed, slot.ID)
@@ -367,16 +369,16 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			}
 			if slot.Attempt == id && slot.ClosedAt != nil && !slot.Cancelled && w.byAttempt[a.ID].decision == report.TaskPass && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
-					return err
+					return nil, err
 				}
 				a.Decision, a.PassStands = report.TaskStale, false
 				w.rememberTaskDecision(a.ID, report.TaskStale)
-				changed = append(changed, slot.ID)
+				changed, staled = append(changed, slot.ID), append(staled, slot.ID)
 			}
 			if w.byTaskKey[slot.Key].resultAttempt == id && !slot.Cancelled && !a.Delivered {
 				if _, err := tx.Exec(ctx, `update workflow_task_slots set result_attempt = null
 					where issue_key = $1 and task_key = $2 and result_attempt = $3`, w.Issue, slot.Key, id); err != nil {
-					return err
+					return nil, err
 				}
 				w.setSlotResultAttempt(slot, "")
 				a.PassStands = false
@@ -384,7 +386,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 			}
 		}
 		if _, err := tx.Exec(ctx, `update workflow_task_failure_rounds set finished_at = clock_timestamp() where issue_key = $1 and id = $2`, w.Issue, r.ID); err != nil {
-			return err
+			return nil, err
 		}
 		finished = append(finished, r.ID)
 		for _, task := range w.Plan.Tasks {
@@ -398,7 +400,7 @@ func (w *TaskWorkflow) FinishFailureRounds(ctx context.Context, tx pgx.Tx) error
 	w.FailureRounds = slices.DeleteFunc(w.FailureRounds, func(round TaskFailureRound) bool {
 		return slices.Contains(finished, round.ID)
 	})
-	return TaskReadinessChanged(ctx, tx, w.Plan, changed)
+	return staled, TaskReadinessChanged(ctx, tx, w.Plan, changed)
 }
 
 func (w *TaskWorkflow) roundAttestsTask(r TaskFailureRound, slug string) bool {

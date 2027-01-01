@@ -39,13 +39,11 @@ type seededAttempt struct {
 	report                     *seededReport
 }
 
-const runsRepo = "acme/widget"
-
 func placementOf(pull int) *report.Placement {
 	if pull == 0 {
 		return nil
 	}
-	return &report.Placement{Workspace: "issue", PlaceKey: "place", Repository: runsRepo, Revision: commitOf("a"), PullRequest: pull}
+	return &report.Placement{Workspace: "issue", PlaceKey: "place", Repository: acceptanceRepo, Revision: commitOf("a"), PullRequest: pull}
 }
 
 func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt) string {
@@ -75,7 +73,7 @@ func seedAttempt(t *testing.T, pool *store.Pool, issue string, run seededAttempt
 	}
 	var pull *report.ResultPullRequest
 	if run.report.pull != 0 {
-		pull = &report.ResultPullRequest{Repository: runsRepo, Number: run.report.pull}
+		pull = &report.ResultPullRequest{Repository: acceptanceRepo, Number: run.report.pull}
 	}
 	receipt := uuid.NewString()
 	exec("the report", `insert into workflow_run_reports
@@ -139,7 +137,7 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 			write.Result = new(result)
 		}
 		if pull != 0 {
-			write.PullRequest = &StepPullRequest{Repo: runsRepo, Number: pull}
+			write.PullRequest = &StepPullRequest{Repo: acceptanceRepo, Number: pull}
 		}
 		return &write
 	}
@@ -247,7 +245,7 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	seedIssues(t, pool, "LEG", seededIssue{key: "LEG-1", status: "todo"})
-	private, private2 := uuid.NewString(), uuid.NewString()
+	hiddenNode, hiddenAttempt := uuid.NewString(), uuid.NewString()
 	launches := []seededLaunch{{session: "one", ended: new(minute(4)), retired: true}}
 	both := func(id, team string, maker model.Actor) {
 		t.Helper()
@@ -259,16 +257,16 @@ func TestIssuesRunsLeavesOutAnImportedRunWithAHiddenNode(t *testing.T) {
 		}
 		seedAttempt(t, pool, "LEG-1", seededAttempt{id: id, role: "implementer", team: team, started: minute(1), launches: launches})
 	}
-	both(private, "LEG", model.Actor{Kind: "session", ID: "legion-daemon:PRIV"})
-	both(private2, "PRIV", daemon)
+	both(hiddenNode, "LEG", model.Actor{Kind: "session", ID: "legion-daemon:PRIV"})
+	both(hiddenAttempt, "PRIV", daemon)
 	team := seedAttempt(t, pool, "LEG-1", seededAttempt{role: "tester", team: "PRIV", started: minute(1), launches: launches})
 	for _, test := range []struct {
 		name string
 		sees func(string) bool
 		want map[string]string
 	}{
-		{"everybody", func(string) bool { return true }, map[string]string{private: ResultStopped, private2: ResultStopped, team: ResultStopped}},
-		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, map[string]string{private2: ""}},
+		{"everybody", func(string) bool { return true }, map[string]string{hiddenNode: ResultStopped, hiddenAttempt: ResultStopped, team: ResultStopped}},
+		{"a reader of LEG alone", func(project string) bool { return project == "LEG" }, map[string]string{hiddenAttempt: ""}},
 	} {
 		runs, err := IssuesRuns(t.Context(), pool, []string{"LEG-1"}, test.sees)
 		if err != nil {
@@ -331,7 +329,7 @@ func TestIssuesRunsSendsAFixedNumberOfStatements(t *testing.T) {
 	for _, issue := range keys {
 		seedIssues(t, pool, "LEG", seededIssue{key: issue, status: "todo"})
 		for range 2 {
-			seedAttempt(t, pool, issue, seededAttempt{role: "tester", team: "LEG", started: minute(1), launches: []seededLaunch{{session: "one"}},
+			seedAttempt(t, pool, issue, seededAttempt{role: "tester", team: "LEG", plan: "the plan of " + issue, started: minute(1), launches: []seededLaunch{{session: "one"}},
 				report: &seededReport{launch: 1, decision: report.TaskPass, accepted: new(minute(2))}})
 		}
 	}
@@ -341,8 +339,8 @@ func TestIssuesRunsSendsAFixedNumberOfStatements(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(runs) != len(read) || len(runs[read[0]]) != 2 || counter.statements != 3 {
-			t.Errorf("the read of %d issues sends %d statements and answers %v, want 3 and two runs for each", len(read), counter.statements, runs)
+		if len(runs) != len(read) || len(runs[read[0]]) != 2 || counter.statements != 4 {
+			t.Errorf("the read of %d issues sends %d statements and answers %v, want 4 and two runs for each", len(read), counter.statements, runs)
 		}
 	}
 }

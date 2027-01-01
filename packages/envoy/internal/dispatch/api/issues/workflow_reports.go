@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -369,10 +370,10 @@ func (write *runReportWrite) currentRun(startOrdinal int64) (workflowstore.Repor
 }
 
 func (s *Server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, bindReportLaunch)
+	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
 }
 
-func bindReportLaunch(write *runReportWrite) (any, error) {
+func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 	r := write.request
 	input := core.V2Body[report.Binding](r)
 	id, err := core.RunReportUUID("binding_id", input.BindingID)
@@ -384,7 +385,7 @@ func bindReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if input.TeamRun != "" {
-		return bindTaskLaunch(write, input, number, id)
+		return s.bindTaskLaunch(write, input, number, id)
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
 		return nil, legionkit.ErrReportDaemon
@@ -545,11 +546,17 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		}
 	}
 	if !launch.Retired {
-		if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
+		if _, err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, number, query.Result); err != nil {
 			return nil, err
 		}
+		released := false
 		if launch.Placement != nil {
-			if err := s.releaseMergerCI(write); err != nil {
+			if released, err = s.releaseMergerCI(write); err != nil {
+				return nil, err
+			}
+		}
+		if !released {
+			if err := s.tellRunChanged(write); err != nil {
 				return nil, err
 			}
 		}
@@ -557,32 +564,32 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	return report.Retirement{Result: query.Result, Retired: query.Downgrade}, nil
 }
 
-func (s *Server) releaseMergerCI(write *runReportWrite) error {
+func (s *Server) releaseMergerCI(write *runReportWrite) (bool, error) {
 	ctx := write.request.Context()
 	var key string
 	err := write.tx.QueryRow(ctx, `select task_key from workflow_task_attempts where issue_key = $1 and id = $2::uuid`,
 		write.Issue, write.Run).Scan(&key)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) {
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(legionkit.TaskDependencyContext(ctx, write.writer.CallerProject), write.tx, write.Issue)
 	if err != nil {
-		return err
+		return false, err
 	}
 	task, err := workflow.ReleaseMergerCI(ctx, write.tx, write.Run)
 	if err != nil || task == "" {
-		return err
+		return false, err
 	}
 	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowTaskChanged.New(
 		core.IssueOwner(write.Issue).Event(write.writer.Actor), write.writer.Actor, report.TaskChanged{Task: task}))
 	if err != nil {
-		return err
+		return false, err
 	}
 	write.events = append(write.events, event)
-	return nil
+	return true, nil
 }
 
 func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch, id string) error {
@@ -1051,6 +1058,9 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 				return nil, err
 			}
 		}
+		if err := checkkit.OweCIAttesters(ctx, write.tx, write.Issue); err != nil {
+			return nil, err
+		}
 	}
 	if err := core.BindRequestKeyRecovery(ctx, write.tx, core.RunReportRecovery{Receipt: receipt.ID, Answer: &receipt}); err != nil {
 		return nil, err
@@ -1134,7 +1144,7 @@ func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflow
 	if err != nil {
 		return true, nil, err
 	}
-	if err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
+	if _, err := workflowstore.RetireRunLaunch(ctx, write.tx, write.Issue, write.Run, launch.Number, ""); err != nil {
 		return true, nil, err
 	}
 	event, err := s.AppendEvent(ctx, write.tx, model.WorkflowReportAccepted.New(core.IssueOwner(write.Issue).Event(author), author, report.Wake{Run: write.Run, Receipt: receipt.ID}))

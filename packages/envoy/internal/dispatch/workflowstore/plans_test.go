@@ -1290,6 +1290,13 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	otherRetro := seedNativeRun(t, pool, "LEG-2", "no-node", nativeRun{task: "generated/retro/2/default/work", started: minute(30),
 		launchEnded: minute(31), decision: report.TaskPass, rating: 2, reason: "The plan was thin."})
 	seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "default/work", started: minute(40), launchEnded: minute(41)})
+	seedNativeRun(t, pool, "LEG-3", "", nativeRun{task: PlanningTaskKey, started: minute(35), launchEnded: minute(36)})
+	silent := seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "default/silent", started: minute(30), launchEnded: minute(50)})
+	silentRetro := seedNativeRun(t, pool, "LEG-3", "no-node", nativeRun{task: "generated/retro/3/default/work", started: minute(51),
+		launchEnded: minute(52), decision: report.TaskPass, rating: 1, reason: "Nobody ran it."})
+	if _, err := pool.Exec(t.Context(), `update workflow_run_launches set session = '' where run_id = any($1::uuid[])`, []string{silent, silentRetro}); err != nil {
+		t.Fatal(err)
+	}
 
 	read, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {
@@ -1316,9 +1323,10 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 		t.Errorf("LEG-2 is %s with %d attempts and %d failures, want its one retro rated 2, ended at its launch's end",
 			issuePlanText(second), second.Attempts, second.Failures)
 	}
-	if third := read.Issues[0]; third.Attempts != 1 || third.StartedAt == nil || !third.StartedAt.Equal(minute(40)) ||
-		third.EndedAt == nil || !third.EndedAt.Equal(minute(41)) {
-		t.Errorf("LEG-3 is %s with %d attempts, want one attempt from minute 40 to 41", issuePlanText(third), third.Attempts)
+	if third := read.Issues[0]; third.Attempts != 2 || third.StartedAt == nil || !third.StartedAt.Equal(minute(35)) ||
+		third.EndedAt == nil || !third.EndedAt.Equal(minute(41)) || len(third.Ratings) != 0 {
+		t.Errorf("LEG-3 is %s with %d attempts, want two from minute 35 to 41, and nothing of the two that no session started",
+			issuePlanText(third), third.Attempts)
 	}
 
 	kept, err := ProjectPlans(context.Background(), pool, "LEG", Window{}, PlansFilter{PlannedOrRated: true})

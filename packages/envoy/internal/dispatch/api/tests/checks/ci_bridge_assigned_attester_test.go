@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -247,6 +249,192 @@ func TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole(t *testing.T) {
 				if after := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "fixture"); after.PassStands.Answer != model.PassStandsYes {
 					t.Errorf("the testing step's pass was lost after its live role assignment ended: %+v", after.PassStands)
 				}
+			}
+		})
+	}
+}
+
+const taskRunRepo = "acme/widgets"
+
+type absentJobRig struct {
+	testserver.TaskWorkflowRig
+	settler *delivery.CheckStatesSettlerForTest
+}
+
+func newAbsentJobRig(t *testing.T) absentJobRig {
+	t.Helper()
+	ci := &apitest.ListenerBridgeFixture{}
+	ci.Set(settledBridgeFixture(""), true, nil)
+	tour := testserver.NewRouteTourServing(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
+		deps.StagedCI, deps.CIRecords = true, ci
+		return api.RegisterForTest(mux, lifetime, deps)
+	})
+	issue := tour.Issue(t)
+	project := core.LegionProjectOfForTest(issue.Key)
+	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, project, nil).As}
+	rig.ServeRepositoryRead(taskRunRepo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, taskRunRepo)
+	apitest.WriteHeadOf(t, rig.Database, taskRunRepo, 70, issue.Key, apitest.PrEventOf("opened", apitest.HeadCommit, 0))
+	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue.Key, "verification.md",
+		apitest.CiCheckBlock("fixture", `negative_control="Make the fixture fail." ci_check="runme"`))
+	apitest.SeedExec(t, rig.Database, "the merge window's read of the check's repository", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, taskRunRepo, apitest.HeadCommit)
+	callers, err := rig.Database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("attester check publication")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return absentJobRig{rig, delivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})}
+}
+
+func (rig absentJobRig) checker(more map[string]any) map[string]any {
+	return apitest.WithFields(map[string]any{"id": "check", "role": "checker", "type": "testing", "needs": []string{}, "merges": false}, more)
+}
+
+func (rig absentJobRig) hold(t *testing.T, holders ...legionkit.IssueRoleHolderSetEntryForTest) {
+	t.Helper()
+	testserver.PublishRoleHolderSessionSet(t, rig.Handler, rig.Issue.Key, holders)
+}
+
+func (rig absentJobRig) pass(t *testing.T, session string) {
+	t.Helper()
+	body := apitest.ResultBody("fixture", "pass", apitest.HeadCommit, map[string]any{"actor": map[string]string{"kind": "session", "id": session}})
+	delete(body, "role")
+	response := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("write the result of %s: %d %s", session, response.Code, response.Body.String())
+	}
+}
+
+func (rig absentJobRig) standing(t *testing.T) (answer, notCounted string) {
+	t.Helper()
+	read := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), "fixture")
+	if len(read.Results) != 1 {
+		t.Fatalf("the check holds %+v, want the one result of the run", read.Results)
+	}
+	return read.PassStands.Answer, read.Results[0].NotCounted
+}
+
+func (rig absentJobRig) published(t *testing.T) string {
+	t.Helper()
+	testserver.SettleOwedBy(t, rig.Database, rig.settler)
+	held, ok := apitest.PublishedRow(t, rig.Database, rig.Issue.Key, taskRunRepo, apitest.HeadCommit, "fixture")
+	if !ok {
+		t.Fatal("no state of the check is stored")
+	}
+	return held.State
+}
+
+func TestTheCIRuleFindsARunOfTheNewForm(t *testing.T) {
+	t.Parallel()
+	started := time.Now().Add(-time.Hour)
+	starts := func(sessions ...string) []apitest.TaskRunStart {
+		launches := make([]apitest.TaskRunStart, len(sessions))
+		for i, session := range sessions {
+			launches[i] = apitest.TaskRunStart{Session: session, Agent: "agent-of-" + session, Place: report.Placement{Repository: taskRunRepo}}
+		}
+		return launches
+	}
+	for _, row := range []struct {
+		name, role, roleType string
+		starts               []apitest.TaskRunStart
+		tester               bool
+		want, notCounted     string
+	}{
+		{name: "a testing run", role: "checker", roleType: "testing", starts: starts("worker"), want: model.PassStandsYes},
+		{name: "a testing run that another session started again", role: "checker", roleType: "testing", starts: starts("worker", "next-worker"), want: model.PassStandsYes},
+		{name: "an implementation run", role: "checker", roleType: "implementation", starts: starts("worker"), want: model.PassStandsNo,
+			notCounted: "Only the testing step or its fallback attesting review step can decide this check when its CI job does not run."},
+		{name: "a review beside a tester", role: "reviewer", roleType: "review", starts: starts("worker"), tester: true, want: model.PassStandsNo,
+			notCounted: "The task's assigned tester records this check when its CI job does not run."},
+		{name: "a review without a tester", role: "reviewer", roleType: "review", starts: starts("worker"), want: model.PassStandsYes},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAbsentJobRig(t)
+			rig.SetPlan(t, rig.checker(map[string]any{"role": row.role, "type": row.roleType}), map[string]any{"id": "build", "role": "implementer"})
+			apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{Issue: rig.Issue.Key, TaskKey: "default/check", Role: row.role, Type: row.roleType,
+				Started: started, Starts: row.starts})
+			testserver.HoldRole(t, rig.Handler, rig.Issue.Key, row.role, "worker")
+			if row.tester {
+				testserver.HoldRole(t, rig.Handler, rig.Issue.Key, "tester", "the-tester")
+			}
+			rig.pass(t, "worker")
+			if got, notCounted := rig.standing(t); got != row.want || notCounted != row.notCounted {
+				t.Errorf("the pass stands: %s (%q), want %s (%q)", got, notCounted, row.want, row.notCounted)
+			}
+		})
+	}
+}
+
+func TestAWriteOfARunOfTheNewFormOwesTheStateOfItsCheck(t *testing.T) {
+	t.Parallel()
+	const otherRepo = "acme/other"
+	type change struct{ name, before, after string }
+	for _, row := range []struct {
+		change
+		arrange func(t *testing.T, rig absentJobRig) (session string, write func(t *testing.T))
+	}{
+		{change{"a start gets its session", model.PassStandsNo, model.PassStandsYes}, func(t *testing.T, rig absentJobRig) (string, func(*testing.T)) {
+			rig.SetPlan(t, rig.checker(nil))
+			team := uuid.NewString()
+			attempt := rig.Take(t, "check", team)
+			binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), ReadinessRevision: rig.LaunchRevision(t, attempt)}
+			bind := func(t *testing.T) {
+				t.Helper()
+				apitest.WantStatus(t, "bind the start", rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding), http.StatusOK)
+			}
+			bind(t)
+			binding.Session = rig.Worker(t, "session-of-the-run").Token
+			return binding.Session, bind
+		}},
+		{change{"a report names a pull request of another repository", model.PassStandsYes, model.PassStandsNo}, func(t *testing.T, rig absentJobRig) (string, func(*testing.T)) {
+			testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), nil)
+			rig.ServeTaskPullIdentity(otherRepo, 5)
+			apitest.WriteHead(t, rig.Database, otherRepo, 5, apitest.NewHeadCommit, "open", rig.Issue.Key)
+			apitest.VerifyFixturePullRepository(t, rig.Database, otherRepo, 5)
+			rig.SetPlan(t, rig.checker(nil))
+			team := uuid.NewString()
+			attempt, worker := rig.Take(t, "check", team), rig.Worker(t, "session-of-the-run")
+			binding := rig.Confirm(t, attempt, team, worker)
+			repositoryID, pullID := apitest.TestPullIDs(otherRepo, 5)
+			return worker.Token, func(t *testing.T) {
+				t.Helper()
+				apitest.WantStatus(t, "report", rig.Submit(t, attempt, binding, worker, report.Facts{Summary: "Checked", Commit: apitest.NewHeadCommit,
+					PullRequest: &report.ResultPullRequest{Repository: otherRepo, Number: 5, RepositoryID: repositoryID, PullID: pullID}}), http.StatusOK)
+			}
+		}},
+		{change{"the continuation of an import", model.PassStandsNo, model.PassStandsYes}, func(t *testing.T, rig absentJobRig) (string, func(*testing.T)) {
+			worker := rig.Worker(t, "session-of-the-run")
+			continuation := testserver.PrepareTaskContinuationOf(t, rig.TaskWorkflowRig, worker.Token, testserver.TesterRunning, "checker")
+			return worker.Token, func(t *testing.T) {
+				t.Helper()
+				apitest.WantStatus(t, "continue the import", rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continuation.Body(continuation.Attempt)), http.StatusOK)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newAbsentJobRig(t)
+			session, write := row.arrange(t, rig)
+			rig.hold(t, legionkit.IssueRoleHolderSetEntryForTest{Role: "checker", Session: session})
+			rig.pass(t, session)
+			if got := rig.published(t); got != row.before {
+				t.Fatalf("the stored state before the write is %s, want %s", got, row.before)
+			}
+			if marks := apitest.DueCheckStateMarks(t, rig.Database); marks != 0 {
+				t.Fatalf("the settlement before the write left %d due marks", marks)
+			}
+			write(t)
+			if answer, _ := rig.standing(t); answer != row.after {
+				t.Errorf("after the write the pass stands: %s, want %s", answer, row.after)
+			}
+			if got := rig.published(t); got != row.after {
+				t.Errorf("the stored state after the write is %s, want %s", got, row.after)
 			}
 		})
 	}

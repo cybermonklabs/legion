@@ -217,6 +217,9 @@ func Write(ctx context.Context, database *store.Store, opts Options, out io.Writ
 			record := run.Record()
 			if !visible.every() {
 				record.Agent, record.Session = visible.role(record.Agent), visible.session(record.Session)
+				if run.TeamProject != "" && !visible.sees(run.TeamProject) {
+					record.Agent, record.Session = contracts.DispatchHiddenWorkflowActorID, contracts.DispatchHiddenWorkflowActorID
+				}
 			}
 			if err := encoder.Encode(Step{Record: "step", StepRecord: record}); err != nil {
 				return counts, err

@@ -397,7 +397,7 @@ func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 
 	againStart, againEnd := apitest.StepEnd.Add(time.Minute), apitest.StepEnd.Add(time.Hour)
 	started := apitest.PutStepOK(t, handler, issue, second, apitest.WithFields(apitest.ImplementerStart(daemon), map[string]any{"started_at": againStart}))
-	if started.Attempt != 2 || started.Generation != 1 {
+	if started.Attempt != 2 || started.Generation == nil || *started.Generation != 1 {
 		t.Fatalf("the second run's start answers %s, want attempt 2 of generation 1", apitest.AsJSON(t, started))
 	}
 	ended := apitest.PutStepOK(t, handler, issue, second, apitest.ImplementerEnd(daemon, "passed", againEnd))

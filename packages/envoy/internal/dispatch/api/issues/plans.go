@@ -595,13 +595,21 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err := bindTaskPullRequests(ctx, tx, s.Deps.Events, selected, write.pullReads); err != nil {
 		return nil, nil, err
 	}
-	if err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons); err != nil {
+	runs, err := workflowstore.SyncTaskPlan(ctx, tx, write.issue, write.previous, selected, write.reasons)
+	if err != nil {
 		return nil, nil, err
 	}
 	for i := range eligibility {
 		if eligibility[i], err = s.AppendEvent(ctx, tx, eligibility[i]); err != nil {
 			return nil, nil, err
 		}
+	}
+	for _, task := range runs {
+		event, err := s.appendLaunchChanged(ctx, tx, write.issue, task)
+		if err != nil {
+			return nil, nil, err
+		}
+		eligibility = append(eligibility, event)
 	}
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected); err != nil {

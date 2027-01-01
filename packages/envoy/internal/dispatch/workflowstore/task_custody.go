@@ -653,7 +653,7 @@ func (w *TaskWorkflow) OpenTask(ctx context.Context, tx pgx.Tx, slot *TaskSlot, 
 	}
 	slot.Attempt, slot.ClosedAt = "", nil
 	w.setSlotResultAttempt(slot, kept)
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+	if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return result, false, err
 	}
 	result.Launches = recorded
@@ -875,26 +875,28 @@ func (w *TaskWorkflow) LaunchTurn(ctx context.Context, q store.Queryer, a *TaskA
 	return turn, err
 }
 
-func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, error) {
+// ConfirmTaskLaunch binds a start of the attempt, and answers whether it stored the start or the
+// start's session.
+func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *TaskAttempt, launch RunLaunch, evidence *report.ReviewComparison, supportsComparison bool) (report.Confirmation, bool, error) {
 	confirmation := report.Confirmation{Placement: launch.Placement}
 	if launch.DurableReports {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
 	}
 	prepared := launch.Session != "" && w.PreparedOutsideRegistrationReady(a, launch.Number, launch.ReadinessRevision)
 	if !w.LaunchAllowed(a) && !w.RetainedOutsideLaunchReady(a, launch.Number) && !prepared {
-		return report.Confirmation{}, ErrTaskStale
+		return report.Confirmation{}, false, ErrTaskStale
 	}
 	latest := a.LatestLaunch()
 	if a.TaskKey == PlanningTaskKey && w.Plan != nil && (latest == nil || launch.Number != latest.Number) {
-		return report.Confirmation{}, ErrTaskStale
+		return report.Confirmation{}, false, ErrTaskStale
 	}
 	if latest == nil || launch.Number > latest.Number {
 		turn, err := w.LaunchTurn(ctx, tx, a, launch.Number)
 		if err != nil {
-			return report.Confirmation{}, err
+			return report.Confirmation{}, false, err
 		}
 		if !turn.Next || latest != nil && !latest.Retired {
-			return report.Confirmation{}, ErrTaskStale
+			return report.Confirmation{}, false, ErrTaskStale
 		}
 		var pullBase *string
 		comparison := w.ReviewComparisonSubject(a, launch.Placement)
@@ -916,43 +918,45 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision,
 			pullBase, comparison, launch.DurableReports).Scan(&confirmation.ReviewBase)
 		confirmation.ReviewComparison = comparison
-		return confirmation, err
+		return confirmation, true, err
 	}
 	outside := a.TeamIssue != "" && a.TeamIssue != w.Issue
 	if launch.Number != latest.Number || latest.Retired ||
 		outside && (latest.EndedAt != nil || latest.ScopeEndedAt != nil) && (launch.Session == "" || latest.Session == "") {
-		return report.Confirmation{}, ErrTaskStale
+		return report.Confirmation{}, false, ErrTaskStale
 	}
 	stored, err := ReadTaskLaunch(ctx, tx, w.Issue, a.ID, launch.Number)
 	if err != nil {
-		return report.Confirmation{}, err
+		return report.Confirmation{}, false, err
 	}
 	if stored.BindingID != launch.BindingID || *stored.Placement != *launch.Placement || stored.DurableReports != launch.DurableReports ||
 		stored.Session != "" && stored.Session != launch.Session && (outside || launch.Session != "") ||
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
-		return report.Confirmation{}, ErrTaskStale
+		return report.Confirmation{}, false, ErrTaskStale
 	}
-	if stored.Session == "" && launch.Session != "" {
+	begins := stored.Session == "" && launch.Session != ""
+	if begins {
 		_, err = tx.Exec(ctx, `update workflow_run_launches set session = $4, agent_key = $5
 			where issue_key = $1 and run_id = $2 and launch = $3`, w.Issue, a.ID, launch.Number, launch.Session, launch.AgentKey)
 	}
 	confirmation.ReviewBase, confirmation.ReviewComparison = latest.ReviewBase, latest.ReviewComparison
-	return confirmation, err
+	return confirmation, begins, err
 }
 
-func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) error {
+// RecordTaskRoleType stores the type of the role that a start runs, and answers whether it was unknown.
+func (w *TaskWorkflow) RecordTaskRoleType(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt, launch int64, roleType string) (bool, error) {
 	recorded := w.byAttempt[attempt.ID].launchRoleTypes[launch]
 	if roleType == "" || recorded == roleType {
-		return nil
+		return false, nil
 	}
 	if recorded != "" {
-		return ErrTaskStale
+		return false, ErrTaskStale
 	}
 	_, err := tx.Exec(ctx, `update workflow_task_attempts
 		set task = jsonb_set(task, '{launch_role_types}', coalesce(task->'launch_role_types', '{}'::jsonb)
 			|| jsonb_build_object($3::bigint::text, $4::text))
 		where issue_key = $1 and id = $2`, w.Issue, attempt.ID, launch, roleType)
-	return err
+	return err == nil, err
 }
 
 // TaskLaunchAgent uses the exact executing agent when supplied, otherwise the saved role assignment.

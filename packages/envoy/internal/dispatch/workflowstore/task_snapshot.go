@@ -442,46 +442,6 @@ func nativeStepPlacement(taskKey string) (kind string, place int) {
 	return StepKindStep, 1
 }
 
-func planGenerations(plans []MadePlan) map[string]int64 {
-	generations := make(map[string]int64, len(plans))
-	for _, made := range plans {
-		generations[made.Plan.ID] = made.Plan.Generation
-	}
-	return generations
-}
-
-// nativeRuns answers the runs of the attempts in their order, as the page and the lists show them:
-// each with the document that plans names for its version, and its number among the runs of the
-// same generation, task and kind.
-func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
-	type planVersion struct {
-		id      string
-		version int
-	}
-	generations := planGenerations(plans)
-	documents := make(map[planVersion]*report.StepPlanDocument)
-	for _, made := range plans {
-		if d := made.Plan.Document; d != nil {
-			documents[planVersion{made.Plan.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
-		}
-	}
-	ordinals := make(map[nativeStepOrdinal]int)
-	runs := make([]StepRead, 0, len(attempts))
-	for _, attempt := range attempts {
-		attempt.generation = generations[attempt.attempt.PlanID]
-		attempt.document = documents[planVersion{attempt.attempt.PlanID, attempt.attempt.PlanVersion}]
-		run, ran := attempt.run()
-		if !ran {
-			continue
-		}
-		key := nativeStepOrdinal{run.Generation, run.Task, run.Kind}
-		ordinals[key]++
-		run.Attempt = ordinals[key]
-		runs = append(runs, run)
-	}
-	return runs
-}
-
 // ReadTaskRoles fills the snapshot's displayed roles, including cancelled tasks
 // that never had an attempt. Only the selected slot may use the current plan role.
 func (w *TaskWorkflow) ReadTaskRoles(ctx context.Context, q store.Queryer) error {
@@ -604,7 +564,14 @@ func (w *TaskWorkflow) FilterTaskTeamIdentity(visible func(string) bool) {
 		attempt := &w.Attempts[i]
 		if attempt.TeamProject != "" && attempt.TeamProject != w.Project && !visible(attempt.TeamProject) {
 			attempt.TeamProject, attempt.TeamIssue, attempt.TeamRun = "", "", ""
-			attempt.CustodyPrevious = nil
+			attempt.CustodyPrevious, attempt.PreparedPlacement, attempt.Definition.Agent = nil, nil, ""
+			for j := range attempt.Launches {
+				launch := &attempt.Launches[j]
+				launch.Session, launch.Agent, launch.Placement = "", "", nil
+			}
+			if attempt.Report != nil {
+				attempt.Report.Session = ""
+			}
 			if slot := w.Slot(attempt.TaskKey); slot != nil && slot.Attempt == attempt.ID {
 				slot.TeamRun = ""
 			}

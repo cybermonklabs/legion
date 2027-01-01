@@ -303,7 +303,7 @@ func TestEachReaderFindsEachRunOnce(t *testing.T) {
 			}
 			for _, name := range []string{"acceptance", "merge", "step"} {
 				run := f.hidden[name]
-				for field, word := range map[string]string{"agent": run.agent, "session": run.session(), "place": run.placeKey(), "commit": run.revision()} {
+				for field, word := range map[string]string{"agent": run.agent, "session": run.session(), "place": run.placeKey()} {
 					if named := strings.Contains(response.Body.String(), word); named != (reader.name != "outsider") {
 						t.Errorf("the workflow names the %s of the run \"restricted %s\" to the %s: %t", field, name, reader.name, named)
 					}

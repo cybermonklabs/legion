@@ -62,8 +62,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
 			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
 			"for a caller who does not see every project the newest one about projects they see, " +
-			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
-			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
+			"or null where none was recorded, and runs_revision, 0 with no run, grows with each write of a run that " +
+			"stores something new, and can grow without one. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
 			"that does not exist. include=blocker_evidence adds the facts needed to check when a code dependency merged. " +
 			"It includes the issue's creation time and each move out of done through the returned last_seq. " +

@@ -107,6 +107,11 @@ func newPrivateFixture(t *testing.T) *store.Store {
 
 func putStep(t *testing.T, database *store.Store, issue, agent, session string, started, written time.Time) {
 	t.Helper()
+	putStepAt(t, database, uuid.NewString(), issue, agent, session, started, written)
+}
+
+func putStepAt(t *testing.T, database *store.Store, id, issue, agent, session string, started, written time.Time) {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -114,7 +119,7 @@ func putStep(t *testing.T, database *store.Store, issue, agent, session string, 
 	}
 	defer tx.Rollback(ctx)
 	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
-		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
+		ID: id, Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
 		Role: new("planner"), Type: new("planning"), Agent: new(agent), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),
 	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, written); err != nil {
@@ -658,6 +663,85 @@ func TestAStepNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		}
 		if !slices.Equal(got, read.want) {
 			t.Errorf("the read of %q writes OPEN-2's steps by %q, want %q", read.projects, got, read.want)
+		}
+	}
+}
+
+func seedAttempt(t *testing.T, database *store.Store, id, team string, started time.Time, sessions ...string) {
+	t.Helper()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), query, args...); err != nil {
+			t.Fatalf("add the run %s to the fixture: %v", id, err)
+		}
+	}
+	exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('OPEN-2', 'default/work', 'work') on conflict do nothing`)
+	exec(`insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		values ('OPEN-2', $1::uuid, 'default/work', 'work', gen_random_uuid(), $2, '', 0, '{"id": "work", "role": "prober", "type": "testing"}', $3)`,
+		id, team, started)
+	for i, session := range sessions {
+		exec(`insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, agent_key)
+			values ('OPEN-2', $1::uuid, $2::int, $1, 'task', 0, $2::int, $3, gen_random_uuid(), $4, 'prober-of-the-team')`,
+			id, i+1, session, started.Add(time.Duration(i+1)*time.Minute))
+	}
+}
+
+func stepLines(t *testing.T, database *store.Store, projects ...string) []string {
+	t.Helper()
+	out, _, _ := write(t, database, Options{Projects: projects})
+	var steps []string
+	for text := range strings.Lines(out) {
+		if !strings.HasPrefix(text, `{"record":"step"`) {
+			continue
+		}
+		var step struct{ ID, Issue, Role, Agent, Session string }
+		if err := json.Unmarshal([]byte(text), &step); err != nil {
+			t.Fatalf("line %q is not JSON: %v", text, err)
+		}
+		if step.Issue == "OPEN-2" {
+			steps = append(steps, step.ID+" "+step.Role+" "+step.Agent+" in "+step.Session)
+		}
+	}
+	return steps
+}
+
+func TestEachRunOfTheNewFormIsOneLine(t *testing.T) {
+	t.Parallel()
+	database := newFixture(t)
+	day := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ran, unstarted, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedAttempt(t, database, ran, "OPEN", day, "s-first", "s-second")
+	seedAttempt(t, database, unstarted, "OPEN", day.Add(time.Hour), "")
+	seedAttempt(t, database, imported, "OPEN", day.Add(2*time.Hour), "s-third")
+	putStepAt(t, database, imported, "OPEN-2", "planner-of-the-node", "s-node", day.Add(2*time.Hour), day.Add(2*time.Hour))
+	want := []string{
+		ran + " prober prober-of-the-team in s-second",
+		imported + " planner planner-of-the-node in s-node",
+	}
+	if got := stepLines(t, database); !slices.Equal(got, want) {
+		t.Errorf("the steps of OPEN-2 are %q, want each run that a session started once: %q", got, want)
+	}
+}
+
+func TestARunOfAPrivateTeamNamesNoAgent(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	day := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	hidden, shown := uuid.NewString(), uuid.NewString()
+	seedAttempt(t, database, hidden, "SHUT", day, "unrecorded-session")
+	seedAttempt(t, database, shown, "OPEN", day.Add(time.Hour), "another-session")
+	open := shown + " prober prober-of-the-team in another-session"
+	for _, read := range []struct {
+		projects []string
+		want     string
+	}{
+		{nil, hidden + " prober dispatch in dispatch"},
+		{[]string{"OPEN", "SHUT"}, hidden + " prober prober-of-the-team in unrecorded-session"},
+	} {
+		if got, want := stepLines(t, database, read.projects...), []string{read.want, open}; !slices.Equal(got, want) {
+			t.Errorf("the read of %q writes the steps %q, want %q", read.projects, got, want)
 		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -28,6 +30,20 @@ type ciAttesterPlan struct {
 	roleTypes map[string]string
 	runs      []workflowstore.StepRead
 	holders   []legionkit.IssueRoleHolderSetRecord
+}
+
+// OweCIAttesters asks for a new settlement of each check whose result without a CI job the runs of
+// issue decide. A trigger does so when a step node changes, and none watches the attempts of tasks,
+// so each write that changes what annotateCIAttesters reads of an attempt calls it.
+func OweCIAttesters(ctx context.Context, tx pgx.Tx, issue string) error {
+	_, err := tx.Exec(ctx, `
+		with owed as materialized (select check_states_owe_ci_attesters(array[$1::text]) as issues)
+		select merge_window_dispatch_rows(issues, 'result', 'workflow-task-attempts', clock_timestamp())
+		from owed where cardinality(issues) > 0`, issue)
+	if err != nil {
+		return fmt.Errorf("owe the checks that the runs of %s attest: %w", issue, err)
+	}
+	return nil
 }
 
 func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
@@ -53,11 +69,11 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 			}
 			basis, read := plans[result.IssueKey]
 			if !read {
-				var err error
-				basis.runs, err = workflowstore.IssueSteps(ctx, q, result.IssueKey)
+				runs, err := workflowstore.IssuesRuns(ctx, q, []string{result.IssueKey}, nil)
 				if err != nil {
 					return err
 				}
+				basis.runs = runs[result.IssueKey]
 				for i := range basis.runs {
 					run := &basis.runs[i]
 					if run.Kind == workflowstore.StepKindStep && run.Session == "" && run.EndedAt == nil && run.Agent != "" {
@@ -169,7 +185,7 @@ func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.Plan
 	if len(b.plan.Tasks) == 1 {
 		return &b.plan.Tasks[0]
 	}
-	if step != nil {
+	if step != nil && !b.plan.TaskForm() {
 		return b.task(step.Task)
 	}
 	return nil
@@ -196,7 +212,7 @@ func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) *workflow
 			(run.PullRequest != nil && result.CommitRepo != nil && !strings.EqualFold(run.PullRequest.Repo, *result.CommitRepo)) {
 			continue
 		}
-		if run.Session == result.Session {
+		if run.StartedBy(result.Session) {
 			return run
 		}
 		if active == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil {

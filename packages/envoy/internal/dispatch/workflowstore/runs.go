@@ -4,11 +4,13 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -32,6 +34,9 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 	}
 	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = any($1)`, keys)
 	if err != nil {
+		return nil, err
+	}
+	if err := readRunPlans(ctx, q, stored); err != nil {
 		return nil, err
 	}
 	attempts := make(map[string][]StepRead, len(stored))
@@ -97,9 +102,6 @@ func OverNode(node, attempt StepRead) StepRead {
 	return node
 }
 
-// storedTaskRun is what the run of one attempt is made from: the attempt with its starts and its
-// standing report, Dispatch's decision on that report and when Dispatch accepted it, and the
-// generation and the document of its plan, each zero where Dispatch holds no such plan.
 type storedTaskRun struct {
 	issue, project string
 	attempt        TaskAttempt
@@ -114,10 +116,6 @@ func (stored *storedTaskRun) seen(sees func(project string) bool) bool {
 	return team == "" || team == stored.project || sees(team)
 }
 
-// run answers the run, and false for an attempt that no session started. It shows the start that
-// the standing report names, where that start has a session, and the newest start with a session
-// otherwise. The run ended by its report, and without one by its newest start of any kind, so a run
-// whose next start has no session yet still runs.
 func (stored *storedTaskRun) run() (StepRead, bool) {
 	a := &stored.attempt
 	var run StepRead
@@ -198,8 +196,6 @@ func placedPull(launch *AttemptLaunch) *StepPullRequest {
 	return &StepPullRequest{Repo: launch.Placement.Repository, Number: launch.Placement.PullRequest}
 }
 
-// runGeneration is the generation of a run: its plan's, else the one that its generated task names,
-// else 0 for a run that has none, such as the planning of an issue without a plan.
 func runGeneration(plan int64, taskKey string) int64 {
 	if plan > 0 {
 		return plan
@@ -211,14 +207,11 @@ func runGeneration(plan int64, taskKey string) int64 {
 	return duty.generation
 }
 
-// readTaskRuns reads the attempts that picked names, a query of the columns issue and id, with each
-// start and the standing report of each, in two statements. They come by issue, start and id.
 func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...any) ([]storedTaskRun, error) {
 	rows, err := q.Query(ctx, `
 		with picked as materialized (`+picked+`)
 		select p.issue, i.project_key, p.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
 		       a.task, a.started_at, coalesce(a.fix_check, ''),
-		       coalesce((plan.attributes->>'`+AttributeGeneration+`')::bigint, 0), coalesce(plan.attributes->>'`+AttributeArtifactID+`', ''),
 		       l.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, l.ended_at,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, '')
@@ -232,7 +225,6 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			select * from workflow_run_reports r
 			where r.issue_key = p.issue and r.run_id = p.id and r.state in ('accepted', 'applied') limit 1
 		) r on true
-		left join workflow_nodes plan on plan.kind = '`+KindPlan+`' and plan.id = a.plan_id
 		order by p.issue, a.started_at, p.id, l.launch
 	`, args...)
 	if err != nil {
@@ -246,11 +238,10 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 		var definition storedTaskDefinition
 		var launch AttemptLaunch
 		var receipt report.Receipt
-		var artifact string
 		var receiptLaunch int64
 		attempt := &stored.attempt
 		if err := rows.Scan(&stored.issue, &stored.project, &attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
-			&definition, &attempt.StartedAt, &attempt.FixCheck, &stored.generation, &artifact,
+			&definition, &attempt.StartedAt, &attempt.FixCheck,
 			&launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt,
 			&receipt.ID, &receiptLaunch, &receipt.Summary, &receipt.Commit,
 			&receipt.PullRequest, &receipt.Rating, &receipt.RatingReason, &stored.decision); err != nil {
@@ -267,15 +258,56 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 			attempt.Report = &receipt
 			receipts[receipt.ID] = runReceipt{stored.issue, attempt.ID}
 		}
-		if artifact != "" && attempt.PlanVersion > 0 {
-			stored.document = &report.StepPlanDocument{ArtifactID: artifact, Version: attempt.PlanVersion}
-		}
 		runs = append(runs, stored)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the attempts of tasks: %w", err)
 	}
 	return runs, acceptRunReports(ctx, q, runs, receipts)
+}
+
+func readRunPlans(ctx context.Context, q store.Queryer, runs []storedTaskRun) error {
+	type runPlan struct {
+		generation int64
+		artifact   string
+	}
+	plans := map[string]runPlan{}
+	for i := range runs {
+		if id := runs[i].attempt.PlanID; id != "" {
+			plans[id] = runPlan{}
+		}
+	}
+	if len(plans) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		select id, coalesce((attributes->>'`+AttributeGeneration+`')::bigint, 0), coalesce(attributes->>'`+AttributeArtifactID+`', '')
+		from workflow_nodes where kind = '`+KindPlan+`' and id = any($1)
+	`, slices.Collect(maps.Keys(plans)))
+	if err != nil {
+		return fmt.Errorf("read the plans of runs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var plan runPlan
+		if err := rows.Scan(&id, &plan.generation, &plan.artifact); err != nil {
+			return fmt.Errorf("read the plans of runs: %w", err)
+		}
+		plans[id] = plan
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the plans of runs: %w", err)
+	}
+	for i := range runs {
+		attempt := &runs[i].attempt
+		plan := plans[attempt.PlanID]
+		runs[i].generation = plan.generation
+		if plan.artifact != "" && attempt.PlanVersion > 0 {
+			runs[i].document = &report.StepPlanDocument{ArtifactID: plan.artifact, Version: attempt.PlanVersion}
+		}
+	}
+	return nil
 }
 
 func acceptRunReports(ctx context.Context, q store.Queryer, runs []storedTaskRun, receipts map[string]runReceipt) error {
@@ -297,8 +329,6 @@ type runReceipt struct {
 	issue, run string
 }
 
-// readRunReportTimes answers by receipt when Dispatch accepted it: the time of the first event that
-// names it with its issue and its run.
 func readRunReportTimes(ctx context.Context, q store.Queryer, receipts map[string]runReceipt) (map[string]time.Time, error) {
 	if len(receipts) == 0 {
 		return nil, nil
@@ -340,3 +370,47 @@ func readRunReportTimes(ctx context.Context, q store.Queryer, receipts map[strin
 	}
 	return accepted, nil
 }
+
+func planGenerations(plans []MadePlan) map[string]int64 {
+	generations := make(map[string]int64, len(plans))
+	for _, made := range plans {
+		generations[made.Plan.ID] = made.Plan.Generation
+	}
+	return generations
+}
+
+func nativeRuns(attempts []storedTaskRun, plans []MadePlan) []StepRead {
+	type planVersion struct {
+		id      string
+		version int
+	}
+	generations := planGenerations(plans)
+	documents := make(map[planVersion]*report.StepPlanDocument)
+	for _, made := range plans {
+		if d := made.Plan.Document; d != nil {
+			documents[planVersion{made.Plan.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
+		}
+	}
+	ordinals := make(map[nativeStepOrdinal]int)
+	runs := make([]StepRead, 0, len(attempts))
+	for _, attempt := range attempts {
+		attempt.generation = generations[attempt.attempt.PlanID]
+		attempt.document = documents[planVersion{attempt.attempt.PlanID, attempt.attempt.PlanVersion}]
+		run, ran := attempt.run()
+		if !ran {
+			continue
+		}
+		key := nativeStepOrdinal{run.Generation, run.Task, run.Kind}
+		ordinals[key]++
+		run.Attempt = ordinals[key]
+		runs = append(runs, run)
+	}
+	return runs
+}
+
+var runEventTypes = []string{report.TaskChangedEvent, report.Event, model.CheckStateChangedEventType}
+
+// TellsOfRun answers whether an event of eventType can tell that a run of its issue began, changed
+// or ended, where an attempt of a task holds the run. A check that changes its state decides a
+// report that waits for it, and no other event then tells of the run.
+func TellsOfRun(eventType string) bool { return slices.Contains(runEventTypes, eventType) }

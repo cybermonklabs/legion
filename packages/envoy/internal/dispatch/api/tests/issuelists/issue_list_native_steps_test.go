@@ -3,6 +3,7 @@
 package issuelists_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -677,7 +678,8 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 // For each reader, the steps that an issue list gives of an issue are the ones that the issue's own
 // page gives the same reader. A positional record that a daemon of a project the reader does not see
 // wrote neither hides the native run that shares its id nor counts, and a record that the reader
-// sees still stands in for its native twin.
+// sees still stands in for its native twin. Both take the end that the record lacks from a twin that
+// the reader sees, and count a run from its first start with a session.
 func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -711,7 +713,53 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "retain the records of the foreign daemon",
 		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
 		[]string{work, privateSiblingRun})
+
+	ended := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	node := func(kind, role, task, session string, more map[string]any) string {
+		t.Helper()
+		id, place := uuid.NewString(), 1
+		if kind == "merge" {
+			place = 0
+		}
+		apitest.WantStatus(t, "store "+session, rig.Call(t, http.MethodPut, "/steps/"+id, rig.Daemon, apitest.WithFields(map[string]any{
+			"task": task, "step": place, "kind": kind, "role": role, "generation": 1, "started_at": apitest.StepStart, "session": session,
+		}, more)), http.StatusOK)
+		return id
+	}
+	attempt := func(one listedAttempt) string {
+		t.Helper()
+		return one.seed(t, rig, work)
+	}
+	planning := attempt(listedAttempt{task: "@plan", role: "planner", plan: new(""), sessions: []string{"planning-worker"}})
+	again := attempt(listedAttempt{task: "default/again", role: "implementer", sessions: []string{"worker-of-the-first-start", ""}})
+	attempt(listedAttempt{task: "default/silent", role: "implementer", sessions: []string{""}})
+	openRecord := node("step", "tester", "open", "record-without-an-end", nil)
+	attempt(listedAttempt{id: openRecord, task: "default/open", role: "tester", sessions: []string{"native-worker"}, ended: &ended})
+	merged := node("merge", "merger", "merged", "record-without-a-pull-request", map[string]any{"ended_at": apitest.StepEnd, "result": "passed"})
+	attempt(listedAttempt{id: merged, task: "generated/merger/1/default/merged", role: "merger", sessions: []string{"native-worker"}, ended: &ended, pull: 12})
+	borrowed := node("step", "acceptance", "borrowed", "record-under-the-id-of-a-private-run", nil)
+	attempt(listedAttempt{id: borrowed, team: "HID", task: "default/borrowed", role: "acceptance", sessions: []string{"private-native-worker"}, ended: &ended, pull: 13})
+	unplanned := node("step", "tester", "unplanned", "record-of-a-plan-that-is-gone", nil)
+	attempt(listedAttempt{id: unplanned, task: "default/unplanned", role: "tester", plan: new("gone"), sessions: []string{"native-worker"}})
+	replanned := attempt(listedAttempt{task: "default/unplanned", role: "tester", sessions: []string{"worker-of-the-newer-run"}})
 	apitest.SeedExec(t, rig.Database, "make the foreign project private", `update projects set visibility = 'private' where key = 'HID'`)
+
+	seen := func(session string, end *time.Time) string {
+		if end == nil {
+			return session + " runs"
+		}
+		return session + " ended " + end.UTC().Format(time.RFC3339)
+	}
+	both := map[string]string{
+		check: seen(ownRecord, nil), publicSiblingRun: seen(publicSibling, nil),
+		planning: seen("planning-worker", nil), again: seen("worker-of-the-first-start", nil),
+		openRecord: seen("record-without-an-end", &ended), merged: seen("record-without-a-pull-request", &apitest.StepEnd),
+		unplanned: seen("record-of-a-plan-that-is-gone", nil), replanned: seen("worker-of-the-newer-run", nil),
+	}
+	with := func(more map[string]string) map[string]string {
+		maps.Copy(more, both)
+		return more
+	}
 
 	normalized := func(t *testing.T, raw json.RawMessage) (string, model.StepRecord) {
 		t.Helper()
@@ -730,8 +778,9 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		login string
 		want  map[string]string
 	}{
-		{"alice", map[string]string{work: privateRecord, privateSiblingRun: privateSibling, check: ownRecord, publicSiblingRun: publicSibling}},
-		{"bob", map[string]string{work: hiddenTwinWorker, check: ownRecord, publicSiblingRun: publicSibling}},
+		{"alice", with(map[string]string{work: seen(privateRecord, nil), privateSiblingRun: seen(privateSibling, nil),
+			borrowed: seen("record-under-the-id-of-a-private-run", &ended)})},
+		{"bob", with(map[string]string{work: seen(hiddenTwinWorker, nil), borrowed: seen("record-under-the-id-of-a-private-run", nil)})},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			read := apitest.WantStatus(t, "read the issue's steps as "+reader.login, apitest.DispatchRequest(t, rig.Handler,
@@ -745,16 +794,16 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			var page []string
-			sessions := map[string]string{}
+			runs := map[string]string{}
 			for _, task := range issuePage.Tasks {
 				for _, raw := range task.Steps {
 					fields, record := normalized(t, raw)
 					page = append(page, fields)
-					sessions[record.ID] = record.Session
+					runs[record.ID] = seen(record.Session, record.EndedAt)
 				}
 			}
-			if !maps.Equal(sessions, reader.want) {
-				t.Errorf("the issue page gives %s the runs and sessions %v, want %v", reader.login, sessions, reader.want)
+			if !maps.Equal(runs, reader.want) || len(page) != len(runs) {
+				t.Errorf("the issue page gives %s %d runs, with the sessions and ends\n%v\nwant\n%v", reader.login, len(page), runs, reader.want)
 			}
 			for _, path := range lists {
 				target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()
@@ -779,6 +828,34 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 			}
 		})
 	}
+}
+
+type listedAttempt struct {
+	id, team, task, role string
+	plan                 *string
+	sessions             []string
+	ended                *time.Time
+	pull                 int
+}
+
+func (one listedAttempt) seed(t *testing.T, rig testserver.TaskWorkflowRig, beside string) string {
+	t.Helper()
+	id := cmp.Or(one.id, uuid.NewString())
+	apitest.SeedExec(t, rig.Database, "the slot of "+one.task, `insert into workflow_task_slots (issue_key, task_key, task_id)
+		values ($1, $2, $2) on conflict do nothing`, rig.Issue.Key, one.task)
+	apitest.SeedExec(t, rig.Database, "the attempt of "+one.task, `
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		select issue_key, $2::uuid, $3, $3, gen_random_uuid(), $4, coalesce($5, plan_id), plan_version, jsonb_build_object('id', $3::text, 'role', $6::text), now()
+		from workflow_task_attempts where issue_key = $1 and id = $7::uuid`,
+		rig.Issue.Key, id, one.task, cmp.Or(one.team, core.LegionProjectOfForTest(rig.Issue.Key)), one.plan, one.role, beside)
+	for i, session := range one.sessions {
+		apitest.SeedExec(t, rig.Database, "a start of "+one.task, `
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement, ended_at)
+			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(),
+				jsonb_strip_nulls(jsonb_build_object('repository', 'acme/widgets', 'pull_request', nullif($5::int, 0))), $6)`,
+			rig.Issue.Key, id, i+1, session, one.pull, one.ended)
+	}
+	return id
 }
 
 type nativeStepViewerReadKey struct{}
@@ -1290,10 +1367,9 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			for _, shape := range []struct {
 				name  string
 				tasks json.RawMessage
-				twins int
 			}{
-				{"task", taskForm, 1},
-				{"positional", json.RawMessage(`[{"id":"native","steps":["implementer"]}]`), 0},
+				{"task", taskForm},
+				{"positional", json.RawMessage(`[{"id":"native","steps":["implementer"]}]`)},
 			} {
 				t.Run(shape.name, func(t *testing.T) {
 					apitest.SeedExec(t, rig.Database, "select the plan form while preserving saved task versions", `
@@ -1305,13 +1381,13 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 						t.Fatalf("dedicated steps returned %d rows of %d, want the first 200 later attempts of %d steps", len(ids), steps.Total, copies+2)
 					}
 					for index, item := range steps.Items {
-						want := index + 1 + shape.twins
+						want := index + 2
 						var record model.StepRecord
 						if err := json.Unmarshal(item, &record); err != nil || record.Attempt != want {
 							t.Fatalf("dedicated native record %d has attempt %d, want %d: %v", index, record.Attempt, want, err)
 						}
 					}
-					checkMountedNativeStepPlans(t, rig, steps, copies+1, shape.twins)
+					checkMountedNativeStepPlans(t, rig, steps, copies+1)
 				})
 			}
 		})

@@ -22,7 +22,6 @@ func NewListedNativeStepRead(plans map[string]IssuePlans, visibleProjects []stri
 
 const listedNativeStepVisible = `(k.team_project in ('', i.project_key) or $2::text[] is null or k.team_project = any($2))`
 
-// An attempt is a run from its first launch that has a session.
 const listedNativeStepRan = `exists (
 	select from workflow_run_launches l where l.issue_key = k.issue_key and l.run_id = k.id and l.session <> ''
 )`

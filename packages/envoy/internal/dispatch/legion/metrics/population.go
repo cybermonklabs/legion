@@ -78,7 +78,7 @@ type Handoff struct {
 }
 
 // StepRun is one run of a step of a role the issue's plan defines, as Dispatch holds it
-// (workflowstore's step node): its role, its start and its end, nil while it runs, and whether it
+// (workflowstore.IssuesRuns): its role, its start and its end, nil while it runs, and whether it
 // failed and returned its task to an earlier step. The fallback timeline reads it as that role's
 // time at `step` (fallbackMarks), since the event log holds no handoff of such a role and the
 // `in_progress` the workflow writes as the step starts reads as a send-back.
@@ -1137,10 +1137,6 @@ func (p *Population) readHandoffs(ctx context.Context, pool *store.Pool, keys []
 	return nil
 }
 
-// readRuns reads the runs of the steps of the issues (workflowstore.IssuesStepReads), keeping the
-// runs of a step of a role the issue's plan defines that started: a role that is not one of
-// Legion's own (ownRole), whose time the fallback timeline reads from its runs. A run of Legion's
-// own roles is left out: their phases come from their own events, handoffs and statuses.
 func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []string) error {
 	runs, err := workflowstore.IssuesRuns(ctx, pool, keys, nil)
 	if err != nil {
@@ -1156,7 +1152,7 @@ func (p *Population) readRuns(ctx context.Context, pool *store.Pool, keys []stri
 				continue
 			}
 			issue.Runs = append(issue.Runs, StepRun{Role: run.Role, Start: run.StartedAt.UTC(), End: run.EndedAt,
-				Returned: run.Result == workflowstore.ResultFailed && run.ReturnedTo != nil})
+				Returned: run.Returned})
 		}
 	}
 	return nil
