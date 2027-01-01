@@ -1090,6 +1090,7 @@ tool_harness_test(
     src = "forced-order-module.test.sh",
     data = [
         "forced-order.sh",
+        "forced-order-run.sh",
         "go-test-report.sh",
     ],
     tags = ["block-network"],
