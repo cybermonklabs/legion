@@ -15,6 +15,10 @@ var triggerWholeReads = []triggerWholeRead{
 	{table: "project_controllers", reason: "an event asks whether a published controller can receive it", bound: "one row per project"},
 	{table: "project_privacy_preparations", reason: "the newest preparation of each project decides whether something is private", bound: "one row per change of a project to private, asked by a person"},
 	{table: "session_history_complete", reason: "it says from when the history of sessions is whole", bound: "one row"},
+	{
+		table: "agent_sessions", function: "session_history_complete_check",
+		reason: "it looks for a session whose first use has no record", bound: "read once, when an operator says from when the history of sessions is whole",
+	},
 	{table: "legion_fences", function: "legion_fence_activation", reason: "the refusal of a process names the first fence and counts all", bound: "one row per project"},
 	{table: "qualified_need_activation", function: "qualified_need_track_legacy_instance", reason: "it asks whether the rollout is fenced", bound: "one row"},
 	{
@@ -37,6 +41,11 @@ var triggerWholeReads = []triggerWholeRead{
 	{
 		table: "issue_external_links", function: "check_states_owe_project_approval_requirement",
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,
+	},
+	{
+		table: "delivery_pull_requests", function: "projects_item_claims",
+		reason: "a project's new default repository marks the deliveries of the old and the new one that have no head row",
+		bound:  "read once when a person changes that setting of a project; in a pod 50,000 deliveries took 0.3 s",
 	},
 	{table: "event_recipients", function: "event_recipients_truncated", reason: truncated, bound: truncatedRows},
 	{table: "event_recipients_catch_up", function: "event_recipients_truncated", reason: truncated, bound: truncatedRows},

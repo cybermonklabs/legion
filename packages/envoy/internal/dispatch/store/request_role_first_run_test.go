@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -14,6 +15,8 @@ import (
 )
 
 const lastOfOpenRole = 20261229080524
+
+var madeTable = regexp.MustCompile(`(?m)^create table (?:public\.)?(\w+)`)
 
 const catalogSQL = `select md5(string_agg(held, ' ' order by held)) from (
 	select format('policy %s %s', oid, xmin) from pg_catalog.pg_policy
@@ -54,7 +57,7 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role or a function that one of them makes.
+// to lastOfOpenRole, and on no later one that names the role, or a function or a table that one of the left-out files makes.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -67,8 +70,15 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		template := migratedTemplates.template(t, admin, migrationBefore(t, openRoleMigration))
 		database := storeWithPool(t, copyOfTemplate(t, admin, template), calls.watch)
 		var others []int
+		made := []string{OpenRole, "public.dispatch_session_recorded("}
 		for _, migration := range shippedMigrations(t) {
-			if migration.Version > lastOfOpenRole && !strings.Contains(migration.SQL, OpenRole) && !strings.Contains(migration.SQL, "public.dispatch_session_recorded(") {
+			switch {
+			case migration.Version <= lastOfOpenRole:
+			case slices.ContainsFunc(made, func(name string) bool { return strings.Contains(migration.SQL, name) }):
+				for _, table := range madeTable.FindAllStringSubmatch(migration.SQL, -1) {
+					made = append(made, "public."+table[1])
+				}
+			default:
 				others = append(others, migration.Version)
 			}
 		}

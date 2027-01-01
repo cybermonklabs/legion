@@ -100,6 +100,10 @@ func seededCallers() []seededCaller {
 			model.Viewer{Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true, Lists: []string{"PRIV"}}},
 		{"a broker token of a person with no people row", model.Actor{Kind: "session", ID: "ses_newbie", Owner: new(newbie), Credential: &model.Credential{Scopes: model.Scopes, Session: "ses_newbie"}},
 			model.Viewer{Person: newbie, Session: "ses_newbie", Open: true, Sees: []string{"PUB"}, AnyPrivate: true}},
+		{"alice's broker token that lost PRIV and kept PUB", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", Projects: []string{"PUB"}, LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Lists: []string{"PUB"}, Issued: []string{"PUB", "PRIV"}}},
+		{"alice's broker token that lost its only project PRIV", model.Actor{Kind: "session", ID: "ses_alice", Owner: new(alice), Credential: &model.Credential{Session: "ses_alice", LostProjects: []string{"PRIV"}}},
+			model.Viewer{Person: alice, Session: "ses_alice", Open: true, Sees: []string{"PUB"}, AnyPrivate: true, Issued: []string{"PRIV"}}},
 	}
 }
 
@@ -265,6 +269,8 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),
 		"DeliveryClause":             DeliveryClause("d.target", "d.session_id", "$1"),
+		"HiddenProjectsCTE":          HiddenProjectsCTE,
+		"ProtectedProjectsSQL":       ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
 	} {
 		if !strings.HasPrefix(fragment, Marker+name+" */") {
 			t.Errorf("%s = %q, want it to start with %q", name, fragment[:min(len(fragment), 60)], Marker+name+" */")
@@ -527,5 +533,5 @@ func TestRoleProjectsSQLReadsALegionNameAsRoleProject(t *testing.T) {
 
 func viewersEqual(a, b model.Viewer) bool {
 	return a.Person == b.Person && a.Session == b.Session && a.AtOwnSignIn == b.AtOwnSignIn && a.Restricted == b.Restricted &&
-		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists)
+		a.Open == b.Open && a.All == b.All && a.AnyPrivate == b.AnyPrivate && slices.Equal(a.Sees, b.Sees) && slices.Equal(a.Lists, b.Lists) && slices.Equal(a.Issued, b.Issued)
 }

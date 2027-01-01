@@ -169,10 +169,10 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, passedHead, earlierBlock string
-		retained                       bool
+		retained, selected             bool
 	}{
-		{name: "exact earlier report", passedHead: head, retained: true},
-		{name: "different recorded head", passedHead: "ea11ed0000000000000000000000000000000000"},
+		{name: "exact earlier report", passedHead: head, retained: true, selected: true},
+		{name: "different recorded head", passedHead: "ea11ed0000000000000000000000000000000000", retained: true},
 		{name: "a different block using the same name", passedHead: head, earlierBlock: "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,7 +193,7 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 				t.Fatal(err)
 			}
 			current := findImportAttempt(imported.Attempts, later)
-			if current == nil || !current.Current || current.Role != "planner" ||
+			if current == nil || !current.Current || current.Result || current.Role != "planner" ||
 				current.Previous != "" || current.Report != nil || len(current.Inputs) != 0 {
 				t.Fatalf("the later planner gained earlier work or lost its original attempt: %+v", current)
 			}
@@ -204,10 +204,12 @@ func TestTaskWorkflowImportKeepsEarlierWorkAsHistory(t *testing.T) {
 				}
 				return
 			}
-			if history == nil || history.Current || history.Role != "implementer" || history.Report == nil ||
-				history.Report.Run != older || history.Report.HandoffID != report || history.Report.Commit != head ||
-				history.Report.PullRequest == nil || history.Report.PullRequest.Repository != "acme/widgets" ||
-				history.Report.PullRequest.Number != 42 || len(history.Launches) != 1 || !history.Launches[0].Retired {
+			if history == nil || history.Current || history.Result != tc.selected || history.Role != "implementer" || len(history.Inputs) != 0 ||
+				history.Report == nil || history.Report.Run != older || history.Report.HandoffID != report || history.Report.Commit != head ||
+				history.Report.Session != "old-worker" || history.Report.Launch != 1 || history.Report.PullRequest == nil ||
+				history.Report.PullRequest.Repository != "acme/widgets" || history.Report.PullRequest.Number != 42 ||
+				len(history.Launches) != 1 || !history.Launches[0].Retired ||
+				history.Launches[0].Number != 1 || history.Launches[0].Session != "old-worker" {
 				t.Fatalf("the original work did not survive as a retired report: %+v", history)
 			}
 		})

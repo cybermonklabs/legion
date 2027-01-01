@@ -88,6 +88,7 @@ ci_merged_head_runs link repositories
 ci_receipt_debts server repositories
 ci_receipt_uncovered asker repositories
 ci_reconcile_passes server repositories
+ci_repair_looks server repositories
 ci_repair_needs asker repositories
 ci_repair_outbox server repositories
 ci_repair_passes none repositories
