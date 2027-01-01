@@ -572,8 +572,8 @@ skew_build() {
     git -C "$work/build" -c advice.detachedHead=false checkout -q "$mod_commit" || return 1
   (go_env "$name" "$proxy" && cd "$work/build/app" && GOFLAGS='-modcacherw -mod=readonly' "$go" build -o "$work/build/app.bin" .)
 }
-# GOPROXY as the launcher sets it, two trees: here the first lacks the pinned version, so go falls back
-# to the second, the pack's own tree.
+# GOPROXY of two trees: the first lacks the pinned version, so go falls back to the second, the pack's
+# own tree, which the build action names alone.
 skew_build pack "file://$work/main-like,file://$work/modtree" ||
   { echo 'the pack did not build from its own module tree' >&2; exit 1; }
 # Control: main's tree alone, as the skew test read it before.

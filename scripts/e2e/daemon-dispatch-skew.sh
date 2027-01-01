@@ -301,8 +301,11 @@ shown_dsn=${dsn/":$password@"/"@"}
 [[ $shown_dsn != *"$password"* ]] || die 'could not redact the test DSN'
 echo "test DSN $shown_dsn"
 lsn='^[0-9A-F]+/[0-9A-F]+$'
-wal_before=$(pg_query 'select pg_current_wal_lsn()') || wal_before=$(psql_reason $?)
-[[ $wal_before =~ $lsn || $wal_before == UNKNOWN* ]] || wal_before="UNKNOWN (not an LSN: $(psql_value "$wal_before"))"
+if wal_before=$(pg_query 'select pg_current_wal_lsn()'); then
+  [[ $wal_before =~ $lsn ]] || wal_before="UNKNOWN (not an LSN: $(psql_value "$wal_before"))"
+else
+  wal_before=$(psql_reason $?)
+fi
 echo "wal_lsn_before_go_test=$wal_before"
 
 report_py=$(cat <<'PY'

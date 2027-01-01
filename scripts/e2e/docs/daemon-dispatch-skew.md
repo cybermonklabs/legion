@@ -198,6 +198,7 @@ Through a copy of `sed`, `grep` and each other command that records its argument
 It checks that `bash -x` prints only the first two lines of the trace and no copy of the password.
 The stand-in `psql` answers the WAL queries.
 The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, one that is not an LSN and a byte count, and a reading before and one after go test that hold the password, which the lines show as `[redacted]`.
+A successful reply that begins with `UNKNOWN` and holds the password is data too: before and after go test, the lines show it as not an LSN, with the password as `[redacted]`.
 A stand-in `timeout` records each deadline, so the test checks the bound of each `skew-postgres` and `psql` call and that every one of them runs under `timeout --foreground -k`.
 With each call made to hang in turn, `skew-postgres start`, `psql`, `docker context inspect` and `skew-postgres remove`, the stand-in shortens the bound to 1 s, and each hung call fails the run by name.
 A start that fails its checks and a start that prints no address fail the run by name, and the container is still removed;
