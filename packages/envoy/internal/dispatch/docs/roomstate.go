@@ -49,6 +49,7 @@ type roomState struct {
 	liveWriter        *liveWrite
 	settleDeferred    bool
 	settleWarming     int
+	opened            bool
 	warmed            *warmedRoom
 	retiring          chan struct{}
 	settleFailures    int
@@ -167,14 +168,19 @@ func (s *Service) releaseIfUnusedLocked(room string, state *roomState) {
 }
 
 func (s *Service) forgetLocked(room string, state *roomState) {
-	state.released = true
+	state.release()
 	s.rooms.CompareAndDelete(room, state)
 }
 
-func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
+// The context of a page outlives its room on an idle database connection, and it holds this record.
+func (state *roomState) release() {
 	state.released = true
+	state.parked, state.shadow, state.warmed = nil, nil, nil
+}
+
+func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
+	state.release()
 	state.idle.wake()
-	state.shadow = nil
 	var carried []*queuedClass
 	var durable int64
 	var carriedBytes int
@@ -200,7 +206,7 @@ func (s *Service) handOverFailedRoomLocked(room string, state *roomState) {
 	maps.Copy(successor.connected, state.connected)
 	maps.Copy(successor.writers, state.writers)
 	maps.Copy(successor.issueAdmissions, state.issueAdmissions)
-	successor.closed, successor.closedRead = state.closed, state.closedRead
+	successor.closed, successor.closedRead, successor.opened = state.closed, state.closedRead, state.opened
 	successor.updateClasses = carried
 	successor.pendingUpdates = state.pendingUpdates
 	successor.queuedBytes = carriedBytes

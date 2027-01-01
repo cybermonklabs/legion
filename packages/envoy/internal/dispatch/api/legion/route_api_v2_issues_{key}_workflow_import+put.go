@@ -97,20 +97,14 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
-		var declared *model.Event
+		var declared []model.Event
 		if input.PersonWait != nil {
 			if declared, err = s.importTaskPersonWait(ctx, tx, workflow.Issue, *input.PersonWait); err != nil {
 				return nil, false, err
 			}
 		}
 		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
-		if err != nil {
-			return nil, false, err
-		}
-		if declared != nil {
-			notices = append(notices, *declared)
-		}
-		return taskAnswerWithEvents{answer: answer, Events: notices}, true, nil
+		return taskAnswerWithEvents{answer: answer, Events: append(declared, notices...)}, true, err
 	})
 }
 
@@ -154,7 +148,7 @@ func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller co
 	return issuekit.AssertPlanDependencyGraph(ctx, tx, dependencies.Trees, &candidate)
 }
 
-func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) (*model.Event, error) {
+func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue string, wait workflowstore.TaskImportPersonWait) ([]model.Event, error) {
 	id, err := core.RunReportUUID("person_wait.id", wait.ID)
 	if err != nil {
 		return nil, err
@@ -187,7 +181,7 @@ func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	if _, err := workflowstore.InsertWorkflowWait(ctx, tx, issue, id, wait.WorkflowWaitDeclaration, event.ID); err != nil {
 		return nil, err
 	}
-	return &event, nil
+	return []model.Event{event}, nil
 }
 
 func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
