@@ -8,6 +8,16 @@
       "format": "uuid",
       "type": "string"
     },
+    "end_reason": {
+      "description": "How the wait ended: its time was over, what it waited for came, a turn of the agent ended it early, or the agent ended while it waited for a background job of its own. Absent: not known.",
+      "enum": [
+        "deadline",
+        "matched",
+        "interrupted",
+        "agent_ended"
+      ],
+      "type": "string"
+    },
     "launch": {
       "minimum": 1,
       "type": "integer"
