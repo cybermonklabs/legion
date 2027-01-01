@@ -1216,6 +1216,7 @@ async function seedLoneIssue(): Promise<{ readonly key: string }> {
     project: HEADER_PROJECT,
     title: "Close it while its title is saved",
   });
+  await createComment(issue.key, { body: "The close waits for the title." });
   return { key: issue.key };
 }
 
