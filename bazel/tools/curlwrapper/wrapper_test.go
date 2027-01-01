@@ -557,13 +557,17 @@ func (w wrapper) namespaced(t *testing.T, a authority, target string, env []stri
 	}
 	got, err := execute(t, cmd, slices.Concat(env, []string{hostHelper + "=" + a.certificate, hostTarget + "=" + target})...)
 	denied := func(e error) bool { return errors.Is(err, e) }
+	skip := t.Skipf
+	if os.Getenv("GITHUB_ACTIONS") == "true" {
+		skip = t.Fatalf
+	}
 	switch {
 	case err != nil && slices.ContainsFunc([]error{syscall.EPERM, syscall.EINVAL, syscall.ENOSPC, syscall.EUSERS}, denied):
-		t.Skipf("this machine starts no user and mount namespace: %v", err)
+		skip("this machine starts no user and mount namespace: %v", err)
 	case err != nil:
 		t.Fatalf("the namespace helper did not start: %v", err)
 	case got.code == 125 && strings.HasPrefix(got.stderr, mountDenied):
-		t.Skipf("this machine gives a user namespace no mount: %s", got.stderr)
+		skip("this machine gives a user namespace no mount: %s", got.stderr)
 	case got.code == 124 && strings.HasPrefix(got.stderr, setupFailed):
 		t.Fatal(strings.TrimSpace(got.stderr))
 	}

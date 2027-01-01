@@ -6,5 +6,6 @@ go_test(
     name = "curlwrapper_test",
     size = "small",
     srcs = ["wrapper_test.go"],
+    tags = ["requires-userns"],
     tools = ["curl"],  # keep
 )
