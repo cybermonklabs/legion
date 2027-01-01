@@ -53,7 +53,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/conve
 
 When a `worker` process is killed, another one takes over each loop that it held, once the hold or lease lapses.
 Until that loop has caught up, Dispatch refuses a request that needs what the loop has not written yet, as whenever the loop is behind.
-A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`:
+A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a new key, since the old key keeps its `409`, except on the graph writes, whose key keeps no 4xx ([the keyed-write layer](/legion/dispatch/server/keyed-writes/)), so that the same key runs the request again:
 
 - A search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
   A search at the present time, or at a time that the fill has reached, is not refused.
@@ -61,7 +61,7 @@ A new request succeeds afterwards, and a write with an `Idempotency-Key` needs a
 - A request that needs the block index of a document whose newest version is not indexed yet, as after a write of more than 2,000 blocks, answers `409 BLOCK_INDEX_OWED`.
 
 While Dispatch cannot tell that a killed process no longer holds a document, a request that must rebuild the document's history answers `409 DOCUMENT_LIVE` and writes nothing.
-A rebuild is refused in the same way while a process of another build is live, as during a rolling release.
+The rebuild that a person starts is refused in the same way while a process of another build is live, as during a rolling release.
 
 What several processes share, and what each keeps of its own:
 
@@ -168,6 +168,7 @@ A browser's edit from a room behind a compaction is usually still accepted, beca
   A process that is the owner itself, or that finds no owner, asks nobody.
   An edit whose question fails is judged by the stored history and the answers that came.
   A rebuild is refused when an answer says that the document is open, when the requesting process or the owner hears through awareness a browser on another process, and when the owner does not answer and is not known to be gone.
+  The requesting process looks for such a browser again once it has taken the document, since one can come meanwhile.
   The rebuild that a person starts is also refused while a process of another build serves, because that process can take no notice of the replaced history.
   An outage mark counts as such a browser for 25 seconds, in the document that it names alone.
   A browser that announced no awareness is not heard.
@@ -314,6 +315,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   A subscribe frame's `resume` must refuse members it does not understand rather than ignore them, because dropping part of a resume token can restart a view at another point.
   Only its top-level members are checked: an older build drops a new member of `revs` and resumes from the rest.
   An older build answers a new frame type or view kind `INVALID_FRAME`, and the page then reconnects only if the frame names a subscription that it holds: make the page keep that subscription and send it again after the reconnect.
+  A build that no longer serves a view kind answers it `UNKNOWN_VIEW` by its name (`subscribeLive`, `internal/dispatch/api/access/live_subscriptions.go`), so that a page of an older build that still asks for it keeps its socket, and with it its events.
 
 - **Response members.**
   A new response member must be optional to older readers, and a newer reader must tolerate its absence from an older server, so either server can answer during a roll.
