@@ -29,7 +29,7 @@ func TestAnIssueTreeWithTreesOverAVersionThisBuildCannotReadIsRefused(t *testing
 	}{
 		{"an element of a newer build", apitest.DeclaredNewerElement, http.StatusConflict, "DOC_NEWER_CONTENT", docs.UnknownElementForTest},
 		{"block HTML", "\n<div>\nOutside the schema.\n</div>\n", http.StatusConflict, "DOC_SCHEMA", "HTML"},
-		{"a block pointer that breaks a rule", "\n:::plan_task{#broken serves=\"bad\"}\nA task.\n:::\n", http.StatusBadRequest, "INVALID_MARKDOWN", "serves"},
+		{"a block pointer that breaks a rule", "\n:::plan_task{#broken serves=\"bad\"}\nA task.\n:::\n", http.StatusConflict, "DOC_SCHEMA", "broken"},
 	} {
 		t.Run(unread.name, func(t *testing.T) {
 			t.Parallel()
