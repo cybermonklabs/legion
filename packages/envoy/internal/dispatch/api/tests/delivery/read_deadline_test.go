@@ -54,6 +54,5 @@ func TestAForwardMergeReadWhoseWorkerDoesNotAnswerEndsAtItsDeclaredBound(t *test
 	case <-time.After(time.Second):
 		t.Error("the worker request was still open a second after the 503")
 	}
-	route, _, _ := strings.Cut(path, "?")
-	apitest.RequireReadDeadlineLine(t, apitest.AccessLineOf(t, logged, http.MethodGet, route))
+	apitest.RequireReadDeadlineLine(t, apitest.AccessLineOf(t, logged, http.MethodGet, "/api/v2/repositories/{owner}/{repo}/forward-merge"))
 }
