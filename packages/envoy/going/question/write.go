@@ -1057,6 +1057,11 @@ func untitled(text string, titles map[string]string) string {
 
 var writtenTime = regexp.MustCompile(`\b(\d{1,2}) (January|February|March|April|May|June|July|August|September|October|November|December)(?: (\d{4}))?, (\d{2}):(\d{2}) UTC\b`)
 
+var wordBefore = regexp.MustCompile(`\pL $`)
+
+// timeLinks links each time that the answer takes from its sources to its instant. The page draws
+// such a time as how long ago it was, such as 2 days ago, unless the question asks when. So the on
+// before the time goes, and after any other word, such as until, the time stays as it is written.
 func timeLinks(text string, sources []string, now time.Time, exact bool) string {
 	given := map[string]bool{}
 	for _, source := range sources {
@@ -1080,11 +1085,15 @@ func timeLinks(text string, sources []string, now time.Time, exact bool) string 
 		if err != nil {
 			continue
 		}
-		address := timeScheme + when.UTC().Format(time.RFC3339)
+		before, address := text[last:at[0]], timeScheme+when.UTC().Format(time.RFC3339)
 		if !exact {
-			address += timeAgo
+			if alone := strings.TrimSuffix(before, " on "); alone != before {
+				before, address = alone+" ", address+timeAgo
+			} else if !wordBefore.MatchString(before) {
+				address += timeAgo
+			}
 		}
-		b.WriteString(text[last:at[0]] + "[" + written + "](" + address + ")")
+		b.WriteString(before + "[" + written + "](" + address + ")")
 		last = at[1]
 	}
 	b.WriteString(text[last:])
