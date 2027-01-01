@@ -149,6 +149,10 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
+		{"mergeBotStagingChecks", func(a *gcp.DispatchArgs) {
+			a.MergeBotStagingChecks = map[string][]string{"owner-a/repo-a": {"ci-ok"}}
+		}},
+		{"mergeBotCheckWait", func(a *gcp.DispatchArgs) { a.MergeBotCheckWait = "5m" }},
 		{"mergeWindowCIGateRepos", func(a *gcp.DispatchArgs) { a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"} }},
 		{"mergeBotRunnerGoogleServiceAccount", func(a *gcp.DispatchArgs) {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"

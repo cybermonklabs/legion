@@ -117,6 +117,12 @@ Name a repository only after one asynchronous squash merge of a stack's top laye
 An empty list is the default: the component omits the variable.
 Each name must be one of `mergeWindowRepos`, named once without regard to case; the component refuses any other name and the list with `clusterOnly`.
 
+`mergeBotStagingChecks` is an optional map from a repository to its own list of the checks that must pass at a GitHub-tested staging commit, rendered in `DISPATCH_MERGE_BOT_STAGING_CHECKS` as a JSON object with each repository lowercased.
+A repository it does not name takes the checks its default branch's rules require, less the checks Dispatch posts itself; name a list where a required check, such as one of pull requests alone, does not run on a test branch.
+Each repository must be one of `mergeWindowRepos`, named once without regard to case, with at least one check and no blank name; the component refuses any other map and the input with `clusterOnly`, and Dispatch refuses the rest at startup.
+
+`mergeBotCheckWait` is an optional Go duration above zero and under 15 minutes, rendered in `DISPATCH_MERGE_BOT_CHECK_WAIT`: how long the merge bot waits, twice, for a listed check that is missing or still runs before the run has no result. Unset, Dispatch waits 10 minutes; the component refuses any other value and the input with `clusterOnly`.
+
 The [merge bot site guide](https://cybermonklabs.github.io/legion/dispatch/merge-bot/) describes exact groups, staging refs, recovery, retries and landing.
 
 `mergeBotRunnerGoogleServiceAccount` is an optional email of a project-owned Google IAM service account, `<account>@<project>.iam.gserviceaccount.com`.
