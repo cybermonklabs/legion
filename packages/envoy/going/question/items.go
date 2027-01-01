@@ -251,7 +251,7 @@ func (k askRead) whole(issue string, now time.Time) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "ask on %s by %s at %s, %s", issue, k.Author.named(), when(k.CreatedAt, now), k.State)
 	if k.WaitingOnPerson != nil && k.State == "open" {
-		fmt.Fprintf(&b, ", waiting on %s", *k.WaitingOnPerson)
+		fmt.Fprintf(&b, ", addressed to %s, though Dispatch takes an answer from other people too", *k.WaitingOnPerson)
 	}
 	fmt.Fprintf(&b, ":\n%s\n", k.Question)
 	if len(k.Options) > 0 {
