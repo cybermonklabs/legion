@@ -93,6 +93,10 @@ _SEED_WRITE_CASES = [
     "TestTheMergesDriverStartsOnACopyOfTheSeed",
 ]
 
+_RESTORE_UNWRITTEN_CASES = [
+    "TestTheRestoresEmptyTheirSourcesUnwrittenRows",
+]
+
 _SEED_DOCUMENT_CASES = [
     "TestASeedsCopyReadsTheSeedsDocumentsAtTheDaysWeights",
     "TestTheSeedClosesOneIssueInFiveAndWorksOneOpenIssueInFour",
@@ -623,6 +627,7 @@ go_library(
         "scrape_processes.go",
         "search_availability.go",
         "search_extract.go",
+        "search_lists.go",
         "search_pool_file.go",
         "search_pools.go",
         "search_profile.go",
@@ -672,6 +677,7 @@ go_library(
         "sse.go",
         "standins.go",
         "standins_window.go",
+        "start_tables.go",
         "step_files.go",
         "step_log.go",
         "stepcheck.go",
@@ -1853,6 +1859,10 @@ go_test(
         "shape_fixture_test.go",
         "testmain_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_RESTORE_UNWRITTEN_CASES),
+    ],  # keep
     data = [
         "//bazel/postgres",
         "//bazel/postgres:bin_postgres",
@@ -1884,6 +1894,16 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "loadtest_restore_unwritten_test",
+    of = "loadtest_copy_restore_test",
+    args = [
+        "-test.run",
+        anchored(_RESTORE_UNWRITTEN_CASES),
     ],
 )
 
@@ -3240,6 +3260,47 @@ go_test_part(
     ],
 )
 
+# gazelle:exclude search_lists_test.go
+# gazelle:exclude start_tables_test.go
+# keep
+go_test(
+    name = "loadtest_start_tables_test",
+    size = "small",
+    srcs = [
+        "search_lists_test.go",
+        "start_tables_test.go",
+        "testmain_test.go",
+    ],
+    data = [
+        "cluster/cilane.sh",
+        "cluster/cluster.sh",
+        "cluster/failover.sh",
+        "cluster/prewindow.sh",
+        "cluster/readiness-graphs.sql",
+        "cluster/readiness-owed-indexes.sql",
+        "cluster/readiness-residency.sql",
+        "cluster/readiness-retirement.sql",
+        "cluster/readiness-search.sql",
+        "cluster/recall.sh",
+        "cluster/scratch.sh",
+        "cluster/shapes.sh",
+        "cluster/standins.sh",
+        "common.sh",
+    ],
+    deadline = 60,
+    embed = [":loadtest_lib"],
+    services = ["postgres"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
 # gazelle:exclude attribution_pass_test.go
 # gazelle:exclude background_embedding_raise_test.go
 # gazelle:exclude background_held_test.go
@@ -4492,6 +4553,7 @@ go_test(
 # gazelle:exclude shapes_connection_memory_test.go
 # gazelle:exclude shapes_neighbour_hours_test.go
 # gazelle:exclude shapes_report_test.go
+# gazelle:exclude shapes_start_tables_test.go
 # keep
 go_test(
     name = "loadtest_shape_report_test",
@@ -4523,6 +4585,7 @@ go_test(
         "shapes_neighbour_hours_test.go",
         "shapes_report_fixture_test.go",
         "shapes_report_test.go",
+        "shapes_start_tables_test.go",
         "shown_fixture_test.go",
         "testmain_test.go",
     ],
