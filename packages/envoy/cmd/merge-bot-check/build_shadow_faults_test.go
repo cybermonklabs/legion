@@ -64,6 +64,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		"both-groups-tested-by-github":                           {3, "each tester FAILs, and the build service's run rules judged no staging"},
 		"train-record-at-another-commit-with-no-evidence":        {2, "the record's commit FAILs beside its unread archive"},
 		"first-run-omits-a-test-beside-an-unread-test-xml":       {2, "coverage FAILs beside another part's unread test.xml"},
+		"reports-of-an-unlisted-staging-at-the-planted-commit":   {2, "each of the planted staging's two runs finds the reports of a staging that Dispatch does not list"},
 	}
 	mergeCall := func(w *shadowWorld) {
 		w.journal = append(w.journal, dispatchJournalEntry{ID: 3, Staging: g, Action: mergebot.MergeIntended, MainBefore: sha("c0c0"), Layers: []dispatchJournalLayer{},
@@ -735,6 +736,15 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			s := w.staging(p)
 			s.Members = append(s.Members, s.Members[0])
 		}, 1, "staging " + p + " holds #103 2 times; a group holds each pull request once"},
+		{"group-staging-at-another-commit", nil, func(w *shadowWorld) { w.extra = []string{"--group-staging", shadowLandStaging} }, 1,
+			"staging " + shadowLandStaging + " (--group-staging) is at commit " + shadowBaseCommit + ", not at the --group commit " + shadowGroupCommit},
+		{"reports-of-an-unlisted-staging-at-the-planted-commit", nil, func(w *shadowWorld) {
+			w.plantedRetry()
+			w.extra = []string{"--group-staging", g, "--planted-staging", p}
+			stranger := w.reports[shadowPlantedCommit][0]
+			stranger.Run = "01a2a77e-4900-7000-8000-000000000009/1"
+			w.reports[shadowPlantedCommit] = append(w.reports[shadowPlantedCommit], stranger)
+		}, 1, "target reports at the staging commit " + shadowPlantedCommit + " belong to run 01a2a77e-4900-7000-8000-000000000009/1, not the run " + p + "/1 that Dispatch accepted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -782,7 +792,9 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			s := *w.staging(shadowLandStaging)
 			s.ID, s.SHA, s.MainRuns = "01a2a77e-4300-7000-8000-00000000000f", shadowPlantedCommit, nil
 			w.stagings = append(w.stagings, s)
-		}, "UNKNOWN: Dispatch lists 2 stagings at the --planted commit " + shadowPlantedCommit + " (01a2a77e-4300-7000-8000-00000000000f, " + shadowPlantedStaging + "), not one"},
+		}, "UNKNOWN: Dispatch lists 2 stagings at the --planted commit " + shadowPlantedCommit + " (01a2a77e-4300-7000-8000-00000000000f, " + shadowPlantedStaging + "), not one; --planted-staging names one"},
+		{"group-staging-not-listed", nil, func(w *shadowWorld) { w.extra = []string{"--group-staging", "01a2a77e-4900-7000-8000-000000000009"} },
+			"UNKNOWN: Dispatch lists no staging 01a2a77e-4900-7000-8000-000000000009 (--group-staging) on any day from 2026-12-13 through 2026-12-26"},
 		{"part-object-unread", nil, func(w *shadowWorld) { w.failOn = "mbb-0001-1-p1/bep.json" },
 			"UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1's object bep.json at " + stubObjects + "rk-mbb-0001-1-p1/bep.json#"},
 		{"failed-part-lists-no-failed-targets", newShadowWorldB, func(w *shadowWorld) {

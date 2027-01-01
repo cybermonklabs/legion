@@ -282,6 +282,15 @@ func TestBuildShadowPasses(t *testing.T) {
 			w.train[0].labels = []string{"@@//a:a_test", "@@//b:b_test"}
 			return w
 		}, []string{"the train's full run gives passed: new failures none"}},
+		{"two-stagings-at-the-planted-commit-with-the-staging-ids", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.plantedRetry()
+			w.extra = []string{"--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging}
+			return w
+		}, []string{
+			"staging 01a2a77e-4600-7000-8000-000000000002: the second run runs exactly its target set //c:c_test",
+			"comment c-1 on INFRA-7964, written at 2026-12-24T10:30:00Z before the planted group 01a2a77e-4600-7000-8000-000000000002 started at 2026-12-24T11:00:00Z, names #104 and //c:c_test",
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -466,6 +475,12 @@ func TestBuildShadowRecordGapsAreUnknown(t *testing.T) {
 			"no comment on INFRA-7964 written before the planted group " + shadowPlantedStaging + " started at 2026-12-24T11:00:00Z names #104 and //c:c_test\n"},
 		{"an issue that is no issue key", newShadowWorld, func(r map[string]any) { r["issue"] = "not an issue" }, 3, false,
 			"UNKNOWN: the record's issue \"not an issue\" is no Dispatch issue key"},
+		{"a group staging that is no journal id", newShadowWorld, func(r map[string]any) { r["group_staging"] = "01a2a77e-4500" }, 3, true,
+			"UNKNOWN: the record's group_staging \"01a2a77e-4500\" is no journal id of a staging"},
+		{"one staging id for both groups", newShadowWorld, func(r map[string]any) {
+			r["group_staging"], r["planted_staging"] = shadowGroupStaging, shadowGroupStaging
+		}, 3, true,
+			"UNKNOWN: the record names staging " + shadowGroupStaging + " for both --group-staging and --planted-staging"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -509,29 +524,39 @@ func TestBuildShadowUnreadableRecordIsUnknown(t *testing.T) {
 func TestBuildShadowReplaySelectors(t *testing.T) {
 	t.Parallel()
 	_, _, record, _ := newShadowWorld(t).live(t)
+	_, _, withIDs, _ := newShadowWorld(t).live(t, "--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging)
 	for _, tc := range []struct {
-		name  string
-		flags []string
-		code  int
-		want  string
+		name   string
+		record string
+		flags  []string
+		code   int
+		want   string
 	}{
-		{"same group", []string{"--group", shadowGroupCommit}, 0, "PASS: build-shadow"},
-		{"another group", []string{"--group", shadowOther}, 3, `--group "` + shadowOther + `" differs from the recorded group`},
-		{"another planted group", []string{"--planted", shadowOther}, 3, `--planted "` + shadowOther + `" differs from the recorded planted`},
-		{"another repository", []string{"--repo", "other/repo"}, 3, `--repo="other/repo" differs from recorded "acme/widgets"`},
-		{"another principal", []string{"--principal", "other@example.com"}, 3, `--principal "other@example.com" differs from the recorded principal`},
-		{"another objects source", []string{"--objects", "gs://other-bucket/out/legion/"}, 3, `--objects "gs://other-bucket/out/legion/" differs from the recorded objects`},
-		{"a train run", []string{"--train-run", shadowTrainRun}, 2, "--train-run applies to a live run, not to --from-file"},
-		{"a query directory", []string{"--query-dir", "queries"}, 2, "--query-dir applies to a live run, not to --from-file"},
-		{"an issue", []string{"--issue", "INFRA-1"}, 2, "--issue applies to a live run, not to --from-file"},
-		{"an invalid group", []string{"--group", "main"}, 2, "--group must be a 40-hex staging commit"},
-		{"the v155 window", []string{"--since", "2026-12-24T09:00:00Z"}, 2, "flag provided but not defined: -since"},
-		{"the v155 session file", []string{"--session", "s.json"}, 2, "flag provided but not defined: -session"},
+		{"same group", record, []string{"--group", shadowGroupCommit}, 0, "PASS: build-shadow"},
+		{"another group", record, []string{"--group", shadowOther}, 3, `--group "` + shadowOther + `" differs from the recorded group`},
+		{"another planted group", record, []string{"--planted", shadowOther}, 3, `--planted "` + shadowOther + `" differs from the recorded planted`},
+		{"another repository", record, []string{"--repo", "other/repo"}, 3, `--repo="other/repo" differs from recorded "acme/widgets"`},
+		{"another principal", record, []string{"--principal", "other@example.com"}, 3, `--principal "other@example.com" differs from the recorded principal`},
+		{"another objects source", record, []string{"--objects", "gs://other-bucket/out/legion/"}, 3, `--objects "gs://other-bucket/out/legion/" differs from the recorded objects`},
+		{"a train run", record, []string{"--train-run", shadowTrainRun}, 2, "--train-run applies to a live run, not to --from-file"},
+		{"a query directory", record, []string{"--query-dir", "queries"}, 2, "--query-dir applies to a live run, not to --from-file"},
+		{"an issue", record, []string{"--issue", "INFRA-1"}, 2, "--issue applies to a live run, not to --from-file"},
+		{"an invalid group", record, []string{"--group", "main"}, 2, "--group must be a 40-hex staging commit"},
+		{"the v155 window", record, []string{"--since", "2026-12-24T09:00:00Z"}, 2, "flag provided but not defined: -since"},
+		{"the v155 session file", record, []string{"--session", "s.json"}, 2, "flag provided but not defined: -session"},
+		// A staging id the live run did not take cannot choose evidence on a replay.
+		{"a group staging the record does not name", record, []string{"--group-staging", shadowGroupStaging}, 3,
+			`--group-staging "` + shadowGroupStaging + `" differs from the recorded group-staging ""`},
+		{"an invalid planted staging", record, []string{"--planted-staging", "main"}, 2, "--planted-staging must be the journal id of a staging, a UUIDv7"},
+		{"the same staging ids", withIDs, []string{"--group-staging", shadowGroupStaging, "--planted-staging", shadowPlantedStaging}, 0, "PASS: build-shadow"},
+		{"no staging ids on a record with them", withIDs, nil, 0, "PASS: build-shadow"},
+		{"another planted staging", withIDs, []string{"--planted-staging", shadowRetryStaging}, 3,
+			`--planted-staging "` + shadowRetryStaging + `" differs from the recorded planted-staging "` + shadowPlantedStaging + `"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), append([]string{"build-shadow", "--from-file", record}, tc.flags...), &stdout, &stderr)
+			code := run(t.Context(), append([]string{"build-shadow", "--from-file", tc.record}, tc.flags...), &stdout, &stderr)
 			if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.want) {
 				t.Errorf("exit %d with %q, want %d naming %q", code, text, tc.code, tc.want)
 			}
@@ -574,6 +599,9 @@ func TestBuildShadowLiveArguments(t *testing.T) {
 		{"an invalid prefix", line("", "--ref-prefix", "refs/heads/x/"), "--ref-prefix must name the build tester branch prefix"},
 		{"another group that is not hex", line("--group", "--group", strings.Repeat("g", 40)), "--group must be a 40-hex staging commit"},
 		{"a planted commit in capitals", line("--planted", "--planted", strings.ToUpper(shadowOther)), "--planted must be a 40-hex staging commit"},
+		{"a group staging that is no UUIDv7", line("", "--group-staging", "01a2a77e-4500-4000-8000-000000000001"), "--group-staging must be the journal id of a staging, a UUIDv7"},
+		{"a planted staging in capitals", line("", "--planted-staging", strings.ToUpper(shadowPlantedStaging)), "--planted-staging must be the journal id of a staging, a UUIDv7"},
+		{"one staging twice", line("", "--group-staging", shadowGroupStaging, "--planted-staging", shadowGroupStaging), "--group-staging and --planted-staging must name two different stagings"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -598,6 +626,7 @@ func TestBuildShadowHelpGivesPurposeEvidenceRulesAndExits(t *testing.T) {
 		"A FLAKY result counts as failed in a part that exits 1 or 3; in a train part that exits 0 it counts as passed, and a part of the bot's run that exits 0 beside it has no result.",
 		"comment", "INFRA-7964", "14 UTC days", "largest size", "every ready pull request", "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN",
 		"-group", "-planted", "-train-run", "-issue", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
+		"-group-staging", "-planted-staging", "since one commit can have more than one staging",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("help omits %q:\n%s", want, text)

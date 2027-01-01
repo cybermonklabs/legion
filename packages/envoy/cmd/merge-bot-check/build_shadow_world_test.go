@@ -126,6 +126,8 @@ type shadowWorld struct {
 	answer      func(w http.ResponseWriter, r *http.Request) bool
 	group       string
 	planted     string
+	// extra holds flags the live run takes after the world's own, such as the staging ids.
+	extra []string
 }
 
 func newShadowWorld(t *testing.T) *shadowWorld {
@@ -409,6 +411,21 @@ func (w *shadowWorld) buildOnlyPart(id string, n int) {
 		Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: maps.Clone(bep.Options),
 		Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
 	}}, share: []string{"//a:lib"}}
+}
+
+// shadowRetryStaging is a second staging at the planted commit: one commit can have more than one
+// staging.
+const shadowRetryStaging = "01a2a77e-4300-7000-8000-00000000000f"
+
+// plantedRetry adds shadowRetryStaging, which staged the planted group's pull requests at the
+// planted commit before the planted group and passed, with target reports of its own there.
+func (w *shadowWorld) plantedRetry() {
+	s := *w.staging(shadowPlantedStaging)
+	ended := shadowTime("2026-12-24T09:00:00Z")
+	s.ID, s.GroupID, s.StartedAt, s.EndedAt = shadowRetryStaging, "e05a272a-0909-5a1f-8bbb-000000000003", shadowTime("2026-12-24T08:00:00Z"), &ended
+	s.Verdict, s.Left, s.Pushes = "passed", []dispatchStagingLeft{}, nil
+	w.stagings = append(w.stagings, s)
+	w.push(shadowRetryStaging, 1, "first", nil, 0, nil, nil)
 }
 
 func (w *shadowWorld) noResult(id string, n int, reason string, named []string, namedOf int) {
@@ -846,7 +863,7 @@ func (w *shadowWorld) args(queries string) []string {
 	for _, url := range urls {
 		args = append(args, "--train-run", url)
 	}
-	return args
+	return append(args, w.extra...)
 }
 
 func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, record string, served *shadowServed) {
