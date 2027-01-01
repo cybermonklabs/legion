@@ -1440,9 +1440,8 @@ type fenceRouteWrite struct {
 // publication and a message POST at /api/v2 under keys that keep no row, write a new text of a
 // document whose approval is asked, and upload a file, which leaves at most its object in the file
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
-// write_id and the issue's current sequence. The outage join, the handoff write, a plan, an import and
-// its continuation, and a task's wait and its acknowledgement also run under an Idempotency-Key,
-// which keeps no row either. The delivery rank's
+// write_id and the issue's current sequence. The outage join and the handoff write also run under
+// an Idempotency-Key, which keeps no row either. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
 // stores nothing, its read-only transaction counted nowhere. Each route that the daemon's client
 // writes to (daemonClientWrites) has a row. Each other write moves the request
