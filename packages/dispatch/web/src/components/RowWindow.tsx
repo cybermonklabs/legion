@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 
+import { canReadAgain } from "../api/client";
 import { dangerText } from "../theme/shell-classes";
 import { focusLost, focusOwnStop } from "./focus-place";
 import { armHeldClick } from "./held-press";
@@ -485,6 +486,7 @@ export interface RowWindowProps<Row>
   readonly className?: string;
   readonly pageButton?: PageButton;
   readonly words?: ContinuationWords;
+  readonly pageError?: unknown;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly pageControlRef?: RefCallback<HTMLElement>;
 }
@@ -530,11 +532,13 @@ export interface ContinuationWords {
 
 function ContinuationControl({
   controlRef,
+  error,
   paging,
   onPagePress,
   words,
 }: {
   readonly controlRef?: RefCallback<HTMLElement>;
+  readonly error: unknown;
   readonly paging: Paging;
   readonly onPagePress?: (control: HTMLButtonElement) => void;
   readonly words: ContinuationWords;
@@ -547,20 +551,23 @@ function ContinuationControl({
           {words.refused}
         </p>
       ) : null}
-      <Button
-        onClick={(event) => {
-          onPagePress?.(event.currentTarget);
-          paging.press();
-        }}
-        pending={paging.shown === "loading"}
-        ref={controlRef}
-      >
-        {paging.shown === "loading"
-          ? words.loading
-          : paging.shown === "failed"
-            ? words.retry
-            : words.more}
-      </Button>
+      {paging.shown === "failed" && !canReadAgain(error) ? null : (
+        <Button
+          onClick={(event) => {
+            onPagePress?.(event.currentTarget);
+            paging.press();
+          }}
+          pending={paging.shown === "loading"}
+          ref={controlRef}
+          variant={paging.shown === "failed" ? "link" : "secondary"}
+        >
+          {paging.shown === "loading"
+            ? words.loading
+            : paging.shown === "failed"
+              ? words.retry
+              : words.more}
+        </Button>
+      )}
     </div>
   );
 }
@@ -576,6 +583,7 @@ export function RowWindow<Row>({
   onPagePress,
   pageButton,
   pageControlRef,
+  pageError,
   rowKey,
   rows,
   sharedScroll,
@@ -655,6 +663,7 @@ export function RowWindow<Row>({
       {after === undefined || words === undefined ? null : (
         <ContinuationControl
           controlRef={pageControlRef}
+          error={pageError}
           onPagePress={onPagePress}
           paging={paging}
           words={words}

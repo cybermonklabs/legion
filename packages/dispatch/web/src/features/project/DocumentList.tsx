@@ -198,6 +198,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
           label={`${total} project documents`}
           onPagePress={onPagePress}
           pageControlRef={pageControlRef}
+          pageError={documents.error}
           rowKey={({ id }) => id}
           rows={rows}
           sharedScroll={documentHeights}
