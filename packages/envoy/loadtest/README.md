@@ -344,6 +344,8 @@ each replica holds its own workflow plans and runs. *copy.json* records the dump
 A document whose text the parser refuses does not stop the copy: each of its replicas keeps the room of its source, and *copy.json* counts them by refusal in `rooms_kept`.
 On an unrestored database outside the pod, `--recovery-point` and `--build-start` supply the snapshot and build start;
 `start --reuse-copy` restarts a finished copy, and a copy in the pod outlives its run only as a snapshot (`--snapshot`, then `--from-snapshot`).
+A snapshot made without `cluster.sh snapshot` needs the label `dispatch-loadtest/copy` and the copy's *copy.json*, given as `--copy-record FILE`; a run writes the probe projects itself where that record names none.
+A record that names no `ready_at` needs `--tree-fill-wait`, and the launch refuses it without.
 *copy-steps.json* holds each multiply step's end, which *REPORT.md*'s fill section times, not gated.
 `loadgen copy -scrub-only` ends a copy after its scrub, before a multiple is chosen, so one scrub serves several copies of the database's disk.
 Finish each of them with the same `-copy-id` and its own `-multiple N` (1 or more, once), by a build with the same scrub, before a server runs on it.
@@ -586,6 +588,8 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
    `tenfold` runs `up`, `restore`, `copy`, `replay-mix` and `down`, on Cloud SQL too ([shapes](cloudsql-shapes.md)), where `--recovery-point` and `--build-start`, or `--reuse-copy`, may replace the restore (each beside `--private-projects none` and `--public-projects`); `--seed` swaps in synthetic data.
    `--private-projects` takes `none` alone: the copy refuses a restored database with a project that is not public (*dump-counts.sql*), and `--public-projects` ([the copy](#ten-times-run)) stops a copy with one that was closed since.
    On a dump restored into the Postgres pod, a step that fails after the load keeps the copy and prints a line that starts `HOLD:`; `cluster.sh next` repeats that step, goes on or ends the run, and `--take-over` gives the held copy to a new Job.
+   From a snapshot, `--hold-meaning-fill` holds the fill of `meaning_vectors` from the run's start, and each window's report says so; a copy that its own image migrated refuses it.
+   A run with its Postgres in the namespace has an end at a fixed time with `cluster.sh end-run --job JOB --run ID --at TIME`, a Job of its own, whose ID is in JOB's log once `up` has begun; `--discard-copy` also deletes a finished copy that no snapshot holds.
    With `--database cloudsql --reuse-copy`, `--hold-before-window` holds the run in the same way on the finished copy in the instance; the hold ends an hour after the last command, every end takes the run down and leaves the copy, and `--take-over` and snapshots are refused.
    When the NATS image or volume differs from *state.json*, take-over's `bus` step checks quota with the old claims freed, stops the copy and unfinished window's clients, and replaces the hub and claims through `up`'s apply.
    A changed listener image or a run made with one listener also runs the step, applying both listeners before the hold; matching recorded settings skip it.

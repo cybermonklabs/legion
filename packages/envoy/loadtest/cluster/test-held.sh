@@ -674,7 +674,7 @@ FAKE_PVCS="data-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapsh
 local migrate_image mark failed fallback again loads at_limit='migrate: decisions-phase-1: read the ask rows their marker does not mark: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)'
 migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
 mark=$(wc -l <"$fake/kubectl.log")
-FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
+FAKE_COPY_PROBES=1 FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
   run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name" --migrate-image "$migrate_image"
 ((RC == 0)) || fail "tenfold --from-snapshot exited $RC: $(tail -n 8 "$tmp/out")"
 failed=$(job_event poll migrate-dispatch "$mark" Failed)
@@ -687,9 +687,11 @@ grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "the claim has not the 
 # After --migrate-image the restore's pod reads the fill's state, so its runs hold that SQL and no dump's load.
 loads=$(grep -cE '/work/loadgen restore | sh /dump ' "$fake/restore-runs") || true
 { [ "$loads" = 0 ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/restore-runs" 2>/dev/null) $(cat "$fake/runner-starts")"
-role=$(cat "$fake/snapshot-role")
+[ "$(held_starts copy-probe)" = 0 ] || fail "tenfold --from-snapshot wrote the probe projects again on a copy whose record names them: $(cat "$fake/runner-starts")"
+role=$(sed -n 1p "$fake/snapshot-sql")
 [[ $role =~ ^alter\ role\ dispatch\ password\ \'([0-9a-f]+)\'\;$ ]] || fail "the snapshot's database was not given the run's password: $role"
 ! grep -qF "${BASH_REMATCH[1]}" "$fake/kubectl.log" || fail "a recorded command line holds the run's Postgres password"
+! grep -q 'meaning_vectors_fill' "$fake/snapshot-sql" || fail "tenfold --from-snapshot held the fill of meaning_vectors with no --hold-meaning-fill: $(cat "$fake/snapshot-sql")"
 pass "tenfold --from-snapshot makes the claim from a ready snapshot that cluster.sh took, at its restore size, gives its database the run's password on standard input, reads the copy's records back from the disk, runs --migrate-image where its own migrate Job met the object read's limit, and runs its window with no load and no multiply; it refuses any other snapshot before it takes the lock"
 
 HELD_CLUSTER=$tmp/cluster-override.sh CLUSTER_TEST_OVERRIDE='HOLD_IDLE_SECONDS=1 HOLD_POLL_SECONDS=1' FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
@@ -712,6 +714,71 @@ run_cluster snapshot --namespace "$ns" --delete other
 run_cluster snapshot --namespace "$ns" --delete "$name"
 { ((RC == 0)) && [ ! -f "$fake/snapshot.$name.json" ]; } || fail "snapshot --delete left $name: exit $RC: $(cat "$tmp/out")"
 pass "snapshot --delete deletes a snapshot that cluster.sh took and no other"
+}
+
+part_tenfold_copy_record() {
+
+local HELD_FLAGS base bad flags record=$tmp/outside-copy.json records=$tmp/outside-records started
+reset_fake
+rm -rf -- "$fake/pgdisk"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-copy-record FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
+export "${pod_dsn_env[@]}"
+held_args
+base=("${up_args[@]}" --dispatch-commit "$commit_ok" "${HELD_FLAGS[@]:$((${#up_args[@]} + 6))}")
+HELD_FLAGS=("${base[@]}" --from-snapshot outside)
+jq -n '{metadata: {name: "outside", labels: {"dispatch-loadtest/copy": "outside"}},
+  status: {creationTime: "2026-12-20T11:00:00Z", readyToUse: true, restoreSize: "20Gi"}}' >"$fake/snapshot.outside.json"
+jq -n '{schema: 1, copy_id: "outside", multiple: 1, finished_at: "2026-12-20T10:00:00Z",
+  source: {kind: "dump", snapshot_time: "2026-12-19T03:00:00Z", build_started_at: "2026-12-19T04:00:00Z", dump_prefix: "dumps/earlier/"}}' >"$record"
+jq 'del(.source)' "$record" >"$record.sourceless"
+jq '. + {project_spans: [{project: "ACME"}, {project: "ZULU"}]}' "$record" >"$record.closed"
+
+run_cluster tenfold "${base[@]}" --copy-record "$record" --tree-fill-wait 1h
+{ ((RC != 0)) && grep -qF -- '--copy-record and --hold-meaning-fill are of a copy that --from-snapshot starts from' "$tmp/out"; } ||
+  fail "tenfold took --copy-record with no --from-snapshot: exit $RC: $(tail -n 3 "$tmp/out")"
+for bad in "$record|the copy's record $record names no ready_at" "$record.sourceless --tree-fill-wait 1h|is not the copy.json of a finished copy" \
+  "$record.closed --tree-fill-wait 1h|that are not public in production: 1"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster tenfold "${HELD_FLAGS[@]}" --copy-record "${flags[@]}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "tenfold took --copy-record ${flags[*]}: exit $RC: $(tail -n 3 "$tmp/out")"
+done
+{ no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold created something or took the lock before it refused a --copy-record"
+pass "tenfold refuses --copy-record with no --from-snapshot, a file that is no finished copy's record, a record with a project that is not public, and one that names no ready time with no --tree-fill-wait, before it creates anything"
+
+mkdir -p "$records/copy" "$records/stage-logs"
+cp -- "$record" "$records/copy/copy.json"
+echo '{"restore": {"snapshot": "2026-12-19T03:00:00Z", "dump_prefix": "dumps/earlier/"}, "copy": {"multiple": 1}, "copy_stages": {}}' >"$records/stage-logs/run-records.json"
+for bad in "|the snapshot's disk holds no /var/lib/postgresql/copy/run-records.tar" "|run-records-copy.json names no ready_at" \
+  "--tree-fill-wait 1h --hold-meaning-fill|seed-finish waits for the fill of meaning_vectors on such a copy"; do
+  read -r -a flags <<<"${bad%%|*}"
+  run_cluster tenfold "${HELD_FLAGS[@]}" ${flags[@]+"${flags[@]}"}
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out" && ! grep -q ' scale deployment dispatch --replicas 1' "$fake/kubectl.log" && [ ! -f "$fake/lock.json" ]; } ||
+    fail "tenfold --from-snapshot ${flags[*]} did not end before a server starts with '${bad#*|}': exit $RC: $(tail -n 4 "$tmp/out")"
+  mkdir -p "$fake/pgdisk"
+  tar -C "$records" -cf "$fake/pgdisk/run-records.tar" copy stage-logs
+done
+rm -rf -- "$fake/pgdisk"
+pass "tenfold --from-snapshot names the records that the snapshot's disk does not hold, a record of theirs that names no ready time with no --tree-fill-wait, and a hold of the meaning_vectors fill on a copy that its own image migrated, each before a server starts"
+
+export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-copy-record-run
+rm -f -- "$fake/runner-starts" "$fake/snapshot-sql"
+: >"$fake/kubectl.log"
+run_cluster tenfold "${HELD_FLAGS[@]}" --copy-record "$record" --tree-fill-wait 1h --hold-meaning-fill
+((RC == 0)) || fail "tenfold --from-snapshot --copy-record exited $RC: $(tail -n 8 "$tmp/out")"
+grep -qE " cp [^ ]*/${record##*/} [^ ]*:/work/copy/copy\.json " "$fake/kubectl.log" || fail "the record was not put into the runner: $(grep -F /work/copy/copy.json "$fake/kubectl.log" | head -n 3)"
+jq -e '.restore == {kind: "dump", snapshot: "2026-12-19T03:00:00Z", build_started_at: "2026-12-19T04:00:00Z", restored_at: null} and .copy.multiple == 1 and .snapshot == {name: "outside", ready: true}' \
+  "$LOADTEST_CLUSTER_ROOT"/*/state.json >/dev/null || fail "the run's state does not hold the copy of --copy-record: $(jq -c '{restore, copy, snapshot}' "$LOADTEST_CLUSTER_ROOT"/*/state.json)"
+pass "tenfold --from-snapshot --copy-record runs its window on a snapshot whose disk holds no records, from the copy.json that it is given"
+
+started=$(grep -oE '^(copy-probe|reuse-seed-finish|replay-mix-tf) ' "$fake/runner-starts" | awk '!seen[$1]++ { printf "%s ", $1 }')
+[ "$started" = "copy-probe reuse-seed-finish replay-mix-tf " ] || fail "the probe projects of a copy whose record names none were not written before seed-finish and the window: $started"
+pass "a run from a snapshot writes the probe projects itself, before seed-finish, where the copy's record names none"
+
+[ "$(grep -c 'insert into public.server_build_announcements ' "$fake/snapshot-sql")" = 1 ] || fail "the run did not write the row of server_build_announcements once: $(cat "$fake/snapshot-sql")"
+grep -qF 'update public.meaning_vectors_fill set paused = true where not done and not paused' "$fake/snapshot-sql" || fail "--hold-meaning-fill did not hold the fill: $(cat "$fake/snapshot-sql")"
+jq -e '.meaning_fill_held and (.report_notes | length == 1 and (.[0] | startswith("the fill of meaning_vectors was held")))' "$LOADTEST_CLUSTER_ROOT"/*/state.json >/dev/null ||
+  fail "the run's report does not say that the fill of meaning_vectors was held: $(jq -c '{meaning_fill_held, report_notes}' "$LOADTEST_CLUSTER_ROOT"/*/state.json)"
+pass "a run from a snapshot writes the row of server_build_announcements, and with --hold-meaning-fill holds the fill of meaning_vectors and says so in its report"
 }
 
 # held_identity_controls WHAT COMMAND...: COMMAND is refused on a copy with a project that turned
@@ -804,11 +871,12 @@ export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-from-snapshot FAKE_FAST_SL
 export "${pod_dsn_env[@]}"
 held_args
 from=(tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --from-snapshot identity "${HELD_FLAGS[@]:$((${#up_args[@]} + 10))}")
-mkdir -p "$records/stage-logs" "$fake/pgdisk"
+mkdir -p "$records/stage-logs" "$records/copy" "$fake/pgdisk"
+echo '{"ready_at": "2026-12-20T10:30:00Z"}' >"$records/copy/copy.json"
 jq -n '{restore: {snapshot: "2026-12-19T03:00:00Z"}, copy: {multiple: 7}, copy_stages: {"copy-multiply": "2026-12-20T10:00:00Z"}}' >"$records/stage-logs/run-records.json"
 jq -n '{metadata: {name: "identity", labels: {"dispatch-loadtest/copy": "lt-earlier"}},
   status: {creationTime: "2026-12-20T11:00:00Z", readyToUse: true, restoreSize: "20Gi"}}' >"$fake/snapshot.identity.json"
-tar -C "$records" -cf "$fake/pgdisk/run-records.tar" stage-logs
+tar -C "$records" -cf "$fake/pgdisk/run-records.tar" copy stage-logs
 identity_refused "tenfold --from-snapshot with no --private-projects" 'tenfold: --private-projects none is required' "${from[@]}"
 { no_create && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot with no --private-projects created something or took the lock"
 from+=(--private-projects none --public-projects "$public_projects")

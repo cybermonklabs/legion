@@ -12,7 +12,6 @@
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
-#                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
 #                 [--browsertype-commit SHA] [--dispatch-memory 32Gi] [--attribute-spend]
 #                 [--listener-cpu 2] [--listener-memory 3Gi] [--dispatch-listener-cpu 500m] [--dispatch-listener-memory 1Gi]
@@ -1042,9 +1041,10 @@
 #       and tenfold, the one after a failure too. A lock of
 #       another run is deleted only when --run names that run. A run another PID namespace
 #       started keeps its daemons: down says so, and they stop on their own (below).
-#   cluster.sh end-run --namespace NS --job JOB --at TIME   waits until TIME (RFC 3339) and then
-#       deletes, as down does, what is left of the run that the run-job Job JOB made with
-#       --own-names. No deadline ends a run's Dispatch, listener, hub and stand-ins: only the run's
+#   cluster.sh end-run --namespace NS --job JOB --at TIME [--run ID [--discard-copy]]   waits until
+#       TIME (RFC 3339) and then deletes, as down does, what is left of the run that the run-job Job
+#       JOB made with --own-names, or, with --run, of the run ID that JOB holds, which a run with its
+#       Postgres in the namespace needs, since its parts do not carry JOB's name. No deadline ends a run's Dispatch, listener, hub and stand-ins: only the run's
 #       own end does, so a run whose Job is lost keeps them up. Start it with the run, as a Job of
 #       its own (run-job --retries): TIME is fixed, so a pod that takes over after an eviction ends
 #       the run at the same time. Set TIME past JOB's own deadline and its 600 s of clean-up: a JOB
@@ -1052,7 +1052,11 @@
 #       runner, hub, hub claims, listener and Dispatch, and deletes nothing of another run, no
 #       recall evidence and no campaign record. It fails, naming them, where parts named as JOB's
 #       carry no run label. It ends before TIME, deleting nothing, once JOB has ended and nothing
-#       of its run is left; a JOB that it never saw may still start, so for that it waits. The scratch instance has its own end, --delete-after.
+#       of its run is left; a JOB that it never saw may still start, so for that it waits. With --run it
+#       deletes nothing, and fails, where down would keep the finished copy (--discard-copy deletes it
+#       all the same) or where the lock names a holder that is no pod of JOB, as after a take-over:
+#       give the Job that took the run over an end-run of its own. ID is in JOB's log once up has begun.
+#       The scratch instance has its own end, --delete-after.
 #   cluster.sh hold --namespace NS [--for DURATION]   holds the run that is up for DURATION
 #       (default 2h), starting its daemons again when they stopped: while the hold lasts its
 #       heartbeat renews the lock with no command of the run running, so no other worker's up
@@ -1092,6 +1096,7 @@
 #   cluster.sh tenfold --namespace NS <up's flags except the checker and browser-typing flags>
 #                  ((--dump-bucket BUCKET | --dump-claim CLAIM) --dump-prefix dumps/<snapshot>/ [restore's flags]
 #                    [--snapshot | --snapshot-class CLASS] [--hold-before-window] [--take-over RUN] | --from-snapshot NAME
+#                      [--copy-record copy.json] [--hold-meaning-fill]
 #                   --private-projects none --public-projects FILE [copy's --multiple, --baseline-*, --title-check-accept,
 #                      --index-allowance, --migrate-image]
 #                   | --seed [--seed-multiple 1] [--seed-image REF@sha256:DIGEST]
@@ -1219,7 +1224,18 @@
 #       never deletes a snapshot. tenfold --from-snapshot NAME, in place of the dump's flags, makes the
 #       Postgres claim from it and goes on at the step start, whose migrate step runs again and reads a
 #       disk that no cache holds yet, so copy's --migrate-image is of use there too; it refuses a
-#       namespace that still holds another copy's claim.
+#       namespace that still holds another copy's claim. The run reads the copy's records from that
+#       disk and ends, naming the file, where it holds none. --copy-record FILE takes the copy's
+#       copy.json in their place, for a snapshot made without cluster.sh snapshot; the snapshot
+#       still needs the label dispatch-loadtest/copy. FILE is held to --public-projects, --schedule,
+#       --plan and --background-multiple before anything is created. Where the database names no
+#       build before migration 20261125163550, up adds one such row to server_build_announcements,
+#       since a server that finds none reads every event. Where the copy's record names no probe
+#       projects, the step start writes them before seed-finish. --hold-meaning-fill pauses the fill of
+#       meaning_vectors where it is not done, and each window's report says so; it is refused on a copy
+#       that its own image migrated, whose seed-finish waits for that fill.
+#       A record with no ready_at, --reuse-copy's too, needs --tree-fill-wait, and is refused
+#       without it before a server starts: that wait's default counts from ready_at.
 #   cluster.sh next --namespace NS -- repeat | go-on | release | down [--discard-copy] | window NAME [replay-mix flags]
 #                   | copy ... | snapshot ... | start ... | replay-mix ...
 #       Gives a held tenfold, in its own pod, its next command: repeat runs the failed step again,
@@ -2081,7 +2097,8 @@
 #                  -- <cluster.sh args...>
 #       Prints (and, without --create, never applies) the run's manifest: a v1 List of one batch/v1
 #       Job and, when the
-#       args name a local --mix, --phase-mix, --headroom-mix, --schedule, --plan or --reuse-copy file,
+#       args name a local --mix, --phase-mix, --headroom-mix, --schedule, --plan, --reuse-copy or
+#       --copy-record file,
 #       a stand-in's sample (--chat-sample, --gateway-sample,
 #       --broker-sample, --merge-window-sample, --embed-sample, --identity-sample, --legion-sample,
 #       --file-store-sample), --github-fake-graphql-costs,
@@ -9306,7 +9323,9 @@ up_run() {
     # shellcheck disable=SC2016 # $f and $d are jq's variables
     named_days=$(jq -c --arg f "$flag" --arg d "$day" '. + {($f): $d}' <<<"$named_days")
   done
-  replay_mix_load_check "$CMD" "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]:-}"
+  local copy_record=${OPT[reuse-copy]:-${OPT[copy-record]:-}}
+  [ -z "$copy_record" ] || [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named "$CMD" "$copy_record"
+  replay_mix_load_check "$CMD" "$CHECKER_TMP/loadgen" "$copy_record"
   [ "$CMD" != shape ] || shape_later_plans_check "$CHECKER_TMP/loadgen" "${OPT[reuse-copy]}" || exit 1
   if [ "$CMD" = all ] && [ -z "${OPT[manifest]:-}" ]; then
     replay_default_manifest "$CHECKER_TMP/loadgen" "$CHECKER_TMP/replay-default.json"
@@ -10014,7 +10033,7 @@ public_projects_check() {
     die "$cmd: --public-projects '$file' is not what public-projects.sql prints, names no project, or gives a count or created_at that its list does not fit; make it again"
   [ "$found" != old ] || die "$cmd: --public-projects '$file' was not read within the last 24 hours; make it again with public-projects.sql"
   [ "$found" = 0 ] ||
-    die "$cmd: projects of the copy of --reuse-copy '$copy' that are not public in production: $found; delete this copy and take a newer recovery point: $(copy_delete_command "$instance")"
+    die "$cmd: projects of the copy of the record '$copy' that are not public in production: $found; delete this copy and take a newer recovery point: $(copy_delete_command "$instance")"
 }
 
 copy_delete_command() {
@@ -11594,6 +11613,12 @@ tree_fill_last_line() {
   done < <(replay_dispatch_pods) | sort | tail -n 1
 }
 
+copy_ready_named() {
+  local ready
+  ready=$(jq -r '.ready_at // empty' "$2" 2>/dev/null) && [ -n "$ready" ] && date -u -d "$ready" +%s >/dev/null 2>&1 ||
+    die "$1: the copy's record $2 names no ready_at, the time from which the wait for the display tree fill has its default bound; give --tree-fill-wait D. No server was started"
+}
+
 tree_fill_bound() {
   local name=$1 duration=$2 t0=$3 copy ready ready_s slack
   slack=$((TREE_FILL_SLACK_SECONDS + $(replay_warmup_over)))
@@ -11727,6 +11752,8 @@ replay_mix_run() {
   put_loadgen
   copy_visibility_check "replay-mix $name" "$visibility" "nothing was started" ""
   mkdir -p -- "$dir" "$RUN_DIR/phases"
+  ! state_is '.meaning_fill_held // false' ||
+    REPORT_NOTES+=("the fill of meaning_vectors was held from the run's start (--hold-meaning-fill), so the server built no meaning graph during the load")
   # shellcheck disable=SC2016 # $ARGS and $n are jq's
   state_set '.report_notes = $n' --argjson n "$(jq -nc '$ARGS.positional' --args ${REPORT_NOTES[@]+"${REPORT_NOTES[@]}"})"
   printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
@@ -12155,6 +12182,11 @@ cmd_down() {
 
 end_run_ids() {
   local got name names=()
+  if [ -n "${2:-}" ]; then
+    got=$(kube get "$COPY_KINDS" -l "$RUN_LABEL=$2,dispatch-loadtest/role!=recall-evidence" -o name) || return 1
+    [ -z "$got" ] || printf '%s\n' "$2"
+    return 0
+  fi
   for name in dispatch-loadtest-lock nats-config oidc-issuer stub-chat-cert stub-file-store-cert stub-identity-cert stub-embed-cert stub-merge-window-sample github-fake-graphql-costs; do
     names+=("configmap/$1-$name")
   done
@@ -12173,6 +12205,18 @@ end_run_ids() {
     "persistentvolumeclaim/$1-nats-js-$1-nats-1" "persistentvolumeclaim/$1-nats-js-$1-nats-2")
   got=$(kube get "${names[@]}" --ignore-not-found -o json) || return 1
   jq -rs --arg l "$RUN_LABEL" '[.[] | if .kind == "List" then .items[] else . end | .metadata.labels[$l] // empty] | unique | .[]' <<<"$got"
+}
+
+end_run_allowed() {
+  local job=$1 run=$2 pod=$1- lock holder why
+  lock=$(kube_lock_get) || exit 1
+  # shellcheck disable=SC2016 # $r is jq's variable
+  holder=$(jq -r --arg r "$run" 'select(.data.run == $r) | .data."holder-pod" // ""' <<<"${lock:-null}") || die "end-run: reading the lock's holder failed; nothing was deleted"
+  [ -z "$holder" ] || [[ $holder =~ ^"${pod:0:58}"[a-z0-9]{5}$ ]] ||
+    die "end-run: the lock names $holder as the holder of run $run, and that is no pod of the Job $job; nothing was deleted. Give the Job that holds the run an end-run of its own"
+  set_run "$run"
+  why=$(held_copy_stays "${OPT[discard-copy]:-}") || die "end-run: whether run $run holds a finished copy is not known; nothing was deleted"
+  [ -z "$why" ] || die "end-run: nothing was deleted: $why"
 }
 
 end_run_leader() {
@@ -12198,24 +12242,27 @@ end_run_nap() {
 }
 
 cmd_end_run() {
-  parse "namespace job at" "" "$@"
+  parse "namespace job at run" "discard-copy" "$@"
   positional 0 "no positional arguments"
-  local job=${OPT[job]:-} at=${OPT[at]:-} end left ids leader id seen="" unnamed
+  local job=${OPT[job]:-} at=${OPT[at]:-} run=${OPT[run]:-} end left ids leader id seen="" unnamed
   exit_on_signal
-  [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && ((${#job} <= RUN_NAME_MAX)) ||
-    die "end-run: --job <job> is required: the run-job Job, made with --own-names, whose copy is deleted at --at; '$job' is no such name"
+  [[ $job =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] && ((${#job} <= (${#run} > 0 ? 63 : RUN_NAME_MAX))) ||
+    die "end-run: --job <job> is required: the run-job Job, made with --own-names or holding the run of --run, whose copy is deleted at --at; '$job' is no such name"
+  [ -z "$run" ] || valid run "$run" || die "end-run: --run '$run' is not a run id cluster.sh makes"
+  [ -n "$run" ] || [ -z "${OPT[discard-copy]:-}" ] || die "end-run: --discard-copy goes with --run: no other run's end would keep a copy"
   valid rfc3339 "$at" && end=$(date -u -d "$at" +%s) ||
     die "end-run: --at <time> is required, as RFC 3339: the fixed time at which the run is deleted; '$at' is no such time"
   note "end-run: deletes what is left of $job's run at $at; ends sooner once the Job has ended and nothing of its run is left"
   while ((left = end - $(now), left > 0)); do
     leader=$(end_run_leader "$job") || leader=unread
     [ "$leader" = gone ] || [ "$leader" = unread ] || seen=1
-    if [ -n "$seen" ] && [ "$leader" != running ] && [ "$leader" != unread ] && ids=$(end_run_ids "$job") && unnamed=$(end_run_unnamed "$job") && [ -z "$ids$unnamed" ]; then
+    if [ -n "$seen" ] && [ "$leader" != running ] && [ "$leader" != unread ] && ids=$(end_run_ids "$job" "$run") && unnamed=$(end_run_unnamed "$job") && [ -z "$ids$unnamed" ]; then
       note "end-run: $job has ended ($leader) and nothing of its run is left"
       return 0
     fi
     end_run_nap "$((left < END_RUN_POLL_SECONDS ? left : END_RUN_POLL_SECONDS))"
   done
+  [ -z "$run" ] || end_run_allowed "$job" "$run"
   leader=$(end_run_leader "$job") || die "end-run: reading the Job $job failed"
   if [ "$leader" = running ]; then
     note "end-run: $job still runs at $at; deleting it first, since it would make its parts again"
@@ -12226,7 +12273,7 @@ cmd_end_run() {
       end_run_nap 10
     done
   fi
-  ids=$(end_run_ids "$job") || die "end-run: reading what is left of $job's run failed"
+  ids=$(end_run_ids "$job" "$run") || die "end-run: reading what is left of $job's run failed"
   for id in $ids; do
     valid run "$id" || die "end-run: $job's copy carries the run id '$id', which is not one cluster.sh makes; nothing of it was deleted"
     note "end-run: $job's run $id is still up at $at, its Job $leader; deleting it"
@@ -12434,7 +12481,7 @@ run_job_public_check() {
       --seed-manifest) needs="" ;;
       --prepare-record) ! jq -e '.seed != null' "$word" >/dev/null 2>&1 || needs="" ;;
       --public-projects) file=$word ;;
-      --reuse-copy) copy=$word ;;
+      --reuse-copy | --copy-record) copy=$word ;;
       --prepared | --instance | --db-instance) instance=$word ;;
     esac
   done
@@ -12443,11 +12490,18 @@ run_job_public_check() {
 }
 
 run_job_file_search_check() {
-  local i record=""
+  local i record="" ready="" waits=""
   case $1 in tenfold | shape | failover | prepare) ;; *) return 0 ;; esac
-  for ((i = 2; i < $#; i++)); do [ "${!i}" != --reuse-copy ] || record=${*:i + 1:1}; done
+  for ((i = 2; i < $#; i++)); do
+    case ${!i} in
+      --reuse-copy) record=${*:i + 1:1} ready=$record ;;
+      --copy-record) ready=${*:i + 1:1} ;;
+      --tree-fill-wait) waits=1 ;;
+    esac
+  done
   dispatch_env_split "$@"
   file_search_fits "run-job: $1" "$(given_settings)" "$record"
+  [ -z "$ready" ] || [ -n "$waits" ] || copy_ready_named "run-job: $1" "$ready"
 }
 
 cmd_run_job() {
@@ -12506,7 +12560,7 @@ cmd_run_job() {
       --check-binary)
         die "run-job: recall's --check-binary is a test binary, over the 1 MiB one Secret holds, so no Job of run-job carries it; run cluster.sh recall --check-binary where the binary is"
         ;;
-      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
+      --mix | --schedule | --plan | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --copy-record | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | --production-peak | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --production-tables | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
         --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --accept-private-projects | --ci-backfill-check)
         flag=${inner[i]#--}
@@ -12698,6 +12752,7 @@ reuse_copy_run() {
   github_fake_start
   [ "$CMD" != shape ] || shape_targets_check # after the pull request heads that github_fake_start writes, which the mix reads
   start_copy
+  [ -z "$(state '.from_snapshot // empty')" ] || snapshot_probe_projects "$file"
   note "start --reuse-copy: finishing the seed on copy $file_copy_id (loadgen seed-finish)"
   copy_detached reuse-seed-finish "$COPY_SEED_FINISH_SECONDS" "loadgen seed-finish" "$(seed_finish_script reuse-seed-finish)"
   copy_migrate_stage
@@ -12752,12 +12807,17 @@ cmd_tenfold() {
   local args=("$@")
   dispatch_env_split "$@"
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
-  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance migrate-image take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot dump-claim accept-dump accept-dump-reason $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing snapshot hold-before-window" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "$UP_VALUE_FLAGS dump-bucket dump-prefix dump-key-secret dump-manifest-sha256 restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects recovery-point build-start reuse-copy seed-multiple seed-image name title-check-accept index-allowance migrate-image take-over snapshot-class snapshot-ends snapshot-ends-reason from-snapshot copy-record dump-claim accept-dump accept-dump-reason $REPLAY_MIX_VALUE_FLAGS" "$UP_BOOLEAN_FLAGS seed search-replace-missing snapshot hold-before-window hold-meaning-fill" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   [ -z "${OPT[snapshot]:-}" ] || OPT[snapshot-class]=${OPT[snapshot-class]:-$SNAPSHOT_CLASS_DEFAULT}
   [ -n "${OPT[snapshot-class]:-}" ] || [ -z "${OPT[snapshot-ends]:-}${OPT[snapshot-ends-reason]:-}" ] ||
     die "tenfold: --snapshot-ends and --snapshot-ends-reason are of the snapshot that --snapshot or --snapshot-class takes"
+  [ -n "${OPT[from-snapshot]:-}" ] || [ -z "${OPT[copy-record]:-}${OPT[hold-meaning-fill]:-}" ] ||
+    die "tenfold: --copy-record and --hold-meaning-fill are of a copy that --from-snapshot starts from"
   [ -z "${LOADTEST_TENFOLD_WINDOW:-}" ] || held_window_options
+  local record=${OPT[copy-record]:-} record_words="--copy-record '${OPT[copy-record]:-}'"
+  [ -z "$record" ] || snapshot_record_state "$record" >/dev/null ||
+    die "tenfold: $record_words is not the copy.json of a finished copy: it lacks a copy_id, finished_at, multiple, or a source with its kind, snapshot_time and build_started_at"
   local reuse=${OPT[reuse-copy]:-} name=${OPT[name]:-tenfold} database=${OPT[database]:-incluster}
   local private=${OPT[private-projects]:-} recovery=${OPT[recovery-point]:-} build=${OPT[build-start]:-} snapshot build_start=""
   local bucket=${OPT[dump-bucket]:-}
@@ -12844,7 +12904,7 @@ cmd_tenfold() {
     public_projects_check tenfold "${OPT[public-projects]:-}" "$reuse" "${OPT[db-instance]:-}"
   else
     copy_check_opts tenfold true
-    [ -n "$seed" ] || public_projects_check tenfold "${OPT[public-projects]:-}"
+    [ -n "$seed" ] || public_projects_check tenfold "${OPT[public-projects]:-}" "$record"
     private=${OPT[private-projects]}
     if [ "$database" = cloudsql ] && [ -z "$bucket" ]; then
       [ -n "$recovery" ] || die "tenfold: --recovery-point <RFC3339 UTC> is required: a database outside the pod that no dump is restored into holds a source whose snapshot time the run gives"
@@ -12858,11 +12918,12 @@ cmd_tenfold() {
     valid rfc3339 "$write_to" || die "tenfold: --mix '$mix' source.to is not an RFC3339 timestamp"
   fi
   file_search_fits tenfold "$(given_settings)" "$reuse"
-  if [ -n "$reuse" ]; then
+  [ -z "$reuse" ] || record=$reuse record_words="--reuse-copy '$reuse'"
+  if [ -n "$record" ]; then
     if [ -n "${OPT[background-multiple]:-}" ]; then
-      copy_multiple=$(jq -er '.multiple | numbers' "$reuse") ||
-        die "tenfold: --reuse-copy '$reuse' records no multiple, which --background-multiple is held to"
-      background_multiple_fits tenfold "$copy_multiple" "--reuse-copy '$reuse'"
+      copy_multiple=$(jq -er '.multiple | numbers' "$record") ||
+        die "tenfold: $record_words records no multiple, which --background-multiple is held to"
+      background_multiple_fits tenfold "$copy_multiple" "$record_words"
     fi
   elif [ -z "$seed" ] && [ "$COPY_MULTIPLE" != 0 ]; then
     background_multiple_fits tenfold "$COPY_MULTIPLE" "--multiple"

@@ -1941,11 +1941,13 @@ case $verb in
         ;;
       # The copy's record in the runner, which replay-mix reads the copy's multiple and source from:
       # FAKE_COPY_MULTIPLE, 10 unless set, FAKE_COPY_SOURCE, a dump's copy unless set, its file_search
-      # FAKE_COPY_FILE_SEARCH and its ready_at FAKE_COPY_READY_AT, each absent unless set. The real
+      # FAKE_COPY_FILE_SEARCH, its ready_at FAKE_COPY_READY_AT and, with FAKE_COPY_PROBES, its probe
+      # projects, each absent unless set. The real
       # loadgen plans on the whole record, so FAKE_REAL_PLAN gives it the one that the run staged.
       "cat /work/copy/copy.json") [ -z "${FAKE_REAL_PLAN:-}" ] || exec cat -- "$FAKE_DIR/runner/work/copy/copy.json"
-        jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg r "${FAKE_COPY_READY_AT:-}" --arg f "${FAKE_COPY_FILE_SEARCH:-}" \
-          '{schema: 1, copy_id: "cp-fake-1", multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end) + (if $f == "" then {} else {file_search: $f} end)' ;;
+        jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg r "${FAKE_COPY_READY_AT:-}" --arg f "${FAKE_COPY_FILE_SEARCH:-}" --arg p "${FAKE_COPY_PROBES:-}" \
+          '{schema: 1, copy_id: "cp-fake-1", multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end) + (if $f == "" then {} else {file_search: $f} end)
+            + (if $p == "" then {} else {probe: {projects: ["PROBEA", "PROBEB"]}} end)' ;;
       "cat /work/copy/copy-fills.json")
         [ "${FAKE_COPY_FILLS:-}" != missing ] || exit 1
         jq -cn --arg id "$(jq -r .data.run "$lockf")" --arg bad "${FAKE_COPY_FILLS:-}" '
@@ -2626,7 +2628,13 @@ case $verb in
         mkdir -p "$FAKE_DIR/pgdisk"
         cat >"$FAKE_DIR/pgdisk/run-records.tar"
         ;;
-      "env PGOPTIONS=-c statement_timeout=0 psql "*" -d dispatch -v ON_ERROR_STOP=1 -q -f -") cat >"$FAKE_DIR/snapshot-role" ;;
+      "sh -c if [ -e /var/lib/postgresql/copy/run-records.tar ]; then echo kept; else echo missing; fi")
+        if [ -e "$FAKE_DIR/pgdisk/run-records.tar" ]; then echo kept; else echo missing; fi
+        ;;
+      "env PGOPTIONS=-c statement_timeout=0 psql "*" -d dispatch -v ON_ERROR_STOP=1 -q -f -")
+        tee -a "$FAKE_DIR/snapshot-sql" >"$FAKE_DIR/snapshot-sql-last"
+        ! grep -q 'update public.meaning_vectors_fill set paused' "$FAKE_DIR/snapshot-sql-last" || echo "${FAKE_FILL_STATE:-paused}"
+        ;;
       # replay-prepare: the dump streamed into the Postgres pod, its sha256 there, the restore.
       'sh -c cat >"$1" sh '*) cat >"$FAKE_DIR/pod-dump" ;;
       "sha256sum "*) sha256sum "$FAKE_DIR/pod-dump" ;;
@@ -4694,7 +4702,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_RUN_OBJECTS_FAIL FAKE_EVENTS_FAIL FAKE_MIGRATE_FAIL_JOBS FAKE_MIGRATE_FAIL_REASON FAKE_MIGRATE_KILLED FAKE_MIGRATE_LOG FAKE_SERVER_IMAGE FAKE_PVCS FAKE_PVCS_FILE \
   FAKE_QUOTA_JSON FAKE_QUOTA_FORBIDDEN \
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
-  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
+  FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_CLONES_LOST FAKE_SCRATCH_LOG_LOST FAKE_EXEC_DROPPED FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_COPY_PROBES FAKE_JUDGE_INPUT_FAIL FAKE_NETWORK_FAIL FAKE_SESSIONS FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_GRAPH_UNMEASURED FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
@@ -9937,8 +9945,8 @@ jq -e --arg p "$mountdir/mix-top-up/${top_up##*/}" '.spec.template.spec.containe
   fail "the Secret does not carry the search profile's bytes"
 jq -e --arg p "$mountdir/search-profile/${search_profile##*/}" '.spec.template.spec.containers[0].args | index("--search-profile") as $i | .[$i + 1] == $p' <<<"$job" >/dev/null ||
   fail "the Job's search-profile path loses its base name"
-local problems="" file_flags=(reuse-copy)
-mapfile -t -O 1 file_flags < <(
+local problems="" file_flags=(reuse-copy copy-record)
+mapfile -t -O 2 file_flags < <(
   # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
   source "$cluster"
   bash "$cluster" --help | grep -oE -- '--[a-z][a-z-]* FILE' | sed 's/^--//; s/ FILE$//' | sort -u |
@@ -9996,7 +10004,7 @@ jq -e --arg p "$mountdir/github-fake-graphql-costs/${costs##*/}" '
   "$tmp/out" >/dev/null || fail "run-job did not mount and forward GraphQL costs under their flag and original base name"
 local -a all_files=(tenfold)
 local all_input=$tmp/all-file-input.json
-jq -c '. + {day: "2026-11-30", source: "test", lines: ["timing"]}' "$public_projects" >"$all_input"
+jq -c '. + {day: "2026-11-30", source: "test", lines: ["timing"], ready_at: "2026-12-01T06:00:00Z"}' "$public_projects" >"$all_input"
 for flag in "${file_flags[@]}"; do
   all_files+=("--$flag" "$all_input")
 done
@@ -10411,7 +10419,7 @@ part_scrub_identity_reuse() {
 
 local reuse
 reuse_file=$tmp/reuse-copy.json
-jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z", ready_at: "2026-12-01T06:00:00Z"}' >"$reuse_file"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-scrub-identity-reuse FAKE_FAST_SLEEP=$replay_fast_sleep
 export "${dsn_sentinel_env[@]}"
@@ -10691,7 +10699,7 @@ done
 identity_refused "run-job with a list inside a command line" 'run-job: a manifest takes --private-projects none alone, and none was printed' "${job[@]}" "loadgen copy -private-projects ACME,BETA -multiple 1"
 ! grep -q '"kind"' "$tmp/out" || fail "run-job printed a manifest with a list inside a command line"
 grep -qF 'restore from a newer recovery point' "$tmp/out" || fail "run-job's refusal does not say what to do: $(cat "$tmp/out")"
-jq -n '{schema: 1, copy_id: "c", source: {kind: "dump"}}' >"$record"
+jq -n '{schema: 1, copy_id: "c", source: {kind: "dump"}, ready_at: "2026-12-01T06:00:00Z"}' >"$record"
 for inner in tenfold prepare shape start failover derive; do
   flags=(--reuse-copy "$record")
   case $inner in prepare | derive) flags=() ;; esac
@@ -10711,6 +10719,15 @@ for bad in 'not a record' '' '["all"]' '{"file_search": "all"'; do
   identity_refused "run-job with the record '$bad'" "run-job: shape: the copy's record is not one JSON object" "${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch \
     --private-projects none --public-projects "$public_projects" --reuse-copy "$record.bad" --dispatch-env DISPATCH_FILE_SEARCH=all
   ! grep -q '"kind"' "$tmp/out" || fail "run-job printed a manifest with the record '$bad'"
+done
+public_projects_refused "run-job -- tenfold --copy-record" "$record" "${job[@]}" --private-projects none --public-projects "$public_projects" --copy-record "$record"
+jq 'del(.ready_at)' "$record" >"$record.unready"
+for inner in tenfold shape failover; do
+  flags=("${job[@]:0:${#job[@]}-3}" "$inner" --namespace dispatch-scratch --private-projects none --public-projects "$public_projects" --reuse-copy "$record.unready")
+  identity_refused "run-job -- $inner with a record that names no ready time" "run-job: $inner: the copy's record $record.unready names no ready_at" "${flags[@]}"
+  ! grep -q '"kind"' "$tmp/out" || fail "run-job -- $inner printed a manifest with a record that names no ready time"
+  run_cluster "${flags[@]}" --tree-fill-wait 1h
+  ((RC == 0)) || fail "run-job -- $inner with --tree-fill-wait beside a record that names no ready time exited $RC: $(tail -n 4 "$tmp/out")"
 done
 jq '.source.kind = "seed"' "$record" >"$record.seed"
 run_cluster "${job[@]:0:${#job[@]}-3}" shape --namespace dispatch-scratch --reuse-copy "$record.seed"
@@ -11179,7 +11196,7 @@ local reuse_file=$tmp/tenfold-reuse-copy.json
 local fake_args=(--github-fake sample --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})"
   --merge-window-no-record "the test's merge window worker has no record of the day"
   --webhook-no-record "the test's day holds no delivery")
-jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z"}' >"$reuse_file"
+jq -n '{schema: 1, copy_id: "copy-20261201T040000Z-m10", finished_at: "2026-12-01T05:00:00Z", ready_at: "2026-12-01T06:00:00Z"}' >"$reuse_file"
 local reuse5=$tmp/tenfold-reuse-copy-m5.json phase_args=(--background-multiple 10 --phase-duration 5m --embed-pending 1500)
 jq '. + {multiple: 5}' "$reuse_file" >"$reuse5"
 for bad in "$reuse_file|tenfold: --reuse-copy '$reuse_file' records no multiple, which --background-multiple is held to" \
@@ -11212,7 +11229,7 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
 [ -n "$(doc_of Deployment dispatch)" ] || fail "tenfold --reuse-copy's up applied no Dispatch Deployment"
 [ -s "$fake/reuse-checks" ] || fail "tenfold --reuse-copy ran no completeness check"
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
-grep -qE -- '-public-projects /work/public-projects.json -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks")"
+grep -qE -- '-public-projects /work/public-projects.json -upkeep-counted -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "tenfold --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks")"
 ! grep -q '^copy-multiply ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy multiply; it must reuse the finished copy"
 ! grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "tenfold --reuse-copy ran a copy ranking; it must reuse the finished copy"
 grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy did not run replay-mix"
@@ -13292,7 +13309,7 @@ done
 pass "all's synopsis in cluster.sh --help names each of up's flags that all refuses ($(tr ' ' '\n' <<<"$refused" | grep -c .) of them) and none that it takes"
 }
 
-record_of() { printf '{"pad":"%s"}' "$(head -c $(($1 - 10)) /dev/zero | tr '\0' x)"; }
+record_of() { printf '{"ready_at":"2026-12-01T06:00:00Z","pad":"%s"}' "$(head -c $(($1 - 44)) /dev/zero | tr '\0' x)"; }
 
 part_run_job_files_sum() {
 
@@ -17199,7 +17216,7 @@ for flag in "${!files[@]}"; do
   printf 'the %s file\n' "$flag" >"${files[$flag]}"
   args+=("--$flag" "${files[$flag]}")
 done
-jq -n '{schema: 1, copy_id: "c"}' >"${files[reuse-copy]}"
+jq -n '{schema: 1, copy_id: "c", ready_at: "2026-12-01T06:00:00Z"}' >"${files[reuse-copy]}"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- shape \
   --private-projects none --public-projects "$public_projects" "${args[@]}"
 ((RC == 0)) || fail "run-job -- shape exited $RC: $(cat "$tmp/out")"

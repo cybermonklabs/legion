@@ -8,6 +8,15 @@ SNAPSHOT_KIND=volumesnapshots.snapshot.storage.k8s.io SNAPSHOT_COPY_LABEL=dispat
 SNAPSHOT_TAKE_SECONDS=1800 SNAPSHOT_READY_SECONDS=21600 SNAPSHOT_LOOK_SECONDS=60
 SNAPSHOT_RECORDS=/var/lib/postgresql/copy/run-records.tar
 SNAPSHOT_CLASS_DEFAULT=dispatch-scratch-copy SNAPSHOT_SWEEP_ROLE=dispatch-scratch-sql
+SNAPSHOT_ANNOUNCEMENT_SQL="do \$\$ begin
+  if to_regclass('public.server_build_announcements') is not null and to_regclass('public.schema_migrations') is not null then
+    insert into public.server_build_announcements (seq, commit, announced_at, published_at) overriding system value
+    select (select coalesce(min(a.seq), 1) - 1 from public.server_build_announcements a), repeat('0', 40), m.applied_at - interval '1 day', now()
+    from public.schema_migrations m
+    where m.version = 20261125163550
+      and not exists (select from public.server_build_announcements a where a.announced_at < m.applied_at);
+  end if;
+end \$\$;"
 
 held_outside() { state_is '.database == "cloudsql"'; }
 
@@ -165,22 +174,71 @@ snapshot_wait_ready() {
   done
 }
 
+snapshot_record_state() {
+  jq -ce 'if ([.copy_id, .finished_at, .source.kind, .source.snapshot_time, .source.build_started_at] | all(type == "string" and length > 0)) and (.multiple | type) == "number" then
+      {restore: {kind: .source.kind, snapshot: .source.snapshot_time, build_started_at: .source.build_started_at, restored_at: .source.restored_at},
+       copy: {snapshot: .source.snapshot_time, build_start: .source.build_started_at, multiple}, copy_stages: {}}
+    else error("no record of a finished copy") end' "$1" 2>/dev/null
+}
+
+snapshot_fill_hold() {
+  local record=$1 fill
+  fill=$(postgres_exec -i "${PG_POD_PSQL[@]}" -At -d dispatch -v ON_ERROR_STOP=1 -q -f - \
+    <<<"update public.meaning_vectors_fill set paused = true where not done and not paused; $PREPARE_FILL_SQL;") ||
+    die "up: --hold-meaning-fill: holding the fill of meaning_vectors on the snapshot's database failed"
+  case $fill in
+    done) note "up: --hold-meaning-fill held nothing, since the fill of meaning_vectors is done on the snapshot's database" ;;
+    paused)
+      if state_is '.restore.dump_prefix != null' || jq -e '.image_migrated // false' "$record" >/dev/null; then
+        die "up: --hold-meaning-fill: the copy's own image migrated it, and seed-finish waits for the fill of meaning_vectors on such a copy, so a held fill would stop the run; leave the flag out"
+      fi
+      state_set '.meaning_fill_held = true'
+      note "up: --hold-meaning-fill: the fill of meaning_vectors is held, and each window's report says so"
+      ;;
+    *) die "up: --hold-meaning-fill: the fill of meaning_vectors reads '$fill' after the hold, not paused or done" ;;
+  esac
+}
+
+snapshot_probe_projects() {
+  jq -e '(.probe.projects // []) == []' "$1" >/dev/null || return 0
+  note "start --reuse-copy: the copy's record names no probe projects; writing them through the copy's Dispatch (loadgen copy -probe-projects)"
+  copy_detached copy-probe "$COPY_PROBE_SECONDS" "loadgen copy -probe-projects" \
+    "$(copy_script copy-probe dispatch -probe-projects "-server http://${P}dispatch.$NS.svc:8766 -out $COPY_DIR")"
+}
+
 snapshot_adopt() {
-  local file=$RUN_DIR/tmp/run-records.tar json sum
+  local file=$RUN_DIR/tmp/run-records.tar record=${OPT[copy-record]:-} json sum held
   note "up: the copy's disk comes from the VolumeSnapshot $(state .from_snapshot); giving its database this run's password and reading the copy's records"
   printf "alter role dispatch password '%s';\n" "$(state .secrets.pg_password)" |
     postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null || die "up: setting this run's password on the snapshot's database failed"
-  sum=$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
-  kube_read exec postgres-0 -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
-    die "up: the copy's records on the snapshot's disk came back incomplete"
-  runner_put "$file" /work/run-records.tar
-  runner_exec tar -C /work -xf /work/run-records.tar || die "up: unpacking the copy's records in the runner failed"
-  json=$(tar -xOf "$file" "${STAGE_LOG_DIR#/work/}/run-records.json") || die "up: the copy's records hold no run-records.json"
+  if [ -n "$record" ]; then
+    json=$(snapshot_record_state "$record") || die "up: --copy-record '$record' is no longer the copy.json that tenfold read"
+    runner_exec mkdir -p "$COPY_DIR" || die "up: mkdir $COPY_DIR in the runner failed"
+    runner_put "$record" "$COPY_DIR/copy.json"
+  else
+    held=$(kube_read exec postgres-0 -c postgres -- sh -c "if [ -e $SNAPSHOT_RECORDS ]; then echo kept; else echo missing; fi") ||
+      die "up: looking for the copy's records $SNAPSHOT_RECORDS on the snapshot's disk failed"
+    [ "$held" = kept ] ||
+      die "up: the snapshot's disk holds no $SNAPSHOT_RECORDS, the copy's records that cluster.sh snapshot writes there; for a snapshot made without it, give the copy's copy.json as --copy-record FILE"
+    sum=$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
+    kube_read exec postgres-0 -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
+      die "up: the copy's records on the snapshot's disk came back incomplete"
+    record=$RUN_DIR/tmp/run-records-copy.json
+    tar -xOf "$file" "${COPY_DIR#/work/}/copy.json" >"$record" || die "up: the copy's records hold no copy.json"
+    [ -n "${OPT[tree-fill-wait]+set}" ] || copy_ready_named up "$record"
+    runner_put "$file" /work/run-records.tar
+    runner_exec tar -C /work -xf /work/run-records.tar || die "up: unpacking the copy's records in the runner failed"
+    json=$(tar -xOf "$file" "${STAGE_LOG_DIR#/work/}/run-records.json") || die "up: the copy's records hold no run-records.json"
+  fi
   # shellcheck disable=SC2016 # $r and $t are jq's variables
   state_set '.restore = $r.restore | .copy = $r.copy | .copy_stages = $r.copy_stages
       | .snapshot = {name: .from_snapshot, ready: true}
       | .steps = (["load", "copy", "snapshot"] | map({key: ., value: {ended_at: $t, from_snapshot: true}}) | from_entries)' \
     --argjson r "$json" --arg t "$(utc_now)"
+  note "up: where the snapshot's database names no build before migration 20261125163550, adding one such row to server_build_announcements, since a server that finds none reads every event of the copy"
+  postgres_exec -i "${PG_POD_PSQL[@]}" -d dispatch -v ON_ERROR_STOP=1 -q -f - >/dev/null <<<"$SNAPSHOT_ANNOUNCEMENT_SQL" ||
+    die "up: writing the row of server_build_announcements on the snapshot's database failed"
+  [ -z "${OPT[hold-meaning-fill]:-}" ] || snapshot_fill_hold "$record"
   note "up: reading graph_nodes into memory, since a disk made from a snapshot answers its first reads slowly and the migrate step's object read has 340 s"
   psql_maintenance dispatch "set max_parallel_workers_per_gather = 8; set enable_indexscan = off; set enable_indexonlyscan = off; set enable_bitmapscan = off; select count(state) from public.graph_nodes" >/dev/null ||
     die "up: reading graph_nodes of the snapshot's database failed"
