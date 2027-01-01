@@ -384,8 +384,6 @@ func queueNodeRows(b *store.WriteBatch, nodes []Node, mark int64, stated int, tu
 		       project_key, string_to_array(parties, ' ')
 		from unnest(`+nodeArrays(1)+`) as node(`+nodeColumns+`)
 		order by kind, id
-		on conflict (kind, id) do update set source_event = graph_nodes.source_event
-		where false
 	`, func() ([]any, error) {
 		args, err := nodeParams(nodes)
 		if err != nil {
