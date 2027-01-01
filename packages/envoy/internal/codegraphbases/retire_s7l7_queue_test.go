@@ -2,9 +2,11 @@ package codegraphbases
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -180,4 +182,122 @@ printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"
 	})
 	stop()
 	assertLegacyIndex(t, index, false)
+}
+
+// TestRetirementChecksAForeignWorktreeIndexAgainstTheStatusIndex checks spec v35
+// line 263 (tester round 3, note b). In a linked worktree, a
+// `.codegraph-worktree-<hash>` directory whose hash is not the checkout's own (the
+// omp tool made it when the worktree had another path) is a per-checkout index, and
+// the content check that decides its deletion is the check of the checkout's
+// overlay, the index that `status --json` names. The fake verifier answers for the
+// status index only; a request for any other directory finds no overlay there. After
+// a match the foreign index is deleted; the "mismatch" arm is the control, where the
+// verified mismatch keeps it.
+func TestRetirementChecksAForeignWorktreeIndexAgainstTheStatusIndex(t *testing.T) {
+	for _, answer := range []string{"match", "mismatch"} {
+		t.Run(answer, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("CODEGRAPH_DIR", "")
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := filepath.Join(root, "repo")
+			if err := os.Mkdir(repo, 0755); err != nil {
+				t.Fatal(err)
+			}
+			initConsumerGitFixture(t, repo)
+			checkout := filepath.Join(root, "worktree")
+			for _, args := range [][]string{
+				{"-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "--allow-empty", "-qm", "base"},
+				{"worktree", "add", "--detach", checkout},
+			} {
+				if out, err := exec.CommandContext(t.Context(), "git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+					t.Fatalf("git %q: %v: %s", args, err, out)
+				}
+			}
+			fingerprint := func(path string) string {
+				return fmt.Sprintf("%x", sha256.Sum256([]byte(path)))[:24]
+			}
+			foreignName := ".codegraph-worktree-" + fingerprint(filepath.Join(root, "worktree-before-a-move"))
+			if foreignName == ".codegraph-worktree-"+fingerprint(checkout) {
+				t.Fatal("premise: the foreign fingerprint equals the checkout's own")
+			}
+			status := filepath.Join(checkout, ".fixture-index")
+			foreign := filepath.Join(checkout, foreignName)
+			for _, index := range []string{status, foreign} {
+				for _, suffix := range []string{"", "-wal", "-shm", ".flock"} {
+					lifecycleWrite(t, filepath.Join(index, legacyDatabase+suffix), "legacy")
+				}
+			}
+			calls := filepath.Join(t.TempDir(), "calls")
+			t.Setenv("LIFECYCLE_CHECKOUT", checkout)
+			t.Setenv("LIFECYCLE_INDEX_PATH", status)
+			t.Setenv("S7L7_CALLS", calls)
+			t.Setenv("S7L7_ANSWER", answer)
+			c := Consumer{Root: t.TempDir(), CodeGraph: lifecycleCLI(t, `
+if [ "$*" = 'status --json' ]; then
+  [ "$PWD" = "$LIFECYCLE_CHECKOUT" ] || exit 11
+  printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+  exit 0
+fi
+[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
+while IFS= read -r request; do
+  case "$request" in
+    *"\"checkout\":\"$LIFECYCLE_CHECKOUT\""*) ;;
+    *) exit 16 ;;
+  esac
+  directory=$(printf '%s\n' "$request" | sed -n 's/.*"directory":"\([^"]*\)".*/\1/p')
+  printf '%s\n' "${directory:-default}" >> "$S7L7_CALLS"
+  if [ -n "$directory" ] && [ "$LIFECYCLE_CHECKOUT/$directory" != "$LIFECYCLE_INDEX_PATH" ]; then
+    printf '{"indexPath":"%s/%s","mode":"shared","state":"uninitialized","contentCheck":"unknown","unreadable":["."]}\n' "$LIFECYCLE_CHECKOUT" "$directory"
+  elif [ "$S7L7_ANSWER" = match ]; then
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+  else
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"mismatch","mismatched":["indexed.go"]}\n' "$LIFECYCLE_INDEX_PATH"
+  fi
+done
+`)}
+			queued := time.Date(2000, time.January, 2, 1, 0, 0, 0, time.UTC)
+			fake := clocktest.New(queued)
+			c.retirementClock = fake
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			record, err := readJSONFile[pendingIndexDeletion](pending)
+			if _, ok := record.Removals[foreignName]; err != nil || !ok {
+				t.Fatalf("premise: the enqueue did not witness the foreign worktree index: %+v, %v", record, err)
+			}
+			requests := func() string {
+				body, err := os.ReadFile(calls)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
+				return string(body)
+			}
+			var log retirementSyncLog
+			stop := startRetirementOwner(t, c, &log)
+			awaitRetirementState(t, "the owner's locked check of both indexes", func() (string, bool) {
+				_, err := os.Stat(pending)
+				return fmt.Sprintf("verifier requests %q, receipt: %v, owner log: %s", requests(), err, log.String()),
+					errors.Is(err, os.ErrNotExist) || strings.Count(requests(), "\n") >= 2
+			})
+			awaitRetirementAttemptEnd(t, pending)
+			stop()
+			_, err = os.Lstat(filepath.Join(foreign, legacyDatabase))
+			present := err == nil
+			if present == (answer == "match") {
+				fake.Advance(queued.Add(time.Hour).Sub(fake.Now()))
+				var report bytes.Buffer
+				reporter := c
+				reporter.Log = &report
+				listed, listErr := reporter.listPendingRetirements(filepath.Join(c.Root, pendingDeletions))
+				reporter.reportRetirementDeadlines(listed, nil, nil)
+				t.Errorf("after a %s of the status index the foreign worktree index present=%t; verifier requests %q; detector at %s: %q (%v); owner log: %s",
+					answer, present, requests(), fake.Now().Format(time.RFC3339), report.String(), listErr, log.String())
+			}
+			assertLegacyIndex(t, status, answer != "match")
+		})
+	}
 }
