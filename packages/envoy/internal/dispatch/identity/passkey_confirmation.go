@@ -122,6 +122,10 @@ func (p *Passkeys) SweepUninvited(ctx context.Context) error {
 		})
 		if err != nil {
 			slog.Warn("dispatch: the passkey account could not be checked; its sign-in is kept", "email", email, "error", err)
+			_ = pgx.BeginFunc(ctx, p.store, func(tx pgx.Tx) error {
+				_, err := tx.Exec(ctx, `delete from passkeys where email = $1`, email)
+				return err
+			})
 		}
 		if ended && err == nil {
 			p.Cache.ForgetLogin(email)

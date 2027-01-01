@@ -85,11 +85,7 @@ func (i CookieIdentity) readSession(ctx context.Context, session auth.Session, r
 	}
 	stands := IdentityCacheTTL
 	if i.Membership != nil {
-		confirm := i.Membership.Confirm
-		if session.Passkey {
-			confirm = i.Membership.ConfirmPasskey
-		}
-		if stands, err = confirm(ctx, session.Login); err != nil {
+		if stands, err = i.Membership.Confirm(ctx, session.Login); err != nil {
 			return err
 		}
 	} else if i.RecordRequest != nil {

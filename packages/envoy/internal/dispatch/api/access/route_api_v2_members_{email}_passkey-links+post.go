@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CreatesCredential: true, AnswerHoldsSecret: true,
 		// A held link creation writes nothing, so it keeps no request key and binds no invocation.
 		KeyedFor: func(*http.Request) (core.KeyedRoute, bool) {
-			return core.KeyedRoute{Unkeyed: true, WritesNothing: true}, !s.Deps.PasskeyLinksAvailable
+			return core.KeyedRoute{Unkeyed: true}, !s.Deps.PasskeyLinksAvailable
 		},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: passkeyLinkAnswer{}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, adminRequiredRefusal, passkeyDatabaseRefusal,
