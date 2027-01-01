@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const conditionalHost = "api.github.com"
@@ -1532,10 +1533,6 @@ func TestGitHubConditionalStoreEmptyBodyMetadataLRU(t *testing.T) {
 	}
 }
 
-type conditionalRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f conditionalRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 func TestGitHubConditionalKeyEncodingRevalidation(t *testing.T) {
 	safe := gzipped(t, "safe decoded body")
 	for _, row := range []struct {
@@ -1654,7 +1651,7 @@ func TestGitHubConditionalStoreHeldMemory(t *testing.T) {
 				request.Set("X-Field-"+strconv.Itoa(i), "1")
 			}
 			cache := &githubConditionalCache{}
-			upstream := conditionalRoundTrip(func(r *http.Request) (*http.Response, error) {
+			upstream := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{
 					StatusCode: http.StatusOK, Status: "200 OK", Request: r,
 					Header: http.Header{"Etag": {`"held"`}, "Content-Length": {"0"}},

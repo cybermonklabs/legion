@@ -26,6 +26,7 @@ import { CappedGroup } from "../../components/CappedGroup";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
 import { armHeldClick } from "../../components/held-press";
+import { useKeptWords } from "../../components/kept-room";
 import { ClaimChip } from "../../components/list/holder";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
@@ -116,6 +117,8 @@ function issueUpdateLabel(key: string, input: IssueUpdateInput): string {
 
 const SM_VIEWPORT_QUERY = "(min-width: 40rem)";
 const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
+const TURN_PILL =
+  "inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold";
 
 export function IssueHeader({
   documentArtifact,
@@ -270,6 +273,7 @@ export function IssueHeader({
     turn === null
       ? null
       : `${turn.kind === "you" ? "Waiting on you" : "Waiting on agents"} (${turn.count})`;
+  const keptTurn = useKeptWords(turnWords === null ? {} : { turn: turnWords }, issue.key).turn;
   const approvalRequestOpen = openAsks.some((ask) => ask.kind === "approval");
   const entries = gatedStepEntries(issue);
   const stepHoldsPrimaryDocument = entries.some(
@@ -542,13 +546,22 @@ export function IssueHeader({
             onFocus={noteAttentionFocus}
             ref={attention}
           >
-            {turnWords === null ? null : (
+            {turnWords !== null ? (
               <span
-                className={`inline-flex shrink-0 items-center rounded-full border px-3 py-1 text-xs font-semibold ${turn?.kind === "you" ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
+                className={`${TURN_PILL} ${turn?.kind === "you" ? pageWaitingChip : `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}`}
                 data-testid="issue-whose-turn"
               >
                 {turnWords}
               </span>
+            ) : keptTurn === undefined ? null : (
+              // The pill shown on this visit keeps its room when the last question is answered,
+              // so the header keeps its lines and nothing under it moves. CSS draws its words,
+              // so no one reads them.
+              <span
+                aria-hidden="true"
+                className={`${TURN_PILL} invisible before:content-[attr(data-kept)]`}
+                data-kept={keptTurn}
+              />
             )}
             {!routeSaving && !routeAwaitsRead ? (
               <>
