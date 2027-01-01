@@ -57,6 +57,7 @@ go_test(
         "filing_test.go",
         "line_test.go",
         "listed_test.go",
+        "messages_test.go",
         "operations_test.go",
         "planner_test.go",
         "reader_test.go",
