@@ -22,6 +22,10 @@ export class MailDial {
     this.#tries = 0;
   }
 
+  accepted(): void {
+    this.#refusals = 0;
+  }
+
   close(): void {
     this.#cancelPause?.();
     this.#cancelDial?.();
@@ -44,9 +48,7 @@ export class MailDial {
       () => {}
     );
     try {
-      const signed = await Promise.race([signingIn, expired.promise]);
-      this.#refusals = 0;
-      return signed;
+      return await Promise.race([signingIn, expired.promise]);
     } finally {
       cancel();
       this.#cancelDial = undefined;
