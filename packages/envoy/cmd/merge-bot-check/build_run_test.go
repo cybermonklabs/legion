@@ -184,6 +184,10 @@ func TestBuildRunFromFile(t *testing.T) {
 			recordDelete(r, "plan", "group")
 			stackSet(r, []any{"//a:a_test"}, "group", "parts", 0, "bep", "built")
 		}, 3, "the run: no part built //a:lib, a target of //..., and the plan's dropped targets were not read"},
+		// The planner's tests() would ask for a label that the list of //... does not hold, and the
+		// check cannot say what it is.
+		{"suite-names-a-label-outside-the-list", func(r map[string]any) { listed(r, suite("//x:suite", []any{}, "//y:gone_test")) }, 3,
+			"test suite //x:suite names //y:gone_test, which the list of //... does not hold"},
 		// Without bazel/stage-change-base.py the planner names the base as build metadata and stages
 		// no base file (review 6584002954, 5).
 		{"base-as-metadata-with-no-base-files", func(r map[string]any) { noBaseFiles(r, true) }, 0, "PASS: build-run"},
