@@ -12,7 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/access/person", Caller: routing.Caller{Kind: routing.CallerAccessAccount},
-		Sight: routing.SightOpenOnly,
+		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}},
+		Sight:    routing.SightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +
 			"holds no row of), the database time the answer rests on, and held, false, since this Dispatch holds no " +
 			"person's credentials: the answer the secrets broker reads. Only a verified service-account token whose " +
