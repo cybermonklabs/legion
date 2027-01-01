@@ -228,7 +228,7 @@ func ListedTodoPassesParentStop(events []json.RawMessage, issue, parent string, 
 			if err != nil {
 				return false, fmt.Errorf("decode the stop of %s at revision %d: %w", issue, event.Seq, err)
 			}
-			if notice.By != parent || !reopened || stopped {
+			if notice.(StopReached).By != parent || !reopened || stopped {
 				return false, nil
 			}
 			stopped = true
