@@ -31,7 +31,7 @@ type memoryWindow struct {
 }
 
 func (p *memoryServer) measureWindow(kind memoryWindowKind, during func() error) (peak int64, err error) {
-	release, err := p.holdPassLeases()
+	release, err := p.holdBlockIndexLease()
 	if err != nil {
 		return 0, err
 	}

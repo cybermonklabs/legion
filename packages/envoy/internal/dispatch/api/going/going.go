@@ -220,11 +220,11 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	if err != nil || locked {
 		return err
 	}
-	written, err := graphstore.WriteRun(ctx, tx, requestID)
+	held, err := graphstore.WriteRun(ctx, tx, requestID)
 	if err != nil {
 		return err
 	}
-	if !written.Held {
+	if !held {
 		return errGoingRunGone
 	}
 	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)

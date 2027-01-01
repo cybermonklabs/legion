@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,7 +17,6 @@ type appending struct {
 	baseAt   int
 	cause    *int64
 	sentinel bool
-	appended *int64
 	run      string
 	changes  []Tuple
 	derived  func(index int) bool
@@ -75,7 +72,7 @@ func queueAppendPart(b *store.WriteBatch, write appending) {
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 	}
 	if len(write.changes) > 0 {
-		queueChangedByRun(b, write.changes, write.run, write.appended)
+		queueChangedByRun(b, write.changes, write.run)
 	}
 	restore()
 }
@@ -183,18 +180,18 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 	}
 	stated := orderedTuples()
 	if len(nodes) == 0 {
-		counted(b.QueueBuilt("append graph tuples", `
+		b.QueueBuilt("append graph tuples", `
 			insert into graph_tuples (`+tupleWriteColumns+`)
 			select `+storedTupleColumns+` from `+storedTuples(stated, projectOfNode)+`
 			order by major, minor
 			on conflict do nothing
-		`, build), write.appended)
+		`, build)
 		return
 	}
 	at := tupleArrayCount + 2
 	markParam := "$" + strconv.Itoa(at+appendedNodeArrays)
 	baseParam, sentinelParam := "$"+strconv.Itoa(at+appendedNodeArrays+1), "$"+strconv.Itoa(at+appendedNodeArrays+2)
-	counted(b.QueueBuilt("append graph tuples", `
+	b.QueueBuilt("append graph tuples", `
 		with written as (
 			select kind, id, visibility, state, project, parties, made_at, made_by, cause, skip, position
 			from unnest(`+arrayList(at, "text", "text", "text", "text", "text", "text", "timestamptz", "jsonb", "bigint", "integer")+`)
@@ -242,12 +239,12 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			select `+tupleWriteColumns+`, major, minor from based`, projectOfNode)+`
 		order by major, minor
 		on conflict do nothing
-	`, build), write.appended)
+	`, build)
 }
 
-func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appended *int64) {
+func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string) {
 	runParam := "$" + strconv.Itoa(tupleMajorsParam+1)
-	counted(b.QueueBuilt("append graph tuples", `
+	b.QueueBuilt("append graph tuples", `
 		with changes as (
 			`+orderedTuples()+`
 		),
@@ -275,7 +272,7 @@ func queueChangedByRun(b *store.WriteBatch, changes []Tuple, run string, appende
 			majors[index] = int64(index)
 		}
 		return append(params, majors, run), nil
-	}), appended)
+	})
 }
 
 const tupleMajorsParam = tupleArrayCount + 1
@@ -284,16 +281,6 @@ func orderedTuples() string {
 	return `select ` + tupleSelect + `, major, 0::bigint as minor
 		from unnest(` + tupleArrays(1) + `, $` + strconv.Itoa(tupleMajorsParam) + `::bigint[])
 			as tuple(` + tupleWriteColumns + `, major)`
-}
-
-func counted(queued store.Queued, appended *int64) {
-	if appended == nil {
-		return
-	}
-	queued.Exec(func(tag pgconn.CommandTag) error {
-		*appended += tag.RowsAffected()
-		return nil
-	})
 }
 
 func appendedNodeParams(nodes []Node, cause *int64, own map[baseAttribute]struct{}) ([]any, error) {

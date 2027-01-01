@@ -31,8 +31,8 @@ import (
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
 // blockIndexStep is the default wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation,
-// RunRefsFormsReconciliation and RunObjectNodes use these with a zero interval. A nonzero interval, which only a
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation
+// and RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
 // after an attempt that did not run. The owed reads go through partial indexes
 // (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
@@ -117,7 +117,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // owed a block index (document_block_versions.version null) - each one at migration 0121, each
 // version any build writes (migration 0122's trigger) that its own writer did not index, and each
 // rebuild-refs marks - every document holding this build's own mark (store_owed_at, migration
-// 20261116221539), which the backfill and every debt this build owes beside the null version set,
+// 20261116221539), which every debt this build owes beside the null version sets,
 // whose blocks' nodes, part_of tuples and parent_block_id are this release's to state and which
 // the release before this one never clears - every comment, ask and issue message whose text
 // holds `#b-`, owed an
@@ -199,10 +199,8 @@ type liveAheadDocuments map[string]owedDocument
 
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
 // marks owed every document they name that this build's store has not stated at its version and
-// gives every comment they name whose row names no node its node (readEventsAfterCursor), and
-// records there that this build owes the object pass, which another loop runs under a lease of its
-// own (RunObjectNodes); then one batch of the documents owed
-// a block index past
+// gives every comment they name whose row names no node its node (readEventsAfterCursor); then one
+// batch of the documents owed a block index past
 // cursors.Documents (a document id; empty is the start), after those whose pass the tick before
 // left unfinished (cursors.Unfinished), one batch of the items owed an index
 // with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages

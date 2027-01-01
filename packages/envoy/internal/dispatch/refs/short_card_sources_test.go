@@ -40,8 +40,8 @@ func seedShortCardReplayRun(t *testing.T, ctx context.Context, tx pgx.Tx, author
 			t.Fatal(err)
 		}
 	}
-	if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
-		t.Fatalf("write the saved run's interaction and frame tuples: %+v, error %v", written, err)
+	if held, err := graphstore.WriteRun(ctx, tx, run); err != nil || !held {
+		t.Fatalf("write the saved run's interaction and frame tuples: held %t, error %v", held, err)
 	}
 	return run, frames
 }
@@ -104,8 +104,8 @@ func TestShortCardReplayChecksEverySourceArmAndRefusesUnknownSources(t *testing.
 				($1, 3, 'end', '{"words":3,"items":0}')`, run); err != nil {
 				t.Fatal(err)
 			}
-			if written, err := graphstore.WriteRun(ctx, tx, run); err != nil || !written.Held {
-				t.Fatalf("write the source-arm interaction and frames: %+v, error %v", written, err)
+			if held, err := graphstore.WriteRun(ctx, tx, run); err != nil || !held {
+				t.Fatalf("write the source-arm interaction and frames: held %t, error %v", held, err)
 			}
 			saved := []model.GraphFrame{
 				{Sequence: 2, Name: "text", Data: map[string]json.RawMessage{"text": json.RawMessage(`"saved source-arm data"`)}},

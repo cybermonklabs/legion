@@ -4,6 +4,7 @@ package apitest
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,4 +36,19 @@ func deleteAsTheReleaseBefore(ctx context.Context, tx pgx.Tx, artifact model.Art
 		return 0, err
 	}
 	return appendIssueEventDirectly(ctx, tx, *artifact.IssueKey, "artifact.removed", artifact)
+}
+
+func appendIssueEventDirectly(ctx context.Context, tx pgx.Tx, issue, eventType string, artifact model.Artifact) (int64, error) {
+	payload, err := json.Marshal(map[string]any{"artifact": artifact})
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	err = tx.QueryRow(ctx, `
+		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning last_seq)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, next.last_seq, $2, '{"kind":"user","id":"alice"}', $3::jsonb, false from next
+		returning id
+	`, issue, eventType, payload).Scan(&id)
+	return id, err
 }

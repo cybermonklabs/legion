@@ -32,7 +32,7 @@ import (
 
 const censusSigningKey = "store-census-signing-key"
 
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+var censusKinds = []string{"comment", "block", "block_ref", "person", "session"}
 
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
@@ -41,9 +41,8 @@ var addedCensusKinds = []string{
 }
 
 const (
-	censusRole       = "store-census-reader"
-	censusWriterRole = "store-census-writer"
-	censusSession    = "019a1c0b-3333-7000-8000-000000000001"
+	censusRole    = "store-census-reader"
+	censusSession = "019a1c0b-3333-7000-8000-000000000001"
 )
 
 type inventoryRow struct {
@@ -81,10 +80,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
 	})
 	now.waitHealthy(t)
-	runBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
-	addressTheWriterRole(t, now, databaseURL)
-	addressALongRole(t, now)
 	deleteABlockThroughThisBuild(t, ctx, now, databaseURL)
 
 	store := storeAgainstInventory(t, ctx, databaseURL, inventory)
@@ -119,8 +115,6 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	requireTheCensusWritesNothing(t, ctx, databaseURL, func(readOnly string) {
 		report := runStoreCensus(t, readOnly)
 		requireEveryKindCarriesAPopulation(t, report)
-		requireTheLongRoleIsCountedPastTheBound(t, report)
-		requireTheOlderAndThisBuildsRoles(t, report)
 	})
 }
 
@@ -437,21 +431,12 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 	}
 }
 
-func runBackfill(t *testing.T, databaseURL string) {
-	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-graph-store")
-	t.Logf("backfill-graph-store:\n%s", out)
-	if code != 0 {
-		t.Fatalf("backfill-graph-store exited %d", code)
-	}
-}
-
 func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	conn := censusConnect(t, ctx, databaseURL)
 	reads := 0
-	testwait.Until(t, "the reconciliation to drain the owed mark the backfill left and index every document a null version owes", func() (string, bool) {
+	testwait.Until(t, "the reconciliation to drain every owed mark and index every document a null version owes", func() (string, bool) {
 		reads++
 		var owed int
 		if err := conn.QueryRow(ctx,
@@ -460,7 +445,7 @@ func waitForTheBlockIndex(t *testing.T, databaseURL string) {
 		}
 		return fmt.Sprintf("%d document(s) still owed a block index", owed), owed == 0
 	})
-	t.Logf("the reconciliation drained the owed mark after %d read(s)", reads)
+	t.Logf("the reconciliation drained every owed mark after %d read(s)", reads)
 }
 
 func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
@@ -468,62 +453,6 @@ func addressTheRole(t *testing.T, server *dispatchProcess, issue, role string) {
 	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue,
 		`{"route":"role:`+role+`"}`, http.StatusOK)
 	server.mention(t, issue, "A comment on the routed issue, so the role is a destination.")
-}
-
-func addressTheWriterRole(t *testing.T, server *dispatchProcess, databaseURL string) {
-	t.Helper()
-	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role only this build writes",
-		"# Writer role\n\nAn issue this build routes, after the backfill, to a role no older build addressed.\n")
-	addressTheRole(t, server, issue, censusWriterRole)
-	route := "role:" + censusWriterRole
-	requireTheRoute(t, server, issue, route)
-	waitForTheRouteToPublish(t, server, databaseURL, issue, route)
-}
-
-func requireTheRoute(t *testing.T, server *dispatchProcess, issue, route string) {
-	t.Helper()
-	answer := server.call(t, http.MethodGet, "/api/v1/issues/"+issue, "", http.StatusOK)
-	var read struct {
-		Route *string `json:"route"`
-	}
-	if err := json.Unmarshal(answer, &read); err != nil {
-		t.Fatalf("read %s back from this build: %v: %s", issue, err, answer)
-	}
-	if read.Route == nil || *read.Route != route {
-		held := "no route"
-		if read.Route != nil {
-			held = strconv.Quote(*read.Route)
-		}
-		t.Fatalf("this build reads %s back with %s, want %q: the final census would compare no role this build wrote", issue, held, route)
-	}
-}
-
-func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL, issue, route string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	conn := censusConnect(t, reading, databaseURL)
-	reads := 0
-	testwait.Until(t, fmt.Sprintf("this build's outbox to publish the issue.updated event that routes %s to %s, and with it the role and its page", issue, route), func() (withOutput[string], bool) {
-		reads++
-		var published bool
-		if err := conn.QueryRow(reading, `
-			select exists (select 1 from event_delivery where type = 'issue.updated' and issue_key = $1
-			               and payload->>'route' = $2 and published_at is not null)
-		`, issue, route).Scan(&published); err != nil {
-			t.Fatalf("read the publication of the route of %s to %s: %v", issue, route, err)
-		}
-		return readWith(fmt.Sprintf("the route of %s to %s published=%t; this build's output:", issue, route, published), server.Output), published
-	})
-	t.Logf("this build's outbox published the route of %s to %s after %d read(s)", issue, route, reads)
-}
-
-var censusLongRole = strings.Repeat("r", 1400)
-
-func addressALongRole(t *testing.T, server *dispatchProcess) {
-	t.Helper()
-	issue, _ := createCensusIssue(t, server, "CENSUS", "The issue routed to a role past the bound",
-		"# Long role\n\nAn issue routed to a role whose name is past the store's address bound.\n")
-	addressTheRole(t, server, issue, censusLongRole)
 }
 
 func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dispatchProcess, databaseURL string) {
@@ -650,7 +579,7 @@ func storeAgainstInventory(t *testing.T, ctx context.Context, databaseURL string
 		} else {
 			read.unauthored++
 			if node.authoredBy != "" {
-				t.Errorf("comparison 1: the node of %s %s is authored_by %s, but the row records no author: the backfill writes that node's tuples as the system actor and names no author for it",
+				t.Errorf("comparison 1: the node of %s %s is authored_by %s, but the row records no author",
 					row.Kind, row.Identity, node.authoredBy)
 			}
 		}
@@ -1005,40 +934,6 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus) {
 			}
 		default:
 			t.Errorf("the census checked kind %s, which this test's list does not hold", kind.kind)
-		}
-	}
-}
-
-func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) {
-	t.Helper()
-	for _, want := range []string{"role", "page"} {
-		for _, kind := range report {
-			if kind.kind != want {
-				continue
-			}
-			if kind.addressesPastBound < 1 {
-				t.Errorf("the census counted %d %s address(es) past the bound, want at least the one addressALongRole addressed",
-					kind.addressesPastBound, want)
-			}
-		}
-	}
-}
-
-func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
-	t.Helper()
-	for _, want := range []struct{ kind, older, current string }{
-		{"role", censusRole, censusWriterRole},
-		{"page", graphstore.RolePageID(censusRole), graphstore.RolePageID(censusWriterRole)},
-	} {
-		var rows, nodes int64
-		for _, kind := range report {
-			if kind.kind == want.kind {
-				rows, nodes = rows+kind.rows, nodes+kind.nodes
-			}
-		}
-		if rows != 2 || nodes != 2 {
-			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
-				rows, want.kind, nodes, want.older, want.current)
 		}
 	}
 }

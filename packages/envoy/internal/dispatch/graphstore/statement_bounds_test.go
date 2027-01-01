@@ -64,7 +64,7 @@ func TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 			}(),
 		},
 		{
-			name: "a write with its cause in hand, as the backfill and the seed write",
+			name: "a write with its cause in hand, as the seed writes",
 			write: func() func(*store.WriteBatch) error {
 				nodes, relations := write("BOUND-2/spec", cause)
 				return func(b *store.WriteBatch) error {

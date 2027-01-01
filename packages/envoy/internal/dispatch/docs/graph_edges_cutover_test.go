@@ -5,7 +5,6 @@ package docs
 import (
 	"context"
 	"fmt"
-	"io"
 	"maps"
 	"regexp"
 	"slices"
@@ -106,7 +105,8 @@ const projectedGraphEdges = "projected_graph_edges"
 const projectedCountedEdges = "projected_counted_graph_edges"
 
 // The view answers each row exactly once, from the arm the row itself decides, and reads what the
-// projection rows state, before the backfill, after it, and after a rollback.
+// projection rows state, while some of them name no node, once every one names its node, and after a
+// rollback.
 //
 // The arm list is read back out of the catalogue, split on its top-level UNION ALL and compared
 // with the one declared above, so no arm over a source column can be added anywhere in this branch
@@ -130,10 +130,9 @@ const projectedCountedEdges = "projected_counted_graph_edges"
 // projectedGraphEdges and the rows of the class `store` beside it answers, at every id of the kind
 // an edge of that view, a tuple or a block reference points at and at one id nothing points at.
 //
-// The readings, in order. Before the backfill, one document's rows and the comments name no node
-// beside documents the index wrote, and each of the four arms answers rows of its own. After the
-// backfill every row is stamped, the four arms answer nothing and the two other arms answer every
-// row, and the whole view is the reading before it. A comment and a block reference then written as
+// The readings, in order. First one document's rows and the comments name no node beside documents
+// the index wrote, and each of the four arms answers rows of its own. Then every row is stamped, the
+// four arms answer nothing and the two other arms answer every row, and the whole view is the reading before it. A comment and a block reference then written as
 // the previous release writes them, naming no node, come from their old arms. Then the rollback:
 // a stamped block row, a stamped block reference and a stamped comment deleted with no
 // retraction, as a build of the previous release deletes them, answer from no arm; a second
@@ -149,7 +148,6 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	facts.LetRowsDiffer(t, database.Pool)
-	ctx := context.Background()
 
 	read := readGraphEdgesArms(t, database)
 	t.Logf("graph_edges has %d arms:\n  %s", len(read), strings.Join(armReport(read), "\n  "))
@@ -165,32 +163,23 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	fixture := seedGraphEdgeFixture(t, database, service)
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
 	requireTheIndexStampedTheOtherDocuments(t, database)
-	before := readEachArm(t, database, "before the backfill", moved, membership, tuple, fixture.stored)
+	before := readEachArm(t, database, "while some rows name no node", moved, membership, tuple, fixture.stored)
 	if stamped, _ := splitStoreClass(before.tuple); len(stamped) == 0 {
-		t.Errorf("the tuple arm answers no row before the backfill, so its comparison with the stamped rows proves nothing")
+		t.Errorf("the tuple arm answers no row while some rows name no node, so its comparison with the stamped rows proves nothing")
 	}
 	projected := before.view
 	projectedCounts := before.counts
 	for index, arm := range moved {
-		t.Logf("arm %d (%s) answers %d rows before the backfill", arm.place, arm.relation, len(before.arms[index]))
+		t.Logf("arm %d (%s) answers %d rows while some rows name no node", arm.place, arm.relation, len(before.arms[index]))
 		if len(before.arms[index]) == 0 {
-			t.Errorf("arm %d (%s) answers no row before the backfill, so finding it empty after it would prove nothing",
+			t.Errorf("arm %d (%s) answers no row while some rows name no node, so finding it empty later would prove nothing",
 				arm.place, arm.relation)
 		}
 	}
 
-	report, err := graphcensus.Backfill(ctx, database, io.Discard)
-	if err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
-	for _, kind := range report.Kinds {
-		t.Logf("backfill kind=%s rows=%d nodes=%d tuples=%d remaining=%d complete=%t",
-			kind.Kind, kind.Rows, kind.Nodes, kind.Tuples, kind.Remaining, kind.Complete)
-		if !kind.Complete {
-			t.Fatalf("the backfill left %s with rows that name no node: %#v", kind.Kind, kind)
-		}
-	}
-	after := readEachArm(t, database, "after the backfill", moved, membership, tuple, fixture.stored)
+	stampTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
+	writeCommentNodes(t, database)
+	after := readEachArm(t, database, "once every row names its node", moved, membership, tuple, fixture.stored)
 	stored := after.view
 	for index, arm := range moved {
 		if rows := after.arms[index]; len(rows) != 0 {
@@ -200,15 +189,15 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	}
 
 	if len(projected) == 0 {
-		t.Fatal("the view answers no row before the backfill, so this test would prove nothing")
+		t.Fatal("the view answers no row while some rows name no node, so this test would prove nothing")
 	}
-	t.Logf("the view answers %d rows before the backfill and %d after it:\n  %s",
+	t.Logf("the view answers %d rows while some rows name no node and %d once every row names its node:\n  %s",
 		len(projected), len(stored), strings.Join(edgeShapes(projected), "\n  "))
 	requireEveryMovedKind(t, projected)
-	requireSameEdges(t, "the backfill", "the view answers it before the backfill", projected, "the view answers it after the backfill", stored)
+	requireSameEdges(t, "naming every row's node", "the view answers it while some rows name no node", projected, "the view answers it once every row names its node", stored)
 	for _, kind := range []string{"artifact", "issue", refs.BlockNodeKind} {
 		if len(projectedCounts[kind]) == 0 {
-			t.Errorf("the %s backlink counts before the backfill are empty, so their comparison proves nothing", kind)
+			t.Errorf("the %s backlink counts while some rows name no node are empty, so their comparison proves nothing", kind)
 		}
 	}
 	requireTheTupleArmRendersTheList(t, slices.Concat(after.membership, after.tuple), graphstore.TupleFollowedBy, "from_ask", graphstore.TupleDecidedBy)
@@ -846,6 +835,66 @@ func unwriteTheStoreOfADocument(t *testing.T, database *store.Store, refKey stri
 	t.Logf("%s holds %d block rows and %d link rows that name no node", refKey, rows, links)
 }
 
+func stampTheStoreOfADocument(t *testing.T, database *store.Store, refKey string) {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			select d.node_id, d.created_at from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $1
+		`, refKey)
+		if err != nil {
+			return err
+		}
+		var nodes []graphstore.Node
+		tuples, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
+			member := graphstore.Tuple{
+				FromKind: refs.BlockNodeKind, Kind: graphstore.LinkInDocument, ToKind: graphstore.KindArtifact, ToID: refKey,
+				Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+			}
+			err := row.Scan(&member.FromID, &member.At)
+			nodes = append(nodes, graphstore.Node{
+				Type: graphstore.TypeBlock, ID: member.FromID, Visibility: graphstore.VisibilityProject,
+				State: graphstore.StateLive, Project: "CORE", MadeBy: alice, MadeAt: member.At, SourceEvent: graphstore.NoEvent,
+			})
+			return member, err
+		})
+		if err != nil {
+			return err
+		}
+		if rows, err = tx.Query(ctx, `
+			select r.from_node, r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq
+			from block_refs r join artifacts a on a.id = r.artifact_id where a.ref_key = $1
+		`, refKey); err != nil {
+			return err
+		}
+		links, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Tuple, error) {
+			link := graphstore.Tuple{FromKind: refs.BlockNodeKind, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}
+			var kind string
+			err := row.Scan(&link.FromID, &kind, &link.ToKind, &link.ToID, &link.At, &link.LegacySourceSeq)
+			link.Kind = graphstore.SchemaLink(kind)
+			return link, err
+		})
+		if err != nil {
+			return err
+		}
+		if err := graphstore.Write(ctx, tx, nodes, append(tuples, links...)); err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`update document_blocks d set node_kind = $2, node_address = d.node_id from artifacts a where a.id = d.artifact_id and a.ref_key = $1`,
+			`update block_refs r set node_kind = $2, node_address = r.from_node from artifacts a where a.id = r.artifact_id and a.ref_key = $1`,
+		} {
+			if _, err := tx.Exec(ctx, statement, refKey, refs.BlockNodeKind); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("write the store's rows of the blocks of %s: %v", refKey, err)
+	}
+}
+
 func requireTheIndexStampedTheOtherDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	for _, held := range []struct{ table, refKey string }{
@@ -862,11 +911,11 @@ func requireTheIndexStampedTheOtherDocuments(t *testing.T, database *store.Store
 			t.Fatalf("read the %s rows of %s: %v", held.table, held.refKey, err)
 		}
 		if rows == 0 || stamped != rows {
-			t.Errorf("before the backfill %s holds %d %s row(s), %d of them naming the node the block index stamped, want some and every one",
+			t.Errorf("%s holds %d %s row(s), %d of them naming the node the block index stamped, want some and every one",
 				held.refKey, rows, held.table, stamped)
 			continue
 		}
-		t.Logf("before the backfill %s holds %d %s row(s), each naming its node", held.refKey, rows, held.table)
+		t.Logf("%s holds %d %s row(s), each naming its node", held.refKey, rows, held.table)
 	}
 }
 

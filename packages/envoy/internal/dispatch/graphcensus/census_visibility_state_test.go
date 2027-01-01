@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -152,4 +153,85 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 			t.Errorf("the census reads %d differences of %s, want the one break", held.RowDifferences+held.NodeDifferences, want.kind)
 		}
 	}
+}
+
+const orphanIssue = "ORPH-1"
+
+func seedDocument(t *testing.T, database *store.Store, issue string, number int, slug string, lenses ...string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	ref := issue + "/" + slug
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			insert into projects (key, name, default_assignee) values ('ORPH', 'Orphans', 'alice') on conflict do nothing
+		`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ($1, 'ORPH', $2, $1, '{"kind":"user","id":"alice"}', $3) on conflict do nothing
+		`, issue, number, string(rune('T'+number))); err != nil {
+			return err
+		}
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.IssueNode(issue, "ORPH", alice, time.Now().UTC()),
+			graphstore.ArtifactNode(ref, "ORPH", "", alice, time.Now().UTC()),
+		}, nil); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ($1, 'ORPH', $2, $2, 'doc', '{"kind":"user","id":"alice"}')
+		`, issue, slug); err != nil {
+			return err
+		}
+		at := time.Now().UTC()
+		var placed []graphstore.Node
+		var placements []graphstore.Tuple
+		for _, lens := range lenses {
+			placed = append(placed, graphstore.Node{Type: graphstore.TypeLens, ID: lens,
+				Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+				MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
+			placements = append(placements, graphstore.Tuple{FromKind: graphstore.KindLens, FromID: lens,
+				Kind: graphstore.LinkPartOf, ToKind: graphstore.KindArtifact, ToID: ref,
+				At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
+		}
+		if len(placed) == 0 {
+			return nil
+		}
+		return graphstore.Write(ctx, tx, placed, placements)
+	}); err != nil {
+		t.Fatalf("seed the document %s: %v", ref, err)
+	}
+	return ref
+}
+
+func seedBeneath(t *testing.T, database *store.Store, lens, risk string) string {
+	t.Helper()
+	ctx := context.Background()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	at := time.Now().UTC()
+	finding := graphstore.FindingID(lens, "first")
+	var nodes []graphstore.Node
+	tuples := []graphstore.Tuple{{FromKind: graphstore.KindLens, FromID: lens,
+		Kind: graphstore.LinkHasKind, ToKind: graphstore.KindLensKind, ToID: graphstore.LensKindPreMortem,
+		At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true}}
+	for _, beneath := range []struct {
+		kind graphstore.NodeType
+		id   string
+	}{{graphstore.TypeBlock, finding}, {graphstore.TypeRisk, risk}} {
+		nodes = append(nodes, graphstore.Node{Type: beneath.kind, ID: beneath.id,
+			Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "ORPH",
+			MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent})
+		tuples = append(tuples, graphstore.Tuple{FromKind: beneath.kind.Kind(), FromID: beneath.id,
+			Kind: graphstore.LinkPartOf, ToKind: graphstore.KindLens, ToID: lens,
+			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true})
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return graphstore.Write(ctx, tx, nodes, tuples)
+	}); err != nil {
+		t.Fatalf("seed a finding and a risk under lens %s: %v", lens, err)
+	}
+	return finding
 }

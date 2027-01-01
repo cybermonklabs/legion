@@ -3,7 +3,6 @@ package graphcensus
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -17,11 +16,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames holds the census's session rows, and
-// the nodes the backfill writes from them, to the fallback copies that an older build's outbox
-// published: on a session's own topic, on Dispatch's form with no project and under keys of four,
-// five and ten characters and one with a digit, and for a session with an equals sign, each a
-// session. A copy on a malformed form names none, and neither does one that was refused.
+// TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames holds the census's session rows to
+// the fallback copies that an older build's outbox published: on a session's own topic, on
+// Dispatch's form with no project and under keys of four, five and ten characters and one with a
+// digit, and for a session with an equals sign, each a session. A copy on a malformed form names
+// none, and neither does one that was refused.
 func TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames(t *testing.T) {
 	ctx := context.Background()
 	writes := newAddressingWrites(t)
@@ -93,26 +92,15 @@ func TestTheSessionCensusReadsEachPublishedCopyAsTheSessionItNames(t *testing.T)
 			t.Errorf("malformed destination %q names session %v, want none", held.destination, *parsed)
 		}
 	}
-	if _, err := Backfill(ctx, writes.database, io.Discard); err != nil {
-		t.Fatalf("backfill: %v", err)
-	}
-
-	rows, err := writes.database.Pool.Query(ctx, `select id from graph_nodes where kind = $1 order by id`, graphstore.KindSession)
-	if err != nil {
-		t.Fatalf("read the session nodes: %v", err)
-	}
-	nodes, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the session nodes: %v", err)
+	sessions := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
+	var named []string
+	for _, difference := range sessions.ReportedRows {
+		named = append(named, strings.TrimPrefix(difference.At, "session "))
 	}
 	slices.Sort(want)
-	slices.Sort(nodes)
-	if !slices.Equal(nodes, want) {
-		t.Errorf("the backfill wrote the session nodes %v, want %v", nodes, want)
-	}
-	sessions := censusKind(t, storeCensusOf(t, writes.database), graphstore.KindSession)
-	if sessions.RowDifferences != 0 || sessions.NodeDifferences != 0 || sessions.Rows != int64(len(want)) {
-		t.Errorf("the session census reads %d row and %d node difference(s) over %d row(s), want none over %d: %+v %+v",
-			sessions.RowDifferences, sessions.NodeDifferences, sessions.Rows, len(want), sessions.ReportedRows, sessions.ReportedNodes)
+	slices.Sort(named)
+	if !slices.Equal(named, want) || sessions.Rows != int64(len(want)) || sessions.NodeDifferences != 0 {
+		t.Errorf("the session census names the sessions %v over %d row(s) and %d node difference(s), want %v, each with no node",
+			named, sessions.Rows, sessions.NodeDifferences, want)
 	}
 }

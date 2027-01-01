@@ -2,7 +2,6 @@ package graphcensus
 
 import (
 	"encoding/json"
-	"io"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -51,9 +50,7 @@ func TestDelegatedCommentOwnerCensus(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Backfill(t.Context(), writes.database, io.Discard); err != nil {
-		t.Fatal(err)
-	}
+	writeCommentNodes(t, writes.database)
 	var subjectAlias, daemonAlias, daemonAuthor, unprovedAlias bool
 	if err := writes.database.Pool.QueryRow(t.Context(), `select
 		exists(select 1 from graph_tuples where from_kind = 'session' and from_id = 's-delegated' and kind = 'alias_of' and to_id = 'carol' and asserted),
@@ -63,11 +60,11 @@ func TestDelegatedCommentOwnerCensus(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !subjectAlias || daemonAlias || daemonAuthor || unprovedAlias {
-		t.Errorf("backfilled attribution: subject alias=%v daemon alias=%v daemon author=%v unproved alias=%v", subjectAlias, daemonAlias, daemonAuthor, unprovedAlias)
+		t.Errorf("written attribution: subject alias=%v daemon alias=%v daemon author=%v unproved alias=%v", subjectAlias, daemonAlias, daemonAuthor, unprovedAlias)
 	}
 	report := storeCensusOf(t, writes.database)
 	if report.Differences() != 0 {
-		t.Errorf("census differences after backfill = %d, want none", report.Differences())
+		t.Errorf("census differences = %d, want none", report.Differences())
 	}
 	if sessions := censusKind(t, report, graphstore.KindSession); sessions.Rows != 6 || sessions.Nodes != 6 {
 		t.Errorf("session census = %+v, want the six session subjects without the daemon", sessions)

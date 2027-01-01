@@ -3,13 +3,11 @@ package refs_test
 import (
 	"context"
 	"fmt"
-	"io"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -34,8 +32,34 @@ func seedStoreThroughItsWriters(t *testing.T, ctx context.Context, database *sto
 			t.Fatalf("seed the rows that address people and agents: %v", err)
 		}
 	}
-	if _, err := graphcensus.Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("state the store from those rows through its backfill: %v", err)
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		alice, at := model.Actor{Kind: "user", ID: "alice"}, time.Now().UTC()
+		page := graphstore.RolePageID("census-role")
+		if err := graphstore.Write(ctx, tx, []graphstore.Node{
+			graphstore.IssueNode("CENSUS-1", "CENSUS", alice, at),
+			graphstore.RoleNode("census-role", alice, at, graphstore.NoEvent),
+			graphstore.PageNode(page, alice, at, graphstore.NoEvent),
+		}, []graphstore.Tuple{{
+			FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf,
+			ToKind: graphstore.KindRole, ToID: "census-role",
+			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
+		}}); err != nil {
+			return err
+		}
+		var ids []string
+		if err := tx.QueryRow(ctx, `select array_agg(id::text) from comments`).Scan(&ids); err != nil {
+			return err
+		}
+		comments, err := refs.CommentsNamingNoNode(ctx, tx, ids, make([]int64, len(ids)))
+		if err != nil {
+			return err
+		}
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			comments.Queue(b)
+			return nil
+		})
+	}); err != nil {
+		t.Fatalf("state the store from those rows through its writers: %v", err)
 	}
 	seedReasoning(t, ctx, database)
 	seedRun(t, ctx, database)
@@ -52,8 +76,8 @@ func seedRun(t *testing.T, ctx context.Context, database *store.Store) {
 		`).Scan(&id); err != nil {
 			return err
 		}
-		written, err := graphstore.WriteRun(ctx, tx, id)
-		if err == nil && !written.Held {
+		held, err := graphstore.WriteRun(ctx, tx, id)
+		if err == nil && !held {
 			err = fmt.Errorf("the record holds no run %s", id)
 		}
 		return err

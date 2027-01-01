@@ -535,20 +535,19 @@ type BlockIndexing struct {
 // (store.NewWriteBatch over a context store.WithRun gave the run), each of them, and no other
 // block, carries that run's changed_by_run (graphstore.QueueCaused).
 //
-// A block of the document whose row names no node - a row a build before this release wrote,
-// which the backfill has not reached - takes its node and its membership of the document here,
-// whether this version touched its text or not, because the row learns the address of that node
-// in this same pass (the parents' projection) and the foreign key on it is checked inside the
-// statement that writes it.
+// A block of the document whose row names no node - a row a build before this release wrote -
+// takes its node and its membership of the document here, whether this version touched its text or
+// not, because the row learns the address of that node in this same pass (the parents' projection)
+// and the foreign key on it is checked inside the statement that writes it.
 //
 // A pass over a document that holds this build's mark (store_owed_at, blockStand.owed) is the
 // drain of that mark, and it names the node of every block_refs row of the document that names
 // none as well, stating the link that row projects (queueBlockRefs). The mark is set where this
-// build leaves the document's blocks to a later pass - the backfill, a deferred version, a
-// re-index owed - and the release before this one can index the document before that pass runs,
-// which writes its rows with no node. A row of a pair that survives is what that release leaves,
-// and a pass that named a row's node only when it inserted the row would leave it naming none
-// until someone ran the backfill again. The drain is not the only pass that meets such a row: a
+// build leaves the document's blocks to a later pass - a deferred version, a re-index owed - and
+// the release before this one can index the document before that pass runs, which writes its rows
+// with no node. A row of a pair that survives is what that release leaves,
+// and a pass that named a row's node only when it inserted the row would leave it naming none.
+// The drain is not the only pass that meets such a row: a
 // pass that reads the store's statement as stale names it too (below).
 //
 // Where another release indexed the document after the store last stated its blocks
@@ -1118,36 +1117,26 @@ func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 	`, artifactID, version)
 }
 
-// CurrentPreventionsSQL is the read of every prevented_by tuple the store asserts now at a block
-// whose id is one of the SQL array blocks, each a check that covers a risk, as checked: the newest
-// tuple of each relation into those blocks, kept while it asserts (graphstore.CurrentTupleRead).
-// columns is what it answers, written over checked's from_kind, from_id, kind, to_kind and to_id.
-// Every retraction of such a tuple reads them through PreventionRetractions.
-func CurrentPreventionsSQL(columns, blocks string) string {
-	return `select ` + columns + `
-		from (
-			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id, t.kind, t.from_kind, t.from_id`,
-		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
-		`t.to_kind = '`+BlockNodeKind+`' and t.to_id = any(`+blocks+`) and t.kind = '`+graphstore.TuplePreventedBy+`'`) + `
-		) checked
-		where checked.asserted`
-}
-
 // PreventionRetractions is the retraction of every prevented_by tuple the store asserts now at a
-// block of the SQL array blocks, whose parameters are args (CurrentPreventionsSQL), read through
+// block of the SQL array blocks, whose parameters are args, read through
 // q before its writer's write phase: each dated at, signed by writer and caused by no event
 // (graphstore.NoEvent), in the order of its check and then of its risk. A writer that states them
 // under an event causes them by it with the rest of its facts (graphstore.Caused,
 // graphstore.QueueCaused). It is a writer's read, which answers no reader and so binds no
-// visibility predicate: the one read of the three writers that retract such tuples, each under the
+// visibility predicate: the one read of the two writers that retract such tuples, each under the
 // owner lock (store.LockOwner) of the checks' document it took first - the index pass at the
-// blocks a version drops (retractGonePointers, through the plan's own reader), a retirement at the
-// blocks of the document it retires (docs' retiredPreventions, in its transaction), and the
-// backfill at the checks a process of the release before dropped or retired without retracting
-// them (graphcensus' writeEndedPreventions, in its transaction). Each logs what it retracts in its
-// own words, and appends the retractions in its write phase, after the read.
+// blocks a version drops (retractGonePointers, through the plan's own reader), and a retirement at
+// the blocks of the document it retires (docs' retiredPreventions, in its transaction). Each logs
+// what it retracts in its own words, and appends the retractions in its write phase, after the
+// read.
 func PreventionRetractions(ctx context.Context, q store.Queryer, blocks string, args []any, at time.Time, writer model.Actor) ([]graphstore.Tuple, error) {
-	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, CurrentPreventionsSQL(`checked.from_kind, checked.from_id, checked.to_id`, blocks)+`
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `select checked.from_kind, checked.from_id, checked.to_id
+		from (
+			`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id, t.kind, t.from_kind, t.from_id`,
+		`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.to_kind = '`+BlockNodeKind+`' and t.to_id = any(`+blocks+`) and t.kind = '`+graphstore.TuplePreventedBy+`'`)+`
+		) checked
+		where checked.asserted
 		order by checked.to_id, checked.from_kind, checked.from_id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the prevented_by tuples at the checks: %w", err)

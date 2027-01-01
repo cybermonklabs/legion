@@ -346,9 +346,8 @@ func aWriteOnALensOnARemovedDocumentIsRefusedAsGoneOn(t *testing.T, routes apite
 	}
 
 	d, e := makeLensed("Notes D.md"), makeLensed("Notes E.md")
-	apitest.RemoveAsABuildStatingTheNodeGone(t, rig.Database, d.document)
-	apitest.SweepAsTheTick(t, rig.Database)
-	requireHeld("after D's removal as a build stating its node gone removes it, and the sweep", d, graphstore.StateGone)
+	apitest.RemovedDocument(t, rig.Handler, d.document.ID)
+	requireHeld("after D's removal", d, graphstore.StateGone)
 	apitest.RemoveAsTheReleaseBefore(t, rig.Database, e.document)
 	requireHeld("after E's removal as the release before this one removes it", e, graphstore.StateLive)
 

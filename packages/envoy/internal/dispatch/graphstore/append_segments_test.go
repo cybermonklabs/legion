@@ -81,7 +81,7 @@ func TestAnAppendPastOneStatementLandsInTheOrderOfOne(t *testing.T) {
 			},
 		},
 		{
-			name:     "a write with its cause in hand, as the backfill and the seed write",
+			name:     "a write with its cause in hand, as the seed writes",
 			document: "ORDER-2/spec",
 			write: func(document string) (func(*store.WriteBatch) error, []string) {
 				nodes, relations, values := write(document, cause)

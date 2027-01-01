@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -44,9 +41,7 @@ func TestALowerRulesDrainLeavesAHigherRulesMark(t *testing.T) {
 		t.Errorf("a build of marking rule %d left the version %d of %s unwritten after the lower rule's drain, want it written", w, version, below)
 	}
 
-	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{at}, w); err != nil {
-		t.Fatalf("mark %s at marking rule %d: %v", at, w, err)
-	}
+	markOwed(t, database, w, at)
 	row = blockRowOf(t, database, at)
 	if !row.marked || row.rule != w || row.version == nil || !row.standsAt(*row.version) {
 		t.Fatalf("the higher rule's mark left %s at %s, want it marked by rule %d at its stand: this test proves nothing", at, row, w)
@@ -72,24 +67,6 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 			var marked int64
 			if err := database.Pool.QueryRow(ctx, markVersionedDocuments, []string{document}, rule).Scan(&marked); err != nil {
 				t.Fatalf("run markVersionedDocuments: %v", err)
-			}
-		}},
-		{"markStaleDocuments with markStaleBatch", false, func(t *testing.T, database *store.Store, document string, rule int) {
-			rows, err := database.Pool.Query(ctx, graphcensus.StaleDocumentsStatement, "00000000-0000-0000-0000-000000000000", 200, rule)
-			if err != nil {
-				t.Fatalf("run markStaleDocuments' selection: %v", err)
-			}
-			batch, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatalf("run markStaleDocuments' selection: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, graphcensus.StaleBatchMarkStatement, batch, rule); err != nil {
-				t.Fatalf("run markStaleBatch: %v", err)
-			}
-		}},
-		{"writeBlockBatch's mark", false, func(t *testing.T, database *store.Store, document string, rule int) {
-			if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{document}, rule); err != nil {
-				t.Fatalf("run writeBlockBatch's mark: %v", err)
 			}
 		}},
 		{"oweDocumentIndexStatement", true, func(t *testing.T, database *store.Store, document string, rule int) {
@@ -159,29 +136,6 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 			}
 		})
 	}
-}
-
-func restateAsThePreviousRelease(t *testing.T, database *store.Store, service *Service, document string) int {
-	t.Helper()
-	ctx := context.Background()
-	markdown, blocks, err := service.TextWithBlocks(ctx, document)
-	if err != nil {
-		t.Fatalf("read %s: %v", document, err)
-	}
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	version, versionAt, event := settleVersionAsThePreviousRelease(t, tx, document, markdown)
-	indexVersionAsThePreviousRelease(t, tx, document, version, versionAt, event, markdown, blocks, nil, nil)
-	if _, err := tx.Exec(ctx, `delete from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`, document); err != nil {
-		t.Fatalf("settle the re-index queue's row of %s as the previous release's version write does: %v", document, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return version
 }
 
 func tickWrites(t *testing.T, service *Service) (BlockIndexTick, map[string]bool) {

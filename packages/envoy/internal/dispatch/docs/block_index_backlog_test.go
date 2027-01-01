@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -19,9 +18,7 @@ func TestABuildsBacklogCountsOnlyTheDocumentsItLists(t *testing.T) {
 	left := createOwedDocument(t, database, service, "CORE-1", "", "left", nestedSpec("left"), "")
 	settle(t, database, left)
 	drainBlockIndex(t, service, "seed")
-	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{left}, higherRule); err != nil {
-		t.Fatalf("mark %s at marking rule %d: %v", left, higherRule, err)
-	}
+	markOwed(t, database, higherRule, left)
 	lists := 2
 	for index := range lists {
 		createOwedDocument(t, database, service, "CORE-1", "", fmt.Sprintf("listed-%d", index), shipItSpec, "Ship it.\n")
