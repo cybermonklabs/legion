@@ -5,6 +5,7 @@ package issues_test
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -533,9 +534,9 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	runs, cutNow := runsAndCutsOf(t, rig.RouteTour)
 	early := cutNow()
 	continued := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-0123456789abcdef").Token, testserver.TesterWithEmptyPlan)
-	then, recorded := runs(rig.Issue.Key, ""), cutNow()
-	if len(then) != 1 || then[0].(map[string]any)["id"] != continued.Attempt["id"] {
-		t.Fatalf("before the import is continued the runs are %v, want the record of %v", then, continued.Attempt["id"])
+	held, recorded := runs(rig.Issue.Key, ""), cutNow()
+	if len(held) != 1 || held[0].(map[string]any)["id"] != continued.Attempt["id"] {
+		t.Fatalf("before the import is continued the runs are %v, want the record of %v", held, continued.Attempt["id"])
 	}
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import/continuation", rig.Daemon, continued.Body(continued.Attempt)),
 		continued.Import, continued.Plan, 1)
@@ -545,20 +546,23 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	if before := runs(rig.Issue.Key, early); len(before) != 0 {
 		t.Errorf("at a time after the start of the run and before its record the runs are %v, want none: Dispatch did not hold the run then", before)
 	}
-	requireRunsOfThen(t, then, runs(rig.Issue.Key, recorded), nil)
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), nil)
 
 	task, team, run := continued.Attempt["task"].(string), continued.Attempt["team_run"].(string), continued.Attempt["id"].(string)
 	letGoOf(t, rig, task, team, run, report.LaunchEnd{Attempt: run, Number: 1,
 		BindingID: continued.Attempt["launches"].([]map[string]any)[0]["binding_id"].(string)})
+	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), map[string][]string{run: {"result"}})
 	again := rig.Take(t, task, team)
-	then = runs(rig.Issue.Key, "")
+	then := runs(rig.Issue.Key, "")
 	if len(then) != 2 || then[1].(map[string]any)["id"] != again || then[1].(map[string]any)["attempt"] != float64(2) {
 		t.Fatalf("after the task is taken again the runs are %v, want %s as the second attempt", then, again)
 	}
 	if result := then[0].(map[string]any)["result"]; result != "stopped" {
 		t.Errorf("the continued run that its task let go has the result %q, want stopped", result)
 	}
-	requireRunsOfThen(t, then, runs(rig.Issue.Key, cutNow()), map[string][]string{run: {"result"}, again: {"result"}})
+	letGo := maps.Clone(held[0].(map[string]any))
+	letGo["ended_at"] = then[0].(map[string]any)["ended_at"]
+	requireRunsOfThen(t, []any{letGo, then[1]}, runs(rig.Issue.Key, cutNow()), map[string][]string{run: {"result"}, again: {"result"}})
 }
 
 func TestARunThatAContinuedImportBroughtEndsAsItsReportSays(t *testing.T) {
