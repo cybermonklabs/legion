@@ -5,6 +5,7 @@ package main
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,7 +153,7 @@ func TestAnEndClosesTheConnectionsOnBothSets(t *testing.T) {
 func (s *bothSetsStand) nativeWithoutSignIns(t *testing.T) *nativeHub {
 	t.Helper()
 	for _, hub := range s.native {
-		if !slices.ContainsFunc(hub.connections(t), func(conn *natsserver.ConnInfo) bool { return conn.Name == "envoy-broker-callout" }) {
+		if !slices.ContainsFunc(hub.connections(t), func(conn *natsserver.ConnInfo) bool { return strings.HasPrefix(conn.Name, "envoy-broker-callout") }) {
 			return hub
 		}
 	}
