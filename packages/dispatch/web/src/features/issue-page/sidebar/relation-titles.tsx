@@ -57,7 +57,7 @@ export function relationKeys(issue: IssueDetails): readonly string[] {
   ];
 }
 
-export const RELATION_TITLES_WAIT_MS = 3_000;
+export const RELATION_TITLES_WAIT_MS = 0;
 
 export function useRelationTitlesSettled(issue: IssueDetails, reading: boolean): boolean {
   const references = [...new Set(relationKeys(issue))].map((key) =>
