@@ -2479,8 +2479,9 @@ func goSubtestNames(t *testing.T, raw ...string) []string {
 // leaves a column's subtest in the run when an untouched subtest ran below one of that name, and says
 // that the subtests below a left-out one are left out too. It also leaves a column's subtest in the run
 // when an untouched line that go tool test2json splits, one longer than 4096 bytes with its newline,
-// holds its name, since a subtest whose name makes such a line has no result of its own; a line of
-// 4096 bytes keeps no name. It still refuses a failure on a column both schemas have, a
+// holds its name as a whole element after a /, since a subtest whose name makes such a line has no
+// result of its own; a line of 4096 bytes keeps no name, and neither does an element that a name only
+// begins or a name's empty part before a #. It still refuses a failure on a column both schemas have, a
 // subtest with no untouched result that names no column the candidate adds or only resembles one, a
 // failure on a column that the candidate adds but the untouched schema already has, and a column whose
 // subtest go test names as a subtest that ran on the untouched schema, or as that name followed by #.
@@ -2515,6 +2516,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	const packageChanged = replayModule + "internal/store package failure changed after the candidate migrations"
 	fields := strings.Fields
 	split := "claims.new_field/" + strings.Repeat("x", 5000)
+	stepSplit := "claims.step_args_bytes/" + strings.Repeat("x", 5000)
 	heldLine := func(size int) string {
 		const held = "rollback probe TestOld/claims.new_field/"
 		return held + strings.Repeat("x", size-len(held)-len("\n"))
@@ -2605,6 +2607,12 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column the candidate adds that an untouched line of 4097 bytes with its newline holds, which test2json splits",
 			untouched: fields("claims.deaths"), migrated: fields("claims.deaths claims.new_field"), lines: []string{heldLine(4097)},
 			added: []string{"claims.new_field"}, wantUnknown: []int{1}},
+		{name: "a column the candidate adds whose name begins a longer element of a subtest name that test2json splits on the untouched schema",
+			untouched: []string{"claims.deaths", stepSplit}, migrated: []string{"claims.deaths", stepSplit, "claims.step"}, added: []string{"claims.step"},
+			wantNotRun: []string{"claims.step"}},
+		{name: "a column the candidate adds whose name starts with #, beside a subtest name that test2json splits on the untouched schema",
+			untouched: []string{"claims.deaths", split}, migrated: []string{"claims.deaths", split, "#t.c"}, added: []string{"#t.c"},
+			wantNotRun: []string{"#t.c"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2695,7 +2703,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 // and U+200B are not white space. A column stays in the run when an untouched subtest has its name, or
 // the part of its name before one of its # characters, when its name holds /, when an untouched subtest
 // ran below one of its name, or of the part of its name before one of its # characters, and when an
-// untouched line that go tool test2json splits holds its name or that part.
+// untouched line that go tool test2json splits holds its name or that part as a whole element after a /.
 func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T) {
 	t.Parallel()
 	columns := []string{"claims.launch failures", "claims.bell\ax", "claims.é日本", "claims.bad\xffbyte"}
@@ -2731,10 +2739,13 @@ func TestNewColumnSubtestsGivesEachColumnTheSubtestNameGoTestGives(t *testing.T)
 	}
 
 	split := newReplaySuite()
-	split.cases["split"] = &replayCase{name: "TestOld", long: []string{"=== RUN   TestOld/claims.split/" + strings.Repeat("x", 4096)}}
+	split.cases["split"] = &replayCase{name: "TestOld", long: []string{"=== RUN   TestOld/claims.split/" + strings.Repeat("x", 4096),
+		"\x16    --- PASS: TestOld" + strings.Repeat("x", 4096) + "/claims.passed (0.00s)"}}
 	split.packages["split"] = &replayCase{pkg: "split", long: []string{"=== RUN   TestOld/claims.package/" + strings.Repeat("x", 4096)}}
-	if got := newColumnSubtests(split, []string{"claims.split", "claims.split#01", "claims.package", "claims.new"}); !slices.Equal(got, want) {
-		t.Errorf("newColumnSubtests = %q after the untouched run wrote lines that test2json splits, want %q", got, want)
+	want = goSubtestNames(t, "#t.c", "claims.new", "claims.spl")
+	added = []string{"claims.split", "claims.split#01", "claims.package", "claims.passed", "claims.new", "claims.spl", "#t.c"}
+	if got := newColumnSubtests(split, added); !slices.Equal(got, want) {
+		t.Errorf("newColumnSubtests(%q) = %q after the untouched run wrote lines that test2json splits, want %q", added, got, want)
 	}
 }
 
