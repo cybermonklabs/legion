@@ -682,6 +682,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	listener.Subscribe = append(listener.Subscribe, accountReplies(machineID, storeWords)...)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+".*")
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,

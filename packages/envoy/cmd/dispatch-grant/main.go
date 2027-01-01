@@ -75,7 +75,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *listeners:
 		document, err = renderListeners()
 	case *staged:
-		document, err = renderStaged(natsgrant.DispatchStaged())
+		document, err = renderStaged(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	default:
 		document, err = render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	}
