@@ -23,6 +23,7 @@ import (
 
 func TestScopedCodexRoleInitEntersAnExistingNativeCheckout(t *testing.T) {
 	t.Parallel()
+
 	probe := newKeptRoleInitProbe(t)
 	const native = "/legion/workspaces/acme/widgets/legion-208"
 	probe.checkout(native)

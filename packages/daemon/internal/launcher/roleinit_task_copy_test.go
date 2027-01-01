@@ -144,6 +144,7 @@ func (p *taskCopyPod) file(dir, name string) string {
 // the issue's shared copy keeps neither.
 func TestTwoTaskCopiesInOnePodKeepTheirOwnFiles(t *testing.T) {
 	t.Parallel()
+
 	p := newTaskCopyPod(t)
 	sharedHead := p.layout.Do(p.issue.Dir, "git", "rev-parse", "HEAD")
 	var wg sync.WaitGroup

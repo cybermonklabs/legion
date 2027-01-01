@@ -15,6 +15,7 @@ import (
 
 func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	image := dockerTestImage(t)
+
 	root := t.TempDir()
 	ctx, report := dockerContexts(t)
 	target := startDockerContainer(t, report, root, image)

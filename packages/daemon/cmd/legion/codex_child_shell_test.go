@@ -23,6 +23,7 @@ import (
 
 func TestCodexPinnedChildShellCannotUsePrivateAuthority(t *testing.T) {
 	t.Parallel()
+
 	binary, bun := codexFixturePrograms(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
