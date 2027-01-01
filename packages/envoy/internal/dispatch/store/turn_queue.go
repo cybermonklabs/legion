@@ -101,6 +101,9 @@ type turn struct {
 
 	gaveBack    uint64
 	waitedRound bool
+
+	wantsPlace bool
+	pause      time.Duration
 }
 
 func newTurnQueue(limits TurnLimits) *turnQueue {
@@ -200,12 +203,6 @@ func (q *turnQueue) mayTry(t *turn, inLine bool) bool {
 	return q.mayGo(t, inLine)
 }
 
-func (q *turnQueue) mayStand(t *turn) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	return len(t.known) > 0 && !t.yields() && q.mayGo(t, true)
-}
-
 func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -215,6 +212,7 @@ func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	t.state = turnTrying
 	if inLine {
 		t.state, t.placed = turnInLine, !t.outside
+		t.leavesPause()
 	}
 	if t.placed {
 		q.places++
@@ -332,6 +330,7 @@ func (q *turnQueue) grant(t *turn) {
 	defer q.mu.Unlock()
 	q.leavePlace(t)
 	t.state, t.granted = turnWorking, time.Now()
+	t.leavesPause()
 	q.wakeAll()
 }
 
@@ -358,6 +357,7 @@ func (q *turnQueue) end(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	t.ended = true
+	t.leavesPause()
 	q.leaveEnded(t)
 }
 
@@ -372,6 +372,7 @@ func (q *turnQueue) keepPlace(t *turn) bool {
 	q.leavePlace(t)
 	q.noteWork(t)
 	t.state, t.kept = turnWaiting, true
+	t.leavesPause()
 	clear(t.claims)
 	clear(t.waits)
 	clear(t.found)

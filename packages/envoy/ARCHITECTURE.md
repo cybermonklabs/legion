@@ -2656,6 +2656,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that needs several locks has a place at each of them while it waits for one, but only for the first 10 s of its request's waits (`store.TurnLimits.Release`).
   After that it keeps its place at the busy lock alone, in memory and in Postgres, and takes the others anew once that one is free, so that one stuck issue does not stop the writes of free ones.
   Of these writers, only those that wait for another process stand at a lock in Postgres, and at most eight do at a time, for all locks together, or one less than the pool has connections.
+  While these places are taken, a further writer tries again after pauses that grow to 200 ms, so that many busy issues do not load the database with tries.
+  The writer that has waited longest gets the next free place at once, since one with a long pause would otherwise lose it to a newcomer.
   `store.TurnLimits` can refuse a request that has committed no write of its own, with `429 EDIT_QUEUE_FULL` and nothing stored, for the time that it waited or the requests that it found waiting, and both limits are off.
   While some writes still wait in functions outside the turn, a request that was refused and sent again would lose its place to them each time.
   A write that carries out a row of a Going plan waits 10 s at a time (`store.WithTurnWait`), because its run holds a connection meanwhile, and the row then tries again.

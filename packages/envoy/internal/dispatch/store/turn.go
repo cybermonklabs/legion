@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -256,7 +255,9 @@ func (p *Pool) TurnLimits() TurnLimits {
 // system pool in one order. A writer waits for each earlier one that needs a lock of its own, and
 // for each that is at work on one. Only when no writer of this process stands before it and another
 // process has the lock does it wait in Postgres, as one of TurnLimits.Places writers. While these
-// places are taken, or the busy lock is a row's, it tries again from time to time. A step of the
+// places are taken, it tries again after pauses that grow to 200 ms, and the writer that has waited
+// longest gets a place as soon as one is free. When the busy lock is a row's, it tries again every 10
+// to 30 ms. A step of the
 // server (Pool.InBackground) that waits for one of its locks can go before a try that comes after a
 // busy row. In Postgres it waits for issue trees, then documents, then issues, then projects, for the owners that the
 // opening asks for in one call where the first kind of them stands, and for each other lock where the
@@ -392,8 +393,6 @@ func turnOutcome(granted bool, err error) string {
 	return turnExpired
 }
 
-func elsewherePause() time.Duration { return 10*time.Millisecond + rand.N(20*time.Millisecond) }
-
 func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool, err error) {
 	if w.step != nil {
 		return w.awaitStep(ctx, elsewhere)
@@ -424,15 +423,21 @@ func (w *turnWriter) await(ctx context.Context, elsewhere turnLock) (inLine bool
 	if !elsewhere.rows && w.queue.mayStand(w.turn) {
 		return true, nil
 	}
-	pause := time.NewTimer(elsewherePause())
+	pause := time.NewTimer(w.queue.pauseBeforeNextTry(w.turn, !elsewhere.rows))
 	defer pause.Stop()
-	select {
-	case <-pause.C:
-		return false, nil
-	case <-ctx.Done():
-		return false, ctx.Err()
-	case <-expired:
-		return false, w.expired(elsewhere)
+	for {
+		select {
+		case <-w.turn.wake:
+			if !elsewhere.rows && w.queue.mayStand(w.turn) {
+				return true, nil
+			}
+		case <-pause.C:
+			return false, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-expired:
+			return false, w.expired(elsewhere)
+		}
 	}
 }
 
