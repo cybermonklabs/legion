@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -456,6 +457,78 @@ func TestALandingReadsStackChangedFilesOnceBeforePreflight(t *testing.T) {
 	}}
 	w.step(t)
 	w.requireMerges(t, "after the preflight", "merge-async #2 head-2")
+}
+
+type landingReadBudget struct {
+	context.Context
+	spent *atomic.Int64
+}
+
+func (c landingReadBudget) Deadline() (time.Time, bool) {
+	deadline, ok := c.Context.Deadline()
+	return deadline.Add(-time.Duration(c.spent.Load())), ok
+}
+
+type ordinaryStackFiles struct {
+	*landingGitHub
+	spent *atomic.Int64
+}
+
+func (r ordinaryStackFiles) Changes(_ context.Context, _ string, number int, _ string) (mergebot.MemberChange, error) {
+	r.spent.Add(int64(450 * time.Millisecond))
+	return mergebot.MemberChange{Number: number, Files: []string{"pkg/member.go"}}, nil
+}
+
+func TestALandingKeepsTimeToSendAThirtyLayerStack(t *testing.T) {
+	const depth = 30
+	r := newStagingRig(t)
+	r.group.Members = nil
+	r.group.Size = depth
+	var layers []int
+	for number := 1; number <= depth; number++ {
+		r.group.Members = append(r.group.Members, mergebot.Member{Number: number, Head: fmt.Sprintf("head-%d", number)})
+		layers = append(layers, number)
+	}
+	r.recordGroup(t)
+	_, g := startLandingRig(t, r, layers...)
+	w := waitingLandingOn(t, r, g)
+	var spent atomic.Int64
+	g.onPullRead = func(int) { spent.Add(int64(150 * time.Millisecond)) }
+	w.b.StagingGitHub = ordinaryStackFiles{g, &spent}
+	worker := w.b.Builder
+	w.b.Builder = landingWorkerHook{worker, func(ctx context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
+		spent.Add(int64(3 * time.Second))
+		return worker.Stage(ctx, req)
+	}}
+	lease := w.b.WindowLease
+	w.b.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+		return lease(ctx, func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			return pass(landingReadBudget{ctx, &spent})
+		})
+	}
+	w.step(t)
+	w.requireMerges(t, "after the 30-layer preflight", "merge-async #30 head-30")
+}
+
+func TestALandingIgnoresAConflictAfterTheWindowInputChanges(t *testing.T) {
+	w := newWaitingLanding(t, 1)
+	builder := w.b.Builder
+	w.b.Builder = landingWorkerHook{builder, func(ctx context.Context, _ conflicts.StageRequest) (conflicts.StageAnswer, error) {
+		if _, err := w.p.Exec(ctx, `update merge_window_passes set completed='new-judgment' where repo=$1`, stagingRepo); err != nil {
+			return conflicts.StageAnswer{}, err
+		}
+		return conflicts.StageAnswer{Conflict: &conflicts.StageConflict{Number: 1, Files: []string{"stale-conflict"}}}, nil
+	}}
+	w.step(t)
+	w.requireOpen(t, "after the window input changed during the Git check")
+	w.requireMerges(t, "without a new check against the current judgment")
+	w.b.Builder = builder
+	w.readiness.Evaluation.InputFingerprint = "new-judgment"
+	w.recordGroup(t)
+	w.step(t)
+	w.requireMerges(t, "after the worker checks the current judgment", "merge #1 head-1")
 }
 
 // The journal holds the refusals with their times, so a bot that restarts after one calls again a
