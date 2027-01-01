@@ -7,7 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { backdropOf } from "../../__tests__/dialog-backdrop";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { expectKept, expectReplaced, noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -410,42 +410,72 @@ test("Approve hands the focus on once its write lands", async () => {
   }
 });
 
-test("while its review is out, Approve, Request changes and the change request dialog's controls are held, never disabled", async () => {
-  const user = userEvent.setup();
-  const written = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
-  const approving = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
-  try {
-    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
-    await pressHeld(user, approve, {
-      name: "Approve",
-      sent: () => createArtifactReview.mock.calls.length,
-    });
-    const requestChanges = screen.getByRole("button", { name: "Request changes" });
-    expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
-  } finally {
-    approving.unmount();
+test.each([
+  ["today's issue page", false],
+  ["the new issue page", true],
+] as const)(
+  "while its review is out on %s, Approve, Request changes and the change request dialog's controls are held, never disabled, and only the button of that review says so",
+  async (_where, page) => {
+    const user = userEvent.setup();
+    const written = Promise.withResolvers<ArtifactReview>();
+    const createArtifactReview = answerArtifactReviews().mockImplementation(() => written.promise);
+    const named = page ? { actionsDocument: "spec.md" } : {};
+    const approveWords = page
+      ? { name: "Approve v3 of spec.md", words: "Approve v3" }
+      : { words: "Approve v3" };
+    const changesWords = page
+      ? { name: "Request changes to spec.md", words: "Request changes" }
+      : { words: "Request changes" };
+    const stale = artifact({ latest_version: 3, state: "stale", version: 2 });
+    const approving = renderChip(stale, "header", { ...named, page });
+    try {
+      const approve = screen.getByRole("button", { name: /^Approve v3/ }) as HTMLButtonElement;
+      const requestChanges = screen.getByRole("button", { name: /^Request changes/ });
+      expectWords(approve, approveWords);
+      await pressHeld(user, approve, {
+        busy: { words: "Approving…" },
+        name: "Approve",
+        sent: () => createArtifactReview.mock.calls.length,
+      });
+      expect(heldNotDisabled(requestChanges as HTMLButtonElement, "Request changes")).toBe(true);
+      expectWords(requestChanges, changesWords);
+    } finally {
+      approving.unmount();
+    }
+    const changing = renderChip(stale, "header", { ...named, page });
+    try {
+      const approve = screen.getByRole("button", { name: /^Approve v3/ });
+      const opener = screen.getByRole("button", { name: /^Request changes/ });
+      await user.click(opener);
+      const shown = screen.getByRole("dialog", { name: "Request changes" });
+      const dialog = within(shown);
+      const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
+      await user.click(box);
+      await user.paste("Needs another pass");
+      await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
+        busy: { words: "Submitting…" },
+        name: "the dialog's Request changes",
+        sent: () => createArtifactReview.mock.calls.length - 1,
+      });
+      expect(heldNotDisabled(box, "the reason box")).toBe(true);
+      if (!page) {
+        const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
+        expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
+      }
+      await user.click(backdropOf(shown));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expectWords(opener, { words: "Submitting…" });
+      expect(opener).toHaveAttribute("aria-disabled", "true");
+      expectWords(approve, approveWords);
+      await act(async () => written.reject(new ApiError(403, { error: "no" })));
+      await waitFor(() => expectWords(opener, changesWords));
+    } finally {
+      written.reject(new Error("the connection dropped"));
+      createArtifactReview.mockRestore();
+      changing.unmount();
+    }
   }
-  const changing = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
-  try {
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    const dialog = within(screen.getByRole("dialog", { name: "Request changes" }));
-    const box = dialog.getByLabelText("Reason") as HTMLTextAreaElement;
-    await user.click(box);
-    await user.paste("Needs another pass");
-    await pressHeld(user, dialog.getByRole("button", { name: "Request changes" }), {
-      name: "the dialog's Request changes",
-      sent: () => createArtifactReview.mock.calls.length - 1,
-    });
-    expect(heldNotDisabled(box, "the reason box")).toBe(true);
-    const cancel = dialog.getByRole("button", { name: "Cancel" }) as HTMLButtonElement;
-    expect(heldNotDisabled(cancel, "Cancel")).toBe(true);
-  } finally {
-    written.reject(new Error("the connection dropped"));
-    createArtifactReview.mockRestore();
-    changing.unmount();
-  }
-});
+);
 
 test("approving again after a stopped approval and a change request goes under its own key", async () => {
   jest.useFakeTimers();
@@ -750,51 +780,6 @@ test("Request changes hands the focus on once its write lands", async () => {
     view.unmount();
     stopFixup();
     createReview.mockRestore();
-  }
-});
-
-test("outside NoTooltips, Request changes on the chip says it is busy once its dialog closes while the review is sent", async () => {
-  const user = userEvent.setup();
-  const answer = Promise.withResolvers<ArtifactReview>();
-  const createArtifactReview = answerArtifactReviews().mockReturnValue(answer.promise);
-  const view = renderChip(artifact({ latest_version: 3, state: "awaiting" }), "header");
-  try {
-    const opener = screen.getByRole("button", { name: "Request changes" });
-    act(() => opener.focus());
-    await user.keyboard("{Enter}");
-    const dialog = screen.getByRole("dialog", { name: "Request changes" });
-    await user.type(within(dialog).getByLabelText("Reason"), "Needs another pass");
-    act(() => within(dialog).getByRole("button", { name: "Request changes" }).focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(1));
-    await user.click(backdropOf(dialog));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(opener).toHaveAttribute("aria-disabled", "true");
-    const said = [
-      opener.textContent,
-      opener.getAttribute("aria-label"),
-      opener.getAttribute("aria-description"),
-    ].join(" ");
-    expect(said).toContain("…");
-  } finally {
-    await act(async () => {
-      answer.resolve({
-        actor: { id: "alice", kind: "user" },
-        artifact_id: "artifact-1",
-        ask_id: null,
-        carries_version: null,
-        content_sha256: null,
-        content_sha256_source: null,
-        created_at: "2026-09-11T00:00:00Z",
-        id: "review-1",
-        kind: "person",
-        reason: "Needs another pass",
-        state: "changes_requested",
-        version: 3,
-      });
-    });
-    createArtifactReview.mockRestore();
-    view.unmount();
   }
 });
 
@@ -2501,8 +2486,11 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
     expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
 
-    const approve = screen.getByRole("button", { name: "Approve" });
+    const approve = screen.getByRole("button", { name: "Approving…" });
     expect(approve).toHaveAttribute("aria-disabled", "true");
+    expectWords(screen.getByRole("button", { name: "Request changes" }), {
+      words: "Request changes",
+    });
     await user.click(approve);
     expect(createArtifactReview).toHaveBeenCalledTimes(2);
 
@@ -2513,6 +2501,7 @@ test("a kept Approve's Retry holds Approve while it is out, and Dispatch's refus
       expect(screen.getByRole("alert").textContent).toBe("only a reviewer approvesRetry")
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expectWords(approve, { words: "Approve" });
     expect(screen.getByTestId("pending-writes").textContent).toContain("only a reviewer approves");
     expect(afterWrites.rows()).toHaveLength(1);
   } finally {
@@ -2638,7 +2627,9 @@ test("unknown outcome: a remounted chip holds Approve busy while Pending changes
     await waitFor(() => expect(createArtifactReview).toHaveBeenCalledTimes(2));
     expect(createArtifactReview.mock.calls[1]?.[2].key).toBe(originalKey);
 
-    const approve = within(screen.getByTestId("chip")).getByRole("button", { name: "Approve" });
+    const approve = within(screen.getByTestId("chip")).getByRole("button", {
+      name: "Approving…",
+    });
     expect(approve).toHaveAttribute("aria-disabled", "true");
     await user.click(approve);
     expect(createArtifactReview).toHaveBeenCalledTimes(2);
@@ -3621,11 +3612,11 @@ test("Stop trying pressed by key on an Approve that then lands keeps the focus o
     await act(async () => firstAttempt.resolve(approvedReview));
     await tick(1_000);
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Approve" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Approving…" })).toHaveFocus();
 
     await act(async () => readAgain.resolve(artifact({ latest_version: 3, state: "approved" })));
     await tick(1_000);
-    expect(screen.queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Approv(e|ing…)$/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Request changes" })).toHaveFocus();
   } finally {
     writesOf(queryClient).clear();

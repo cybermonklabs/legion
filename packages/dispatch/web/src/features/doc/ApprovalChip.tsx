@@ -461,8 +461,8 @@ interface DocumentReview {
   readonly at?: FormRefusalPress;
 }
 
-function approves(body: unknown): boolean {
-  return typeof body === "object" && body !== null && "state" in body && body.state === "approved";
+function verdictOf(body: unknown): unknown {
+  return typeof body === "object" && body !== null && "state" in body ? body.state : undefined;
 }
 
 export function ApprovalChip({
@@ -519,7 +519,7 @@ export function ApprovalChip({
     label: ({ artifact: reviewed, input }: DocumentReview) =>
       `${input.state === "approved" ? "Approval" : "Change request"} on ${reviewed.name}`,
     made: REVIEW_WORDS.made,
-    replacesRefused: (_press, refused) => approves(refused),
+    replacesRefused: (_press, refused) => verdictOf(refused) === "approved",
     onSettled: () => submitGuard.release(),
     request: ({ artifact: reviewed, input }: DocumentReview) =>
       createArtifactReviewRequest(reviewed.id, input),
@@ -570,6 +570,10 @@ export function ApprovalChip({
   const writes = useWrites();
   const keptRetryRefusal = useRetryRefusal(review.kept?.id);
   const pending = review.isPending || review.keptPending;
+  const verdictOut = review.isPending
+    ? review.variables?.input.state
+    : verdictOf(review.keptPendingRequest?.body);
+  const approving = verdictOut === "approved";
   const send = (press: () => void) => {
     if (refusalNow() === null) submitGuard.guard(press);
   };
@@ -676,7 +680,7 @@ export function ApprovalChip({
   const clearChangeRequestRefusal = () => {
     if (changeRequestRefused && !submitGuard.held()) review.reset();
   };
-  const submittingChanges = page === null && review.isPending && isChangeRequest;
+  const submittingChanges = verdictOut === "changes_requested";
   const requestChangesLabel = submittingChanges ? "Submitting…" : "Request changes";
   const actionNames =
     page === null || actionsDocument === undefined
@@ -807,7 +811,7 @@ export function ApprovalChip({
           <ActionsGroup together={keepActionsTogether}>
             {!approve || approval.state === "approved" ? null : (
               <Button
-                aria-label={actionNames?.approve}
+                aria-label={approving ? undefined : actionNames?.approve}
                 onClickCapture={focusPressed}
                 onClick={(event) => {
                   armHeldClick(event);
@@ -834,12 +838,12 @@ export function ApprovalChip({
                 size={buttonSize}
                 variant="primary"
               >
-                {approveLabel}
+                {approving ? "Approving…" : approveLabel}
               </Button>
             )}
             <Button
               data-acts-at-once={undefined}
-              aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
+              aria-label={submittingChanges ? undefined : actionNames?.requestChanges}
               onClick={(event) => {
                 armHeldClick(event);
                 settledAction.current = null;

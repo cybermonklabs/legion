@@ -111,7 +111,7 @@ export function BlockedByControl({
           ref={editorLeft}
         >
           <PageField
-            {...heldField(isClosed)}
+            {...heldField(isClosed || write.pending)}
             describedBy={formHelp("issue-blocked-by-help", closedId)}
             label={`Issues ${issue.key} waits on`}
             onChange={(event) => onDraft(event.target.value)}

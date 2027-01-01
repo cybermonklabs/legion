@@ -145,12 +145,18 @@ export function IssueLabels({
   );
   const displayLabels = open ? selected : labels;
   const noLabelsToRemove = removeOnly && labels.length === 0;
-  const triggerName = labelsControlName(
-    issueKey,
-    page === null || (removeOnly && !saving) ? null : { labels: displayLabels, saving, words: page }
-  );
+  const savingWords = page?.ANSWER_LINES.saving_labels ?? "Saving labels…";
+  const triggerName =
+    page === null && saving
+      ? savingWords
+      : labelsControlName(
+          issueKey,
+          page === null || (removeOnly && !saving)
+            ? null
+            : { labels: displayLabels, saving, words: page }
+        );
   const triggerText = saving
-    ? (page?.ANSWER_LINES.saving_labels ?? "Saving labels…")
+    ? savingWords
     : removeOnly
       ? triggerName
       : displayLabels.length === 0

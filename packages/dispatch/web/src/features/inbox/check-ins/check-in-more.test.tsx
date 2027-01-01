@@ -1,21 +1,22 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { expectWords, pressHeld } from "../../../__tests__/held-press";
 import { answerRequests } from "../../../__tests__/network";
 import { issueCheckInQuery } from "../../../api/check-ins";
 import { whoAmIQuery } from "../../../api/queries";
 import { DispatchQueryClient } from "../../../api/query-client";
 import { comment, issue } from "../../margin/margin-fixture";
+import { agentsQuery } from "../../refs/agent-registry";
 import { commentQuery } from "../../refs/reference-target";
 import { writesOf } from "../../writes/useWrites";
 import { HeadMenuSectionContext } from "../head-acts";
 import { AskMoreMenu } from "../head-more";
 import { CheckInFoot } from "./CheckInFoot";
-import { CheckInMoreSection } from "./CheckInMoreSection";
+import { CheckInMoreSection, NewCheckInDialog } from "./CheckInMoreSection";
 
 const checkIn = {
   id: "check-in-1",
@@ -41,7 +42,20 @@ const sessionPost = {
   replies: [],
 } as never;
 
-function holdMove(live: typeof checkIn | null = checkIn, beside?: ReactNode) {
+const personPost = { comment: { ...comment, id: "comment-2" }, replies: [] } as never;
+
+const planner = {
+  last_seen: 1_788_960_000_000,
+  machine_id: "machine-a",
+  session_id: "planner",
+  title: "Planner",
+} as never;
+
+function holdMove(
+  live: typeof checkIn | null = checkIn,
+  beside?: ReactNode,
+  { onChooseAgent = () => undefined, post = sessionPost } = {}
+) {
   const user = userEvent.setup();
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -62,7 +76,8 @@ function holdMove(live: typeof checkIn | null = checkIn, beside?: ReactNode) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: live });
-  client.setQueryData(commentQuery("comment-2").queryKey, sessionPost);
+  client.setQueryData(commentQuery("comment-2").queryKey, post);
+  client.setQueryData(agentsQuery().queryKey, [planner]);
   const view = render(
     <QueryClientProvider client={client}>
       <HeadMenuSectionContext
@@ -70,7 +85,7 @@ function holdMove(live: typeof checkIn | null = checkIn, beside?: ReactNode) {
           <CheckInMoreSection
             close={close}
             issueKey={issue.key}
-            onChooseAgent={() => undefined}
+            onChooseAgent={onChooseAgent}
             threadId={threadId}
           />
         )}
@@ -92,7 +107,9 @@ function holdMove(live: typeof checkIn | null = checkIn, beside?: ReactNode) {
     client,
     finish: () => release.resolve(),
     keys,
-    more: screen.getByRole("button", { name: "More" }),
+    get more() {
+      return screen.getByRole("button", { name: "More" });
+    },
     sent,
     user,
     async start(name = "Move it here") {
@@ -215,7 +232,7 @@ test.each([
   ["Pause", "menuitem", "Pause"],
   ["Turn off", "menuitem", "Turn off"],
 ] as const)(
-  "a check-in's line says Saving… while %s is out, and no more once it is refused",
+  "a check-in's line says Saving… and keeps its menu shut while %s is out, and no more once it is refused",
   async (_what, role, name) => {
     const held = holdRefusal(<CheckInFoot checkIn={checkIn} issueKey={issue.key} />, checkIn);
     try {
@@ -225,6 +242,12 @@ test.each([
       await waitFor(() => expect(held.sent).toHaveLength(1));
       expect(screen.getByRole("status").textContent).toBe("Saving…");
       expect(trigger).toHaveAttribute("aria-disabled", "true");
+      await held.user.click(trigger);
+      act(() => trigger.focus());
+      await held.user.keyboard("{Enter}{ArrowDown}");
+      expect(trigger).not.toHaveAttribute("aria-expanded", "true");
+      expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+      expect(held.sent).toHaveLength(1);
 
       await held.refuse();
       expect(await screen.findByText("Not now.")).toBeInTheDocument();
@@ -312,12 +335,16 @@ test.each([
 ] as const)(
   "More opened again while %s is out says so on the pressed row alone, and keeps that row with the focus until the answer, also through the live event",
   async (_what, name, words, live) => {
-    const write = holdMove(live);
+    const write = holdMove(live, <CheckInFoot checkIn={checkIn} issueKey={issue.key} />);
     const { client, more, user } = write;
     try {
       await user.click(more);
       await write.start(name);
-      await user.click(more);
+      const line = screen.getByRole("button", { name: /^(Next check-in|Check-in due)/ });
+      await user.click(line);
+      expect(line).toHaveAttribute("aria-disabled", "true");
+      expect(line).not.toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
       await user.click(more);
       const row = await screen.findByRole("menuitem", { name: words });
       const saying = screen.getAllByRole("menuitem").filter((each) => /…$/.test(each.textContent));
@@ -338,6 +365,35 @@ test.each([
     }
   }
 );
+
+function ChosenAgent(): ReactNode {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <NewCheckInDialog issueKey={issue.key} onClose={() => setOpen(false)} threadId="comment-2" />
+  ) : null;
+}
+
+test("More opened again while the check-in of its dialog is out says so, and opens no second dialog", async () => {
+  const opened = mock(() => undefined);
+  const held = holdMove(null, <ChosenAgent />, { onChooseAgent: opened, post: personPost });
+  const { client, sent, user } = held;
+  try {
+    const dialog = within(await screen.findByRole("dialog"));
+    await user.click(dialog.getByRole("button", { name: "Get a check-in" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    await user.click(held.more);
+    const row = await screen.findByRole("menuitem", { name: "Getting a check-in…" });
+    expect(row).toHaveAttribute("aria-disabled", "true");
+    await user.click(row);
+    expect(opened).not.toHaveBeenCalled();
+    expect(writesOf(client).rows()).toHaveLength(1);
+  } finally {
+    await held.unmount();
+  }
+});
 
 test("while Pause of a check-in's line is out, Move it here in More is held with its own words", async () => {
   const pause = holdMove(checkIn, <CheckInFoot checkIn={checkIn} issueKey={issue.key} />);
