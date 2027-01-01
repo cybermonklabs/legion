@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -169,7 +170,7 @@ func TestOrdinaryGradeTransportRefusesWithoutUpstream(t *testing.T) {
 	t.Parallel()
 	f := newOrdinaryGradeTransportFixture(t)
 	p := f.permit(transportActivity)
-	roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("refused request reached upstream")
 		return nil, nil
 	})
@@ -203,7 +204,7 @@ func TestOrdinaryGradeTransportSettlesAnExpiredReservationWithoutForwarding(t *t
 	f := newOrdinaryGradeTransportFixture(t)
 	deadline := time.Now().Add(-time.Second)
 	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
-	roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		t.Fatal("an expired reservation forwarded a request")
 		return nil, nil
 	})
@@ -259,7 +260,7 @@ func TestOrdinaryGradeTransportAdvancesAuthorizedActivity(t *testing.T) {
 		return nil
 	}
 	calls := 0
-	roundTrip := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		calls++
 		if req.Method != http.MethodGet || req.URL.String() != "https://api.github.com"+transportActivity ||
 			req.Header.Get("Authorization") != "Bearer "+transportToken || budget.reserves != 1 {
@@ -310,7 +311,7 @@ func TestOrdinaryGradeTransportDownloadUsesTwoDebits(t *testing.T) {
 				return nil
 			}
 			var calls int
-			roundTrip := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				calls++
 				if got, ok := req.Context().Deadline(); !ok || !got.Equal(deadline) {
 					t.Fatalf("attempt %d deadline = %v, want %v", calls, got, deadline)
@@ -390,7 +391,7 @@ func TestOrdinaryGradeTransportRefusesUnvalidatedDownloads(t *testing.T) {
 			budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
 			body := &ordinaryGradeTestBody{Reader: strings.NewReader("ignored")}
 			calls := 0
-			roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				calls++
 				if calls != 1 {
 					t.Fatal("storage was contacted for a refused redirect")
@@ -433,7 +434,7 @@ func TestOrdinaryGradeTransportSettlesAfterBodyCancellation(t *testing.T) {
 		}
 		return nil
 	}
-	roundTrip := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		body.Reader = ordinaryGradeTestReader(func([]byte) (int, error) {
 			if end, ok := req.Context().Deadline(); !ok || !end.Equal(deadline) || req.Context().Err() != nil {
 				t.Fatal("GitHub body lost its live lease deadline")
@@ -483,7 +484,7 @@ func TestOrdinaryGradeTransportRedactsFailures(t *testing.T) {
 				}
 			}
 			calls := 0
-			roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				calls++
 				if tc.download && calls == 1 {
 					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {transportSignedURL}}, Body: http.NoBody}, nil
@@ -524,7 +525,7 @@ func TestOrdinaryGradeTransportRetriesOnlySettlement(t *testing.T) {
 		return nil
 	}
 	calls := 0
-	roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		calls++
 		return &http.Response{StatusCode: http.StatusOK, Header: ordinaryGradeTestRate("6000"), Body: body}, nil
 	})
@@ -554,7 +555,7 @@ func TestOrdinaryGradeTransportRejectsOversizeSuccess(t *testing.T) {
 			}
 			return len(buf), nil
 		})}
-		roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+		roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: http.StatusOK, Header: ordinaryGradeTestRate("5000"), Body: body, ContentLength: advertised}, nil
 		})
 		answer, _, err := forwardOrdinaryGradeWithTransport(t.Context(), budget, transportInstallationID, transportToken, f.forward, p, roundTrip)
@@ -580,7 +581,7 @@ func TestOrdinaryGradeTransportSettlesRateOnNotFoundOrGone(t *testing.T) {
 			budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{deadline}}
 			body := &ordinaryGradeTestBody{Reader: strings.NewReader(`{"message":"synthetic upstream failure"}`)}
 			calls := 0
-			roundTrip := ordinaryGradeRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				calls++
 				if req.Header.Get("Authorization") != "Bearer "+transportToken || budget.reserves != 1 {
 					t.Fatal("upstream attempt lacked installation authentication or its debit")
@@ -609,7 +610,7 @@ func TestOrdinaryGradeTransportKeepsRateWhenBodyCloseFails(t *testing.T) {
 	f := newOrdinaryGradeTransportFixture(t)
 	budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{time.Now().Add(time.Minute)}}
 	body := &ordinaryGradeTestBody{Reader: strings.NewReader("private upstream body"), closeErr: errors.New("synthetic close failure")}
-	roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+	roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusGone, Header: ordinaryGradeTestRate("5000"), Body: body}, nil
 	})
 	answer, remaining, err := forwardOrdinaryGradeWithTransport(t.Context(), budget, transportInstallationID, transportToken, f.forward, f.permit(transportActivity), roundTrip)
@@ -640,7 +641,7 @@ func TestOrdinaryGradeTransportIgnoresUnverifiedRateHeaders(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOrdinaryGradeTransportFixture(t)
 			budget := &ordinaryGradeTestBudget{t: t, deadlines: []time.Time{time.Now().Add(time.Minute)}}
-			roundTrip := ordinaryGradeRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			roundTrip := roundtrip.Func(func(*http.Request) (*http.Response, error) {
 				header := ordinaryGradeTestRate("6341")
 				tc.change(header)
 				return &http.Response{StatusCode: http.StatusOK, Header: header, Body: io.NopCloser(strings.NewReader(f.activity))}, nil

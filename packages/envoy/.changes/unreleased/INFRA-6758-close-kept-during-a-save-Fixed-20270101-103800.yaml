@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  On the new issue page, Close issue or Reopen pressed while the title, the route or the parent is being saved now reads "Closing…" or "Reopening…" and is sent once that save has ended, also when the save was refused. Before, the button refused the press until the save had ended. The press is not sent when the save found that the issue or its project is gone or out of reach.
+time: 2027-01-01T10:37:59Z
+custom:
+  Issue: INFRA-6758

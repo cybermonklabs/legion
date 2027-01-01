@@ -15,7 +15,7 @@ var browserCredential = &Credential{Scopes: Scopes}
 
 // BrowserActor is the caller a person's signed-in browser is: the person, with the cookie's
 // credential, so access.Resolve, which reads the credential, reads it as the browser it is. A later
-// slice builds the caller of every reader of a cookie here: api's optionalActor, the GitHub proxy
+// slice builds the caller of every reader of a cookie here: api's OptionalActor, the GitHub proxy
 // and the document socket.
 func BrowserActor(login string) Actor {
 	return Actor{Kind: "user", ID: login, Credential: browserCredential}
