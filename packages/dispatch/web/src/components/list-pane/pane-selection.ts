@@ -90,6 +90,7 @@ export interface PaneSelectionOptions<Row extends ListRow> {
   openFoldedBand: (key: string) => void;
   opensUnlisted: boolean;
   pane: boolean;
+  placeKeptAtBack?: () => boolean;
   presented: RefObject<readonly PlacedRow<Row>[]>;
   region: RefObject<HTMLElement | null>;
   replyUnderWay: (row: Row) => boolean;
@@ -141,6 +142,7 @@ export function usePaneSelection<Row extends ListRow>({
   ownSendLanded,
   ownSendHeld,
   pane,
+  placeKeptAtBack = () => false,
   presented,
   region,
   replyUnderWay,
@@ -507,7 +509,8 @@ export function usePaneSelection<Row extends ListRow>({
         selectedId !== undefined &&
         (ownSendLanded(selectedId) ||
           (paneSubject.current?.kept !== true &&
-            !candidates.some((row) => idOf(row) === selectedId)))
+            !candidates.some((row) => idOf(row) === selectedId) &&
+            !(opensUnlisted && stillListed(selectedId))))
       ) {
         select(undefined);
       }
@@ -650,6 +653,7 @@ export function usePaneSelection<Row extends ListRow>({
     if (!pane || columns || left === undefined || selectedId !== undefined) {
       return;
     }
+    if (placeKeptAtBack()) return;
     if (focusTo.current?.acted.has(left) === true) return;
     if (answerRecorded(left)) return;
     const row = rowElement(left);

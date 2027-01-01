@@ -33,6 +33,7 @@ import { useInboxHandOff } from "./useInboxHandOff";
 import {
   type InboxMode,
   type ListFoot,
+  scrollsInItself,
   useInboxLayout,
   usePhoneItem,
   useReadingViewPlace,
@@ -507,6 +508,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     ownSendLanded: (id) => ownSend.landed(id),
     ownSendHeld: (row) => ownSend.held(row),
     pane: split,
+    placeKeptAtBack: () => scrollsInItself(listScroller.current),
     presented: drawn,
     region: regionRef,
     replyUnderWay: (row) => acts.replyUnderWay(row, list),
@@ -836,6 +838,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
         <ViewportAnchor
           arriving={reasons.arriving}
           className="space-y-4"
+          enabled={() => mode === "columns" || !scrollsInItself(listScroller.current)}
           group="data-inbox-section"
           item={ROW_ATTRIBUTE}
           leaving={(id) =>
@@ -886,7 +889,13 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     shown: marks.shown,
     takeHandOff: paneSelection.takeHandOff,
   });
-  useReadingViewPlace({ foot, listScroller, open: barOpenRow, region: regionRef });
+  useReadingViewPlace({
+    foot,
+    list: listRef,
+    listScroller,
+    open: barOpenRow,
+    region: regionRef,
+  });
   const phoneItem = usePhoneItem(
     (delta) => paneSelection.neighbour(delta) !== undefined,
     move,

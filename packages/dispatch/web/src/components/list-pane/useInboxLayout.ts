@@ -170,10 +170,15 @@ interface ListPlace {
   readonly top: number;
 }
 
-function scrollsInItself(box: HTMLElement | null): box is HTMLElement {
+export function scrollsInItself(box: HTMLElement | null): box is HTMLElement {
   if (box === null) return false;
   const { overflowY } = getComputedStyle(box);
   return overflowY === "auto" || overflowY === "scroll";
+}
+
+function focusFell(): boolean {
+  const active = document.activeElement;
+  return active === null || active === document.body || !active.isConnected;
 }
 
 function rowIn(scroller: HTMLElement, id: string | undefined): HTMLElement | null {
@@ -211,11 +216,13 @@ function showTheRow(scroller: HTMLElement, row: HTMLElement, foot: ListFoot | un
 
 export function useReadingViewPlace({
   foot,
+  list,
   listScroller,
   open,
   region,
 }: {
   readonly foot: ListFoot | undefined;
+  readonly list: RefObject<HTMLElement | null>;
   readonly listScroller: RefObject<HTMLElement | null>;
   readonly open: string | undefined;
   readonly region: RefObject<HTMLElement | null>;
@@ -267,6 +274,7 @@ export function useReadingViewPlace({
       if (Math.abs(moved) >= 1) scroller.scrollTop += moved;
     }
     const row = rowIn(scroller, was);
+    if (focusFell()) (row ?? list.current)?.focus({ preventScroll: true });
     const stepped = back !== undefined && back.row !== was;
     if (row === null || !(covered || stepped)) return;
     const look = () => {
@@ -276,7 +284,7 @@ export function useReadingViewPlace({
     look();
     const frame = requestAnimationFrame(look);
     return () => cancelAnimationFrame(frame);
-  }, [listScroller, open, region]);
+  }, [list, listScroller, open, region]);
   const footShown = foot?.shown === true;
   useLayoutEffect(() => {
     const row = showing.current;
