@@ -837,10 +837,10 @@ func TestBundleRouteRunResultNamesTheTarget(t *testing.T) {
 
 // Lead decision on review finding 2: on the direct route the Job records its target before it
 // builds on every attempt. A request that carries a commit for a run with no record records that
-// commit in both buckets and builds it, and a later attempt with no commit builds that commit,
-// fetched by ID, not the branch tip. When another attempt recorded another commit first, the
-// create is refused, the Job reads that record and refuses the attempt before any build: its run
-// result names the recorded target and its reason names both commits.
+// commit in both buckets before its build; when that build fails, a later attempt with no commit
+// builds that commit, fetched by ID, not the branch tip. When another attempt recorded another
+// commit first, the create is refused, the Job reads that record and refuses the attempt before
+// any build: its run result names the recorded target and its reason names both commits.
 //
 // Not parallel: the Cloud Storage and metadata clients read emulator endpoints from the process
 // environment, and the fixture replaces http.DefaultTransport to answer the GitHub lookup.
@@ -864,6 +864,8 @@ func TestDirectRouteRecordsASuppliedCommitBeforeItBuilds(t *testing.T) {
 						f.fake.put(bucket, name, body, f.fake.now())
 					}
 				})
+			} else {
+				f.failBuilds(t, true)
 			}
 			err := Execute(t.Context(), jobspec.Full, req, io.Discard)
 			receipt := f.receipt(t, job, targetFirstPod)
@@ -886,14 +888,15 @@ func TestDirectRouteRecordsASuppliedCommitBeforeItBuilds(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatalf("the request naming %s failed: %v", supplied, err)
+			if err == nil {
+				t.Fatalf("the request naming %s succeeded although its engine build fails", supplied)
 			}
 			for _, bucket := range []string{publicationWest, publicationCentral} {
 				if record, ok := f.stored(t, bucket, req.Run); !ok || record.Commit != supplied || record.PodUID != targetFirstPod {
 					t.Fatalf("%s target record = %+v (present %t), want the request's commit %s recorded by pod %s", bucket, record, ok, supplied, targetFirstPod)
 				}
 			}
+			f.failBuilds(t, false)
 			later := f.req
 			later.Attempt = 2
 			t.Setenv("POD_UID", targetSecondPod)
@@ -1102,8 +1105,13 @@ func TestDirectRouteSkipCheckReadsBothConfiguredBuckets(t *testing.T) {
 			for _, region := range tc.publishTo {
 				req.Buckets[region] = f.req.Buckets[region]
 			}
+			client, err := codegraphbases.NewClient(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
 			task := &buildJob{kind: jobspec.Full, request: req}
-			backend := jobStorage{store: f.store, request: req, job: task}
+			backend := jobStorage{store: &codegraphbases.Store{Client: client, Now: f.fake.now}, request: req, job: task}
 			if got := backend.newestNamesTarget(t.Context(), target); got != tc.skip {
 				t.Fatalf("the skip check publishing to %v = %t, want %t", tc.publishTo, got, tc.skip)
 			}
