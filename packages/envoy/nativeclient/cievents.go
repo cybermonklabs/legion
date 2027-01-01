@@ -40,9 +40,6 @@ func (e *CIEvent) without(reason CIEventReason) *CIEvent {
 
 func (b *inbox) asksForText(key string, c native.SessionMailCopy, now time.Time) (isAwaited bool) {
 	l := &b.lookup
-	if l.key != key && b.isAsked(l.key) {
-		return true
-	}
 	mayAsk := b.online && !l.beat && !now.Before(l.until) && b.mayGo(aLookup, now)
 	switch {
 	case l.silenceIsOver.IsZero():
@@ -51,8 +48,10 @@ func (b *inbox) asksForText(key string, c native.SessionMailCopy, now time.Time)
 		l.silentSince, l.silenceIsOver = now, now.Add(ciLaterWait)
 	}
 	if !now.Before(l.silenceIsOver) {
-		l.key = ""
 		return false
+	}
+	if l.key != key && b.isAsked(l.key) {
+		return true
 	}
 	if l.key != key {
 		l.key, l.boxCall = key, boxCall{at: l.earliest(now), until: l.until, beat: l.beat}
@@ -73,7 +72,7 @@ func (b *inbox) asksForText(key string, c native.SessionMailCopy, now time.Time)
 }
 
 func (b *inbox) isAsked(key string) bool {
-	if key == "" {
+	if g := b.regiven.item(key); key == "" || g != nil && g.isGone {
 		return false
 	}
 	i := b.itemAt(key)

@@ -109,34 +109,37 @@ func TestSessionMail_CI2_WhatBecameOfAnEventReachesTheHost(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "each status once, and the program starts anew", func(t *testing.T, r *mailRig) {
 		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
-			if q.Verb != native.SessionCallVerbRead || q.one.LogSeq != 30 {
-				return nil
+			switch {
+			case q.Verb == native.SessionCallVerbRead && q.one.LogSeq == 30:
+				return &mailTreatment{answer: func(q mailRequest) []byte {
+					return []byte(fmt.Sprintf(`{"request_id":%q,"result":{"status":"a_later_word"}}`, q.id))
+				}}
+			case q.Verb == native.SessionCallVerbRead && q.one.LogSeq == 60:
+				return &mailTreatment{answer: unreadable}
 			}
-			return &mailTreatment{answer: func(q mailRequest) []byte {
-				return []byte(fmt.Sprintf(`{"request_id":%q,"result":{"status":"a_later_word"}}`, q.id))
-			}}
+			return nil
 		})
 		for _, status := range []string{
-			native.SessionReadOneStatusTooLarge, native.SessionReadOneStatusEnded, native.SessionReadOneStatusEnded,
-			native.SessionReadOneStatusMessage, native.SessionReadOneStatusNotForYou,
+			native.SessionReadOneStatusTooLarge, native.SessionReadOneStatusEnded, native.SessionReadOneStatusMessage,
+			native.SessionReadOneStatusMessage, native.SessionReadOneStatusNotForYou, native.SessionReadOneStatusMessage,
 		} {
 			r.svc.storesEvent(became(status))
 		}
 		r.signedIn(topicOne)
 		after(10 * time.Second)
-		r.host.got("reference 1", "reference 2", "reference 3", "event 4")
-		want := []string{"1 acme/widgets completed too_large", "2 acme/widgets completed ended", "3 acme/widgets completed ended"}
+		r.host.got("reference 1", "reference 2", "reference 3", "event 4", "reference 6")
+		want := []string{"1 acme/widgets completed too_large", "2 acme/widgets completed ended", "3 acme/widgets completed ended", "6 acme/widgets completed ended"}
 		if reasons := r.host.events(); !slices.Equal(reasons, want) {
 			t.Errorf("the host hears %q of the events without a text, want %q", reasons, want)
 		}
-		r.svc.placeIs(5)
-		if h := r.svc.state().handled; h == nil || h.MessageID != messageID(4) {
-			t.Errorf("the service knows %+v as handled last, want the fourth", h)
+		r.svc.placeIs(6)
+		if h := r.svc.state().handled; h == nil || h.MessageID != messageID(6) {
+			t.Errorf("the service knows %+v as handled last, want the sixth", h)
 		}
 		r.Session.Close()
 		r.start()
 		after(time.Minute)
-		r.host.got("reference 1", "reference 2", "reference 3", "event 4")
+		r.host.got("reference 1", "reference 2", "reference 3", "event 4", "reference 6")
 	})
 	playsMail(t, "nothing but an event that is not for the session", func(t *testing.T, r *mailRig) {
 		r.svc.storesEvent(became(native.SessionReadOneStatusNotForYou))
@@ -273,5 +276,31 @@ func TestSessionMail_CI_AnEventThatIsGivenAgainComesWithItsText(t *testing.T) {
 				t.Errorf("the service still has %+v to give", *r.svc.again)
 			}
 		})
+	})
+}
+
+func TestSessionMail_CI_ALookupThatLeavesTheMemoryHoldsNoOther(t *testing.T) {
+	t.Parallel()
+	playsMail(t, "the service gives the first event again no more", func(t *testing.T, r *mailRig) {
+		r.signedIn(topicOne)
+		r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		after(time.Second)
+		isLost := true
+		r.svc.treats(func(q mailRequest, _ int) *mailTreatment {
+			return &mailTreatment{loseRequest: isLost && q.Verb == native.SessionCallVerbRead}
+		})
+		r.operatorGives(1_000, 1, 1)
+		for range 200 {
+			if after(time.Second); len(r.svc.sent(native.SessionCallVerbRead)) > 1 {
+				break
+			}
+		}
+		r.svc.with(func() { r.svc.again = nil })
+		isLost = false
+		r.breaks()
+		after(5 * time.Second)
+		r.svc.storesEvent(became(native.SessionReadOneStatusMessage))
+		after(time.Second)
+		r.host.got("event 1", "event 2")
 	})
 }
