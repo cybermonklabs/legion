@@ -247,7 +247,7 @@ def install(host: tuple[str, ...]) -> None:
     what that asks is not told."""
     global own, _libraries, _is_installed
     own = host
-    installed = os.path.dirname(__file__), sys.prefix, sys.base_prefix, "/usr"
+    installed = os.path.dirname(__file__), *_places.of_python(), "/usr"
     _libraries = (*host, *(os.path.join(path, "") for path in installed))
     if _is_installed:
         return

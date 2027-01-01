@@ -244,9 +244,10 @@ lib.watch_keep.argtypes = [ctypes.c_char_p]
 lib.watch_places.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
 sys.path.append(sys.argv[3])
 from incremental_watch._library import told_look
+from incremental_watch._places import of_python
 notes = sys.argv[1]
 # As the package does before a stage: this Python's own C modules are installed, and not each Python lies below /usr.
-installed = os.getcwd(), "/usr", "/lib", "/lib64", sys.base_prefix, os.path.realpath(sys.base_prefix)
+installed = os.getcwd(), "/usr", "/lib", "/lib64", *of_python(), os.path.realpath(sys.base_prefix)
 told = b"".join(os.fsencode(os.path.join(place, "")) + bytes(1) for place in installed)
 answer = lib.watch_places(told, len(told)) or lib.watch_begin(notes.encode())
 if answer:
