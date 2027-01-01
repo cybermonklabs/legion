@@ -91,10 +91,10 @@ func (s *Server) LookUpRoleHolderReply(ctx context.Context, route string, attemp
 	case "role":
 		holder, err := s.Deps.Envoy.Role(ctx, parsed.ID)
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
-			slog.Warn("dispatch: the Envoy listener did not say who holds a role",
+			slog.Warn("dispatch: Envoy did not say who holds a role",
 				append([]any{"code", apicode.EnvoyUnavailable.Name(), "operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 			return verdict, core.Errorf(apicode.EnvoyUnavailable,
-				"the Envoy listener did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
+				"Envoy did not say who holds %s, so Dispatch cannot tell whether this session may answer this delivery", route)
 		}
 		verdict.named = err == nil && holder.SessionID == actor.ID && holder.State == dispatchenvoy.StateLive
 	case "session":

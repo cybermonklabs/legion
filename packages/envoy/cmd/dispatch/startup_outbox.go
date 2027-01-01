@@ -2,16 +2,19 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const owedCopiesTimeout = 5 * time.Second
@@ -67,7 +70,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.UnsentReads = database.Pool
 		holders := roles.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
 		deps.Publisher, deps.KeptLanes, deps.LaneWindow = replyPath, replyPath, startup.outboxLaneWindow
-		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roles.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
@@ -114,7 +117,26 @@ func (startup *startupState) roleHolderDeps(database *store.Store) outbox.Deps {
 	deps := outbox.Deps{Store: database}
 	if startup.natsClient != nil {
 		holders := roles.NewBuckets(startup.natsClient, startup.boot.RoleHolderWindows)
-		deps.RoleClaims, deps.Sessions = holders, holders
+		deps.RoleClaims, deps.Sessions = startup.roleClaims(holders), holders
 	}
 	return deps
+}
+
+// roleClaims is where this process reads who holds a role: the role service where a directory of it asks
+// there too, so that the two name one holder under one epoch, and else bucket.
+func (startup *startupState) roleClaims(bucket roles.ClaimStore) roles.ClaimStore {
+	if startup.roleHolders == nil {
+		return bucket
+	}
+	return roleLeases{startup.roleHolders}
+}
+
+type roleLeases struct{ holders *dispatchenvoy.RoleReader }
+
+func (l roleLeases) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	holder, err := l.holders.Holder(ctx, role)
+	if errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		return roleresolution.RoleClaim{}, nil
+	}
+	return roleresolution.RoleClaim{HolderSessionID: holder.SessionID, BoundEpoch: holder.Epoch}, err
 }

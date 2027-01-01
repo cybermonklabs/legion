@@ -20,17 +20,16 @@
 // The script holds every other process - NATS, the broker that answers its auth callout, the
 // listener, the OIDC issuer - except Envoy's role service, which the cases at
 // DISPATCH_ROLE_DELIVERY=service start and stop here, and two stand-ins of the cases at
-// DISPATCH_SESSION_DELIVERY=envoy: the listener that Dispatch sees, which serves it the holder of a
-// role alone, and the broker that tells the listener what a session's token holds. It hands this
-// driver the environment Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV,
-// which is the whole of that process's environment. Dispatch is the driver's because every case
-// kills it at a moment only the driver knows: right after a write's answer, or once the server has
-// logged that it holds a write before its commit. Each start serves on a copy of the one listening
-// socket the script's keeper holds for the run (lib/held-port.py `exec --from`), so every server of
-// the run serves the port the script named before the first one started. The pid file names the
-// process the driver has running, with the start time the kernel gave it (record_pid_file,
-// lib/process-tree.sh), so the script's cleanup ends one a failed run left behind and signals no
-// stranger that took the pid since.
+// DISPATCH_SESSION_DELIVERY=envoy: the listener that Dispatch sees, which serves it no route, and the
+// broker that tells the listener what a session's token holds. It hands this driver the environment
+// Dispatch runs with as a JSON object in DELIVERY_INTENTS_E2E_DISPATCH_ENV, which is the whole of
+// that process's environment. Dispatch is the driver's because every case kills it at a moment only
+// the driver knows: right after a write's answer, or once the server has logged that it holds a write
+// before its commit. Each start serves on a copy of the one listening socket the script's keeper
+// holds for the run (lib/held-port.py `exec --from`), so every server of the run serves the port the
+// script named before the first one started. The pid file names the process the driver has running,
+// with the start time the kernel gave it (record_pid_file, lib/process-tree.sh), so the script's
+// cleanup ends one a failed run left behind and signals no stranger that took the pid since.
 //
 // Each case prints `== <case>`, what it read, then `ok <case>` or `FAIL <case>: <why>`; every case
 // runs, a summary line follows, and the exit status is 1 when any case failed. With
@@ -166,6 +165,8 @@ const stoppedSession = "dintents-stopped";
 const memberSession = "dintents-member";
 const outsideSession = "dintents-outside";
 const privateProject = "DPV";
+const asideSession = "dintents-aside";
+const asideRole = "dintents-aside-role";
 const serviceCases = new Set([
   "mention-role-service",
   "mention-role-moved-service",
@@ -173,7 +174,7 @@ const serviceCases = new Set([
   "role-unheld",
   "controller-feed",
 ]);
-const nativeCases = new Set(["native-running", "native-stopped", "native-private"]);
+const nativeCases = new Set(["native-running", "native-stopped", "native-private", "native-role"]);
 /** The stand-ins' one NATS connection, as a plugin mints one string per connection of its own. */
 const epoch = `dintents-${process.pid}`;
 /** What tells this run's writes from any other's in a frame the listener relayed. */
@@ -471,19 +472,12 @@ async function roleServiceFault(from: number): Promise<string | undefined> {
 
 // --- the Dispatch process -----------------------------------------------------------------------
 
-/** What Dispatch asks of the listener over HTTP at DISPATCH_SESSION_DELIVERY=envoy, other than who
- *  holds a role. */
+/** What Dispatch asks of the listener over HTTP at DISPATCH_SESSION_DELIVERY=envoy. */
 const askedOfTheListener: string[] = [];
-const rolesAlone = Bun.serve({
+const noRoutes = Bun.serve({
   fetch: (request) => {
-    const { pathname, search } = new URL(request.url);
-    if (request.method === "GET" && pathname.startsWith("/v1/roles/")) {
-      const headers = new Headers(request.headers);
-      headers.delete("host");
-      return fetch(new URL(`${pathname}${search}`, listenerUrl), { headers });
-    }
-    askedOfTheListener.push(`${request.method} ${pathname}`);
-    return new Response("this run serves Dispatch the roles alone", { status: 503 });
+    askedOfTheListener.push(`${request.method} ${new URL(request.url).pathname}`);
+    return new Response("this run serves Dispatch no route of the listener", { status: 503 });
   },
   hostname: "127.0.0.1",
   port: 0,
@@ -496,7 +490,7 @@ const ways = {
     DISPATCH_PRIVATE_SWITCH: privateProject,
     DISPATCH_ROLE_DELIVERY: "service",
     DISPATCH_SESSION_DELIVERY: "envoy",
-    ENVOY_URL: rolesAlone.url.origin,
+    ENVOY_URL: noRoutes.url.origin,
   },
   service: { DISPATCH_ROLE_DELIVERY: "service" },
 } satisfies Record<string, Record<string, string>>;
@@ -671,13 +665,14 @@ function atListener(
 async function registerSession(
   session: string,
   topics: string[] = [],
-  as?: ScopedSession
+  as?: ScopedSession,
+  capabilities = ["steer", "aside", "btw"]
 ): Promise<void> {
   const answer = (await atListener(
     "POST",
     "/v1/interests/subscribe",
     {
-      capabilities: ["steer", "aside", "btw"],
+      capabilities,
       delivery: { consumer: true, epoch },
       dir: `/tmp/dispatch-delivery-intents/${session}`,
       driving: true,
@@ -925,11 +920,11 @@ function agentMessage(session: string, marker: string): Promise<unknown> {
   });
 }
 
-function roleMessage(marker: string): Promise<unknown> {
+function roleMessage(marker: string, to = role, delivery = "aside"): Promise<unknown> {
   return asPerson("POST", `/api/v1/issues/${encodeURIComponent(issueKey)}/messages`, {
-    body: `${marker} - a direct message to role:${role}.`,
-    delivery: "aside",
-    target: `role:${role}`,
+    body: `${marker} - a direct message to role:${to}.`,
+    delivery,
+    target: `role:${to}`,
   });
 }
 
@@ -962,23 +957,31 @@ function broadcast(marker: string): Promise<unknown> {
   });
 }
 
-/** The state the first delivery attempt of a message's answer carries. */
-function deliveryState(answer: unknown): string {
+/** The first delivery attempt of a message's answer. */
+function firstAttempt(answer: unknown): Json {
   const deliveries = ((answer as Json | undefined)?.deliveries ?? []) as Json[];
-  return String(deliveries[0]?.state ?? "(no attempt)");
+  return deliveries[0] ?? { state: "(no attempt)" };
 }
 
-/** The state of the message's first attempt once the relay has settled it: the one its create
- *  answered, or, after an answer of pending, the one the message reads. */
-async function settledState(created: unknown): Promise<string> {
-  let state = deliveryState(created);
+function deliveryState(answer: unknown): string {
+  return String(firstAttempt(answer).state);
+}
+
+/** The message's first attempt once the relay has settled it: the one its create answered, or,
+ *  after an answer of pending, the one the message reads. */
+async function settledAttempt(created: unknown): Promise<Json> {
+  let attempt = firstAttempt(created);
   const path = `/api/v1/messages/${encodeURIComponent(String((created as Json).id))}`;
   const deadline = Date.now() + copyWaitMs;
-  while (state === "pending" && Date.now() < deadline) {
+  while (attempt.state === "pending" && Date.now() < deadline) {
     await Bun.sleep(200);
-    state = deliveryState(((await asPerson("GET", path)) as Json).message);
+    attempt = firstAttempt(((await asPerson("GET", path)) as Json).message);
   }
-  return state;
+  return attempt;
+}
+
+async function settledState(created: unknown): Promise<string> {
+  return String((await settledAttempt(created)).state);
 }
 
 // --- the cases -----------------------------------------------------------------------------------
@@ -1737,16 +1740,20 @@ await runCase("controller-feed", async () => {
 });
 
 /** Why Dispatch went around Envoy's public interfaces since stream message `from`, or undefined
- *  when it did not: it asked the listener nothing but who holds a role, and no message of its own
- *  lies on the subject that the listener's send route stores on. */
+ *  when it did not: it asked the listener nothing over HTTP, and no message of its own lies on the
+ *  subject that the listener's send route stores on, less those to a role, which the role service
+ *  hands to the holder there. */
 async function aroundFault(from: number): Promise<string | undefined> {
-  const around = (await storedSince(from)).filter(
-    (message) =>
+  const around = (await storedSince(from)).filter((message) => {
+    const { source, topic } = envelopeOf(message.text);
+    return (
       message.subject.startsWith("notifications.agent.") &&
-      envelopeOf(message.text).source === "dispatch"
-  );
+      source === "dispatch" &&
+      !String(topic).startsWith("notifications.role.")
+    );
+  });
   note(
-    `Dispatch asked the listener ${askedOfTheListener.length} times for more than a role's holder; ${around.length} of its messages lie on notifications.agent.`
+    `Dispatch asked the listener ${askedOfTheListener.length} times over HTTP; ${around.length} of its messages lie on notifications.agent.`
   );
   if (askedOfTheListener.length > 0) {
     return `Dispatch asked the listener for ${[...new Set(askedOfTheListener)].join(", ")}`;
@@ -1844,6 +1851,29 @@ await runCase("native-private", async () => {
   }
 });
 
+// Dispatch names the holder that lacks the mode of a message, and the listener that Dispatch sees
+// names none, so the name comes from the role service.
+await runCase("native-role", async () => {
+  standIn(asideSession);
+  await registerSession(asideSession, [], undefined, ["aside"]);
+  await claimRole(asideSession, asideRole);
+  await startRoleService();
+  const from = await lastStored();
+  const taken = markerFor("native-role-taken");
+  const refused = markerFor("native-role-refused");
+  const sent = await settledState(await roleMessage(taken, asideRole));
+  if (sent !== "sent") return `expected the message to settle sent, read ${sent}`;
+  const { error, state } = await settledAttempt(await roleMessage(refused, asideRole, "steer"));
+  const named = `session ${asideSession} (${asideSession}) does not advertise steer`;
+  note(`the message that the holder does not take settled ${state}: ${error}`);
+  if (state !== "failed" || error !== named) return `expected it failed: ${named}`;
+  return (
+    (await onceEachNative(from, [taken], { [asideSession]: 1, [sessionB]: 0 })) ??
+    (await onceEachFault([refused], 0, from)) ??
+    (await roleServiceFault(from))
+  );
+});
+
 const failed = results.filter((result) => !result.ok).map((result) => result.name);
 if (onlyCase !== "" && results.length === 0) {
   failed.push(onlyCase);
@@ -1860,6 +1890,6 @@ console.log(
 );
 await killDispatch();
 await stopRoleService();
-rolesAlone.stop(true);
+noRoutes.stop(true);
 await nats.close();
 process.exit(failed.length === 0 ? 0 : 1);

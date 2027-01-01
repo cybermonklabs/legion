@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (
@@ -226,6 +227,34 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	requireOnlyKind(t, err, context.DeadlineExceeded, "a request without an answer")
 	require.Equal(t, []string{request.Reply}, named.FindStringSubmatch(err.Error())[1:])
 	require.Empty(t, heard, "the operation asked again by itself")
+}
+
+func TestTheRoleServiceReadsAHolderOnTheConnectionOfItsSends(t *testing.T) {
+	t.Parallel()
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, rolesUser(public, rolesReplyPrefix+".>"))
+	service := testnats.Connect(t, hub.AdminURL)
+	reads, err := service.Subscribe(rolesRead, func(request *nats.Msg) {
+		_ = request.Respond([]byte(request.Header.Get(rolecaller.AuthorityHeader) + " " + string(request.Data)))
+	})
+	require.NoError(t, err)
+	_, err = service.Subscribe(rolesSend, func(request *nats.Msg) { _ = request.Respond([]byte("sent")) })
+	require.NoError(t, err)
+	require.NoError(t, service.Flush())
+	roles := connectRoles(t, hub.URL(), seed)
+
+	answer, err := roles.Read(testwait.Context(t), "my-scope", []byte("asked"))
+	require.NoError(t, err)
+	require.Equal(t, "my-scope asked", string(answer.Body))
+
+	require.NoError(t, reads.Unsubscribe())
+	require.NoError(t, service.Flush())
+	_, err = roles.Read(testwait.Context(t), "my-scope", []byte("asked"))
+	requireOnlyKind(t, err, envoybus.ErrNobodyListens, "a read that nobody listens for")
+	require.ErrorContains(t, err, rolesRead)
+	answer, err = roles.Request(testwait.Context(t), []byte("asked"), nil)
+	require.NoError(t, err, "a send after both")
+	require.Equal(t, "sent", string(answer.Body))
 }
 
 func TestManyRoleSendsAtOnceEachGetTheirOwnAnswer(t *testing.T) {

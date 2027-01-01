@@ -139,7 +139,10 @@ To go back, set `listener`: the waiting messages then go out that way.
 `DISPATCH_SESSION_DELIVERY` says how Dispatch reads sessions and their follows, and sends each message to one session: `listener`, the default, through the Envoy listener's routes, or `envoy`, through Envoy's public interfaces.
 At `envoy` Dispatch reads the presence records, asks the endpoints that a listener serves for Dispatch, and stores each message on the notification stream itself.
 It needs `ENVOY_MACHINE_ID` by the rule of `DISPATCH_ROLE_DELIVERY=service`, and it stops beside `DISPATCH_NATS_DISABLED=1`. Each of the two settings works at either value of the other.
-At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and who holds a role comes from the listener at either value, so keep `ENVOY_URL` set.
+At `DISPATCH_ROLE_DELIVERY=listener` a message to a role still goes through the listener's send route, and the listener says who holds a role.
+At `service`, and `DISPATCH_SESSION_DELIVERY=envoy` beside it, the role service says who holds a role.
+Set both before a role moves to the role service: the listener names no holder of such a role, so Dispatch could not say whose mode a refused message lacks, and would refuse that holder's reply.
+Keep `ENVOY_URL` set at every value.
 Before you set `envoy`:
 
 - Update every listener to the release of this Dispatch or a later one, so that each of them writes presence records. A session whose listener writes none is missing from every page and mention.
@@ -710,7 +713,7 @@ outbox's inbox: a server started during the outage has sent no subscription, so 
 returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
 
-At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
+At `DISPATCH_ROLE_DELIVERY=service`, `/readyz` of a process with the `worker` role, and at `DISPATCH_SESSION_DELIVERY=envoy` of one with the `api` role, also answers `503`, with `role_service_replies` in `missing`, while NATS has not yet admitted the subscription that the role service's answers arrive on, or refuses it.
 The process waits up to five seconds for that answer at its start.
 Before the process first reaches NATS it has asked for no subscription, so `/readyz` does not name it, and the server serves.
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.

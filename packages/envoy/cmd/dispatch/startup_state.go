@@ -89,6 +89,8 @@ type startupState struct {
 	// privateCopyRefusal is outbox.Deps.PrivateCopyRefusal, nil at a listener.
 	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
 	roleSender         rolesend.Sender
+	// roleHolders asks the role service who holds a role, and is nil where the listener says it.
+	roleHolders *dispatchenvoy.RoleReader
 
 	database                  *store.Store
 	mergeWindow               []string

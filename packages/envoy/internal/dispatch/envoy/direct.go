@@ -33,8 +33,8 @@ type SessionsClient interface {
 }
 
 // Direct is the Directory that reads sessions, ends follows and sends to sessions over Envoy's public
-// interfaces: the presence records, the endpoints for Dispatch and the stream. What it does not name is its
-// Client's.
+// interfaces: the presence records, the endpoints for Dispatch and the stream. Where roles is set, it reads
+// who holds a role there too. What it does not name is its Client's.
 //
 // Its failures are the Client's for every caller. One with no answer is ErrUnreachable and
 // ErrUnavailable both, so that a delivery tries again, and an endpoint that refuses a request is
@@ -43,10 +43,11 @@ type Direct struct {
 	*Client
 	sessions  SessionsClient
 	publisher PublisherClient
+	roles     *RoleReader
 }
 
-func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient) *Direct {
-	return &Direct{Client: client, sessions: sessions, publisher: publisher}
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader) *Direct {
+	return &Direct{Client: client, sessions: sessions, publisher: publisher, roles: roles}
 }
 
 var _ Directory = (*Direct)(nil)
