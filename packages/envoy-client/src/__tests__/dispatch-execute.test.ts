@@ -26,6 +26,8 @@ import {
   type TablePosition,
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
+import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
@@ -89,6 +91,15 @@ function response(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { "Content-Type": "application/json" },
+  });
+}
+
+function agentStates(...rows: readonly Partial<AgentStateRow>[]): Response {
+  return response({
+    items: rows.map((row) => ({ state: "live", last_seen: null, ...row })),
+    total: rows.length,
+    limit: KNOWN_SESSIONS_MAX,
+    offset: 0,
   });
 }
 
@@ -4095,15 +4106,15 @@ describe("executeDispatchTool", () => {
       (claim: unknown, holderState?: "gone") =>
       async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
-        if (target.pathname === "/api/v1/agents") {
-          agentCalls.push(target.pathname);
+        if (target.pathname === "/api/v2/agents/states") {
+          agentCalls.push(target.pathname + target.search);
           if (!registryAnswers) {
             return new Response(JSON.stringify({ code: "INTERNAL", error: "listener down" }), {
               status: 502,
               headers: { "Content-Type": "application/json" },
             });
           }
-          return response([{ session_id: "session-one", title: "Live registry title" }]);
+          return agentStates({ session_id: "session-one", title: "Live registry title" });
         }
         if (target.pathname === "/api/v1/issues/DSP-1") {
           return response({
@@ -4157,7 +4168,7 @@ describe("executeDispatchTool", () => {
     const claimed = await read(claimOf("session-one", "Stamped title"));
     expect(claimed.text).toContain("Claimed by: Live registry title since 2026-09-24T06:00:00Z\n");
     expect(claimed.text).not.toContain("Stamped title");
-    expect(agentCalls).toEqual(["/api/v1/agents"]);
+    expect(agentCalls).toEqual(["/api/v2/agents/states?id=session-one"]);
 
     const unlisted = await read(claimOf("session-hidden", "Stamped title"));
     expect(unlisted.text).toContain(
@@ -4191,8 +4202,8 @@ describe("executeDispatchTool", () => {
   test("an unresponsive holder's claim says since when it is silent and when it becomes takeable", async () => {
     const serve = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/agents") {
-        return response([{ session_id: "session-stalled", title: "Live registry title" }]);
+      if (target.pathname === "/api/v2/agents/states") {
+        return agentStates({ session_id: "session-stalled", title: "Live registry title" });
       }
       if (target.pathname === "/api/v1/issues/DSP-1") {
         return response({
@@ -4255,8 +4266,8 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
       requests.push(target);
-      if (target.pathname === "/api/v1/agents") {
-        return response([{ session_id: "s1", title: "Live registry title" }]);
+      if (target.pathname === "/api/v2/agents/states") {
+        return agentStates({ session_id: "s1", title: "Live registry title" });
       }
       return response({
         issues: [
@@ -4309,7 +4320,7 @@ describe("executeDispatchTool", () => {
 
     expect(requests.map((request) => request.pathname)).toEqual([
       "/api/v1/issues",
-      "/api/v1/agents",
+      "/api/v2/agents/states",
     ]);
     expect([...(requests[0]?.searchParams ?? [])]).toEqual([
       ["project", "ACME"],
@@ -4482,11 +4493,12 @@ describe("executeDispatchTool", () => {
     const stalledAt = Date.parse("2026-09-24T06:30:00Z");
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname === "/api/v1/agents") {
-        return response([
+      if (target.pathname === "/api/v2/agents/states") {
+        return agentStates(
           { session_id: "s1", title: "Implementer", state: "unresponsive", last_seen: stalledAt },
-          { session_id: "s2", title: "Reviewer", state: "live", last_seen: stalledAt },
-        ]);
+          { session_id: "s2", title: "Reviewer" },
+          { session_id: "s3", title: "Planner", state: "unresponsive", last_seen: 0 }
+        );
       }
       return response({
         issues: [
@@ -4505,6 +4517,27 @@ describe("executeDispatchTool", () => {
             progress: { tasks: null, children: null },
             claim: {
               actor: { kind: "session", id: "s1", origin: { session_title: "Stamped" } },
+              at: "2026-09-24T06:00:00Z",
+            },
+            route: null,
+            route_status: null,
+            route_holder: null,
+          },
+          {
+            key: "ACME-3",
+            title: "Stalled at no known time",
+            status: "doing",
+            priority: null,
+            rank: "a",
+            labels: [],
+            parent: null,
+            assignee: null,
+            updated_at: "2026-09-24T06:00:00Z",
+            last_seq: 1,
+            open_asks: 0,
+            progress: { tasks: null, children: null },
+            claim: {
+              actor: { kind: "session", id: "s3", origin: { session_title: "Stamped" } },
               at: "2026-09-24T06:00:00Z",
             },
             route: null,
@@ -4533,7 +4566,7 @@ describe("executeDispatchTool", () => {
             route_holder: null,
           },
         ],
-        total: 2,
+        total: 3,
         limit: 50,
         offset: 0,
       });
@@ -4553,8 +4586,91 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(
       "claimed by Implementer since 2026-09-24T06:00:00Z · unresponsive since 2026-09-24T06:30:00.000Z, takeable at 2026-09-24T06:50:00.000Z"
     );
+    expect(result.text).toContain("claimed by Planner since 2026-09-24T06:00:00Z · unresponsive\n");
     expect(result.text).toEndWith("claimed by Reviewer since 2026-09-24T06:00:00Z");
     expect(result.text).not.toContain("not running");
+  });
+
+  describe("dispatch_issues of more claims than one read of states names", () => {
+    const holders = Array.from({ length: KNOWN_SESSIONS_MAX + 50 }, (_, at) => `ses-${at}`);
+    const rows = [...holders, "ses-0"].map((id, at) => ({
+      key: `ACME-${at}`,
+      title: "Claimed work",
+      status: "doing",
+      priority: null,
+      rank: "a",
+      labels: [],
+      parent: null,
+      assignee: null,
+      updated_at: "2026-09-24T06:00:00Z",
+      last_seq: 1,
+      open_asks: 0,
+      progress: { tasks: null, children: null },
+      claim: {
+        actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
+        at: "2026-09-24T06:00:00Z",
+      },
+      route: null,
+      route_status: null,
+      route_holder: null,
+    }));
+    const listed = async (statesOf: (ids: readonly string[]) => Response) => {
+      const asked: string[][] = [];
+      const result = await executeDispatchTool({
+        tool: "dispatch_issues",
+        args: { project: "ACME", limit: rows.length },
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
+          const target = new URL(String(url));
+          if (target.pathname !== "/api/v2/agents/states") {
+            return response({ issues: rows, total: rows.length, limit: rows.length, offset: 0 });
+          }
+          const ids = target.searchParams.getAll("id");
+          asked.push(ids);
+          return statesOf(ids);
+        }) as typeof fetch,
+      });
+      return { asked, lines: result.text.split("\n").filter((line) => line.startsWith("ACME-")) };
+    };
+
+    test("each holder is named once, and only one without a state has an unknown liveness", async () => {
+      const { asked, lines } = await listed((ids) =>
+        agentStates(
+          ...ids
+            .filter((id) => id !== "ses-7")
+            .map((id) => ({ session_id: id, title: `Running ${id}` }))
+        )
+      );
+
+      expect(asked.map((ids) => ids.length)).toEqual([KNOWN_SESSIONS_MAX, 50]);
+      expect(asked.flat()).toEqual(holders);
+      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
+        rows.map(({ claim }) =>
+          claim.actor.id === "ses-7"
+            ? "claimed by Stamped ses-7 since 2026-09-24T06:00:00Z · liveness unknown"
+            : `claimed by Running ${claim.actor.id} since 2026-09-24T06:00:00Z`
+        )
+      );
+    });
+
+    test("one refused read leaves every liveness unknown, and calls no holder gone", async () => {
+      const { lines } = await listed((ids) =>
+        ids.includes("ses-0")
+          ? agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
+          : response({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, 503)
+      );
+
+      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
+        rows.map(
+          ({ claim }) =>
+            `claimed by Stamped ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown`
+        )
+      );
+    });
   });
 
   // If this test fails because it is brittle, delete it.
@@ -4694,9 +4810,9 @@ describe("executeDispatchTool", () => {
             ...reach,
           });
         }
-        if (pathname === "/api/v1/agents") {
+        if (pathname === "/api/v2/agents/states") {
           agentCalls.push(pathname);
-          return response([{ session_id: "ses-sre", title: "SRE on call" }]);
+          return agentStates({ session_id: "ses-sre", title: "SRE on call" });
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
@@ -5257,8 +5373,8 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_issues does not let a claim holder's title forge a parent", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/agents") {
-        return response([{ session_id: "s1", title: "x · child of ACME-9" }]);
+      if (new URL(String(url)).pathname === "/api/v2/agents/states") {
+        return agentStates({ session_id: "s1", title: "x · child of ACME-9" });
       }
       return response({
         issues: [
@@ -5309,7 +5425,7 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_issues does not let a route holder's name forge a parent", async () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v1/agents") return response([]);
+      if (new URL(String(url)).pathname === "/api/v2/agents/states") return agentStates();
       return response({
         issues: [
           {

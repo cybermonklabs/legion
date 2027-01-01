@@ -147,39 +147,22 @@ func isNoTextTreePartition(err error) bool {
 	return state.Is(pgerrcode.CheckViolation) && state.PgError().TableName == "text_trees" && state.PgError().ConstraintName == ""
 }
 
-const textTreesPartitioningVersionList = "20261221081300, 20261221081301, 20261221081302"
+const textTreesPartitioned = 20261221081302
 
-const textTreesRollbackVersionsDelete = "delete from public.schema_migrations where version in (" + textTreesPartitioningVersionList + ");"
-
-const textTreesMigrationsDirectory = "packages/envoy/internal/dispatch/store/migrations"
-
-// TextTreesRecoveryCommand is the command that ends the refusal of [CheckTextTreesPartitioned].
-// A server writes that refusal in the `error` of its log line, and `jq -r .error` prints it with the command as it runs; `migrate` prints it as text.
-// The recovery, with its delete, is only for when a build that stores text_trees in partitions is the deployment's target; a refusal that names the command is no proof of that.
-const TextTreesRecoveryCommand = `psql -1 -v ON_ERROR_STOP=1 -d "$DATABASE_URL" -c "set local lock_timeout = '5s'" -f 20261221081302_text_trees_partitioned.down.sql -f 20261221081301_text_trees_legacy_validate.down.sql -f 20261221081300_text_trees_legacy_check.down.sql -c "` + textTreesRollbackVersionsDelete + `"`
-
-func CheckTextTreesPartitioned(ctx context.Context, q Queryer, commit string) error {
+// CheckTextTreesPartitioned refuses a database whose text_trees a rollback by hand made one plain table again.
+func CheckTextTreesPartitioned(ctx context.Context, q Queryer, _ string) error {
 	var kind string
-	var recorded int
+	var recorded bool
 	if err := q.QueryRow(ctx, `select coalesce((select relkind::text from pg_class where oid = to_regclass('public.text_trees')), ''),
-		(select count(*)::int from public.schema_migrations where version in (`+textTreesPartitioningVersionList+`))`).Scan(&kind, &recorded); err != nil {
+		exists (select from public.schema_migrations where version = $1)`, textTreesPartitioned).Scan(&kind, &recorded); err != nil {
 		return fmt.Errorf("read whether text_trees is partitioned: %w", err)
 	}
-	if kind == "p" || recorded == 0 {
+	if kind == "p" || !recorded {
 		return nil
 	}
-	source := "the commit this binary was built from (it records none: take the commit from the release that shipped it)"
-	if commit != "" {
-		source = "commit " + commit
-	}
-	return fmt.Errorf("text_trees is not partitioned (relkind %q) although schema_migrations records %d of the 3 migrations that partition it (%s): "+
-		"a revert or a rollback by hand ran some or all of their down files, and this build stores display trees only in a partitioned text_trees. "+
-		"To serve this build, run the three down files in order and then delete those versions, in one transaction, and run this build's migrations again (envoy-dispatch migrate, or a restart of a server without the migrate step): they partition text_trees again. "+
-		"Each down file changes nothing that the ones before it already took back, so the command below serves whichever of them ran. "+
-		"Run it only to start this build, never while a revert build is deployed: a revert keeps these three migrations, so after the delete its next migrations would run them again and partition text_trees under a build that cannot make a partition for a new version. "+
-		"This image holds only the binary they are compiled into: take the files from %s in github.com/cybermonklabs/legion at %s, "+
-		"and in that directory, with DATABASE_URL set to this database's URL, run: %s",
-		kind, recorded, textTreesPartitioningVersionList, textTreesMigrationsDirectory, source, TextTreesRecoveryCommand)
+	return fmt.Errorf("text_trees is not partitioned (relkind %q) although %s records the migration %d, which partitions it: a rollback by hand ran that migration's down file, and this build stores display trees only in a partitioned text_trees. "+
+		"Run release %s on this database: it refuses too, and its refusal gives the command after which it partitions text_trees again. Then run this build",
+		kind, versionTable, textTreesPartitioned, ReleasesWithCoveredFiles)
 }
 
 type ensuredVersions struct {

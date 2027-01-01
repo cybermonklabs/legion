@@ -377,9 +377,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
     A migration that writes a block type also runs without announcing it to the servers that still run (`quietTypeMigrations` in `store/quiet_types.go`): the release in production can be older than the previous one, and one announcement makes its servers read what every migration since has written.
     `TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType` is red for a new one that is not named there.
 
-  - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
-    Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
-
   - This build serves manifest version 26 and creates the link around a picture, an image's `link` and `linkTitle`, from that version.
     `schema_creatable`, the number that a page sends and a server registers, counts every other element that the build creates and leaves these two out (`UNCOUNTED_IMAGE_ATTRIBUTES` in `packages/contracts`), so it is 18.
     That is an exception for these two, because a page that does not know them drops the link and no text: never add an attribute whose loss costs text.
@@ -503,25 +500,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Try a project's rank key without waiting while holding issue owner locks; on contention, roll back before waiting for that key, so a rank-first writer cannot complete a lock cycle.
   Lock the unnamed far-side neighbour too, because a concurrent move can rewrite the issue where the move will land.
   Write the rewritten ranks in the final write phase, so rank allocation alone does not assign a transaction id during document work or external reads.
-
-- **Retiring the owner lock gate.**
-  Registration refusal cannot stop a protocol-0 process already serving with a failed heartbeat, so the rollback floor remains required.
-  Stop the processes that migration `20261221082654_owner_lock_gate_retired` names, and those of each build that it names, and boot again after the latest time its refusal gives; with the migrate step on, run `envoy-dispatch migrate` again instead.
-  A stop can start a new window, so a second refusal can give a later time.
-  The guard includes a window after a publish with no recorded departure because an older build can begin owner writes before registering.
-  Once the migration has applied, a protocol-0 server that publishes its web files is refused at that publish, before such writes; one that does not (no web files, or a build before `0136`) can still write before its registration is refused.
-  The guard's registry window is the time before a silent process can be pruned plus the hour in which a departed build still counts.
-  A passing guard is not proof that an old process ended: it can miss a process cut off for more than about 70 minutes, a slow boot after its publish window, a process with no retained dashboard row, or a build whose dashboard row a protocol-1 build stored first.
-  Migration `20261229070052_owner_lock_gate_contract` removes `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark`.
-  It first waits for transactions that could still execute the pre-retirement body of `owner_lock`; an absent registry row or expired heartbeat does not prove that a call ended.
-  The wait counts transactions whose start PostgreSQL hides, but not a visible transaction that began after the recorded upper bound on retirement's commit.
-  It takes no lock on `server_processes` or `dashboard_builds`.
-  After five minutes, cancellation or a failed observation, the migration refuses without drops or a recorded contract version.
-  Let the transactions its error lists finish, then retry the same migrate or boot command.
-  A `dispatch-migrate` built before this migration, reading it from an external directory, requires the recorded retirement and no other open user transaction in that database, including one whose start PostgreSQL hides.
-  Otherwise its SQL guard refuses before any drop; use `envoy-dispatch migrate` of a release that holds this migration, or let those transactions finish and retry.
-  An isolated fresh copy needs no newer tool.
-
 
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor because they do not register and fleet admission cannot exclude an unsafe operator binary.
