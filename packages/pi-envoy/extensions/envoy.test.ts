@@ -10967,6 +10967,8 @@ describe("envoy OMP extension", () => {
         reply(`${nextInbox}.repeat`, "done")
       );
       await settle();
+      await fetch("http://127.0.0.1:7/v1/messages/publish", { method: "POST", body: JSON.stringify({ topic: `notifications.role.${role}`, message: manifest }) }).catch(() => undefined);
+      await settle();
       requireOneStoredCopy();
       expect(relayed.map(({ session }) => session)).toEqual([
         "ses_delivery",
