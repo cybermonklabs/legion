@@ -22,13 +22,12 @@ import { CHECK_PATH, LIST_MARK, MENU_POPUP, MENU_ROW } from "./list-row";
 import { usePaletteMark } from "./PaletteScope";
 import { useAnchorWatch, useFocusShown } from "./popup-rules";
 
-const NO_MENU = { close: () => {}, held: false };
 const MenuContext = createContext<{
   close: () => void;
   held: boolean;
   finalFocus?: BaseMenu.Popup.Props["finalFocus"];
-  open?: boolean;
-}>(NO_MENU);
+  open: boolean;
+}>({ close: () => {}, held: false, open: false });
 
 export type MenuProps<Payload = unknown> = BaseMenu.Root.Props<Payload> & {
   held?: boolean;
@@ -163,11 +162,11 @@ export function MenuPopup({
   const placement = usePopupLayer(container);
   const { close, finalFocus, open } = useContext(MenuContext);
   const [positioner, setPositioner] = useState<HTMLDivElement | null>(null);
-  const button = useAnchorWatch(positioner, open === true && staysInWindow, anchor, close);
+  const button = useAnchorWatch(positioner, open && staysInWindow, anchor, close);
   useHighlightAtFocus(positioner);
   useFocusShown(positioner);
   const palette = usePaletteMark();
-  if (staysInWindow && open !== undefined && button.waits) return null;
+  if (staysInWindow && button.waits) return null;
   return (
     <BaseMenu.Portal container={placement.container}>
       <BaseMenu.Positioner
@@ -238,33 +237,6 @@ export function MenuCheckboxItem({ children, className, ...props }: MenuCheckbox
   );
 }
 
-export const MenuRadioGroup = BaseMenu.RadioGroup;
-export type MenuRadioGroupProps = BaseMenu.RadioGroup.Props;
-
-export type MenuRadioItemProps = Omit<BaseMenu.RadioItem.Props, "className"> & {
-  className?: string;
-};
-export function MenuRadioItem({ children, className, ...props }: MenuRadioItemProps) {
-  return (
-    <BaseMenu.RadioItem
-      {...props}
-      label={nameOf(props.label, children)}
-      {...usePaletteMark()}
-      data-design-focus=""
-      className={`${MENU_ROW} ${className ?? ""}`}
-    >
-      <span className={LIST_MARK}>
-        <BaseMenu.RadioItemIndicator>
-          <svg aria-hidden="true" viewBox="0 0 16 16" className="size-4" fill="currentColor">
-            <circle cx="8" cy="8" r="3" />
-          </svg>
-        </BaseMenu.RadioItemIndicator>
-      </span>
-      {children}
-    </BaseMenu.RadioItem>
-  );
-}
-
 export type MenuSeparatorProps = Omit<BaseMenu.Separator.Props, "className"> & {
   className?: string;
 };
@@ -290,30 +262,6 @@ export function MenuGroupLabel({ className, ...props }: MenuGroupLabelProps) {
       {...props}
       {...usePaletteMark()}
       className={`px-2 py-1 text-xs text-text-muted ${className ?? ""}`}
-    />
-  );
-}
-
-export type MenuSubProps = Omit<BaseMenu.SubmenuRoot.Props, "closeParentOnEsc">;
-export function MenuSub(props: MenuSubProps) {
-  return (
-    <MenuContext.Provider value={NO_MENU}>
-      <BaseMenu.SubmenuRoot {...props} closeParentOnEsc={false} />
-    </MenuContext.Provider>
-  );
-}
-
-export type MenuSubTriggerProps = Omit<BaseMenu.SubmenuTrigger.Props, "className"> & {
-  className?: string;
-};
-export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
-  return (
-    <BaseMenu.SubmenuTrigger
-      {...props}
-      label={nameOf(props.label, props.children)}
-      {...usePaletteMark()}
-      data-design-focus=""
-      className={`${MENU_ROW} ${className ?? ""}`}
     />
   );
 }
