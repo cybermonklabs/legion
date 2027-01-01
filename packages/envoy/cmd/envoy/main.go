@@ -41,7 +41,10 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	addConfigCheck(program, config)
 
 	program.Before = func(args []string) (*cobra.Command, error) {
-		return nil, refuseOldForm(root, table, args)
+		if err := refuseOldForm(root, table, args); err != nil {
+			return nil, err
+		}
+		return nil, refuseSourceEnvoy(args)
 	}
 	program.GroupError = groupRefusal(root, table)
 	program.Prepare()
@@ -49,7 +52,7 @@ func newProgram(table []clikit.MigrationRow) *clikit.Program {
 	root.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) && unknown.GetSpecifiedName() == "source" && unknown.GetSpecifiedShortnames() == "" {
-			return clikit.Usage(sourceRefusal)
+			return clikit.Usage("Unknown flag --source. Envoy sends every message as source agent.")
 		}
 		return flagError(cmd, err)
 	})

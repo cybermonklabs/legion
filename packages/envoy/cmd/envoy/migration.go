@@ -130,6 +130,41 @@ func psRows(call *oldCall, args []string) {
 
 const sourceRefusal = "Remove --source. Envoy sends every message as source agent."
 
+var plainWord = regexp.MustCompile(`^[A-Za-z0-9@%_+=:,./-]+$`)
+
+func refuseSourceEnvoy(args []string) error {
+	if len(args) == 0 || args[0] != "session" && args[0] != "topic" {
+		return nil
+	}
+	var rest []string
+	found := false
+	for i := 0; i < len(args); i++ {
+		switch {
+		case args[i] == "--":
+			rest = append(rest, args[i:]...)
+			i = len(args)
+		case args[i] == "--source=envoy":
+			found = true
+		case args[i] == "--source" && i+1 < len(args) && args[i+1] == "envoy":
+			found = true
+			i++
+		default:
+			rest = append(rest, args[i])
+		}
+	}
+	if !found {
+		return nil
+	}
+	words := []string{"envoy"}
+	for _, arg := range rest {
+		if !plainWord.MatchString(arg) {
+			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		}
+		words = append(words, arg)
+	}
+	return clikit.Usage("Remove --source envoy: every message has source agent. Use: " + strings.Join(words, " "))
+}
+
 func sendRows(call *oldCall, command string, args []string) error {
 	file := ""
 	i := 0
