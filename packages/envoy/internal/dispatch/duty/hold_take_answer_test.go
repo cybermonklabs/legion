@@ -227,6 +227,19 @@ func TestATakeWithoutAConnectionSendsNoLapse(t *testing.T) {
 			lendOut(t, leases, storetest.OpenedLeases(t, storetest.Leases(t, pool)).Config().MaxConns)
 			return leases
 		},
+		"the store closed before its lease pool opened": func(t *testing.T) duty.Holds {
+			pool := storetest.Open(t).Pool
+			callers, err := pool.Leases()
+			if err != nil {
+				t.Fatal(err)
+			}
+			leases, err := callers.ForAll(holdName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pool.Close()
+			return leases
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

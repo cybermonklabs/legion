@@ -1220,7 +1220,7 @@ func (p *LeasePool) Pool() (*pgxpool.Pool, error) {
 func (p *LeasePool) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 	pool, err := p.Pool()
 	if err != nil {
-		return nil, err
+		return nil, unconnectedError{err}
 	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
