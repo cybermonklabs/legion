@@ -105,7 +105,7 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		return apitest.SeedTaskRun(t, database, run)
 	}
 	seed(apitest.TaskRun{ID: imported, Started: day.Add(12 * time.Hour), Starts: session, Report: reportAt(day.Add(12*time.Hour + 10*time.Minute))})
-	seed(apitest.TaskRun{ID: open, Started: day.Add(13 * time.Hour), Starts: session, Report: reportAt(day.Add(13*time.Hour + 20*time.Minute))})
+	seed(apitest.TaskRun{ID: open, Role: "tester", Started: day.Add(13 * time.Hour), Starts: session, Report: reportAt(day.Add(13*time.Hour + 20*time.Minute))})
 	reported := seed(apitest.TaskRun{Started: day.Add(14 * time.Hour), Starts: session, Report: reportAt(day.Add(24 * time.Hour))})
 	lent := seed(apitest.TaskRun{Team: "PRIV", Started: day.Add(15 * time.Hour), Starts: session, Report: reportAt(day.Add(15*time.Hour + 20*time.Minute))})
 	silent := seed(apitest.TaskRun{Started: day.Add(16 * time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: new(day.Add(16*time.Hour + 10*time.Minute))}, {Ended: &stopped, Retired: true}}})

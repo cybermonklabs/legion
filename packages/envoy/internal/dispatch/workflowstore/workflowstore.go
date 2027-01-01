@@ -205,7 +205,8 @@ var (
 	// ErrStepOtherIssue is a write of an id whose node is part of another issue.
 	ErrStepOtherIssue = errors.New("the step is a step of another issue")
 	// ErrStepOtherWriter is a write that may touch only a run its own writer made
-	// (PutOwnAcceptance), of an id whose node another writer made.
+	// (PutOwnAcceptance), of an id whose node another writer made, or a write that would make the
+	// node of an attempt that the daemon of another project runs.
 	ErrStepOtherWriter = errors.New("the step is a record another writer made")
 	// ErrAttestationInput is an attestation's value outside its form, or a write that leaves out a
 	// field every attestation write names. The error's text names the field and the rule.
@@ -374,11 +375,10 @@ type PlanWrite struct {
 // retro of its runs (nil where no retro rated it; the route answers that as []), the earliest start
 // and the latest end its runs hold (each nil where none holds one), its count of step nodes of kind
 // step that failed (FailedSteps), its count of runs (Attempts: its step nodes and its task attempts,
-// an attempt that both hold counted once), its count of those runs of kind step that failed
-// (Failures: a step node whose result is failed, or a task attempt whose standing report Dispatch
-// decided as fail), the experiment and the variant the step nodes of its newest run name (nil where
-// they name none), and its count of fixes, the runs that name a fix_check. SetModelSteps counts its
-// runs that name an agent against their set model.
+// a run that both hold counted once), its count of those runs of kind step that failed (Failures: a
+// run that both hold has the result that OverNode gives it), the experiment and the variant the step
+// nodes of its newest run name (nil where they name none), and its count of fixes, the runs that
+// name a fix_check. SetModelSteps counts its runs that name an agent against their set model.
 type IssuePlan struct {
 	Issue, Title       string
 	ClosedAt           time.Time

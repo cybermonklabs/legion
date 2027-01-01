@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1200,7 +1201,7 @@ func TestProjectPlansFilterAndLimitEachNarrowTheRead(t *testing.T) {
 // decision, a rating where reason is not "", and the moment an event accepted the report (nil for
 // none).
 type nativeRun struct {
-	task                 string
+	id, task             string
 	started, launchEnded time.Time
 	agent                string
 	decision             report.TaskDecision
@@ -1214,7 +1215,7 @@ type nativeRun struct {
 func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativeRun) string {
 	t.Helper()
 	ctx := context.Background()
-	id := uuid.NewString()
+	id := cmp.Or(run.id, uuid.NewString())
 	exec := func(what, query string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, query, args...); err != nil {
@@ -1328,6 +1329,75 @@ func TestProjectPlansCountsTheAttemptsOfTheTaskPath(t *testing.T) {
 	}
 	if !slices.Equal(keys, []string{"LEG-2", "LEG-1"}) || kept.Total != 2 {
 		t.Errorf("the read with a plan or a rating lists %v of %d, want LEG-2 and LEG-1 of 2", keys, kept.Total)
+	}
+}
+
+func TestProjectPlansTakesAnImportedRunFromItsNode(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	rows := []struct {
+		name, kind, role, result string
+		agent                    string
+		task                     string
+		want                     IssuePlan
+	}{
+		{"a step that passed", StepKindStep, "tester", ResultPassed, "node-agent", "default/check", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step that stopped", StepKindStep, "tester", ResultStopped, "node-agent", "default/check", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step that failed", StepKindStep, "tester", ResultFailed, "node-agent", "default/check",
+			IssuePlan{Failures: 1, FailedSteps: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step with no end", StepKindStep, "tester", "", "node-agent", "default/check", IssuePlan{Failures: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a step with no end and no agent", StepKindStep, "tester", "", "", "default/check", IssuePlan{Failures: 1, SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a merge that failed", StepKindMerge, "merger", ResultFailed, "node-agent", "default/converted-merge", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+		{"a retro that failed", StepKindRetro, "architect", ResultFailed, "node-agent", "default/converted-retro", IssuePlan{SetModelSteps: SetModelSteps{Unknown: 1}}},
+	}
+	issues := make([]seededIssue, len(rows))
+	for i := range rows {
+		issues[i] = seededIssue{fmt.Sprintf("LEG-%d", i+1), "done", new(t0.Add(time.Duration(i+1) * time.Hour))}
+	}
+	seedIssues(t, pool, "LEG", issues...)
+	for i, row := range rows {
+		id, place := uuid.NewString(), 1
+		if row.kind != StepKindStep {
+			place = 0
+		}
+		write := StepWrite{ID: id, Issue: issues[i].key, Project: new("LEG"), Task: new("default"), Kind: &rows[i].kind, Role: &rows[i].role,
+			Place: &place, Generation: new(int64(1)), StartedAt: new(minute(1))}
+		if row.agent != "" {
+			write.Agent = &rows[i].agent
+		}
+		if row.result != "" {
+			write.Result, write.EndedAt = &rows[i].result, new(minute(3))
+		}
+		put(t, pool, write, minute(1))
+		seedNativeRun(t, pool, issues[i].key, "no-node", nativeRun{id: id, task: row.task, started: minute(1), launchEnded: minute(4),
+			agent: "attempt-agent", decision: report.TaskFail, accepted: new(minute(5))})
+	}
+
+	read, err := ProjectPlans(t.Context(), pool, "LEG", Window{}, PlansFilter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(read.Issues) != len(rows) {
+		t.Fatalf("the read lists %d issues, want %d", len(read.Issues), len(rows))
+	}
+	for i, row := range rows {
+		got := read.Issues[len(rows)-1-i]
+		end := minute(3)
+		if row.result == "" {
+			end = minute(5)
+		}
+		if got.Issue != issues[i].key || got.Attempts != 1 || got.Failures != row.want.Failures || got.FailedSteps != row.want.FailedSteps ||
+			got.SetModelSteps != row.want.SetModelSteps || got.EndedAt == nil || !got.EndedAt.Equal(end) {
+			t.Errorf("%s: %s has %d attempts, %d failures, %d failed steps, %+v of its models and the end %v; want 1, %d, %d, %+v and %v", row.name,
+				got.Issue, got.Attempts, got.Failures, got.FailedSteps, got.SetModelSteps, got.EndedAt, row.want.Failures, row.want.FailedSteps, row.want.SetModelSteps, end)
+		}
+		runs, err := IssuesRuns(t.Context(), pool, []string{got.Issue}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := runs[got.Issue]; len(held) != 1 || (held[0].Kind == StepKindStep && held[0].Result == ResultFailed) != (got.Failures == 1) {
+			t.Errorf("%s: IssuesRuns answers %+v, and the list counts %d failures", row.name, held, got.Failures)
+		}
 	}
 }
 

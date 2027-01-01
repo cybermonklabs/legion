@@ -340,6 +340,13 @@ func TestTheCIRuleFindsARunOfTheNewForm(t *testing.T) {
 		}
 		return launches
 	}
+	before, after := time.Now().Add(-time.Minute), time.Now().Add(time.Hour)
+	again := func(first string, ended *time.Time, second string) []apitest.TaskRunStart {
+		launches := starts("worker", "worker")
+		launches[0].Type, launches[0].Ended, launches[0].Retired, launches[1].Type = first, ended, true, second
+		return launches
+	}
+	const notItsStep = "Only the testing step or its fallback attesting review step can decide this check when its CI job does not run."
 	startedAgain := func(first, second apitest.TaskRunStart) []apitest.TaskRunStart {
 		launches := starts("worker", "next-worker")
 		launches[0].Type, launches[1].Type = first.Type, second.Type
@@ -371,6 +378,21 @@ func TestTheCIRuleFindsARunOfTheNewForm(t *testing.T) {
 		{name: "a testing start before one in another repository", role: "checker", roleType: "testing",
 			starts: startedAgain(apitest.TaskRunStart{Place: report.Placement{PullRequest: 5}},
 				apitest.TaskRunStart{Place: report.Placement{PullRequest: 6, Repository: "acme/other"}}), want: model.PassStandsYes},
+		{name: "a pass before the session's implementation start ends and its testing one begins", role: "checker", roleType: "testing",
+			starts: again("implementation", &after, "testing"), want: model.PassStandsNo, notCounted: notItsStep},
+		{name: "a pass before the session's testing start ends and its implementation one begins", role: "checker", roleType: "implementation",
+			starts: again("testing", &after, "implementation"), want: model.PassStandsYes},
+		{name: "a testing start retired without an end, before the session's implementation one", role: "checker", roleType: "implementation",
+			starts: again("testing", nil, "implementation"), want: model.PassStandsNo, notCounted: notItsStep},
+		{name: "a pass after the session's implementation start ended and its testing one began", role: "checker", roleType: "testing",
+			starts: again("implementation", &before, "testing"), want: model.PassStandsNo, notCounted: notItsStep},
+		{name: "two testing starts of one session, the first without an end", role: "checker", roleType: "testing",
+			starts: again("testing", nil, "testing"), want: model.PassStandsYes},
+		{name: "a pass after the one testing start ended", role: "checker", roleType: "testing",
+			starts: []apitest.TaskRunStart{{Session: "worker", Ended: &before, Place: report.Placement{Repository: taskRunRepo}}}, want: model.PassStandsYes},
+		{name: "a tester's start without a type beside an implementation one", role: "tester", roleType: "",
+			starts: again("implementation", nil, ""), want: model.PassStandsNo, notCounted: notItsStep},
+		{name: "a tester of the default steps, whose starts have no type", role: "tester", roleType: "", starts: again("", nil, ""), want: model.PassStandsYes},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

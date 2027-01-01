@@ -282,7 +282,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"request. A pull request is Legion if it uses its issue's Legion branch or a record from a proven " +
 	"Legion daemon session for the issue names it. Another person, an issue with no assignee, a run " +
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
-	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. So is a write that would make " +
+	"the record of a run that a task's attempt holds, for every writer but the daemon of the project that runs it. "
 
 func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.CallerHoldsScope(r, model.ScopePerson) {
@@ -566,12 +567,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string) (mod
 	if err != nil {
 		return model.IssueSteps{}, err
 	}
-	for i := range steps {
-		if at := slices.IndexFunc(native, func(run workflowstore.StepRead) bool { return run.ID == steps[i].ID }); at >= 0 {
-			steps[i] = workflowstore.OverNode(steps[i], native[at])
-			native = slices.Delete(native, at, at+1)
-		}
-	}
+	steps, native = workflowstore.OverNodes(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	read.Tasks = appendNativeStepTasks(read.Tasks, native)
 	return read, nil
@@ -635,12 +631,7 @@ func issuesFirstStepRecords(ctx context.Context, q store.Queryer, keys []string,
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))
 	budgets := make(map[string]map[string]int, len(nativeCounts))
 	for _, key := range keys {
-		steps := runs[key].Steps
-		for i := range steps {
-			if attempt, held := imported[steps[i].ID]; held {
-				steps[i] = workflowstore.OverNode(steps[i], attempt)
-			}
-		}
+		steps, _ := workflowstore.OverNodes(runs[key].Steps, imported[key])
 		tasks := IssueStepTasks(key, plans[key].Versions, steps).Tasks
 		tasksByIssue[key] = tasks
 		if budget := listedNativeStepBudget(tasks, nativeCounts[key], limit); len(budget) != 0 {

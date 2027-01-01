@@ -421,9 +421,10 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
-// each attempt's own plan and the event that accepted its exact report, and lays an imported
-// attempt over its step node (OverNode). visible answers whether the reader sees the project whose
-// agents run an attempt, and writer whether the reader sees the node that an actor wrote.
+// each attempt's own plan and the event that accepted its exact report, lays an imported attempt
+// over its step node (OverNode), and numbers the attempts alone. visible answers whether the reader
+// sees the project whose agents run an attempt, and writer whether the reader sees the node that an
+// actor wrote.
 func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
 	var stored []storedTaskRun
 	for _, attempt := range w.Attempts {
@@ -449,7 +450,9 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 	}
 	for _, run := range nativeRuns(stored, plans[w.Issue].Versions) {
 		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
+			attempt := run.Attempt
 			run = OverNode(nodes[at], run)
+			run.Attempt = attempt
 		}
 		record := run.Record()
 		w.Attempt(run.ID).Step = &record

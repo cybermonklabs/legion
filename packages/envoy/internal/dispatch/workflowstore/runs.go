@@ -13,28 +13,47 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RunStart is a start of a run that a session took up, with the type that its role had then and the
-// pull request that it names. The type and the pull request of two starts of one run can differ.
+// RunStart is a start of a run that a session took up, with the type that its role had then, the pull
+// request that it worked on, and its end where one is recorded. Two starts of one run can differ in
+// each.
 type RunStart struct {
 	Session, Type string
 	PullRequest   *StepPullRequest
+	EndedAt       *time.Time
 }
 
-// StartOf answers the start of the run that session took up: the one that the run shows, else the
-// newest of its others.
-func (run StepRead) StartOf(session string) (RunStart, bool) {
+// StartsAt answers the starts of the run under which session can have recorded something at the time
+// at, in their order. Nothing holds the time at which a start began, two writes retire a start
+// without an end, and a session can still record after its start ended. So a start is ruled out only
+// where a later one of the session had ended by then, or an earlier one ended after. Ends that
+// contradict the order of the starts rule out none.
+func (run StepRead) StartsAt(session string, at time.Time) []RunStart {
 	if session == "" {
-		return RunStart{}, false
+		return nil
 	}
-	if run.Session == session {
-		return RunStart{Session: session, Type: run.Type, PullRequest: run.PullRequest}, true
-	}
-	for _, start := range slices.Backward(run.Starts) {
+	var starts []RunStart
+	for _, start := range run.Starts {
 		if start.Session == session {
-			return start, true
+			starts = append(starts, start)
 		}
 	}
-	return RunStart{}, false
+	if len(starts) == 0 && run.Session == session {
+		return []RunStart{{Session: session, Type: run.Type, PullRequest: run.PullRequest, EndedAt: run.EndedAt}}
+	}
+	first, last := 0, len(starts)-1
+	for i, start := range starts {
+		switch {
+		case start.EndedAt == nil:
+		case start.EndedAt.After(at):
+			last = min(last, i)
+		default:
+			first = i
+		}
+	}
+	if first > last {
+		return starts
+	}
+	return starts[first : last+1]
 }
 
 // HiddenFrom answers whether the agents of a project that the reader does not see made the run.
@@ -73,19 +92,13 @@ func IssuesRuns(ctx context.Context, q store.Queryer, keys []string, sees func(p
 	}
 	reads := make(map[string][]StepRead, len(keys))
 	for _, issue := range keys {
-		native := attempts[issue]
-		runs := make([]StepRead, 0, len(nodes[issue])+len(native))
+		held := make([]StepRead, 0, len(nodes[issue]))
 		for _, node := range nodes[issue] {
-			run := nodeRun(node)
-			hidden := sees != nil && run.HiddenFrom(sees)
-			at := slices.IndexFunc(native, func(run StepRead) bool { return run.ID == node.ID })
-			if at >= 0 {
-				run = OverNode(run, native[at])
-				native = slices.Delete(native, at, at+1)
-			}
-			if !hidden {
-				runs = append(runs, run)
-			}
+			held = append(held, nodeRun(node))
+		}
+		runs, native := OverNodes(held, attempts[issue])
+		if sees != nil {
+			runs = slices.DeleteFunc(runs, func(run StepRead) bool { return run.MadeBy.WorkflowActor().HiddenFrom("", sees) })
 		}
 		runs = append(runs, native...)
 		slices.SortFunc(runs, func(a, b StepRead) int { return compareRuns(a.Step, b.Step) })
@@ -98,20 +111,57 @@ func nodeRun(step Step) StepRead {
 	return StepRead{Step: step, Returned: step.Result == ResultFailed && step.ReturnedTo != nil, recorded: step.PullRequest}
 }
 
+// OverNodes lays each attempt over the node of its id: runs holds the one run of each node, in the
+// order of nodes, and native the attempts that no node holds.
+func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
+	runs, native = slices.Clone(nodes), slices.Clone(attempts)
+	for i := range runs {
+		if at := slices.IndexFunc(native, func(attempt StepRead) bool { return attempt.ID == runs[i].ID }); at >= 0 {
+			runs[i] = OverNode(runs[i], native[at])
+			native = slices.Delete(native, at, at+1)
+		}
+	}
+	return runs, native
+}
+
 // OverNode gives the one run that a node and the attempt of its id make. The node holds, and the
-// attempt fills what the import left open: the end with its result, and the pull request. Where the
-// attempt gives the end, it also gives the commit, the report and the rating that the node lacks.
+// attempt fills what the import left open: the start, the agent with its session, the pull request,
+// the rating, and the end with its result. Where the attempt gives the end, it also gives the commit
+// and the report that the node lacks. Each reader of the two records takes its run from here.
 func OverNode(node, attempt StepRead) StepRead {
-	node.Starts, node.TeamProject, node.PullRequests = attempt.Starts, attempt.TeamProject, attempt.PullRequests
-	node.PullRequest = cmp.Or(node.PullRequest, attempt.PullRequest)
+	node.Starts = slices.Clone(attempt.Starts)
+	for i := range node.Starts {
+		if start := &node.Starts[i]; start.Session == node.Session {
+			start.Type, start.PullRequest = cmp.Or(start.Type, node.Type), cmp.Or(start.PullRequest, node.PullRequest)
+		}
+	}
+	node.TeamProject, node.PullRequests = attempt.TeamProject, attempt.PullRequests
+	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
+	node.Agent, node.Session = cmp.Or(node.Agent, attempt.Agent), cmp.Or(node.Session, attempt.Session)
+	node.PullRequest, node.Rating = cmp.Or(node.PullRequest, attempt.PullRequest), cmp.Or(node.Rating, attempt.Rating)
 	if node.EndedAt != nil {
 		return node
 	}
 	node.EndedAt, node.Returned = attempt.EndedAt, attempt.Returned
 	node.Result = cmp.Or(attempt.Result, node.Result)
 	node.EndCommit, node.Report = cmp.Or(node.EndCommit, attempt.EndCommit), cmp.Or(node.Report, attempt.Report)
-	node.Rating = cmp.Or(node.Rating, attempt.Rating)
 	return node
+}
+
+// whole answers whether the node holds each field that OverNode would fill.
+func (node StepRead) whole() bool {
+	return node.StartedAt != nil && node.EndedAt != nil && node.PullRequest != nil && node.Agent != "" && node.Session != "" &&
+		(node.Kind != StepKindRetro || node.Rating != nil)
+}
+
+func taskResult(decision report.TaskDecision) string {
+	switch decision {
+	case report.TaskPass:
+		return ResultPassed
+	case report.TaskFail:
+		return ResultFailed
+	}
+	return ""
 }
 
 type storedTaskRun struct {
@@ -144,10 +194,13 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 		}
 		shown = launch
 		pull := placedPull(launch)
-		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull})
 		if pull != nil {
 			names(*pull)
 		}
+		if a.Report != nil && a.Report.Launch == uint64(launch.Number) {
+			pull = cmp.Or(reportedPull(a.Report), pull)
+		}
+		run.Starts = append(run.Starts, RunStart{Session: launch.Session, Type: stored.startType(launch), PullRequest: pull, EndedAt: launch.EndedAt})
 	}
 	if shown == nil {
 		return StepRead{}, false
@@ -187,16 +240,11 @@ func (stored *storedTaskRun) run() (StepRead, bool) {
 	if receipt.Rating != nil && receipt.RatingReason != nil {
 		run.Rating = &StepRating{Rating: *receipt.Rating, Reason: *receipt.RatingReason}
 	}
-	if receipt.PullRequest != nil {
-		run.PullRequest = &StepPullRequest{Repo: receipt.PullRequest.Repository, Number: receipt.PullRequest.Number}
-		names(*run.PullRequest)
+	if pull := reportedPull(receipt); pull != nil {
+		run.PullRequest = pull
+		names(*pull)
 	}
-	switch stored.decision {
-	case report.TaskPass:
-		run.Result = ResultPassed
-	case report.TaskFail:
-		run.Result, run.Returned = ResultFailed, true
-	}
+	run.Result, run.Returned = taskResult(stored.decision), stored.decision == report.TaskFail
 	return run, true
 }
 
@@ -209,6 +257,13 @@ func placedPull(launch *AttemptLaunch) *StepPullRequest {
 		return nil
 	}
 	return &StepPullRequest{Repo: launch.Placement.Repository, Number: launch.Placement.PullRequest}
+}
+
+func reportedPull(receipt *report.Receipt) *StepPullRequest {
+	if receipt.PullRequest == nil {
+		return nil
+	}
+	return &StepPullRequest{Repo: receipt.PullRequest.Repository, Number: receipt.PullRequest.Number}
 }
 
 func runGeneration(plan int64, taskKey string) int64 {

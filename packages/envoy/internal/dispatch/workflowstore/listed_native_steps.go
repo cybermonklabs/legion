@@ -73,10 +73,9 @@ func countTwins(runs []StepRead, twins []listedNativeTwin) []StepRead {
 	return runs
 }
 
-// Imported answers by id the run of each attempt whose id is that of a listed historical record
-// that has no end or no pull request, which OverNode takes from the attempt. The one id proves no
-// import: a person can record an acceptance under the id of an attempt that they cannot see.
-func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, listed map[string]IssueFirstRuns) (map[string]StepRead, error) {
+// Imported answers, by issue, the run of each attempt that has the id of a listed historical record
+// and can fill a field of it (OverNode).
+func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, listed map[string]IssueFirstRuns) (map[string][]StepRead, error) {
 	type node struct {
 		Issue string `json:"issue"`
 		ID    string `json:"id"`
@@ -84,7 +83,7 @@ func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, 
 	var nodes []node
 	for issue, first := range listed {
 		for _, step := range first.Steps {
-			if step.EndedAt != nil && step.PullRequest != nil || uuid.Validate(step.ID) != nil {
+			if step.whole() || uuid.Validate(step.ID) != nil {
 				continue
 			}
 			nodes = append(nodes, node{issue, step.ID})
@@ -102,10 +101,10 @@ func (read ListedNativeStepRead) Imported(ctx context.Context, q store.Queryer, 
 	if err != nil {
 		return nil, fmt.Errorf("read the attempts of %d historical steps: %w", len(nodes), err)
 	}
-	runs := make(map[string]StepRead, len(stored))
+	runs := make(map[string][]StepRead, len(listed))
 	for _, attempt := range stored {
 		if run, ran := attempt.run(); ran {
-			runs[run.ID] = run
+			runs[attempt.issue] = append(runs[attempt.issue], run)
 		}
 	}
 	return runs, nil

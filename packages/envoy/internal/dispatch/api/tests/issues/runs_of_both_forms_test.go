@@ -78,6 +78,7 @@ type formCase struct {
 	roleType string
 	running  bool
 	failed   bool
+	passed   bool
 }
 
 func newRunsOfBothForms(t *testing.T) *runsOfBothForms {
@@ -129,7 +130,8 @@ func (f *runsOfBothForms) cases() []formCase {
 		{name: "older step", form: olderForm, run: step("older", "drafter"), roleType: "implementation"},
 		{name: "older merge", form: olderForm, run: merge("older", 11)},
 		{name: "imported step", form: bothForms, key: "default/imported", run: step("imported", "porter"), roleType: "implementation"},
-		{name: "imported merge", form: bothForms, key: "generated/merger/1/default/imported", run: merge("imported", 12)},
+		{name: "imported merge", form: bothForms, key: "generated/merger/1/default/imported", run: merge("imported", 12), passed: true},
+		{name: "imported step of two results", form: bothForms, key: "default/disputed", run: step("disputed", "arbiter"), roleType: "review", failed: true, passed: true},
 		{name: "ended step", form: newForm, key: "default/ended", run: probe, roleType: "testing"},
 		{name: "ended merge", form: newForm, key: "generated/merger/1/default/ended", run: merge("ended", 13)},
 		{name: "step", form: newForm, private: true, key: "default/lent", run: step("lent", "mason"), roleType: "implementation", failed: true},
@@ -163,7 +165,7 @@ func (f *runsOfBothForms) takeSilent(t *testing.T) {
 		select repo, number, head_sha, event_at, $4, true, pull_repository_id, pull_request_id from named`, formRepo, personPull, personBranch, f.Issue.Key)
 	f.SetPlan(t, authored("older", "drafter", "implementation"), authored("imported", "porter", "implementation"),
 		authored("ended", "prober", "testing"), authored("lent", "mason", "implementation"),
-		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), audit)
+		authored("lent-older", "scribe", "implementation"), authored("running", "builder", "implementation"), authored("disputed", "arbiter", "review"), audit)
 	team := uuid.NewString()
 	f.silent.id = f.Take(t, "audit", team)
 	f.silentLaunch = map[string]any{
@@ -213,10 +215,10 @@ func (f *runsOfBothForms) seed(t *testing.T, one formCase, hour time.Time) {
 	if one.form != olderForm {
 		f.seedAttempt(t, one, run, project)
 	}
-	if one.name == "imported merge" {
+	if one.passed {
 		ended := run.end.Add(-15 * time.Minute)
 		f.endNode(t, run.id, ended)
-		run.end, run.commit = &ended, ""
+		run.end, run.result, run.commit = &ended, "passed", ""
 	}
 	runs[one.name] = run
 }

@@ -91,20 +91,13 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 				}
 				plans[result.IssueKey] = basis
 			}
-			step, stepType := basis.recordingStep(*result)
-			if stepType == "" {
-				switch result.Role {
-				case "tester":
-					stepType = "testing"
-				case "reviewer":
-					stepType = "review"
-				}
-			}
-			if stepType != "testing" && !report.IsReviewTaskRole("", stepType) {
+			step, types := basis.recordingStep(*result)
+			tests, reviews := ciAttesterTypes(result.Role, types)
+			if !tests && !reviews {
 				result.NotCounted = notCIResultRole
 				continue
 			}
-			if stepType == "testing" {
+			if tests {
 				continue
 			}
 			if !basis.readPlan {
@@ -188,9 +181,31 @@ func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.Plan
 	return nil
 }
 
-func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *workflowstore.StepRead, roleType string) {
+// ciAttesterTypes answers whether a result that a start of one of types recorded decides its check as
+// a tester's, or as a reviewer's. It decides only where each of the types may, and a reviewer's rule
+// holds where one of them is a review. The role's own name tells the type only where no start names
+// one: a start without a type beside a start with one can have had any.
+func ciAttesterTypes(role string, types []string) (tests, reviews bool) {
+	if !slices.ContainsFunc(types, func(roleType string) bool { return roleType != "" }) {
+		return role == "tester", role == "reviewer"
+	}
+	for _, roleType := range types {
+		switch {
+		case roleType == "testing":
+		case report.IsReviewTaskRole("", roleType):
+			reviews = true
+		default:
+			return false, false
+		}
+	}
+	return !reviews, reviews
+}
+
+// recordingStep answers the run under which result was recorded, and the type of each start of it
+// that can have recorded the result.
+func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *workflowstore.StepRead, types []string) {
 	if result.Session == "" {
-		return nil, ""
+		return nil, nil
 	}
 	var claim string
 	for i := range b.holders {
@@ -210,14 +225,20 @@ func (b ciAttesterPlan) recordingStep(result displaymodel.CheckResult) (step *wo
 			run.StartedAt == nil || run.StartedAt.After(result.CreatedAt) {
 			continue
 		}
-		if start, started := run.StartOf(result.Session); started && ofResult(start.PullRequest) {
-			return run, start.Type
+		var recorded []string
+		for _, start := range run.StartsAt(result.Session, result.CreatedAt) {
+			if ofResult(start.PullRequest) {
+				recorded = append(recorded, start.Type)
+			}
+		}
+		if len(recorded) > 0 {
+			return run, recorded
 		}
 		if step == nil && claim != "" && run.Agent == claim && run.Session == "" && run.EndedAt == nil && ofResult(run.PullRequest) {
-			step, roleType = run, run.Type
+			step, types = run, []string{run.Type}
 		}
 	}
-	return step, roleType
+	return step, types
 }
 
 func (b ciAttesterPlan) task(id string) *workflowstore.PlanTask {

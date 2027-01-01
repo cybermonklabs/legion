@@ -1663,7 +1663,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
   Five readers have statements of their own, because they page, count or cut the runs: an issue's page, the issue lists, the list of plans, the changes of a day and the workflow answer.
   They keep the same two rules.
-  An attempt is a run from its first start that has a session (`AttemptStarted`), and a step node's end stands before the end of the attempt under its id (`OverNode`).
+  An attempt is a run from its first start that has a session.
+  A run that both forms hold is its step node, and the attempt fills only what the node leaves open, such as its end.
+  `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances.
   The step nodes alone answer the writes of a step and the events of those writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
   Each write that begins, changes or ends a run that an attempt holds appends an event of its issue in the same transaction.
   The merge bot, the live view of an issue and a read of the issues changed since a time learn of such a run from that event alone, since only a step node has tuples and a signal on the runs channel.
