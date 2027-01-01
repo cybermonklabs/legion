@@ -27,8 +27,8 @@ func (d Deps) laneWindow() int {
 }
 
 // batchable reports whether s may go in a fast batch: a plain publish - no role forward, no delivery
-// intent, no copy decided behind a mention, no copy that nobody could judge (unjudged) - that waits
-// for no topic send still open (after).
+// intent, no copy decided behind a mention, no copy that nobody could judge (unjudged), none that Envoy
+// is asked for first (askedSession) - that waits for no topic send still open (after).
 //
 // A send whose event an earlier pass or holder may have sent when the pass read it (priorSends) goes
 // alone: on a stream with more than one copy a fast batch counts as stored a message whose earlier
@@ -36,7 +36,7 @@ func (d Deps) laneWindow() int {
 // process.
 func (s *chainSend) batchable() bool {
 	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" && s.dest.unjudged == nil &&
-		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
+		s.askedSession() == "" && (s.after == nil || s.after.passed()) && !s.event.mayBeSent
 }
 
 // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,

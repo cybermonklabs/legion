@@ -196,7 +196,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 	}
 }
 
-func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
+func TestADefinitionsQuestionIsSentForItsProject(t *testing.T) {
 	t.Parallel()
 	for _, form := range []subjectnames.SessionCopyForm{false, true} {
 		t.Run(fmt.Sprintf("the form %t", form), func(t *testing.T) {
@@ -206,10 +206,10 @@ func TestADefinitionsQuestionIsSentForNoProject(t *testing.T) {
 			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{
 				Envoy: envoy.New(listener.URL, envoy.WithSessionCopyForm(form), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL))),
 			}})
-			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?")); err != nil {
+			if err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", "What does the word mean here?", "TEST")); err != nil {
 				t.Fatalf("send the question: %v", err)
 			}
-			requireSentProject(t, sends(), form, "_")
+			requireSentProject(t, sends(), form, "TEST")
 		})
 	}
 }
