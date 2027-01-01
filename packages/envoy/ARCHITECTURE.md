@@ -2248,8 +2248,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An edge listener ends a socket when its next token check returns a different effective list.
   During a Dispatch outage its existing token path can retain access for up to 25 minutes; no edge listener is deployed, and its freshness rule must be repaired before deployment.
 
-- Where a claim leaves the holder's entry without the project of a private role, only the messages kept for the role wait: until the entry names the project, the relay acknowledges undelivered each message that goes straight to the holder.
-  An edge listener's relay does so for a role of any project that the entry does not name.
+- Where a claim leaves the holder's entry without the project of a private role, the messages kept for the role wait until the entry names the project.
+  The relay gives back each message on that role that goes straight to the holder, until the entry names the project or the holder's next registration releases the role and the message is copied to the role's kept lane.
+  An edge listener's relay acknowledges such a message undelivered instead, for a role of any project that the entry does not name.
   Where an edge listener cannot narrow the entry for a registration, it narrows its own admission whatever revision that carries, and the session's frames wait until its next registration or role claim.
   Such a narrowing takes nothing from a newer registration or role claim: the registration reads the entry's credential and the edge admission before the judgement (`readRecorded`), and narrows them only while exactly those stand.
 
