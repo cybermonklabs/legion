@@ -229,7 +229,7 @@ func readRoleKey(dir string) (*ecdsa.PrivateKey, error) {
 	}
 	block, _ := pem.Decode(data)
 	if block == nil {
-		return nil, fmt.Errorf("%s holds no PEM block", roleKeyNamed)
+		return nil, fmt.Errorf("%s is no PKCS#8 private key", roleKeyNamed)
 	}
 	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
