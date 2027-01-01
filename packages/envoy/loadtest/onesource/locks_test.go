@@ -57,7 +57,7 @@ func TestTheWatchSeesTheStrongestLockOfTheMigrationAndWhoWaitsBehindIt(t *testin
 	}
 	var held []string
 	for _, one := range seen.Held {
-		if one.Table == "comments" || one.Table == "asks" {
+		if one.Table == "comments" || one.Table == "asks" || one.Table == "projects" {
 			held = append(held, fmt.Sprint(one.Version, " ", one.Table, " ", one.Mode, " ", one.For >= 100*time.Millisecond))
 		}
 	}

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -131,6 +132,28 @@ func TestTheWritesAnswerAndLeaveNothingBehind(t *testing.T) {
 		if !slices.Contains([]string{"ONE-1", "ONE-2", "a-document"}, place) {
 			t.Errorf("a write went to %s, which is none of the shop's", place)
 		}
+	}
+}
+
+func TestTheTimeOfAShortAnswerEndsWithItsFirstByte(t *testing.T) {
+	t.Parallel()
+	const open = time.Second
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.(http.Flusher).Flush()
+		time.Sleep(open)
+	}))
+	defer server.Close()
+	people, err := signin.FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	acts := &onesource.Acts{Client: onesource.NewClient(server.URL, "token", people)}
+	began := time.Now()
+	if err := onesource.Stream(context.Background(), acts, "a-person@one.example", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if all, done := time.Since(began), acts.Done(); len(done) != 1 || done[0].Took > all-open/2 {
+		t.Errorf("the acts are %+v, of a request that lasted %s and was open for %s after its first byte", done, all, open)
 	}
 }
 

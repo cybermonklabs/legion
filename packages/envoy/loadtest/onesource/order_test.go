@@ -36,6 +36,8 @@ type world struct {
 	pages   map[onesource.Build]float64
 	dropped bool
 	blunt   bool
+	more    []onesource.Item
+	none    bool
 	quick   bool
 	uses    []string
 	shares  map[string]float64
@@ -137,7 +139,11 @@ func (w *world) Alone(_ context.Context, build onesource.Build) ([]onesource.Ite
 			}
 		}
 	}
-	return []onesource.Item{item}, w.act(name, time.Hour/2)
+	items := append([]onesource.Item{item}, w.more...)
+	if w.none {
+		items = nil
+	}
+	return items, w.act(name, time.Hour/2)
 }
 
 func (w *world) Hour(_ context.Context, build onesource.Build, name string) (onesource.Hour, error) {
@@ -477,6 +483,9 @@ func TestARestartedPodGoesOnWhereItMay(t *testing.T) {
 				t.Fatalf("the second start answers %v", err)
 			}
 			wantSteps(t, out, tc.lines...)
+			if last := w.acts[len(w.acts)-1]; last != "down" {
+				t.Errorf("the last act is %q; want the servers taken down", last)
+			}
 			if w.kept.First.Hours != tc.firstHours {
 				t.Errorf("the first clone counts %v hours; want %v", w.kept.First.Hours, tc.firstHours)
 			}
@@ -633,6 +642,42 @@ func TestPartThreeIsNoPassWhereNothingWasCompared(t *testing.T) {
 	}
 	if !strings.Contains(out, `"what":"part 3 counts only where part 2 passed, by the processors too","part_two_passed":true,"compared":0`) {
 		t.Errorf("the log does not say on what part 3 rests: %s", out)
+	}
+}
+
+func TestPartThreeIsNoPassWhereAnItemIsLeftOutOrNoneIsThere(t *testing.T) {
+	t.Parallel()
+	same := onesource.Item{Subject: "another list", Item: "INFRA-2", Runs: 30, Rows: 1, Pages: 1, Median: 1, Request: 1, Limit: 300}
+	for _, c := range []struct {
+		name       string
+		rows       int64
+		more       []onesource.Item
+		none, pass bool
+	}{
+		{"every item is compared", 100, []onesource.Item{same}, false, true},
+		{"one of two items is left out", 99, []onesource.Item{same}, false, false},
+		{"no item is there", 100, nil, true, false},
+	} {
+		w := newWorld()
+		w.rows[onesource.Deletes], w.more, w.none = c.rows, c.more, c.none
+		if _, err, _ := w.run(t, usual()); err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if result := w.kept.Second.Result; result.PartThree != "measured" || result.PartThreePassed != c.pass || len(result.Losses) != 0 {
+			t.Errorf("%s: part 3 is %q, passed %v, and names %+v; want %v", c.name, result.PartThree, result.PartThreePassed, result.Losses, c.pass)
+		}
+	}
+}
+
+func TestTheLoadOfTheControlIsShorterThanAnHour(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name       string
+		hour, want time.Duration
+	}{{"head-1", time.Hour, time.Hour}, {"control", time.Hour, 10 * time.Minute}, {"control", time.Minute, time.Minute}} {
+		if got := onesource.LongFor(c.name, c.hour); got != c.want {
+			t.Errorf("the load %s of %s lasts %s; want %s", c.name, c.hour, got, c.want)
+		}
 	}
 }
 

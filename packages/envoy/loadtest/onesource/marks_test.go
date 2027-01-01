@@ -24,6 +24,9 @@ func TestTheMarksOfARowNameTheFieldsThatDiffer(t *testing.T) {
 		{"two options in another order", strings.Replace(row, `{"label": "one"}, {"label": "two"}`, `{"label": "two"}, {"label": "one"}`, 1), []string{"options[].label"}},
 		{"one more option", strings.Replace(row, `{"label": "two"}`, `{"label": "two"}, {"label": "two"}`, 1), []string{"options[].label"}},
 		{"a number with other decimals", strings.Replace(row, "1.10", "1.1", 1), []string{"n"}},
+		{"an empty list that is gone", strings.Replace(row, `, "empty": []`, "", 1), []string{"empty"}},
+		{"one more object with nothing in it", strings.Replace(row, `"empty": []`, `"empty": [], "more": {}`, 1), []string{"more"}},
+		{"another reply, which is compared whole", strings.Replace(row, `"empty": []`, `"empty": [], "replies": [{"body": "one"}]`, 1), []string{"replies"}},
 		{"a text for a number", strings.Replace(row, "1.10", `"1.10"`, 1), []string{"n"}},
 	} {
 		marks := onesource.NewMarks()

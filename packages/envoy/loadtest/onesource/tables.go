@@ -117,7 +117,7 @@ func (k *Keep) moved(ctx context.Context, db *pgx.Conn, kind Word, changed []str
 	rows, err := db.Query(ctx, `select b.id::text, case when n.id is null then array['`+goneRow+`']
 			else array(select o.key from jsonb_each(to_jsonb(b) - $1::text[]) o where to_jsonb(n)->o.key is distinct from o.value order by 1) end
 		from `+keptIn+`.`+table+` b left join public.`+table+` n on n.id = b.id
-		where b.id::text <> all($3::text[]) and (n.id is null or (to_jsonb(b) - $1::text[]) is distinct from (to_jsonb(n) - $2::text[])) order by b.id`,
+		where b.id::text <> all($3::text[]) and (to_jsonb(b) - $1::text[]) is distinct from (to_jsonb(n) - $2::text[]) order by b.id`,
 		append(lacking(then, now), ""), append(lacking(now, then), ""), append(slices.Clone(changed), ""))
 	if err != nil {
 		return nil, Fail("the table before and after the migration", err)

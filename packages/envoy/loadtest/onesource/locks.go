@@ -45,7 +45,7 @@ var lockStrength = []string{
 }
 
 const (
-	heldLocks = `select distinct c.relname::text, l.mode from pg_locks l join pg_stat_activity a on a.pid = l.pid
+	heldLocks = `select distinct c.relname::text, l.mode, (select coalesce(max(version), 0) from public.schema_migrations) from pg_locks l join pg_stat_activity a on a.pid = l.pid
 		join pg_class c on c.oid = l.relation and c.relkind in ('r', 'p') and c.relnamespace = 'public'::regnamespace
 		where l.locktype = 'relation' and l.granted and l.database = (select oid from pg_database where datname = current_database()) and a.application_name like '` + migrating + `%'`
 	waitingLocks = `select a.application_name like '` + migrating + `%', extract(epoch from clock_timestamp() - l.waitstart)::float8, coalesce(c.relname::text, l.locktype)
@@ -144,12 +144,22 @@ func (w *watcher) look(ctx context.Context, db *pgx.Conn) error {
 		return err
 	}
 	var table, mode string
-	now, held := time.Now(), map[Held]time.Time{}
-	if _, err := pgx.ForEachRow(rows, []any{&table, &mode}, func() error {
-		w.hold(held, table, mode, now)
+	var newest int64
+	var seen []Held
+	if _, err := pgx.ForEachRow(rows, []any{&table, &mode, &newest}, func() error {
+		seen = append(seen, Held{Table: table, Mode: mode})
 		return nil
 	}); err != nil {
 		return err
+	}
+	if newest > w.known {
+		if err := w.versions(ctx, db, true); err != nil {
+			return err
+		}
+	}
+	now, held := time.Now(), map[Held]time.Time{}
+	for _, one := range seen {
+		w.hold(held, one.Table, one.Mode, now)
 	}
 	w.since = held
 	rows, err = db.Query(ctx, waitingLocks)

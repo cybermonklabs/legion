@@ -80,7 +80,7 @@ if [ -n "${MIX:-}" ]; then
   printf '%s\n' DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:17703 "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$W/broker-token" >>"$W/environment"
   jq -n --arg loadgen "$B/loadgen" --arg w "$W" --arg nats "$LEGION_TEST_NATS_URL" --arg rate "${RATE:-1}" --arg sessions "${SESSIONS:-1}" --args '
     def step: "{dir}/steps/{name}";
-    {load: ([$loadgen, "run", "-source", "mix", "-allow-foreign", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
+    {load: ([$loadgen, "run", "-source", "mix", "-allow-foreign", "-live-resume", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
         "-mix", "\($w)/mix.json", "-copy", "\($w)/copy/copy.json", "-mix-hour", "peak", "-rate-multiple", $rate, "-session-multiple", $sessions,
         "-duration", "{hour}", "-warmup", "{warm}", "-grace", "20s", "-rng-seed", "1", "-build-commit", "{name}",
         "-url", "{server}", "-metrics", "{server}", "-listener", "http://127.0.0.1:17701", "-nats", $nats, "-pg-file", "\($w)/{clone}",

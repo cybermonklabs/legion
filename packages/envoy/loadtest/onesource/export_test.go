@@ -10,6 +10,15 @@ import (
 // Pattern lets a test see which item each request of a list asks for.
 var Pattern = pattern
 
+// LongFor is how long the load of an hour lasts.
+var LongFor = longFor
+
+// Apart names the facts that are not the same in both.
+func Apart(a, b map[string]string, without ...string) []string { return apart(a, b, without) }
+
+// Stream reads a short answer to its end as one of the acts.
+func Stream(ctx context.Context, a *Acts, who, id string) error { return a.stream(ctx, who, id) }
+
 // Lost gives the values that a change deletes from the rows and that the graph does not have.
 func Lost(ctx context.Context, k *Keep, change func()) ([]Difference, error) {
 	stored, err := k.stored(ctx)

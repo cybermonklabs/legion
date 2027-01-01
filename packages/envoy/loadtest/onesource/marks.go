@@ -210,7 +210,7 @@ const unknownKey = "(a key that this program does not know)"
 func (m *Marks) printed(path string) Word {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.columns[path] || slices.Contains([]string{onlyBefore, onlyAfter, refusedField}, path) {
+	if m.columns[path] || slices.Contains([]string{onlyBefore, onlyAfter, refusedField, factNode}, path) {
 		return Word(path)
 	}
 	keys := strings.Split(path, ".")

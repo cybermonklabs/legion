@@ -42,6 +42,8 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		{`delete from going_runs`, "", []string{moved}, []string{keptRun, `"(no row)"`}},
 		{`update going_runs set author_login = 'another'`, "", []string{moved, against}, []string{keptRun, `"author_login"`, `"author"`}},
 		{`update going_runs set project_key = 'TWO'`, "", []string{moved, against}, []string{keptRun, `"project_key"`, `"project"`}},
+		{`update graph_nodes set project_key = 'TWO' where id = '` + keptRun + `'`, "", []string{against}, []string{keptRun, `"project"`}},
+		{`delete from graph_nodes where id = '` + keptRun + `'`, "", []string{against}, []string{keptRun, `"node"`}},
 		{`update going_requests set author = '{"kind": "session", "id": "another"}'`, "", []string{moved, against}, []string{keptShort, `"author"`}},
 		{`update going_requests set project = 'TWO'`, "", []string{moved, against}, []string{keptShort, `"project"`}},
 		{`update going_requests set words = 'planted'`, "", []string{moved, against}, []string{keptShort, `"words"`}},
@@ -79,6 +81,25 @@ func TestTheTablesAreComparedBeforeAndAfterAMigrationAndWithTheGraph(t *testing.
 		}
 		if strings.Contains(log.String(), "planted") {
 			t.Errorf("%s: the log holds a text of a row: %s", c.change, log.String())
+		}
+	}
+}
+
+func TestAControlThatCannotShowAChangeIsAFault(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	k := &onesource.Keep{Station: &onesource.Station{Database: s.Database, Log: s.Log}, Saver: *s.Saver, Builds: []onesource.Build{"older", "head"}}
+	const unseen, noRow = onesource.Word("the comparison of the table does not name the row that the control changed, and it alone"), onesource.Word("no row is there for the control")
+	for _, c := range []struct {
+		name, before, change string
+		want                 []onesource.Word
+	}{
+		{"the column that the control changes goes", "select 1", "alter table comments rename column author to another", []onesource.Word{unseen}},
+		{"no row is in any of the three tables", "alter table comments rename column another to author;" + noRows, "select 1", []onesource.Word{noRow, noRow, noRow}},
+	} {
+		mustExec(t, s.conn, c.before)
+		if got, err := onesource.TablesOf(context.Background(), k, nil, func() { mustExec(t, s.conn, c.change) }); err != nil || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.name, got, err, c.want)
 		}
 	}
 }

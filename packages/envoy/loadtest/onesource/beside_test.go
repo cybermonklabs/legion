@@ -178,6 +178,9 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	if _, err := waiter.Prepare(ctx, "the count", `select count(*) from held`); err != nil {
 		t.Fatal(err)
 	}
+	for range 300 {
+		mustExec(t, waiter, "the count")
+	}
 	var raw []byte
 	if err := owner.QueryRow(ctx, `explain (verbose, format json) select count(*) from held`).Scan(&raw); err != nil {
 		t.Fatal(err)
@@ -202,6 +205,38 @@ func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
 	}
 	if use := hour.Statements["the count"][id[0]].Use; hour.Broken != "" || use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
 		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call, and an hour that is not broken: %q", use, hour.Broken)
+	}
+}
+
+func TestAnHourInWhichTheDatabaseForgetsAStatementIsBroken(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b := beside(t, io.Discard)
+	db, err := pgx.ConnectConfig(ctx, b.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(ctx) }()
+	if err := onesource.Named(ctx, db); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, db, `create extension if not exists pg_stat_statements`)
+	mustExec(t, db, `create table public.counted (id int)`)
+	const counted = `select count(*) from counted`
+	mustExec(t, db, counted)
+	var id string
+	if err := db.QueryRow(ctx, `select queryid::text from pg_stat_statements where query = $1 and dbid = (select oid from pg_database where datname = current_database())`, counted).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	b.Statements["the count"] = []string{id}
+	for _, c := range []struct{ meanwhile, broken string }{
+		{counted, ""},
+		{`select pg_stat_statements_reset(0, (select oid from pg_database where datname = current_database()), ` + id + `)`, "the database forgot the counts of a statement, for which pg_stat_statements.max is too low"},
+	} {
+		time.AfterFunc(time.Second, func() { _, _ = db.Exec(ctx, c.meanwhile) })
+		if hour, err := b.Run(ctx, time.Now(), time.Now().Add(2*time.Second)); err != nil || hour.Broken != c.broken {
+			t.Errorf("%s: the hour ends with %v, broken %q; want %q", c.meanwhile, err, hour.Broken, c.broken)
+		}
 	}
 }
 

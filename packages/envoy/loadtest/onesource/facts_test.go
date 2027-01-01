@@ -87,8 +87,8 @@ func keptAnswers() map[string]string {
 
 type shownRows struct {
 	*onesource.Saver
-	conn    *pgx.Conn
-	answers map[string]string
+	conn           *pgx.Conn
+	answers, asked map[string]string
 }
 
 func withRows(t *testing.T) *shownRows {
@@ -104,7 +104,7 @@ func withRows(t *testing.T) *shownRows {
 	s := &shownRows{conn: conn, answers: keptAnswers()}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		answer, there := s.answers[r.URL.Path]
-		if !there {
+		if by, only := s.asked[r.URL.Path]; !there || only && r.Header.Get("Authorization") != by {
 			w.WriteHeader(http.StatusNotFound)
 			answer = `{"code": "COMMENT_NOT_FOUND", "error": "a-planted-word"}`
 		}
@@ -189,6 +189,7 @@ func TestTheFactsOfTheGraphAreThoseThatTheServerShows(t *testing.T) {
 		{`delete from graph_tuples where from_id = '` + keptAsk + `' and kind = 'followed_by' and not asserted`, keptAsk, "followers"},
 		{node(keptRun, `made_at = made_at + interval '1 microsecond'`), keptRun, "created_at"},
 		{without(keptRun, "conversation"), keptRun, "conversation"},
+		{node(keptRun, `attributes = attributes - 'conversation'`), keptRun, "conversation"},
 		{set(openAsk, "resolution", `to_id = replace(to_id, 'planted', 'other')`), openAsk, "resolution"},
 	} {
 		mustExec(t, s.conn, c.change)
@@ -225,6 +226,60 @@ func TestTheSecondSetNamesEachRowThatChanged(t *testing.T) {
 	}
 }
 
+func TestARowWhoseAnswerCannotBeReadEndsTheSave(t *testing.T) {
+	t.Parallel()
+	s := withRows(t)
+	s.answers["/api/v1/comments/"+keptComment] = "a-planted-word"
+	if _, err := s.Save(context.Background(), "comment", nil); err == nil || !strings.Contains(err.Error(), "an answer is no object") || strings.Contains(err.Error(), "planted") {
+		t.Errorf("the save ends with %v", err)
+	}
+}
+
+func TestEachPartOfAShortAnswerIsInTheGraph(t *testing.T) {
+	t.Parallel()
+	const (
+		kind   = "short answer"
+		stream = "/api/v2/going-requests/" + keptShort + "/stream"
+		parts  = `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+			('interaction', '` + keptShort + `', 'frame', 'value', '{"sequence": 2, "name": "ended", "data": {"a": "a-planted-word", "b": 1}}', '2026-01-01', '{}', 0, true),
+			('interaction', '` + keptShort + `', 'frame', 'value', '{"sequence": 1, "name": "step", "data": {}}', '2026-01-02', '{}', 0, true);`
+		whole = "id: 1\nevent: step\ndata: {}\n\nevent: beat\ndata: {}\n\nid: 2\nevent: ended\ndata: {\"b\": 1, \"a\": \"a-planted-word\"}\n\n"
+	)
+	s := withRows(t)
+	s.asked = map[string]string{stream: "Bearer the token of a person"}
+	s.Tokens = map[string]string{"Owner@one.example": "the token of a person"}
+	for _, c := range []struct {
+		name, shown string
+		want        []string
+	}{
+		{"the same parts, which the graph holds in another order", whole, nil},
+		{"a part is another one", strings.Replace(whole, "a-planted-word", "another", 1), []string{"parts"}},
+		{"the last part is missing", whole[:strings.Index(whole, "id: 2")], []string{"parts"}},
+	} {
+		mustExec(t, s.conn, noRows+shortRows+parts)
+		s.answers[stream] = c.shown
+		saving := s.save(t, kind, nil)
+		if saving.Read != 1 || len(saving.Refused) != 0 {
+			t.Fatalf("%s: read %d, refused %v", c.name, saving.Read, saving.Refused)
+		}
+		var fields []string
+		for _, one := range saving.Differ {
+			fields = append(fields, one.Fields...)
+		}
+		if !slices.Equal(fields, c.want) {
+			t.Errorf("%s: the graph differs in %q; want %q", c.name, fields, c.want)
+		}
+	}
+}
+
+func TestTwoRowsOfFactsDifferInEachFactThatOneOfThemLacks(t *testing.T) {
+	t.Parallel()
+	a, b := map[string]string{"both": "1", "other": "1", "first": "1", "later": "1"}, map[string]string{"both": "1", "other": "2", "second": "1", "another": "1"}
+	if got, want := onesource.Apart(a, b, "later", "another"), []string{"first", "other", "second"}; !slices.Equal(got, want) {
+		t.Errorf("they differ in %q; want %q", got, want)
+	}
+}
+
 func TestEachDeletedValueIsLookedForInTheGraph(t *testing.T) {
 	t.Parallel()
 	const (
@@ -245,6 +300,7 @@ func TestEachDeletedValueIsLookedForInTheGraph(t *testing.T) {
 		{`delete from graph_tuples where kind = 'answer_act'`, "", "", nil, []string{"answer.act"}},
 		{`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) select from_kind, from_id, kind, to_kind, to_id, at, who, 0, false from graph_tuples where asserted`, both, "", nil, nil},
 		{`delete from graph_tuples where kind = 'answer_act'`, answer, keptAsk, []string{"answer.act"}, nil},
+		{`update graph_tuples set asserted = false where kind = 'answer_act'`, answer, keptAsk, []string{"answer.act"}, nil},
 		{`delete from graph_tuples where to_id = 'a-planted-word'`, answer, keptAsk, []string{"answer.text"}, nil},
 		{`update graph_tuples set to_id = '2026-01-02T03:04:05.1Z' where kind = 'answered_at'`, answer, keptAsk, []string{"answer.at"}, nil},
 		{`delete from graph_tuples where kind in ('answered_by', 'selected')`, answer, keptAsk, []string{"answer.user", "answer.selected"}, nil},

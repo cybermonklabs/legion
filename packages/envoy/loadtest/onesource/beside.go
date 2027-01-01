@@ -248,6 +248,11 @@ func (b *Beside) fives(ctx context.Context, db *pgx.Conn, seen *samples, from, e
 		if err != nil {
 			return fives, err
 		}
+		for id, use := range before {
+			if after[id].Calls < use.Calls {
+				return fives, Refuse("the database forgot the counts of a statement, for which pg_stat_statements.max is too low")
+			}
+		}
 		five := Five{From: at, To: to, Uses: map[string]Use{}, Plans: map[string][]string{}}
 		for id, use := range after {
 			five.Uses[id] = use.minus(before[id])
