@@ -137,7 +137,17 @@ func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			_, url := testnats.StartConfig(t, "", nil, true)
-			hub := testnats.Connect(t, url)
+			// testnats.Connect would wait for the JetStream that this server does not have.
+			connect := func() *nats.Conn {
+				t.Helper()
+				conn, err := nats.Connect(url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(conn.Close)
+				return conn
+			}
+			hub, conn := connect(), connect()
 			if _, err := hub.Subscribe("$JS.API.STREAM.INFO.*", func(asked *nats.Msg) {
 				if answer != "" {
 					_ = asked.Respond([]byte(answer))
@@ -148,31 +158,63 @@ func TestTheEndOfTheTimeIsSilenceAtEveryMoment(t *testing.T) {
 			if err := hub.Flush(); err != nil {
 				t.Fatal(err)
 			}
-			conn := testnats.Connect(t, url)
 			reader := rolestore.NewGroupReader(func() *nats.Conn { return conn })
+			// No store is ever there, so a read that the end of the time meets is still opening its two stores.
+			parts := []struct {
+				name string
+				ask  func(ctx context.Context) []error
+			}{
+				{"HasOtherStores", func(ctx context.Context) []error {
+					_, err := rolestore.HasOtherStores(ctx, conn)
+					return []error{err}
+				}},
+				{"the opening of the two stores", func(ctx context.Context) []error {
+					read, _ := reader.ReadGroup(ctx, bus.RoleGroupSmall)
+					return []error{read.Stores[0].Why, read.Stores[1].Why}
+				}},
+			}
 			var noting sync.Mutex
-			signs := map[string]int{}
-			asks := func(wait time.Duration) {
+			signs, ends := map[string]int{}, map[string]int{}
+			asks := func(sweep string, wait time.Duration) {
 				ctx, cancel := context.WithTimeout(testwait.Context(t), wait)
 				defer cancel()
-				_, others := rolestore.HasOtherStores(ctx, conn)
-				read, _ := reader.ReadGroup(ctx, bus.RoleGroupSmall)
-				noting.Lock()
-				defer noting.Unlock()
-				for _, err := range []error{others, read.Stores[0].Why, read.Stores[1].Why} {
-					if !rolestore.Silent(err) {
-						signs[fmt.Sprint(err)]++
+				var both sync.WaitGroup
+				for _, part := range parts {
+					both.Go(func() {
+						inTime := ctx.Err() == nil
+						said := part.ask(ctx)
+						ended := inTime && ctx.Err() != nil
+						noting.Lock()
+						defer noting.Unlock()
+						if ended {
+							ends[part.name+", "+sweep]++
+						}
+						for _, err := range said {
+							if !rolestore.Silent(err) {
+								signs[fmt.Sprint(err)]++
+							}
+						}
+					})
+				}
+				both.Wait()
+			}
+			const short, long = "within 3 ms", "after 0.9 s and more"
+			for wait := time.Duration(0); wait < 3*time.Millisecond; wait += 2 * time.Microsecond {
+				asks(short, wait)
+			}
+			var all sync.WaitGroup
+			for wait := 900 * time.Millisecond; wait < 2200*time.Millisecond; wait += 7 * time.Millisecond {
+				all.Go(func() { asks(long, wait) })
+			}
+			all.Wait()
+			for _, part := range parts {
+				for _, sweep := range []string{short, long} {
+					if ends[part.name+", "+sweep] == 0 {
+						t.Errorf("no end of the time fell into %s %s, so this row does not cover it", part.name, sweep)
 					}
 				}
 			}
-			for wait := time.Duration(0); wait < 3*time.Millisecond; wait += 2 * time.Microsecond {
-				asks(wait)
-			}
-			var long sync.WaitGroup
-			for wait := 900 * time.Millisecond; wait < 2200*time.Millisecond; wait += 7 * time.Millisecond {
-				long.Go(func() { asks(wait) })
-			}
-			long.Wait()
+			t.Logf("ends of the time: %v", ends)
 			if len(signs) != 0 {
 				t.Errorf("the end of the time counts as an answer: %v", signs)
 			}

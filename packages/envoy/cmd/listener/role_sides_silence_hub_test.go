@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -242,8 +243,8 @@ func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
 }
 
 type heardKinds struct {
-	mu            sync.Mutex
-	silent, signs map[string]int
+	mu                  sync.Mutex
+	silent, signs, ends map[string]int
 }
 
 var heardNames = regexp.MustCompile(`"[^"]*"|KV_\w+|envoy_role\w*|ENVOY_ROLE\w*|group\.\w+`)
@@ -261,6 +262,20 @@ func (h *heardKinds) note(err error) {
 	}
 }
 
+func (h *heardKinds) asks(ctx context.Context, part string, ask func() []error) {
+	inTime := ctx.Err() == nil
+	said := ask()
+	ended := inTime && errors.Is(ctx.Err(), context.DeadlineExceeded)
+	for _, err := range said {
+		h.note(err)
+	}
+	if ended {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.ends[part]++
+	}
+}
+
 func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 	t.Parallel()
 	const (
@@ -269,8 +284,11 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 		listeners   = 5
 		shortest    = 3 * time.Millisecond
 		between     = 10 * time.Millisecond
+
+		others, opening = "the question for other stores", "the opening of the two stores"
+		short, long     = " within 3 ms", " within a whole look"
 	)
-	hub, logs, heard := startLeaderlessHub(t), &logtest.Buffer{}, &heardKinds{silent: map[string]int{}, signs: map[string]int{}}
+	hub, logs, heard := startLeaderlessHub(t), &logtest.Buffer{}, &heardKinds{silent: map[string]int{}, signs: map[string]int{}, ends: map[string]int{}}
 	ctx, stop := context.WithCancel(context.Background())
 	var ends sync.WaitGroup
 	defer ends.Wait()
@@ -302,16 +320,25 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 			case <-ctx.Done():
 			}
 			for asked := 0; ctx.Err() == nil; asked++ {
-				wait := time.Duration(asked) * 7 * time.Microsecond % shortest
+				wait, sweep := time.Duration(asked)*7*time.Microsecond%shortest, short
 				if asked%10 == 0 {
-					wait = time.Duration(asked) * 37 * time.Millisecond % roleKeyReadWait
+					wait, sweep = time.Duration(asked)*37*time.Millisecond%roleKeyReadWait, long
 				}
 				within, cancel := context.WithTimeout(ctx, wait)
-				_, err := sides.others(within)
-				heard.note(err)
-				read, _ := sides.read(within, bus.RoleGroupSmall)
-				heard.note(read.Stores[0].Why)
-				heard.note(read.Stores[1].Why)
+				var both sync.WaitGroup
+				both.Go(func() {
+					heard.asks(within, others+sweep, func() []error {
+						_, err := sides.others(within)
+						return []error{err}
+					})
+				})
+				both.Go(func() {
+					heard.asks(within, opening+sweep, func() []error {
+						read, _ := sides.read(within, bus.RoleGroupSmall)
+						return []error{read.Stores[0].Why, read.Stores[1].Why}
+					})
+				})
+				both.Wait()
 				cancel()
 				testwait.Pause(between)
 			}
@@ -331,7 +358,12 @@ func TestNoEndOfALooksTimeIsASignWhileARealHubHasNoMetaLeader(t *testing.T) {
 	if len(heard.signs) != 0 {
 		t.Errorf("while nobody could answer, looks took these for an answer: %v", heard.signs)
 	}
-	t.Logf("the looks heard these kinds of silence: %v", heard.silent)
+	for _, part := range []string{others + short, others + long, opening + short, opening + long} {
+		if heard.ends[part] == 0 {
+			t.Errorf("no end of a look's time fell into %s, so this row does not cover it", part)
+		}
+	}
+	t.Logf("the looks heard these kinds of silence: %v; ends of their time: %v", heard.silent, heard.ends)
 }
 
 func TestARecordThatWasReadBeforeItsStoreWentAwayStopsTheListener(t *testing.T) {
