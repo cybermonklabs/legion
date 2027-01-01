@@ -25,6 +25,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -1755,17 +1756,23 @@ func (s *Server) runHedgedMeaningSearch(ctx context.Context, parameters SearchPa
 				return
 			}
 			keywordCtx, cancel := clock.WithDeadline(keywordRead, deadline)
-			cancelKeyword = cancel
-			go func() {
+			if !s.ReadWork.Go(func() {
 				keywordTrace := &SearchTrace{steps: make([]SearchStep, 0, 3)}
 				response, err := s.RunKeywordSearch(WithSearchTrace(keywordCtx, keywordTrace), parameters, bound)
 				read <- hedgedKeywordRead{response: response, err: err, outcome: searchKeywordFallbackOutcome(ctx, keywordCtx, err), steps: keywordTrace.steps}
-			}()
+			}) {
+				cancel()
+				return
+			}
+			cancelKeyword = cancel
 		})
 	}
-	hedge := clock.AfterFunc(s.Deps.SearchHedgeAfter, startKeyword)
+	stopHedge := joinedCallback(func(run func()) func() bool {
+		return clock.AfterFunc(s.Deps.SearchHedgeAfter, run).Stop
+	}, startKeyword)
+	defer stopHedge()
 	response, err := s.RunMeaningSearch(meaningCtx, parameters, embedding)
-	hedge.Stop()
+	stopHedge()
 	if !answersByKeywords(ctx, err) || embedding.unavailable() {
 		start.Do(func() {})
 		if cancelKeyword != nil {
@@ -2362,6 +2369,7 @@ type queryEmbedding struct {
 	recorded bool
 	failure  error
 	panicked any
+	running  duty.Work
 }
 
 func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParameters) *queryEmbedding {
@@ -2375,12 +2383,12 @@ func (s *Server) startQueryEmbedding(ctx context.Context, parameters SearchParam
 	}
 	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
-	go func() {
+	embedding.running.Go(func() {
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
 		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.Text)
 		embedding.us = time.Since(started).Microseconds()
-	}()
+	})
 	return embedding
 }
 
@@ -2459,6 +2467,7 @@ func (e *queryEmbedding) finish() {
 }
 
 func (e *queryEmbedding) record() {
+	e.running.Wait()
 	e.recorded = true
 	if e.panicked != nil {
 		panic(e.panicked)

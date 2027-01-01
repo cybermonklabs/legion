@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -238,7 +239,7 @@ type meaningQueue struct {
 	identity     string
 
 	cancels []context.CancelFunc
-	wait    sync.WaitGroup
+	wait    duty.Work
 
 	helpersHeld atomic.Int64
 
@@ -327,11 +328,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 	for _, mark := range marks {
 		ctx, cancel := context.WithCancel(mark)
 		q.cancels = append(q.cancels, cancel)
-		q.wait.Add(1)
-		go func() {
-			defer q.wait.Done()
-			q.helper(ctx, snapshot, embedding)
-		}()
+		q.wait.Go(func() { q.helper(ctx, snapshot, embedding) })
 	}
 }
 
