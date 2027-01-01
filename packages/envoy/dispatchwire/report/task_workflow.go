@@ -288,6 +288,7 @@ type TaskAttempt struct {
 	Inputs            []AttemptInput         `json:"inputs" nullable:"false"`
 	Launches          []AttemptLaunch        `json:"launches" nullable:"false"`
 	PreparedPlacement *Placement             `json:"prepared_placement,omitempty"`
+	BoundPull         *ResultPullRequest     `json:"bound_pull,omitempty" description:"The assigned pull's recorded GitHub IDs and its newest observed repository name. The name is empty when no current observation can be shown for those IDs."`
 	LegacyReviewID    int64                  `json:"legacy_review_id,omitempty"`
 	Report            *Receipt               `json:"report,omitempty"`
 	Decision          TaskDecision           `json:"decision,omitempty"`
