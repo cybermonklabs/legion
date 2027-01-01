@@ -500,7 +500,7 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue string, attempt Ta
 		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state,
 		 reason, historical_body, task_decision, check_serial, result_pull_request, return_to)
 		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9, '')::uuid, $10,
-		    $11, $12, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
+		    $11, case when $9 = '' then $12 end, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
 		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
 		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
 	return err
