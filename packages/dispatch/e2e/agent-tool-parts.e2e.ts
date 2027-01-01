@@ -7,6 +7,7 @@ import type { AgentStreamToolChild } from "@legion/contracts/agent-stream-tools"
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { faultsBesideOwnCorners, readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -135,9 +136,7 @@ async function expectOneLine(row: Locator): Promise<void> {
   );
 }
 
-test("a command's row and an edit's row each read as one line, and open to the command's output and the edit's changed lines", async ({
-  browser,
-}) => {
+async function seedImporter(framesAt = frames): Promise<FakeSession> {
   const session: FakeSession = {
     capabilities: [...DELIVERY_CAPABILITIES],
     dir: "/workspaces/importer",
@@ -150,9 +149,16 @@ test("a command's row and an edit's row each read as one line, and open to the c
   await setLiveSessions([session]);
   await publishAgentStreamFrame(
     session.session_id,
-    { frames: frames(Date.now()), session_id: session.session_id, v: 1 },
+    { frames: framesAt(Date.now()), session_id: session.session_id, v: 1 },
     "replay"
   );
+  return session;
+}
+
+test("a command's row and an edit's row each read as one line, and open to the command's output and the edit's changed lines", async ({
+  browser,
+}) => {
+  const session = await seedImporter();
   const context = await asUser(browser, "alice");
   const page = await context.newPage();
   const errors: string[] = [];
@@ -680,6 +686,117 @@ test("in a 390 px view a subagent's line keeps its state word inside the row, an
     await several.getByTestId("agent-tool-result-toggle").click();
     await expect(several.getByTestId("agent-tool-result")).toHaveText("The children finished.");
     expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+const STILL_RUNS = "Count the rows of the sheet";
+const LONG_CHILDREN = Array.from(
+  { length: 12 },
+  (_, index): AgentStreamToolChild => ({
+    id: `part-${index}`,
+    seq: 7,
+    state: "completed",
+    title: `${LONG_TITLE} ${index}`,
+    transcriptCursor: `cursor-${index}`,
+  })
+);
+
+function framesWithEachFold(at: number): AgentStreamFrame[] {
+  return [
+    ...frames(at),
+    ...subagentFrames(at).map((frame, index): AgentStreamFrame => {
+      const seq = 5 + index;
+      if (frame.kind !== "tool-result" || frame.result.toolCallId !== "task-1") {
+        return { ...frame, seq };
+      }
+      const view = { children: LONG_CHILDREN, kind: "subagent" as const };
+      return { ...frame, result: { ...frame.result, view }, seq };
+    }),
+    {
+      kind: "message",
+      message: {
+        at: at - 5_000,
+        id: "a5",
+        parts: [
+          { text: "Then I count the rows.", type: "text" },
+          {
+            argsText: JSON.stringify({ sheet: "rows" }),
+            kind: "other",
+            startedAt: at - 4_000,
+            status: "in_progress",
+            title: STILL_RUNS,
+            toolCallId: "count-1",
+            toolName: "count",
+            type: "tool-call",
+          },
+        ],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 8,
+      v: 1,
+    },
+  ];
+}
+
+// SLOW(>=2s): a sign-in on a touch screen, and a live view with five tool calls drawn at two widths.
+test('by touch, the "raw", the "result", the "more subagents" and the line of each subagent of a tool call each take a 44 px press that covers no words and meets no other control, open and folded', async ({
+  browser,
+}) => {
+  const session = await seedImporter(framesWithEachFold);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ height: 900, width });
+      await page.goto(`/agents/${session.session_id}/live`);
+      const calls = frontLiveView(page).getByTestId("agent-tool-call");
+      const failed = calls.filter({ hasText: "Run the parser tests" });
+      const running = calls.filter({ hasText: STILL_RUNS });
+      for (const call of [failed, running]) await call.getByTestId("agent-tool-header").tap();
+      await expect(running.getByTestId("agent-tool-body")).toHaveText("raw");
+      const one = calls.filter({ hasText: "general-purpose" });
+      const several = calls.filter({ hasText: "started 12 subagents" });
+      const folds = [
+        failed.getByTestId("agent-tool-raw"),
+        running.getByTestId("agent-tool-raw"),
+        one.getByTestId("agent-tool-result-toggle"),
+        several.getByTestId("agent-tool-result-toggle"),
+        several.getByRole("button", { name: "4 more subagents" }),
+      ];
+      for (const open of [false, true]) {
+        for (const fold of folds) {
+          if (open) await fold.tap();
+          await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
+        }
+        const lines = calls.getByTestId("agent-subagent-line").getByRole("button");
+        await expect(lines).toHaveCount(open ? 13 : 9);
+        for (const read of await readPresses(lines)) {
+          const where = `the line "${read.name}" at ${width} px, open: ${open}`;
+          expect
+            .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)
+            .toBeGreaterThanOrEqual(44);
+          expect
+            .soft(Math.min(read.free.height, read.free.width), `the free press of ${where}`)
+            .toBeGreaterThanOrEqual(43);
+          expect
+            .soft(faultsBesideOwnCorners(read), `what the press of ${where} lies over`)
+            .toEqual([]);
+        }
+        for (const fold of folds) {
+          const [read] = await readPresses(fold);
+          if (read === undefined) throw new Error("no press was read");
+          const where = `"${read.name}" at ${width} px, open: ${open}`;
+          expect
+            .soft(Math.min(read.press.height, read.press.width), `the press of ${where}`)
+            .toBeGreaterThanOrEqual(44);
+          expect.soft(read.faults, `what the press of ${where} lies over`).toEqual([]);
+        }
+      }
+      await expect(failed).toContainText(RAW_ONLY);
+    }
   } finally {
     await context.close();
   }

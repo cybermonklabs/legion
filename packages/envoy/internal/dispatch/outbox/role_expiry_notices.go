@@ -29,6 +29,22 @@ var (
 	keptMessages      = bus.KeptFilter()
 )
 
+// maxNoticedRoleBytes is the longest role name whose expiry notice recordKeptExpiry handles. A
+// notice's row keys the name: outbox_role_copy_expiries by (event_id, role, keep_attempt), and
+// kept_delivery_expiries by the delivery and the role. A btree entry holds at most 2,704 bytes, the
+// rest of its key included. A refused row fails the transaction that moves the notices' cursor, so
+// it would stop the notices of every role.
+const maxNoticedRoleBytes = 2600
+
+// shortName is name as a log line carries it: whole, or its start where it is too long to read.
+func shortName(name string) string {
+	const most = 300
+	if len(name) <= most {
+		return name
+	}
+	return name[:most] + "…"
+}
+
 func (o *Outbox) readKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	deps, instance, stream := o.deps, o.instance, &o.keptStream
 	if deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
@@ -150,6 +166,8 @@ func readExpiryNotice(ctx context.Context, reader KeptLaneReader, stored bus.Sto
 	read.refusal = errors.Join(decodeErr, kindErr)
 	switch {
 	case read.refusal != nil:
+	case len(notice.Role) > maxNoticedRoleBytes:
+		read.refusal = fmt.Errorf("its role's name is %d bytes long, past the %d a notice's rows hold", len(notice.Role), maxNoticedRoleBytes)
 	case !roles.Valid(notice.Role):
 		read.refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case stored.Subject != bus.KeptExpiredSubject(notice.Role):
@@ -174,9 +192,9 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		return err
 	}
 	notice, kind, post, eventID := read.KeptCopyExpiry, read.CopyKind(), read.post, read.eventID
-	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
-		refusal := read.refusal
+	return inHolderTransaction(ctx, deps, instance, fmt.Sprintf("expiry notice %d", stored.Sequence), func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		var written holderWrite
+		refusal := read.refusal
 		if refusal == nil {
 			switch kind {
 			case bus.KeptCopyDispatchDelivery:
@@ -202,8 +220,8 @@ func recordKeptExpiry(ctx context.Context, deps Deps, instance uuid.UUID, stored
 		}
 		if refusal != nil {
 			slog.Error("dispatch outbox: an expiry notice names no copy this outbox answers for on a role; it is passed over",
-				"sequence", stored.Sequence, "subject", stored.Subject, "event_id", notice.EventID, "role", notice.Role,
-				"copy_sequence", notice.Sequence, "error", refusal)
+				"sequence", stored.Sequence, "subject", shortName(stored.Subject), "event_id", notice.EventID,
+				"source_event_id", notice.SourceEventID, "role", shortName(notice.Role), "copy_sequence", notice.Sequence, "error", refusal)
 		}
 		if _, err := tx.Exec(ctx, `
 			insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, $2)
@@ -226,6 +244,7 @@ type keptDeliveryAttempts struct {
 
 type settledAttempt struct {
 	attempt int
+	failure string
 	receipt model.Event
 }
 
@@ -234,6 +253,14 @@ func keptDeliveryAttemptsOf(ctx context.Context, tx pgx.Tx, post listenerwire.Di
 		return keptCommentAttempts(ctx, tx, post, target)
 	}
 	return keptMessageAttempts(ctx, tx, post, target)
+}
+
+// lostAnswerCauseSQL is the cause that the intent of the attempt in row d keeps of a try that may have
+// arrived, one of causes, and null where it keeps none.
+func lostAnswerCauseSQL(kind, post, target, causes string) string {
+	return `(select i.last_error from delivery_intents i
+		where i.post_kind = ` + kind + ` and i.post_id = ` + post + ` and i.target = ` + target + `
+		  and i.attempt = d.attempt and i.last_error = any(` + causes + `))`
 }
 
 func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, target string) (keptDeliveryAttempts, bool, error) {
@@ -255,19 +282,19 @@ func keptCommentAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		owner:        owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update comment_deliveries set state = 'failed', error = $4, envelope_id = null
+				update comment_deliveries d set state = 'failed', envelope_id = null, error = coalesce(`+lostAnswerCauseSQL("$5", "d.comment_id", "d.target", "$6")+`, $4)
 				where comment_id = $1 and target = $2 and envelope_id = $3 and state = 'queued' and session_id is null and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, target, envelopeID, failure)
+				returning attempt, delivery, duplicate, error
+			`, post.ID, target, envelopeID, failure, model.IntentPostComment, rolesend.PossiblyDeliveredCauses)
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.CommentDeliveryEventPayload{
-					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+					CommentID: post.ID, AskID: askID, Target: target, State: model.DeliveryStateFailed,
 				}
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, receipt: model.CommentDeliveryEvent.New(owner, graphWriter, payload)}, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate, &payload.Error)
+				return settledAttempt{attempt: payload.Attempt, failure: payload.Error, receipt: model.CommentDeliveryEvent.New(owner, graphWriter, payload)}, err
 			})
 		},
 	}, true, nil
@@ -290,19 +317,19 @@ func keptMessageAttempts(ctx context.Context, tx pgx.Tx, post listenerwire.Dispa
 		owner: owner,
 		fail: func(ctx context.Context, tx pgx.Tx, envelopeID, failure string) ([]settledAttempt, error) {
 			rows, err := tx.Query(ctx, `
-				update message_deliveries set state = 'failed', error = $3, envelope_id = null
+				update message_deliveries d set state = 'failed', envelope_id = null, error = coalesce(`+lostAnswerCauseSQL("$4", "d.message_id", "$5", "$6")+`, $3)
 				where message_id = $1 and envelope_id = $2 and state = 'queued' and session_id = '' and reply_id is null
-				returning attempt, delivery, duplicate
-			`, post.ID, envelopeID, failure)
+				returning attempt, delivery, duplicate, error
+			`, post.ID, envelopeID, failure, model.IntentPostMessage, target, rolesend.PossiblyDeliveredCauses)
 			if err != nil {
 				return nil, err
 			}
 			return pgx.CollectRows(rows, func(row pgx.CollectableRow) (settledAttempt, error) {
 				payload := model.MessageDeliveryEventPayload{
-					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed, Error: failure,
+					MessageID: post.ID, Target: target, State: model.DeliveryStateFailed,
 				}
-				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate)
-				return settledAttempt{attempt: payload.Attempt, receipt: model.MessageDeliveryEvent.New(owner, graphWriter, payload)}, err
+				err := row.Scan(&payload.Attempt, &payload.Delivery, &payload.Duplicate, &payload.Error)
+				return settledAttempt{attempt: payload.Attempt, failure: payload.Error, receipt: model.MessageDeliveryEvent.New(owner, graphWriter, payload)}, err
 			})
 		},
 	}, true, nil
@@ -332,8 +359,9 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 	if err != nil {
 		return holderWrite{}, false, err
 	}
-	ended := rolesend.End{Role: notice.Role, Known: rolesend.TellExpiry(notice.ForwardUnconfirmed), Post: post}
+	ended, kept := rolesend.End{Role: notice.Role, Post: post}, ""
 	for _, one := range settled {
+		kept = cmp.Or(kept, rolesend.LastingCause(one.failure))
 		appended, err := deps.Broker.Append(ctx, tx, one.receipt)
 		if err != nil {
 			return holderWrite{}, false, fmt.Errorf("append the %s receipt of %s %s's attempt %d: %w", one.receipt.Type, post.Kind, post.ID, one.attempt, err)
@@ -342,6 +370,7 @@ func settleKeptDelivery(ctx context.Context, deps Deps, tx pgx.Tx, post listener
 		ended.Attempts = append(ended.Attempts, one.attempt)
 	}
 	if len(settled) != 0 {
+		ended.Known = rolesend.TellExpiry(kept, notice.ForwardUnconfirmed)
 		if written.commitComment, err = deps.Undelivered.Queue(ctx, tx, ended); err != nil {
 			return holderWrite{}, false, err
 		}
@@ -458,14 +487,15 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	keptAt, droppedAt := time.UnixMilli(notice.KeptAt).UTC(), time.UnixMilli(notice.DroppedAt).UTC()
 	attempts := slog.Group("expiry", "event_id", eventID, "role", notice.Role, "notice_attempt", notice.Attempt,
 		"copy_sequence", notice.Sequence, "dedupe_key", notice.DedupeKey)
-	var repeat, ended, over bool
+	var repeat, ended, over, triedInVain bool
 	var attempt int
 	if err := tx.QueryRow(ctx, `
 		select coalesce(bool_or(copy_sequence = $3), false), coalesce(bool_or(outcome = $4), false),
-		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1
+		       coalesce(bool_or(outcome = any($5) and dedupe_key = $6), false), coalesce(max(keep_attempt), 0) + 1,
+		       (select `+failedTrySQL+` from (values ($1::bigint, $2::text)) c(event_id, role))
 		from outbox_role_copy_expiries where event_id = $1 and role = $2
 	`, eventID, notice.Role, int64(notice.Sequence), expiryUndelivered, []string{expiryForwarded, expirySkipped}, notice.DedupeKey).
-		Scan(&repeat, &ended, &over, &attempt); err != nil {
+		Scan(&repeat, &ended, &over, &attempt, &triedInVain); err != nil {
 		return nil, err
 	}
 	if repeat {
@@ -503,6 +533,8 @@ func recordExpiry(ctx context.Context, deps Deps, tx pgx.Tx, eventID int64, noti
 	known := rolesend.Account{Arrival: rolesend.NotDelivered, Why: undeliveredAfterEveryKeep, Own: true}
 	if notice.ForwardUnconfirmed {
 		known = rolesend.Account{Arrival: rolesend.MayHaveArrived, Why: undeliveredLastKeepUnproven, Own: true}
+	} else if cause := deps.earlierTryCause(triedInVain); cause != "" {
+		known = known.AfterLostTry(cause)
 	}
 	return endRoleDelivery(ctx, deps, tx, undeliveredCopy{eventID: eventID, role: notice.Role, keeps: attempt, known: known})
 }

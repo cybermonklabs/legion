@@ -224,13 +224,28 @@ func (s *StatementTrace) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pg
 	s.Mu.Unlock()
 }
 
-func (s *StatementTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+func (s *StatementTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	pid := conn.PgConn().PID()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Mu.Lock()
+		hold := s.starts[queued.SQL]
+		s.Mu.Unlock()
+		if hold != nil {
+			hold.Wait(pid)
+		}
+	}
+	s.Mu.Lock()
+	defer s.Mu.Unlock()
+	for _, queued := range data.Batch.QueuedQueries {
+		s.Events = append(s.Events, StatementTraceEvent{Pid: pid, Sql: queued.SQL})
+	}
 	return ctx
 }
 
 func (s *StatementTrace) TraceBatchQuery(_ context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	pid := conn.PgConn().PID()
 	s.Mu.Lock()
-	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: conn.PgConn().PID(), Sql: data.SQL, Err: data.Err})
+	s.Events = append(s.Events, StatementTraceEvent{Ended: true, Pid: pid, Sql: data.SQL, Err: data.Err})
 	s.Mu.Unlock()
 }
 

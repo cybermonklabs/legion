@@ -104,22 +104,12 @@
       "legs": [
         {
           "name": "delivery-outcomes",
-          "stages": [
-            "simulate",
-            "exhaustive"
-          ],
-          "properties": [
-            "deliveredOrGap",
-            "deliveredSeen"
-          ]
+          "stages": ["simulate", "exhaustive"],
+          "properties": ["deliveredOrGap", "deliveredSeen"]
         },
         {
           "name": "ordering-and-gaps",
-          "stages": [
-            "typecheck",
-            "simulate",
-            "exhaustive"
-          ],
+          "stages": ["typecheck", "simulate", "exhaustive"],
           "properties": [
             "othersUndelayed",
             "windowNoLoss",

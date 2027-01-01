@@ -194,7 +194,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	broker, registry := events.NewBroker(), metrics.New()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, pool))
 	counted := func(want int) {
 		t.Helper()
 		if text := string(registry.Text(events.CommittedMetric)); !strings.Contains(text, fmt.Sprintf("%s{type=\"%s\"} %d\n", events.CommittedMetric, model.DeployWrittenEventType, want)) {

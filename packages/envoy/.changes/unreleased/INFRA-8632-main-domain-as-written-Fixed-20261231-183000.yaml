@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The broker converts `BROKER_SIGNIN_DOMAIN` to its ASCII form as it is written, as it does each domain of
+  `BROKER_SIGNIN_WORKSPACE_DOMAINS`. Until now it made the name lower case first, which turns the letter `İ`
+  into a plain `i`, so for a main domain with that letter the people of another domain counted as colleagues.
+time: 2026-12-31T18:30:00Z
+custom:
+  Issue: INFRA-8632

@@ -170,7 +170,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	issue := createScratchDispatchIssue(t, d.base)
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	now := time.Now().UTC()
+	now := time.Now().UTC().Truncate(time.Microsecond)
 	payload := record.MessagePost{Body: "A message while its key is held."}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, payload, now))
 	var id int64
@@ -188,52 +188,79 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(context.Background(), "lock table comments in access exclusive mode"); err != nil {
+	if _, err := tx.Exec(context.Background(), "lock table comments in share mode"); err != nil {
 		t.Fatal(err)
 	}
-	request := daemonPostRequest(t, d, issue, "notice-comments", payload.RawPost(id), key)
-	done := make(chan error, 1)
-	signedClient := &http.Client{Transport: signedScratchDaemonTransport(t, "LEGION", nil)}
-	go func() {
-		response, err := signedClient.Do(request)
-		if err == nil {
-			_, _ = io.Copy(io.Discard, response.Body)
-			response.Body.Close()
-			if response.StatusCode != http.StatusCreated {
-				err = fmt.Errorf("first request answered %s", response.Status)
-			}
+	signed := signedScratchDaemonTransport(t, "LEGION", nil)
+	firstRequests := &requestLog{base: signed}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), firstRequests), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	requireRetry := func(attempts int, delay time.Duration, cause string) time.Time {
+		t.Helper()
+		var gotAttempts int
+		var nextAt time.Time
+		var lastError string
+		var leaseUntil *time.Time
+		err := pool.QueryRow(t.Context(), "select attempts, next_at, last_error, lease_until from outbox where id=$1", id).
+			Scan(&gotAttempts, &nextAt, &lastError, &leaseUntil)
+		if want := now.Add(delay); err != nil || gotAttempts != attempts || !nextAt.Equal(want) || leaseUntil != nil || !strings.Contains(lastError, cause) {
+			t.Fatalf("after %s: row %d has attempts=%d next_at=%s last_error=%q lease_until=%v, read error %v, want attempts=%d and retry at %s with its lease released",
+				cause, id, gotAttempts, nextAt, lastError, leaseUntil, err, attempts, want)
 		}
-		done <- err
-	}()
-	if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
-		var found bool
-		err := db.QueryRow(context.Background(), "select exists(select 1 from request_keys where idempotency_key=$1 and status is null and leased_at is not null)", key).Scan(&found)
-		return err == nil && found
-	}) {
-		t.Fatal("the first request did not claim its key")
+		return nextAt
 	}
-	transport := &messageKeyTransport{base: signedScratchDaemonTransport(t, "LEGION", nil)}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	if err := runner.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if keys := firstRequests.noticeKeys(); !slices.Equal(keys, []string{key}) {
+		t.Fatalf("the first write used keys %q, want one write under %q", keys, key)
+	}
+	now = requireRetry(1, time.Second, "context deadline exceeded")
+	path := "/api/v2/issues/" + issue + "/notice-comments"
+	var login string
+	var createdAt time.Time
+	if err := db.QueryRow(t.Context(), `
+		select login, created_at from request_keys
+		where idempotency_key=$1 and method='POST' and path=$2 and attempt=1 and status is null and leased_at is not null
+	`, key, path).Scan(&login, &createdAt); err != nil {
+		t.Fatalf("read the first write held by Dispatch under %s after the daemon timed out: %v", key, err)
+	}
+	t.Logf("The first delivery timed out while Dispatch held %s. Row %d remains scheduled for its first retry.", key, id)
+
+	transport := &messageKeyTransport{base: signed}
+	runner.dispatch = dispatch.New(d.base, api.DaemonAPIVersion(), transport)
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	transport.mu.Lock()
+	retryKeys := slices.Clone(transport.keys)
 	statuses, codes := append([]int(nil), transport.statuses...), append([]string(nil), transport.codes...)
 	transport.mu.Unlock()
+	if !slices.Equal(retryKeys, []string{key}) {
+		t.Fatalf("the overlapping write used keys %q, want one write under %q", retryKeys, key)
+	}
 	if len(statuses) != 1 || statuses[0] != http.StatusConflict || codes[0] != dispatch.IdempotencyKeyInFlight {
-		t.Fatalf("first answer: statuses=%v codes=%q; want 409 KEY_IN_FLIGHT", statuses, codes)
+		t.Fatalf("overlapping answer: statuses=%v codes=%q, want 409 KEY_IN_FLIGHT", statuses, codes)
 	}
-	var attempts int
-	if err := pool.QueryRow(context.Background(), "select attempts from outbox where id=$1", id).Scan(&attempts); err != nil || attempts != 1 {
-		t.Fatalf("after KEY_IN_FLIGHT: attempts=%d, err=%v; want one retained retry", attempts, err)
-	}
+	retryAt := requireRetry(2, 2*time.Second, dispatch.IdempotencyKeyInFlight)
+	t.Logf("Dispatch answered 409 KEY_IN_FLIGHT while the timed-out write was held. Row %d remains due in %s.", id, retryAt.Sub(now))
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the first request's answer", done); err != nil {
-		t.Fatal(err)
+	settling, cancel := context.WithTimeout(t.Context(), testwait.Bounded(t, testwait.DefaultSpan, testwait.Margin()))
+	defer cancel()
+	settleDeadline, _ := settling.Deadline()
+	var status int
+	var readErr error
+	if !testwait.Holds(time.Until(settleDeadline), testwait.Poll, func() bool {
+		readErr = db.QueryRow(settling, `
+			select coalesce(status, 0) from request_keys
+			where login=$1 and idempotency_key=$2 and created_at=$3 and attempt=1
+		`, login, key, createdAt).Scan(&status)
+		return readErr == nil && status == http.StatusCreated
+	}) {
+		t.Fatalf("the first write under %s did not settle as HTTP 201 after release: status=%d, read error %v", key, status, readErr)
 	}
-	now = now.Add(time.Hour)
+	now = retryAt
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -241,9 +268,15 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
 	transport.check(t, key)
+	transport.mu.Lock()
+	statuses = slices.Clone(transport.statuses)
+	transport.mu.Unlock()
+	if !slices.Equal(statuses, []int{http.StatusConflict, http.StatusCreated}) {
+		t.Fatalf("answers = %v, want 409 followed by the replayed HTTP 201", statuses)
+	}
 	bodies, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
-	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
-		t.Fatalf("messages = %+v, %v; want exactly one", bodies, err)
+	if want := fmt.Sprintf("A message while its key is held.\n\n<!-- legion-outbox:%d -->", id); err != nil || len(bodies) != 1 || bodies[0].Body != want {
+		t.Fatalf("messages = %+v, %v; want one whole message %q", bodies, err, want)
 	}
 }
 

@@ -76,7 +76,7 @@ func TestAKeepTooLargeOnceItsCopyHasEndedIsRefusedWithBothFacts(t *testing.T) {
 				deps.delivery.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 					keeps++
 					if keeps == 1 {
-						return bus.StoredAck{Duplicate: true, Resent: row.resent}, nil
+						return bus.StoredAck{Duplicate: true, Sequence: 1 << 40, Resent: row.resent}, nil
 					}
 					return bus.StoredAck{}, row.err
 				}

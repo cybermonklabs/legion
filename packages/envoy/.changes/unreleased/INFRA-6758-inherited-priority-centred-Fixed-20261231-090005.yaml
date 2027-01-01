@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the card head, the words after an inherited priority that name where it comes from are centred on the priority and have room before the urgency word.
+time: 2026-12-31T09:00:05Z
+custom:
+  Issue: INFRA-6758

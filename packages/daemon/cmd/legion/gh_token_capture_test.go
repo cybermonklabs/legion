@@ -95,8 +95,6 @@ func realGhAndGitSendTheTargetOwnersToken(t *testing.T, part string) {
 		"GH_CONFIG_DIR=" + ghconfig.Dir(root, "acme"), "LEGION_GH_OWNERS_DIR=" + root,
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
 		"PUBLIC_LEAK_CHECK=" + leakguardtest.Write(t, t.TempDir(), ghCheckPasses),
-		leakguard.RulesFileVar + "=" + leakguardtest.WriteRules(t, t.TempDir()),
-		leakguard.PrivateNamesConfigVar + "=" + writeGhPrivateNamesTestFile(t, filepath.Join(t.TempDir(), "private-names.toml"), "[[rules]]\nid = \"fixture-private-name\"\nregex = '''quillmoth[-]marker'''\n"),
 		testGhChildEnv + "=" + strings.Join([]string{"SSL_CERT_FILE=" + proxy.caFile, "SSL_CERT_DIR=" + t.TempDir(), "GIT_SSL_CAINFO=" + proxy.caFile}, "\n"),
 	}
 	base = append(base, legionCopyEnviron()...)
@@ -656,14 +654,13 @@ func realGhAndGitSendTheTargetOwnersToken(t *testing.T, part string) {
 			check(tc.dir, proven, tc.args, "", `the role's GitHub App is not installed on "octocat"`)
 		}
 
-		guardsRead := capturedRequest{host: "api.github.com", path: "/repos/acme/widgets", owner: "acme", auth: "token " + tokens["acme"]}
 		for _, option := range []string{"--view", "-v"} {
 			what := "legion gh repo set-default " + option
 			if code, out := runIn(marked, ghEnv, legionCopy(t), "gh", "repo", "set-default", option); code != 0 || !strings.Contains(out, "acme/widgets") {
 				t.Errorf("%s = exit %d, %q; want exit 0 naming acme/widgets", what, code, out)
 			}
-			if sent := proxy.take(); !slices.Equal(sent, []capturedRequest{guardsRead}) {
-				t.Errorf("%s sent %+v, want the leak guard's visibility read alone, %+v", what, sent, guardsRead)
+			if sent := proxy.take(); len(sent) != 0 {
+				t.Errorf("%s sent %+v, want nothing: it reads the local default alone", what, sent)
 			}
 		}
 	}

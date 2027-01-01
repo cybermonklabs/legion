@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { EVENTS } from "../../test/native/session-orders/events";
 import { KINDS, openIn, pairsOf } from "../../test/native/session-orders/open";
 import { searchOrders } from "../../test/native/session-orders/search";
 import {
@@ -11,11 +12,19 @@ import { compareTwins } from "../../test/native/session-orders/twins";
 import { REACHES } from "../../test/native/session-orders/world";
 
 const DEPTH = Number(process.env.LEGION_TEST_SESSION_DEPTH ?? 1);
-const PARTS = DEPTH === 1 ? 1 : 24;
+const SECOND_PARTS = 10;
+const PARTS = DEPTH === 1 ? 1 : DEPTH === 2 ? 24 : EVENTS.length * SECOND_PARTS;
 const TWIN_PARTS = 15;
 const [share = 0, shares = 0] = (process.env.LEGION_TEST_SESSION_SHARE ?? "1/1")
   .split("/")
   .map(Number);
+const DEEP_STARTS: readonly StartName[] = [
+  "idle",
+  "a full row",
+  "a page half given",
+  "just connected",
+  "a read for a gap",
+];
 const REACHED_FROM: readonly StartName[] = [
   "a handled copy beside two open ones",
   "a refusal beside a mailbox that came and went",
@@ -29,7 +38,7 @@ interface Row {
 }
 
 const ORDERS: readonly Row[] = Array.from({ length: PARTS }).flatMap((_, at) =>
-  STARTS.map((start) => ({
+  (DEPTH > 2 ? DEEP_STARTS : STARTS).map((start) => ({
     name: `from ${start}, part ${at + 1} of ${PARTS}: no order of ${DEPTH} events breaks a promise`,
     plays: () => {
       const { found } = searchOrders(start, DEPTH, { part: at + 1, of: PARTS });
@@ -71,7 +80,7 @@ const REACHED: readonly Row[] = [
   },
 ];
 
-for (const { name, plays } of [...ORDERS, ...(DEPTH > 1 ? TWINS : []), ...REACHED].filter(
+for (const { name, plays } of [...ORDERS, ...(DEPTH === 2 ? TWINS : []), ...REACHED].filter(
   (_row, at) => at % shares === share - 1
 ))
   test(name, plays);

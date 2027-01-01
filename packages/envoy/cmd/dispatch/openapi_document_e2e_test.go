@@ -65,7 +65,7 @@ func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*di
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
+		without = append(hookSettingNames(), "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,
@@ -246,7 +246,7 @@ func openAPILiveSettings(t *testing.T, brokerURL string) map[string]string {
 }
 
 func (p *dispatchProcess) openAPIRenders() (renders int, beforeListening bool) {
-	rendered := logLine("dispatch: rendered the /api/v2 OpenAPI document")
+	rendered := logLine("dispatch: rendered an OpenAPI document", "root", "/api/v2")
 	first, listening := p.logIndex(rendered), p.logIndex(logLine(listeningMessage))
 	return len(p.linesMatching(rendered)), first >= 0 && (listening < 0 || first < listening)
 }
@@ -523,6 +523,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
+	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
 	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
 

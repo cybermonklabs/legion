@@ -3,6 +3,7 @@ import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
+import { remPixels } from "../../lib/rem-pixels";
 import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -43,7 +44,7 @@ export function useContentsPaneWidth(body: HTMLDivElement | null): number | unde
     if (body === null) return;
     const main = body.closest("main");
     const measure = () => {
-      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+      const rem = remPixels() || 16;
       const rail =
         main === null ? 0 : Number.parseFloat(getComputedStyle(main).paddingInlineStart) || 0;
       const { stands, width: pane } = computeContentsPaneFit({
