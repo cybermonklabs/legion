@@ -70,9 +70,8 @@ func decidePostIntentCopy(
 	if err != nil {
 		return false, "", err
 	}
-	seenOfEvent := map[string]bool{}
 	taken, pending := false, false
-	var lost, failed settledMention
+	var lost settledMention
 	for _, read := range attempts {
 		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
 		taken, pending = taken || comes, pending || err != nil
@@ -82,19 +81,11 @@ func decidePostIntentCopy(
 		if read.state == model.DeliveryStatePending && copyWaitsForIntentAttempt(ctx, deps, read, sessionID) {
 			pending = true
 		}
-		if !read.canName(sessionID) {
-			continue
-		}
-		if model.DeliveryTaken(read.state) {
+		if model.DeliveryTaken(read.state) && read.canName(sessionID) {
 			taken = true
 		}
-		if read.ofEvent && !seenOfEvent[read.target] {
-			seenOfEvent[read.target] = true
-			if read.state == model.DeliveryStateFailed {
-				failed = failed.orBetter(read.settledFor(sessionID, mentionFailed))
-			}
-		}
 	}
+	failed := failedMentionOf(sessionID, attempts)
 	switch {
 	case taken:
 		return true, "", nil
@@ -108,15 +99,37 @@ func decidePostIntentCopy(
 	return false, "", nil
 }
 
+func failedMentionOf(sessionID string, attempts []intentCopyAttempt) settledMention {
+	var failed settledMention
+	seenOfEvent := map[string]bool{}
+	for _, read := range attempts {
+		if !read.ofEvent || seenOfEvent[read.target] || !read.canName(sessionID) {
+			continue
+		}
+		seenOfEvent[read.target] = true
+		if read.state == model.DeliveryStateFailed {
+			failed = failed.orBetter(read.settledFor(sessionID, mentionFailed))
+		}
+	}
+	return failed
+}
+
 // decideUndecidedCopy decides the copy that keepsForMention kept for sessionID undecided, by every attempt
 // of the comment's mentions that is of event eventID or an earlier one: skip where one reached the session, or
 // is kept for a role and comes to it (keptMentionComesTo), and errIntentCopyWaits where one that is pending may
-// still reach it (mayReachSession). Else the copy goes out: under the key of a role's mention of this very event
-// whose answer was lost (mayHaveArrived), since the session's host may hold that mention, and under the event's
-// own key beside each other attempt, an earlier event's among them, whose text is another. It waits for no
-// attempt that a later one replaced, and for none that reads abandoned (model.MentionAbandonedSQL), since
-// nothing would end that wait. Attempt 1 of an earlier event does hold it: that event goes first on the
-// session's chain.
+// still reach it (mayReachSession). Else the copy goes out. It waits for no attempt that a later one replaced, and
+// for none that reads abandoned (model.MentionAbandonedSQL), since nothing would end that wait. Attempt 1 of an
+// earlier event does hold it: that event goes first on the session's chain.
+//
+// The session's host may hold a mention of this very event, whose text is the copy's. So the copy goes under the
+// key of a role's mention of it whose answer was lost (mayHaveArrived), and else of one that failed
+// (failedMentionOf). A pending attempt that names the session, and that the copy does not wait for, counts as
+// failed: the relay names the session before it sends, so an earlier try may have landed. A pending attempt that
+// names nobody was sent to no session, so it does not take the place of an older one that failed.
+//
+// Beside a failed attempt of an earlier event the copy goes under the event's own key: under that attempt's key
+// the host would drop the edit, whose text is another. A failed attempt that records no event can be an earlier
+// one's, so it gives no key either.
 func decideUndecidedCopy(
 	ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string, lostIntents []string,
 ) (skip bool, dedupeKey string, err error) {
@@ -128,6 +141,7 @@ func decideUndecidedCopy(
 	}
 	pending := false
 	var lost settledMention
+	var missed []intentCopyAttempt
 	for _, read := range attempts {
 		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
 		if comes || model.DeliveryTaken(read.state) && read.canName(sessionID) {
@@ -138,12 +152,21 @@ func decideUndecidedCopy(
 		if read.mayHaveArrived && read.ofEvent {
 			lost = lost.orBetter(read.settledFor(sessionID, mentionLost))
 		}
+		if read.state == model.DeliveryStatePending && read.sessionID != nil {
+			read.state = model.DeliveryStateFailed
+		}
+		if read.intentEvent != nil && read.state != model.DeliveryStatePending {
+			missed = append(missed, read)
+		}
 	}
+	failed := failedMentionOf(sessionID, missed)
 	switch {
 	case pending:
 		return false, "", errIntentCopyWaits
 	case lost.target != "":
 		return false, lost.heldKey(deps, commentID, sessionID), nil
+	case failed.target != "":
+		return false, failed.heldKey(deps, commentID, sessionID), nil
 	}
 	return false, "", nil
 }

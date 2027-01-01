@@ -48,8 +48,8 @@ type destination struct {
 	// comment that had not reached the session as the edit's write recorded it (recipients.Statement)
 	// or as the batch read it (destinations.keepsForMention), names the comment too, and the
 	// attempts to reach the session up to the edit's own decide it (decideUndecidedCopy): the copy is
-	// skipped where one was taken, held while one can still reach the session, and sent under the
-	// edit's own key where none did, or under that of the edit's own mention of a role whose answer was lost.
+	// skipped where one was taken, held while one can still reach the session, and sent where none did:
+	// under the key of the edit's own mention, whose answer was lost or which failed, else under the edit's.
 	postIntentComment string
 	postIntentTargets []string
 	undecided         bool
