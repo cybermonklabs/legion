@@ -10,13 +10,29 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-const deviceWriteProcess = "TEST_DEVICE_LOGIN_WRITER"
+const (
+	deviceWriteProcess = "TEST_DEVICE_LOGIN_WRITER"
+	deviceWriteWaiting = "waiting on the device-login lock"
+)
+
+const deviceWriteBunPreload = `const schedule = globalThis.setTimeout;
+let told = false;
+globalThis.setTimeout = function (handler, ms, ...rest) {
+  if (!told && ms === 100 && String(new Error().stack).includes("withLoginLock")) {
+    told = true;
+    process.stdout.write("` + deviceWriteWaiting + `\n");
+  }
+  return schedule(handler, ms, ...rest);
+};
+`
 
 func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	t.Parallel()
@@ -69,7 +85,7 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	writeDeviceLoginSpendFile(t, path, testKey(t), deviceLoginCorpusFields{
 		CredentialID: "fixture-device", RefreshToken: initial, ExpiresAt: time.Now().Add(time.Hour), Broker: server.URL,
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	first := startDeviceLoginWriter(t, ctx, "first", path, server.URL, "")
 	select {
@@ -84,11 +100,15 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	second := startDeviceLoginWriter(t, ctx, "second", path, server.URL, bunScript)
 	var secondInput string
 	select {
+	case <-second.waiting:
 	case secondInput = <-secondRequest:
-	case <-time.After(time.Second):
+	case <-second.drained:
+		t.Fatal("the second device login process ended before it waited on the lock or reached the broker")
+	case <-ctx.Done():
+		t.Fatal("the second process neither waited on the device-login lock nor reached the broker")
 	}
 	close(answerFirst)
-	if err := first.Wait(); err != nil {
+	if err := first.wait(); err != nil {
 		t.Fatal("the first device login process failed")
 	}
 	if secondInput == "" {
@@ -99,7 +119,7 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 		}
 	}
 	close(answerSecond)
-	if err := second.Wait(); err != nil {
+	if err := second.wait(); err != nil {
 		t.Fatal("the second device login process failed")
 	}
 	login, err := readDeviceLogin(path)
@@ -117,7 +137,17 @@ func TestTwoDeviceLoginProcessesKeepBothRefreshes(t *testing.T) {
 	}
 }
 
-func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, broker, bunScript string) *exec.Cmd {
+type deviceLoginWriter struct {
+	cmd              *exec.Cmd
+	waiting, drained <-chan struct{}
+}
+
+func (w deviceLoginWriter) wait() error {
+	<-w.drained
+	return w.cmd.Wait()
+}
+
+func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, broker, bunScript string) deviceLoginWriter {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -126,7 +156,12 @@ func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, bro
 	childCtx, cancel := context.WithCancel(ctx)
 	cmd := exec.CommandContext(childCtx, executable, "-test.run=^TestDeviceLoginWriterChild$")
 	if bunScript != "" {
-		cmd = exec.CommandContext(childCtx, "bun", bunScript)
+		preload := filepath.Join(t.TempDir(), "report-lock-wait.js")
+		if err := os.WriteFile(preload, []byte(deviceWriteBunPreload), 0o600); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cmd = exec.CommandContext(childCtx, "bun", "--preload", preload, bunScript)
 	}
 	cmd.Env = append(os.Environ(), deviceWriteProcess+"="+writer, "TEST_DEVICE_LOGIN_WRITE_PATH="+path, "TEST_DEVICE_LOGIN_WRITE_BROKER="+broker, "AGENT_SECRETS_TRADE_ATTEMPT_MS=20000")
 	output, err := cmd.StdoutPipe()
@@ -144,11 +179,27 @@ func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, bro
 			_ = cmd.Wait()
 		}
 	})
-	ready, err := bufio.NewReader(output).ReadString('\n')
+	lines := bufio.NewReader(output)
+	ready, err := lines.ReadString('\n')
 	if err != nil || ready != "ready\n" {
 		t.Fatalf("the %s device login process did not start", writer)
 	}
-	return cmd
+	waiting, drained := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(drained)
+		told := false
+		for {
+			line, err := lines.ReadString('\n')
+			if line == deviceWriteWaiting+"\n" && !told {
+				told = true
+				close(waiting)
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return deviceLoginWriter{cmd: cmd, waiting: waiting, drained: drained}
 }
 
 func TestDeviceLoginWriterChild(t *testing.T) {
@@ -168,8 +219,47 @@ func TestDeviceLoginWriterChild(t *testing.T) {
 		t.Fatal("could not construct the device login writer")
 	}
 	fmt.Println("ready")
+	stop := make(chan struct{})
+	defer close(stop)
+	go reportDeviceLoginLockWait(stop)
 	access, _, err := login.Token(t.Context())
 	if err != nil || access != "fixture-access-"+writer {
 		t.Fatal("the device login process did not use its refreshed access token")
 	}
+}
+
+func reportDeviceLoginLockWait(stop <-chan struct{}) {
+	stacks := make([]byte, 1<<20)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-tick.C:
+		}
+		if waitingOnDeviceLoginLock(string(stacks[:runtime.Stack(stacks, true)])) {
+			fmt.Println(deviceWriteWaiting)
+			return
+		}
+	}
+}
+
+func waitingOnDeviceLoginLock(stacks string) bool {
+	for _, goroutine := range strings.Split(stacks, "\n\n") {
+		header, frames, _ := strings.Cut(goroutine, "\n")
+		if !strings.Contains(header, "[select") {
+			continue
+		}
+		for _, frame := range strings.Split(frames, "\n") {
+			if strings.HasPrefix(frame, "\t") || strings.HasPrefix(frame, "runtime.") {
+				continue
+			}
+			if strings.Contains(frame, "cipherclient.withDeviceLoginLock(") {
+				return true
+			}
+			break
+		}
+	}
+	return false
 }

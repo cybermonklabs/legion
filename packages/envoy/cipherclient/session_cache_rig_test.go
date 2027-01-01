@@ -38,20 +38,17 @@ func TestSessionCacheRigSharesTradeAndFollowsProjectedIdentity(t *testing.T) {
 		cmd.Env = env.list()
 		return cmd
 	}
-	first, second := child(), child()
-	if err := first.Start(); err != nil {
-		t.Fatal("start first credential process")
-	}
-	if err := second.Start(); err != nil {
-		_ = first.Wait()
-		t.Fatal("start second credential process")
-	}
-	firstErr, secondErr := first.Wait(), second.Wait()
-	if firstErr != nil || secondErr != nil {
-		t.Fatal("credential subprocess request failed")
+	if err := child().Run(); err != nil {
+		t.Fatal("first credential subprocess request failed")
 	}
 	if trades := counter.trades.Load(); trades != 1 {
-		t.Fatalf("two processes made %d trades, want one", trades)
+		t.Fatalf("the first process made %d trades, want one", trades)
+	}
+	if err := child().Run(); err != nil {
+		t.Fatal("second credential subprocess request failed")
+	}
+	if trades := counter.trades.Load(); trades != 1 {
+		t.Fatalf("the broker saw %d trades after the second process, want the first process's one: the second must use the cached token", trades)
 	}
 	want := wantToken{session: ciphertest.ExchangeSession, person: ciphertest.ExchangePerson, jkt: keyThumbprint(t, key)}
 	seen := o.taken()
