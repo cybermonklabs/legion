@@ -221,7 +221,7 @@ const server = Bun.serve({
       if (body.advances !== undefined) ownAdvances = body.advances as string[];
       return Response.json(issueBody());
     }
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json({ ...issueBody(), ...readFields });
     }
     if (pathname === "/api/v2/agents/states") {
@@ -370,7 +370,7 @@ describe("the priorities an issue advances", () => {
       `ADVANCES_REVISION: ${SET_WITH_NO_REVISION_REFUSED}; ${READ_THEN_SEND_8}; the reason already landed as message message-1 `
     );
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/messages",
       "PATCH /api/v2/issues/DSP-1",

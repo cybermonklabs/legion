@@ -61,11 +61,13 @@ func TestAStoredCopyKeepsWhatItsReaderStillSeesOfOtherProjects(t *testing.T) {
 		{"every result of a project that the reader still sees", check, decided(`,"result_sources":[{"project":"ACME","role":"tester"},{"project":"BETA","role":"reviewer"}]`), viewer("ACME", "BETA"), []string{"ACME", "BETA"}, []string{"r-one", "r-two", "reviewer"}, nil},
 		{"one result of a project that the reader no longer sees", check, decided(`,"result_sources":[{"project":"ACME","role":"tester"},{"project":"BETA","role":"reviewer"}]`), viewer("ACME"), []string{"ACME", "BETA"}, []string{"yes"}, []string{"r-one", "r-two", "reviewer"}},
 		{"one result of a project that nobody knows", check, decided(`,"result_sources":[{"project":"ACME","role":"tester"},{"project":"","role":"reviewer"}]`), viewer("ACME", "BETA"), nil, []string{"yes"}, []string{"r-one", "r-two"}},
+		{"two results and the project of one of them", check, decided(`,"result_sources":[{"project":"ACME","role":"tester"}]`), viewer("ACME", "BETA"), nil, []string{"yes"}, []string{"r-one", "r-two"}},
 		{"an event that says no projects", check, decided(""), viewer("ACME", "BETA"), nil, []string{"yes"}, []string{"r-one", "r-two"}},
 		{"results of more projects than a copy names", check, `{"state":"yes","roles":["tester"],"results":[` + strings.Join(results, ",") + `],"result_sources":[` + strings.Join(sources, ",") + `]}`, viewer("ACME"), nil, []string{"yes"}, []string{"r-0", "r-1"}},
 		{"an ask of a project that the reader still sees", comment, changed(`,"project":"BETA"`), viewer("ACME", "BETA"), []string{"BETA"}, []string{"ask-of-beta", "ACME-2"}, nil},
 		{"an ask of a project that the reader no longer sees", comment, changed(`,"project":"BETA"`), viewer("ACME"), []string{"BETA"}, []string{"a reply", "ACME-2"}, []string{"ask-of-beta"}},
 		{"an ask that says no project", comment, changed(""), viewer("ACME", "BETA"), nil, []string{"a reply", "ACME-2"}, []string{"ask-of-beta"}},
+		{"an ask of a project that the reader sees beside one that says none", comment, changed(`,"project":"BETA"},{"kind":"ask","id":"ask-of-nobody","artifact_id":"doc-2"`), viewer("ACME", "BETA"), nil, []string{"a reply", "ACME-2"}, []string{"ask-of-beta", "ask-of-nobody"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
