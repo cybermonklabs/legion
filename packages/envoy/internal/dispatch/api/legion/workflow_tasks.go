@@ -137,6 +137,27 @@ func (s *Server) mutateTaskGraph(w http.ResponseWriter, r *http.Request, personA
 	s.mutateTeamTask(w, r, &taskTeam{}, personAllowed, lock, run)
 }
 
+func taskWriteOwners(ctx context.Context, tx pgx.Tx, key string, team *taskTeam) (project string, owners []store.Owner, err error) {
+	teamIssue := team.issue
+	team.absentWhenLocked = false
+	if teamIssue != "" && teamIssue != key {
+		teamProject, _, err := core.IssueProject(ctx, tx, teamIssue)
+		if err != nil {
+			return "", nil, err
+		}
+		if team.absentWhenLocked = teamProject == ""; team.absentWhenLocked {
+			teamIssue = ""
+		}
+	}
+	if project, _, err = core.IssueProject(ctx, tx, key); err != nil {
+		return "", nil, err
+	}
+	if project == "" {
+		return "", nil, core.Errorf(apicode.IssueNotFound, "issue not found")
+	}
+	return project, core.TaskTakeOwners(key, teamIssue), nil
+}
+
 func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *taskTeam, personAllowed bool, lock func(context.Context, pgx.Tx, core.IssueWriter, string) error, run func(context.Context, pgx.Tx, core.IssueWriter, *workflowstore.TaskWorkflow, string) (any, bool, error)) {
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
@@ -158,49 +179,30 @@ func (s *Server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
+	if team.issue != "" && team.issue != key && !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
+		s.WriteHandlerError(w, r, errTaskTeamIssue)
+		return
+	}
 	if lock != nil {
 		core.MarkDependencyWrite(ctx)
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		project, owners, err := taskWriteOwners(ctx, tx, key, team)
+		if err != nil {
+			return err
+		}
+		if lock != nil {
+			if err := lock(ctx, tx, writer, project); err != nil {
+				return err
+			}
+		}
+		return store.LockOwners(ctx, tx, owners...)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	owners := core.TaskTakeOwners(key, team.issue)
-	if team.issue != "" && team.issue != key {
-		if !writer.CallerProject.Is(core.LegionProjectOf(team.issue)) {
-			s.WriteHandlerError(w, r, errTaskTeamIssue)
-			return
-		}
-		project, _, err := core.IssueProject(ctx, tx, team.issue)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		if team.absentWhenLocked = project == ""; team.absentWhenLocked {
-			owners = core.TaskTakeOwners(key, "")
-		}
-	}
-	project, _, err := core.IssueProject(ctx, tx, key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if project == "" {
-		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return
-	}
-	if lock != nil {
-		if err := lock(ctx, tx, writer, project); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-	}
-	if err := store.LockOwners(ctx, tx, owners...); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	err = core.TaskSourceScope(ctx, tx, writer, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
