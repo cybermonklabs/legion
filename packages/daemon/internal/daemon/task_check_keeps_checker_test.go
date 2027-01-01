@@ -241,6 +241,8 @@ func (c *checkerRig) requireCancelReleased(key, why string) {
 	c.requireReleasedWith(key, why, 0)
 }
 
+// requireReleasedWith requires the release of task key: wantCloses closes sent to Dispatch, one stop of the
+// task's process, and the process's end recorded.
 func (c *checkerRig) requireReleasedWith(key, why string, wantCloses int) {
 	c.t.Helper()
 	launched := c.launched[key]

@@ -38,7 +38,7 @@ import (
 // Dispatch has no closed state but done: a closed issue has status done and a closed_at, and the close's
 // disposition (verified, ordinary or cancelled) is a field of its issue.closed event (envoy
 // dispatch/workflowstore/task_snapshot.go:325-341). A close of a done issue answers already_closed and changes
-// nothing (envoy dispatch/api/core/issue_close.go:205-206). So no move of a done issue to another closed state
+// nothing (envoy dispatch/api/core/issue_close.go:224-225). So no move of a done issue to another closed state
 // can end the keep; a move out of done is a reopen (the third way above), or a stop (a move to backlog, icebox
 // or triage, or the label's removal: envoy dispatch/api/core/issue_stop_fanout.go:64-74), which releases every
 // task. Beside the retro's end, a stop (a person's stop, or the removal of the root's legion label), a cancel of

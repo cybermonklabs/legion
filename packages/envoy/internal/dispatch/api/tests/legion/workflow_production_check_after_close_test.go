@@ -87,13 +87,14 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 	})
 
 	// R22 (spec#b-w-done): a cancellation creates no delivery and no pass, and nothing launches
-	// after it, as HeldRetro (workflowstore/task_generated_roles.go:177-180) refuses a retro.
+	// after it, as HeldRetro (workflowstore/task_generated_roles.go:250-252) refuses a retro.
 	t.Run("a cancelled close refuses the relaunch", func(t *testing.T) {
 		t.Parallel()
 		h := newHeldProductionCheck(t, false)
 		_, cancel, _ := cancelThroughParent(t, h.TaskWorkflowRig, "in_progress")
 		// Under a parent, the issue's close reads only an approved Verification (VerificationApprovalApplies,
-		// inbox/inboxsql/gates.go:44; closeCheckInputsFor, api/core/close_checks.go:215-217). Since SAMI-1
+		// inbox/inboxsql/gates.go:44; closeCheckInputsFor, api/core/close_checks.go:215-217;
+		// ReadVerifiedCloseChecks, api/core/issue_close.go:829-831). Since SAMI-1
 		// the production task holds the verified close only while that Verification configures work after
 		// the merge (ConfiguresPostMergeWork and closeProductionChecks, api/core/issue_close.go:518-532). With
 		// the Verification approved, the architect's close with a reason meets the open check and the unpassed
@@ -104,7 +105,7 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 	})
 
 	// A fold is a cancelled close that names the issue it folds into, and it revokes the issue's own
-	// attempts (RevokedByFold, workflowstore/task_generated_roles.go:172-175). launchAllowed refuses a
+	// attempts (RevokedByFold, workflowstore/task_generated_roles.go:245-247). launchAllowed refuses a
 	// revoked attempt (workflowstore/task_custody.go:318), and a fold is not a supported post-close
 	// obligation (R22, spec#b-w-done), as HeldRetro refuses a retro after it.
 	t.Run("a folded close refuses the relaunch", func(t *testing.T) {
@@ -327,9 +328,9 @@ func (h *heldProductionCheck) closeRig() testserver.CloseRig {
 }
 
 // closeOrdinarily closes the issue with a person's status write and no close request, an ordinary
-// close (api/core/issue_close.go:191-194). Since SAMI-1 (c7840af0) a status write to done of an issue
-// with a merged pull request needs each check of its Verification to pass (closeChecksRefusal,
-// api/core/close_checks.go:428-466), so k1 first passes at the merge, as passAfterMerge records it in
+// close (api/core/issue_close.go:191-194). SAMI-1 (c7840af0) makes the setup upload a Verification, and a
+// status write to done of an issue with a merged pull request needs each check of that Verification to
+// pass (closeChecksRefusal, api/core/close_checks.go:428-466, since 9cdcbdc1, INFRA-4843), so k1 first passes at the merge, as passAfterMerge records it in
 // TestGeneratedProductionChecksTheVerifiedProtectedDelivery. The production task stays open: its report
 // is not k1's result.
 func (h *heldProductionCheck) closeOrdinarily(t *testing.T) {

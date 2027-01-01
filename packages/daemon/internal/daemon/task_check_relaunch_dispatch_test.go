@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"hash/crc32"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -41,7 +39,7 @@ import (
 //     blockers, so it can leave a configured production check open, and that check is still owed.
 //   - dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160 (check v-done): a configured, open
 //     production check holds a verified close (envoy api/core/issue_close.go:201-265, closeProductionChecks
-//     :464-496). A verified close while that check is open came too early, and nothing relaunches past it.
+//     :529-566). A verified close while that check is open came too early, and nothing relaunches past it.
 //   - The daemon's design (docs/site/src/content/docs/legion/concepts.md:928-934, 980, 988-989): the
 //     checking session stays live and reachable between looks, including after the issue closes, and a
 //     message reaches it; when the last check closes, the ordinary close takes the remaining resources.
@@ -109,7 +107,10 @@ type dispatchRelaunchRig struct {
 func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaunchRig {
 	t.Helper()
 	ctx := t.Context()
-	board := startScratchDispatchOn(t, scratchDispatchOptions{github: relaunchGitHub(t)})
+	// Scratch Dispatch reads GitHub to judge k1's pass at the merge (HasCommit, ListCommitPullRequests and
+	// CommitOnBranch in envoy's githubapp, the reads envoy's recordPassAt answers), so its stand-in has main at
+	// the merge.
+	board := startScratchDispatchOn(t, scratchDispatchOptions{github: headGitHub(t, "relaunch-app", relaunchMerge)})
 	dispatchCall(t, board.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEGION", "name": "Scratch Legion"}, nil)
 	dispatchCall(t, board.base, http.MethodPut, "/api/v1/projects/LEGION/default-repository", map[string]any{"repo": relaunchRepo}, nil)
 	var created scratchIssue
@@ -274,8 +275,9 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 	}
 	rig.check = check
 
-	// Since SAMI-1 (envoy c7840af0) an issue with a merged pull request is done only when the checks of its
-	// Verification pass, so the after_merge check passes at the merge before the person's close, as envoy's
+	// SAMI-1 (envoy c7840af0) makes the setup upload a Verification, and an issue with a merged pull request
+	// is done only when the checks of its Verification pass (closeChecksRefusal, envoy api/core/close_checks.go,
+	// since INFRA-4843), so the after_merge check passes at the merge before the person's close, as envoy's
 	// passAfterMerge records it. The production task stays open: its report is not the check's result.
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results", map[string]any{
 		"check": "k1", "verdict": "pass", "commit": relaunchMerge,
@@ -1028,66 +1030,3 @@ func TestADoneIssuesCheckerStartsAgainOnlyForItsOpenCheck(t *testing.T) {
 // relaunchAfterMergeVerification is envoy's ownCheckAfterMerge (workflow_production_own_checks_test.go): a
 // Verification check that runs after the merge.
 const relaunchAfterMergeVerification = ":::check{#k1 when=\"after_merge\"}\nProduction answers at the merged commit.\n:::\n"
-
-// relaunchGitHub is scratch Dispatch's GitHub stand-in, as parentWaitGitHub is. It answers the reads by
-// which Dispatch judges a result of an after_merge check at the merge (envoy's recordPassAt answers the
-// same: commits/<merge>, commits/<merge>/pulls and compare/main...<merge>), with the merge as main's head.
-func relaunchGitHub(t *testing.T) string {
-	t.Helper()
-	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/app/installations/1":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "account": map[string]string{"login": "acme"}, "permissions": parentWaitReads})
-			return
-		case "/app":
-			_, _ = io.WriteString(w, `{"id":1,"slug":"relaunch-app"}`)
-			return
-		case "/app/hook/deliveries":
-			_, _ = io.WriteString(w, `[]`)
-			return
-		case "/app/installations":
-			_, _ = io.WriteString(w, `[{"id":1,"account":{"login":"acme"}}]`)
-			return
-		case "/installation/repositories":
-			_, _ = io.WriteString(w, `{"total_count":1,"repositories":[{"full_name":"`+relaunchRepo+`"}]}`)
-			return
-		case "/app/installations/1/access_tokens":
-			w.WriteHeader(http.StatusCreated)
-			mintedToken(w, "relaunch-app-token", parentWaitReads)
-			return
-		}
-		tail, ours := strings.CutPrefix(r.URL.Path, "/repos/"+relaunchRepo)
-		tail = strings.TrimPrefix(tail, "/")
-		switch {
-		case !ours || r.Method != http.MethodGet:
-		case tail == "installation":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "account": map[string]string{"login": "acme"}, "permissions": parentWaitReads})
-			return
-		case tail == "":
-			_, _ = io.WriteString(w, `{"full_name":"`+relaunchRepo+`","default_branch":"main"}`)
-			return
-		case tail == "branches/main":
-			_, _ = io.WriteString(w, `{"name":"main","commit":{"sha":"`+relaunchMerge+`"}}`)
-			return
-		case tail == "git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+relaunchMerge+`","type":"commit"}}`)
-			return
-		case tail == "commits/"+relaunchMerge || tail == "commits/main":
-			if r.Header.Get("Accept") == "application/vnd.github.sha" {
-				_, _ = io.WriteString(w, relaunchMerge)
-				return
-			}
-			_, _ = io.WriteString(w, `{"sha":"`+relaunchMerge+`"}`)
-			return
-		case tail == "commits/"+relaunchMerge+"/pulls":
-			_, _ = io.WriteString(w, `[]`)
-			return
-		case tail == "compare/main..."+relaunchMerge:
-			_, _ = io.WriteString(w, `{"status":"identical","ahead_by":0,"behind_by":0,"total_commits":0,"commits":[],`+
-				`"base_commit":{"sha":"`+relaunchMerge+`"},"merge_base_commit":{"sha":"`+relaunchMerge+`"}}`)
-			return
-		}
-		t.Logf("the GitHub stand-in answered 404 to %s %s", r.Method, r.URL.Path)
-		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
-	}})
-}

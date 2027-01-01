@@ -788,13 +788,21 @@ func (g *parentWaitGrants) observe(next http.Handler) http.Handler {
 // the default branch, which a default-branch check's pass needs.
 func parentWaitGitHub(t *testing.T) string {
 	t.Helper()
+	return headGitHub(t, "parent-wait-app", parentWaitHead)
+}
+
+// headGitHub is a GitHub stand-in for scratch Dispatch whose repositories have main at head. It answers the
+// app and installation reads, each repository, main's branch, ref and tree, a ref write, and the commit,
+// commit-pulls and compare reads of head.
+func headGitHub(t *testing.T, app, head string) string {
+	t.Helper()
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/app/installations/1":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "account": map[string]string{"login": "acme"}, "permissions": parentWaitReads})
 			return
 		case "/app":
-			_, _ = io.WriteString(w, `{"id":1,"slug":"parent-wait-app"}`)
+			_, _ = io.WriteString(w, `{"id":1,"slug":"`+app+`"}`)
 			return
 		case "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
@@ -807,7 +815,7 @@ func parentWaitGitHub(t *testing.T) string {
 			return
 		case "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
-			mintedToken(w, "parent-wait-app-token", parentWaitReads)
+			mintedToken(w, app+"-token", parentWaitReads)
 			return
 		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
@@ -826,27 +834,27 @@ func parentWaitGitHub(t *testing.T) string {
 		case r.Method == http.MethodGet && tail == "installation":
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "account": map[string]string{"login": owner}, "permissions": parentWaitReads})
 		case r.Method == http.MethodGet && tail == "branches/main":
-			_, _ = io.WriteString(w, `{"name":"main","commit":{"sha":"`+parentWaitHead+`"}}`)
+			_, _ = io.WriteString(w, `{"name":"main","commit":{"sha":"`+head+`"}}`)
 		case r.Method == http.MethodGet && tail == "":
 			_, _ = io.WriteString(w, `{"full_name":"`+owner+"/"+name+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+parentWaitHead+`","type":"commit"}}`)
-		case r.Method == http.MethodGet && tail == "git/trees/"+parentWaitHead:
-			_, _ = io.WriteString(w, `{"sha":"`+parentWaitHead+`","tree":[],"truncated":false}`)
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+head+`","type":"commit"}}`)
+		case r.Method == http.MethodGet && tail == "git/trees/"+head:
+			_, _ = io.WriteString(w, `{"sha":"`+head+`","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && tail == "git/refs":
 			w.WriteHeader(http.StatusCreated)
-			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+parentWaitHead+`"}}`)
-		case r.Method == http.MethodGet && (tail == "commits/"+parentWaitHead || tail == "commits/main"):
+			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+head+`"}}`)
+		case r.Method == http.MethodGet && (tail == "commits/"+head || tail == "commits/main"):
 			if r.Header.Get("Accept") == "application/vnd.github.sha" {
-				_, _ = io.WriteString(w, parentWaitHead)
+				_, _ = io.WriteString(w, head)
 				return
 			}
-			_, _ = io.WriteString(w, `{"sha":"`+parentWaitHead+`"}`)
-		case r.Method == http.MethodGet && tail == "commits/"+parentWaitHead+"/pulls":
+			_, _ = io.WriteString(w, `{"sha":"`+head+`"}`)
+		case r.Method == http.MethodGet && tail == "commits/"+head+"/pulls":
 			_, _ = io.WriteString(w, `[]`)
 		case r.Method == http.MethodGet && strings.HasPrefix(tail, "compare/"):
 			_, _ = io.WriteString(w, `{"status":"identical","ahead_by":0,"behind_by":0,"total_commits":0,"commits":[],`+
-				`"base_commit":{"sha":"`+parentWaitHead+`"},"merge_base_commit":{"sha":"`+parentWaitHead+`"}}`)
+				`"base_commit":{"sha":"`+head+`"},"merge_base_commit":{"sha":"`+head+`"}}`)
 		default:
 			t.Logf("the GitHub stand-in answered 404 to %s %s", r.Method, r.URL.Path)
 			http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
