@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -87,7 +88,7 @@ func TestCompatibilityDiffTableControls(t *testing.T) {
 	}{
 		{"config view loses its path field", func(c *compat.Catalogue) {
 			view := c.Command("config", "view")
-			view.OutputFields = slices.DeleteFunc(slices.Clone(view.OutputFields), func(field string) bool { return field == "path" })
+			dropOutputField(view, "path")
 		}, `output-field-removed "config view" path`},
 		{"session list gains a required flag", func(c *compat.Catalogue) {
 			list := c.Command("session", "list")
@@ -138,7 +139,7 @@ func TestCompatibilityDiffPartTwo(t *testing.T) {
 		}, "envoy session list --machine ID", true},
 		{"removed output field", func(c *compat.Catalogue) {
 			view := c.Command("config", "view")
-			view.OutputFields = slices.DeleteFunc(slices.Clone(view.OutputFields), func(field string) bool { return field == "path" })
+			dropOutputField(view, "path")
 		}, "envoy config view --fields path", true},
 		{"changed exit code", func(c *compat.Catalogue) {
 			send := c.Command("session", "send")
@@ -176,5 +177,15 @@ func TestCompatibilityDiffPartTwo(t *testing.T) {
 	scratch.Command("session", "list").Flag("machine").Values = []string{"box-1"}
 	if negative := compat.Diff(head, scratch, nil); !negative.Failed() {
 		t.Fatalf("negative control: a smaller set of accepted values on a table with no row passed:\n%s", negative.Text(nil))
+	}
+}
+
+func dropOutputField(command *compat.Command, name string) {
+	command.OutputFields = slices.DeleteFunc(slices.Clone(command.OutputFields), func(field string) bool { return field == name })
+	if properties, ok := command.OutputSchema["properties"].(map[string]any); ok {
+		kept := maps.Clone(properties)
+		delete(kept, name)
+		command.OutputSchema = maps.Clone(command.OutputSchema)
+		command.OutputSchema["properties"] = kept
 	}
 }

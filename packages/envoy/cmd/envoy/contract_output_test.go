@@ -64,7 +64,7 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := schema.Validate(document); err != nil {
-		t.Errorf("envoy help --json does not validate against legion-cli-catalogue/v1: %v", err)
+		t.Errorf("envoy help --json does not validate against legion-cli-catalogue/v1: %#v", err)
 	}
 	if _, err := compat.Decode([]byte(output)); err != nil {
 		t.Errorf("envoy help --json: %v", err)

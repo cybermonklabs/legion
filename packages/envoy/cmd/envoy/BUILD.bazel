@@ -1,6 +1,7 @@
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+# gazelle:build_tags envoyrefgen
 # gazelle:build_tags testhooks
 
 go_library(
@@ -45,16 +46,6 @@ go_library(
         "topic_unfollow.go",
         "topic_unfollow_run.go",
         "topics.go",
-    ],
-    embedsrcs = [
-        "schemas/config-view.json",
-        "schemas/inbox-view.json",
-        "schemas/role-claim.json",
-        "schemas/session-broadcast.json",
-        "schemas/session-view.json",
-        "schemas/topic-follow.json",
-        "schemas/topic-list.json",
-        "schemas/topic-unfollow.json",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/envoy",
     visibility = ["//visibility:private"],

@@ -161,7 +161,6 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 		Idempotent *bool   `json:"idempotent"`
 		EntryPoint *bool   `json:"entry_point"`
 		AskGate    *string `json:"askgate"`
-		Going      *bool   `json:"going"`
 	}
 	if err := json.Unmarshal(doc["commands"], &rows); err != nil || len(rows) == 0 {
 		t.Fatalf("no catalogue commands: %v", err)
@@ -173,7 +172,7 @@ func TestCatalogueDigestAndInventory(t *testing.T) {
 		if !slices.Contains(kinds, row.Kind) || row.Source != "local" || row.Authority == "" {
 			t.Errorf("catalogue row %q: kind %q, source %q, authority %q", name, row.Kind, row.Source, row.Authority)
 		}
-		if row.Writes == nil || row.Idempotent == nil || row.EntryPoint == nil || row.AskGate == nil || row.Going == nil {
+		if row.Writes == nil || row.Idempotent == nil || row.EntryPoint == nil || row.AskGate == nil {
 			t.Errorf("catalogue row %q lacks a mark", name)
 		}
 		var codes []int
