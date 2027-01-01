@@ -1133,7 +1133,7 @@ test.each([
     blocks.filter((block) => block.type !== "plan_task"),
     "/issues/CORE-1/plan",
     false,
-    { timeline: timelineRead([], { outputs }) }
+    { timeline: timelineRead([], { outputs: [...outputs] }) }
   );
   await waitFor(() =>
     expect(client.getQueryState(issueTimelineQuery("CORE-1").queryKey)?.status).toBe("success")
@@ -1155,7 +1155,7 @@ test.each([
     blocks.filter((block) => block.type !== "plan_task"),
     "/issues/CORE-1/plan",
     false,
-    { timeline: timelineRead([], { outputs }) }
+    { timeline: timelineRead([], { outputs: [...outputs] }) }
   );
   const drawn = await chart();
   expect(within(drawn).getByRole("link", { name: /#41 Change 41/ })).toBeDefined();
