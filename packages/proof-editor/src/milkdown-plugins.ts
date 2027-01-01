@@ -15,6 +15,7 @@ import {
   linkedImageLinkSpec,
   linkedImageNodeSpec,
   type NativeLinkPath,
+  sameAddress,
   withoutImageLinkMarks,
 } from "./editor/schema/linked-image";
 import { proofMarkSpecs } from "./editor/schema/proof-marks";
@@ -80,9 +81,12 @@ function nativeDispatchLinkSchema(resolve: NativeLinkPath) {
           tag: "a[data-dispatch-href][href]",
           getAttrs(dom) {
             if (!(dom instanceof HTMLElement)) return false;
-            const reference = dom.dataset.dispatchHref;
-            if (!reference || resolve(reference) !== dom.getAttribute("href")) return false;
-            return { href: reference, title: dom.getAttribute("title") };
+            const written = dom.dataset.dispatchHref;
+            const path = written ? resolve(written) : undefined;
+            if (path === undefined || !sameAddress(path, dom.getAttribute("href") ?? "")) {
+              return false;
+            }
+            return { href: written, title: dom.getAttribute("title") };
           },
         },
         ...(base.parseDOM ?? []),
