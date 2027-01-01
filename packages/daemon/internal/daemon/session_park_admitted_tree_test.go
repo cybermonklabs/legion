@@ -937,23 +937,29 @@ func (p *admittedParkRig) grantIn(t *testing.T, r *idleWakeRig, key, tree string
 		var architect idleRigRole
 		var status int
 		var body []byte
-		stale := 0
+		stale, first := 0, true
 		idleRigEventually(t, "a grant on "+tree+" for the current architect session of "+key, func() bool {
 			architect = r.agents.role(key, string(claim.RoleArchitect))
 			if architect.Registered == 0 || architect.Secret == "" || architect.Session == "" || p.architectClaim(key).Session != architect.Session {
 				return false
 			}
+			secret := architect.Secret
+			if first {
+				// control: the first ask of each grant carries a secret the daemon does not hold, as a stale one would be.
+				secret, first = secret+"-stale", false
+			}
 			status, body = r.api.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-				SessionID: architect.Session, Secret: architect.Secret, Tree: tree, Issue: key}, false)
+				SessionID: architect.Session, Secret: secret, Tree: tree, Issue: key}, false)
 			if status == http.StatusForbidden && refusalCode(body) == "INVALID_SESSION_SECRET" {
 				stale++
 				return false
 			}
 			return true
 		})
-		if stale > 0 {
-			t.Logf("the daemon refused %d grants on %s for %s's architect session as a stale secret before it granted one to session %s", stale, tree, key, architect.Session)
+		if stale == 0 {
+			t.Fatalf("control: the daemon answered the stale secret of %s's architect session on %s with %d %s, want 403 INVALID_SESSION_SECRET", key, tree, status, body)
 		}
+		t.Logf("control: the daemon refused %d grants on %s for %s's architect session as a stale secret before it granted one to session %s", stale, tree, key, architect.Session)
 		var minted api.GrantResponse
 		if status != http.StatusOK || json.Unmarshal(body, &minted) != nil || minted.GrantID == "" {
 			t.Fatalf("the grant of %s's architect session %s on %s in tree %s = %d %s", key, architect.Session, key, tree, status, body)
