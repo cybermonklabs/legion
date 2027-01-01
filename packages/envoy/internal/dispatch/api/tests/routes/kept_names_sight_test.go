@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -440,5 +441,49 @@ func TestAKeptPlanHoldsNoInputThatAHiddenIssueDelivered(t *testing.T) {
 	}
 	if again.Body.String() != whole {
 		t.Errorf("the repeat answers %q, want the kept plan without the input whose evidence %s recorded, %q", again.Body.String(), hidden, whole)
+	}
+}
+
+// A write that is repeated under its Idempotency-Key at the other address of its entry gets the first
+// answer, less the parent that its caller no longer sees.
+func TestARepeatAtTheOtherAddressLeavesOutWhatItsCallerNoLongerSees(t *testing.T) {
+	t.Parallel()
+	rig, parent, child := openChildOfAHiddenParent(t)
+	entry := testserver.ServedRow(t, rig.Served, http.MethodPatch, "/issues/{key}")
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, core.RouteRowForTest{
+		Method: http.MethodPatch, Pattern: "/made-up-issues/{key}", Versions: core.OnlyV2ForAPI,
+		Query: entry.Query, Body: entry.Body, Shape: entry.Shape, NoSession: entry.NoSession, Refusals: entry.Refusals,
+		Cases: core.Cases{"issue": {Entry: entry}},
+	})
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
+	changing := func(projects ...string) func(address, key string, body map[string]any) *httptest.ResponseRecorder {
+		caller, token := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
+		says := apitest.PersonScopedTokenAnswer(caller.Jkt)
+		says.Session, says.Projects = "ses-"+uuid.NewString(), projects
+		rig.Broker.Says(token, says)
+		return func(address, key string, body map[string]any) *httptest.ResponseRecorder {
+			request := caller.Presenting(t, http.MethodPatch, address, token, body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			return rig.Serve(request)
+		}
+	}
+	member, other := changing(repeatsHidden, repeatsOpen), changing(repeatsOpen)
+	addresses := []string{"/api/v2/issues/" + child, "/api/v2/made-up-issues/" + child}
+	for _, address := range addresses {
+		key, body := uuid.NewString(), map[string]any{"title": "Title " + address}
+		first := member(address, key, body)
+		requireWritten(t, address, first, http.StatusOK)
+		if !strings.Contains(first.Body.String(), parent) {
+			t.Fatalf("%s answered %s, want the parent", address, first.Body.String())
+		}
+		for _, again := range addresses {
+			if kept := member(again, key, body); !isKeptAnswer(kept, http.StatusOK) || kept.Body.String() != first.Body.String() {
+				t.Errorf("a repeat of %s at %s: %d %s, want the first answer %s", address, again, kept.Code, kept.Body.String(), first.Body.String())
+			}
+			kept := other(again, key, body)
+			if !isKeptAnswer(kept, http.StatusOK) || strings.Contains(kept.Body.String(), parent) || !strings.Contains(kept.Body.String(), `"parent":null`) {
+				t.Errorf("an agent with a token for another project repeats %s at %s: %d %s, want the answer without the parent", address, again, kept.Code, kept.Body.String())
+			}
+		}
 	}
 }

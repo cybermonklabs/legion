@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
-// askWrites are askWriteLines and, for each new form of one of their routes in table, the lines of its
-// old route, with the rows that the lines name.
 func askWrites(t testing.TB, table []core.ApiRouteForTest) ([]apitest.AskWrite, map[string]core.ApiRouteForTest) {
 	t.Helper()
 	judged, rows := core.RoutesAndEntries(table), map[string]core.ApiRouteForTest{}

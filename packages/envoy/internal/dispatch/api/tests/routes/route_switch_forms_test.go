@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -30,6 +31,11 @@ func TestOnlyAnAnswerThatNobodyKeepsMayTakeAnotherForm(t *testing.T) {
 			Vote string `json:"vote"`
 		}{}
 	}
+	paged := func(entry *core.RouteRowForTest) {
+		list := faultPagedList().Cases["all"].Entry
+		entry.Query, entry.List, entry.Orders, entry.OwnPage = list.Query, list.List, list.Orders, list.OwnPage
+	}
+	moved := []keyset.Order{{Name: "moved", Columns: []keyset.Column{{SQL: "made.moved_at", Type: keyset.Time}, {SQL: "made.id", Type: keyset.Text}}}}
 	conflict := core.RouteAnswer{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}
 	var faults []caseFault
 	for _, row := range []struct {
@@ -50,16 +56,23 @@ func TestOnlyAnAnswerThatNobodyKeepsMayTakeAnotherForm(t *testing.T) {
 				After *string `query:"after"`
 			}{}, []string{"after"}
 		}},
+		{name: "a list with its pages in another order, and none of its own", row: faultPagedList, of: "all", old: func(entry *core.RouteRowForTest) {
+			entry.Orders, entry.OwnPage = moved, nil
+		}},
 		{name: "a write with other codes of its refusals", row: faultPosts, of: "vote", old: func(entry *core.RouteRowForTest) {
 			entry.Refusals = append(slices.Clone(entry.Refusals), apicode.Refusal{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound})
 			entry.RefusalForm = core.RefusalProblem
 		}},
 		{name: "a write that keeps no answer, with another one", row: faultPosts, of: "vote",
 			both: func(entry *core.RouteRowForTest) { entry.NoRequestKey = true }, old: another},
+		{name: "a write whose answer holds a secret, with another one", row: faultPosts, of: "vote",
+			both: func(entry *core.RouteRowForTest) { entry.AnswerHoldsSecret = true }, old: another},
 
 		{name: "a write that keeps its answer, with another one", row: faultPosts, of: "vote", old: another, words: []string{"the entry of vote", "answers in another form", reads}},
 		{name: "a write that only one address keeps the answer of", row: faultPosts, of: "vote",
 			old: func(entry *core.RouteRowForTest) { entry.NoRequestKey = true }, words: []string{"differs from it in NoRequestKey"}},
+		{name: "a write whose answer holds a secret at one address alone", row: faultPosts, of: "vote",
+			old: func(entry *core.RouteRowForTest) { entry.AnswerHoldsSecret = true }, words: []string{"differs from it in AnswerHoldsSecret"}},
 		{name: "a write with an answer beside its own", row: faultPosts, of: "vote",
 			old: func(entry *core.RouteRowForTest) { entry.Shape.Also = []core.RouteAnswer{conflict} }, words: []string{reads}},
 		{name: "a write with a refusal whose body names issues", row: faultPosts, of: "vote",
@@ -72,6 +85,10 @@ func TestOnlyAnAnswerThatNobodyKeepsMayTakeAnotherForm(t *testing.T) {
 			old: func(entry *core.RouteRowForTest) { entry.Shape.Nullable = true }, words: []string{reads}},
 		{name: "a body that one of the two may leave out", row: faultPosts, of: "vote",
 			old: func(entry *core.RouteRowForTest) { entry.Shape.OptionalRequest = true }, words: []string{"differs from it in Shape"}},
+		{name: "a write with its page in another order", row: faultPosts, of: "vote", both: paged,
+			old: func(entry *core.RouteRowForTest) { entry.Orders = moved }, words: []string{"differs from it in Orders"}},
+		{name: "a write with a page of its own", row: faultPosts, of: "vote", both: paged,
+			old: func(entry *core.RouteRowForTest) { entry.OwnPage = nil }, words: []string{"differs from it in OwnPage"}},
 		{name: "a write with other parameters", row: faultPosts, of: "vote",
 			old: func(entry *core.RouteRowForTest) { entry.Query = switchedQuery{} }, words: []string{"differs from it in Query"}},
 	} {

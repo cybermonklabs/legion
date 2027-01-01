@@ -1250,8 +1250,6 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	return message + requestkit.CallerIntrospectionRefusalSuffix(routes)
 }
 
-// readsThatRefuseReadOnly names each read that a read-only token may not call. Where only some of the
-// reads at an address refuse it, it names their cases.
 func readsThatRefuseReadOnly(routes []core.ApiRoute) []string {
 	var named []string
 	for index := range routes {

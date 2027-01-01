@@ -276,10 +276,11 @@ func driftFaults(routes []core.ApiRoute) []string {
 			faults = append(faults, fmt.Sprintf("%s %s: the entry of %s is %s %s, and another row of that name ",
 				answering.Served.Method, answering.Served.Pattern, route.CalledCase, route.Method, route.Pattern)+fmt.Sprintf(format, words...))
 		}
-		if columns := core.DifferingColumns(withoutForm(row), withoutForm(route.RouteRow)); len(columns) > 0 {
+		columns := core.DifferingColumns(withoutForm(row), withoutForm(route.RouteRow))
+		if len(columns) > 0 {
 			refuse("differs from it in %s", strings.Join(columns, ", "))
 		}
-		if apiusecases.KeyedMethod(route) && len(core.DifferingColumns(answerOf(row), answerOf(route.RouteRow))) > 0 {
+		if apiusecases.KeepsAnswer(route) && !slices.Contains(columns, "Shape") && slices.Contains(core.DifferingColumns(row, route.RouteRow), "Shape") {
 			refuse("answers in another form, which only a read may, or a write that keeps no answer: a repeat under an Idempotency-Key gets the kept answer at either address, and the server reads that answer by its members")
 		}
 	}
@@ -290,15 +291,9 @@ func withoutForm(row core.RouteRow) core.RouteRow {
 	core.ClearColumns(&row.Shape.Status, &row.Shape.Response, &row.Shape.Also, &row.Shape.Refusals, &row.Shape.Headers, &row.Shape.Nullable, &row.Shape.Advice, &row.Shape.OtherAdvice,
 		&row.Refusals, &row.RefusalForm, &row.Caller.Refusal)
 	if row.Method == http.MethodGet {
-		core.ClearColumns(&row.Query, &row.TimeFields, &row.Position, &row.List)
+		core.ClearColumns(&row.Query, &row.TimeFields, &row.Position, &row.List, &row.Orders, &row.OwnPage)
 	}
 	return row
-}
-
-func answerOf(row core.RouteRow) core.RouteRow {
-	shape := row.Shape
-	return core.RouteRow{Shape: core.RouteShape{Status: shape.Status, Response: shape.Response, Also: shape.Also, Refusals: shape.Refusals, Headers: shape.Headers,
-		Nullable: shape.Nullable, Advice: shape.Advice, OtherAdvice: shape.OtherAdvice}}
 }
 
 func ownerFaults(served *routeSwitch) []string {

@@ -38,10 +38,15 @@ func KeyedMethod(route core.ApiRoute) bool {
 	return false
 }
 
+// KeepsAnswer tells whether the server keeps the answer of route for a repeat under its Idempotency-Key.
+func KeepsAnswer(route core.ApiRoute) bool {
+	return KeyedMethod(route) && !route.AnswerHoldsSecret
+}
+
 func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
-	keepsAnswer, releasesRefusals := !mounted.AnswerHoldsSecret, mounted.ReleasesRefusals()
+	keepsAnswer, releasesRefusals := KeepsAnswer(mounted), mounted.ReleasesRefusals()
 	run := apiplatform.Of(s.Server).Slowed(handler)
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {

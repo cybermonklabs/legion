@@ -1603,8 +1603,8 @@ The six share one module, which pins their dependency versions, and one image; t
   An entry keeps the name that its own address has or had, so an `Idempotency-Key` and the check for hidden things know a write by one name at both addresses, and the server does not start while two rows of one name differ in a rule.
   Of a rule that is a function, it compares only whether both rows state one.
   A read, and a write that keeps no answer, may answer in another form, and a read may take other parameters and pages.
-  The codes of the refusals may differ on any of them.
   Any other write answers alike at both addresses, or the server does not start: both keep the answer under one key, and the server reads a kept answer by its members.
+  The codes and the form of a refusal may differ on every route.
   Where the two rows differ, the entry is a row of its own, named by the address that a client calls and its case, as in `GET /api/v2/things (issue)`.
   The checks of the start and the tests that read an answer go over both rows, and a test of who may call goes over the old one, since the two have the same rights.
   The switch asks the gates of the cases before it looks anything up or reads the body.

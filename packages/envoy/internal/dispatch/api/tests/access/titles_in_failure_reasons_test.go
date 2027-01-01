@@ -395,7 +395,8 @@ func (r *reasonRows) read(route string, readers []reasonReader, path string, rea
 func (r *reasonRows) write(route string, readers []reasonReader, post func(*testing.T, reasonReader) string, body any, reasons reasonsOf) {
 	method, pattern, _ := strings.Cut(route, " ")
 	r.rows = append(r.rows, reasonRow{route, readers, func(t *testing.T, name string, reader reasonReader) *httptest.ResponseRecorder {
-		return r.sendTo(t, name, reader, method, strings.NewReplacer("{id}", post(t, reader), "{key}", post(t, reader), "{attempt}", "1").Replace(pattern), body, "")
+		posted := post(t, reader)
+		return r.sendTo(t, name, reader, method, strings.NewReplacer("{id}", posted, "{key}", posted, "{attempt}", "1").Replace(pattern), body, "")
 	}, reasons})
 }
 
