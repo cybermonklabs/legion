@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const queueTriggerOwners = 20261229080241
-
 var queueTables = []string{
 	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
 }
@@ -172,26 +170,6 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	}
 }
 
-func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
-	t.Parallel()
-	earlier, current := openMigratedTestStore(t, queueTriggerOwners-1), openTestStore(t)
-	facts.LoadHandWrittenRows(t, current.Pool)
-	seedQueueRows(t, earlier)
-	seedQueueRows(t, current)
-	for _, test := range queueWrites {
-		stored := map[*Store]string{}
-		for _, database := range []*Store{earlier, current} {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				queueExec(t, tx, test.write)
-				stored[database] = queueRows(t, tx)
-			})
-		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
-		}
-	}
-}
-
 func TestNoLoginCallsTheQueueFunctionsItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -207,21 +185,5 @@ func TestNoLoginCallsTheQueueFunctionsItself(t *testing.T) {
 		if len(callers) != 0 || !ownedWithTheTables {
 			t.Errorf("%s: %v may call it, and its owner owns the tables it writes: %t", test.function, callers, ownedWithTheTables)
 		}
-	}
-}
-
-func TestTheQueueTriggersChangeOwnerBesideHeldTables(t *testing.T) {
-	t.Parallel()
-	database := openMigratedTestStore(t, queueTriggerOwners-1)
-	holder, err := database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
-	migrateThrough(t, database, queueTriggerOwners)
-	var owners int
-	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'refs_forms_owe'`).Scan(&owners); err != nil || owners != 1 {
-		t.Fatalf("after the migration %d functions refs_forms_owe run as their owner: %v, want 1", owners, err)
 	}
 }

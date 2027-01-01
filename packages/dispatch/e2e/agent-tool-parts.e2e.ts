@@ -188,8 +188,8 @@ test("a command's row and an edit's row each read as one line, and open to the c
     await expect(edit.getByTestId("agent-diff-file")).toContainText("src/parser.ts+1 −1");
     await expect(edit.getByTestId("agent-diff-line")).toHaveText([
       "40 const header = rows[0];",
-      "41−const order = FIXED;",
-      "41+const order = readOrder(header);",
+      "removed: 41−const order = FIXED;",
+      "added: 41+const order = readOrder(header);",
     ]);
     await expect(edit).toContainText("12 more lines not shown");
     await expect(edit).not.toContainText(RAW_ONLY);
