@@ -4,7 +4,7 @@ package legion
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
-// board, whose cards are every issue of the project (api/legion_board.go), and one issue's read,
+// board, whose cards are every issue of the project (api/core/legion_board.go), and one issue's read,
 // GET /api/v1/issues/{key}/legion, which reads that issue alone (ReadIssue). One rule stated twice
 // is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
 // own answer said another would be two answers about the same issue a page draws side by side (the
@@ -77,9 +77,8 @@ type RoleClaim struct {
 // field the newest good read no longer carries (recordObservations), so it clears the slot, the
 // wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
-// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
-// write to it again.
+// slot is decoded by the one decode of the field (ParseSlot). The wait keeps value's own bytes, so a
+// caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -176,10 +175,9 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 
 // AdmissionOf is the admission block a newest `admission` value holds, or nil where the value does
 // not decode as one. The board and one issue's read both take the project's `admission` row
-// through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
+// through it (api/core/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics and the stored
-// per-issue facts read it by too.
+// rather than trusting it.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -309,9 +307,8 @@ func UnclearedChildStop(ctx context.Context, q interface {
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an
 // issue two entries name, which no daemon sends, takes the last of them. The waiting line the
-// board and the stored facts place their issues by reads the whole map once (NewWaitingLine), and
-// BlockersOf reads one issue's list from it. Each list is the block's own; a caller reads it and
-// does not change it.
+// board places its issues by reads the whole map once (NewWaitingLine), and BlockersOf reads one
+// issue's list from it. Each list is the block's own; a caller reads it and does not change it.
 func (a *Admission) Blockers() map[string][]string {
 	if a == nil {
 		return nil

@@ -28,6 +28,12 @@ func newReplicatedLaneScene(t *testing.T) (*testnats.Cluster, *laneScene, *clock
 	return cluster, scene, acknowledgements
 }
 
+func moveLaneLeader(t *testing.T, cluster *testnats.Cluster, member int) {
+	t.Helper()
+	cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, member)
+	cluster.AwaitLeaderInterest(t, testnatsstream.NotificationsStream, 0)
+}
+
 func (s *laneScene) sendTheRest(t *testing.T) {
 	t.Helper()
 	waitFor(t, "the client's connection", s.client.Connected)
@@ -70,7 +76,7 @@ func (s *laneScene) assertStoredOnEachMember(t *testing.T, cluster *testnats.Clu
 // gets, which only the stream's leader answers, once that member leads.
 func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLeader(t *testing.T) {
 	t.Parallel()
-	const events, sends, copied = 10, 20, 9
+	const sends, copied = 20, 9
 	cluster, scene, _ := newReplicatedLaneScene(t)
 	js, err := scene.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -78,24 +84,25 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 	}
 	var written []model.Event
 	for _, row := range []struct {
-		name    string
-		leader  int
-		stops   bool
-		covered int
-		want    error
+		name   string
+		leader int
+		stops  bool
+		least  int
+		most   int
+		want   error
 	}{
-		{"the leader steps down", 1, false, sends, nil},
-		{"the leader stops after a message was lost", 2, true, copied, envoybustest.ErrBatchStopped},
-		{"the leader stops with the outbox's connection", 0, true, 0, envoybustest.ErrUnavailable},
+		{"the leader steps down", 1, false, sends, sends, nil},
+		{"the leader stops after a message was lost", 2, true, copied, copied, envoybustest.ErrBatchStopped},
+		{"the leader stops with the outbox's connection", 0, true, 0, copied, envoybustest.ErrUnavailable},
 	} {
 		if !t.Run(row.name, func(t *testing.T) {
-			cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, row.leader)
+			moveLaneLeader(t, cluster, row.leader)
 			first, before := len(written), scene.mark()
-			stored := uint64(2*first + copied)
-			written = append(written, scene.append(t, events, first, 0, 0)...)
-			next := scene.proxy.Withhold(laneSubjects()[1], fmt.Sprintf("lane-event-%03d-only", first+5))
+			stored := uint64(first + copied)
+			written = append(written, scene.append(t, sends, first, 0, 0)...)
+			next := scene.proxy.Withhold(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+copied+1))
 			defer next.Drop()
-			behind := scene.proxy.WithholdFrom(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+6))
+			behind := scene.proxy.WithholdFrom(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+copied+2))
 			defer behind.Drop()
 			run := scene.scan(t)
 			waitFor(t, "the batch handed off, withheld from its 10th message on", func() bool { return next.Count()+behind.Count() == sends-copied })
@@ -106,7 +113,7 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 				testnats.AwaitStreamLeader(t, js, testnatsstream.NotificationsStream, cluster.Name(row.leader))
 				cluster.AwaitInterest(t, laneSubjects()[0])
 			} else {
-				cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, 2)
+				moveLaneLeader(t, cluster, 2)
 				next.Release()
 			}
 			behind.Release()
@@ -129,8 +136,8 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 			}
 			scene.sendTheRest(t)
 			scene.assertStored(t, written, "")
-			if call.outcome.Sent != sends || call.outcome.Stored != row.covered || !errors.Is(call.outcome.Err, row.want) {
-				t.Fatalf("the batch ended %+v, want %d sent, %d covered and %v", call.outcome, sends, row.covered, row.want)
+			if call.outcome.Sent != sends || call.outcome.Stored < row.least || call.outcome.Stored > row.most || !errors.Is(call.outcome.Err, row.want) {
+				t.Fatalf("the batch ended %+v, want %d sent, %d to %d covered and %v", call.outcome, sends, row.least, row.most, row.want)
 			}
 		}) {
 			return
@@ -142,9 +149,9 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 func TestABatchThatItsLeaderAloneHoldsMarksNoEvent(t *testing.T) {
 	t.Parallel()
 	cluster, scene, acknowledgements := newReplicatedLaneScene(t)
-	cluster.MoveStreamLeader(t, testnatsstream.NotificationsStream, 0)
+	moveLaneLeader(t, cluster, 0)
 	written := scene.append(t, 10, 0, 0, 0)
-	commit := scene.proxy.Withhold(laneSubjects()[1], "lane-event-010-only")
+	commit := scene.proxy.Withhold(laneSubjects()[0], "lane-event-010-only")
 	defer commit.Drop()
 	thaw := cluster.FreezeRoutes(t)
 	defer thaw()

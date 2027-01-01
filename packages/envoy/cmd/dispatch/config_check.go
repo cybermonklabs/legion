@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -164,7 +165,11 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 				err = errors.New("the database pool size is set by Dispatch")
 			}
 		}
-		problems.invalid("DATABASE_URL", err)
+		if errors.Is(err, store.ErrQueryModeRefused) {
+			problems.found = append(problems.found, settingProblem{Name: "DATABASE_URL", Class: "invalid", err: err, replacement: "remove default_query_exec_mode from it"})
+		} else {
+			problems.invalid("DATABASE_URL", err)
+		}
 	}
 	if bucket, gcs := strings.CutPrefix(boot.FileStoreBucket, files.GCSScheme); gcs {
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
@@ -202,7 +207,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	app := collectAppCredentials(boot, env, &problems)
 	collectMergeBotNeeds(boot, app, env, &problems)
 	if !boot.NATSDisabled {
-		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
+		collectNATSSettings(env, cfg, boot, &problems)
 	}
 	return boot, cfg, problems.found
 }
@@ -290,7 +295,7 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 				}
 			}
 			reader := strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""
-			problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, reader))
+			problems.add(gitHubReadProfileSetting, "conflict", github.RefuseMixedGitHubCredentials(app, reader))
 			_, err := githubapp.New(app, "")
 			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
 			return app
@@ -318,7 +323,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	return ""
 }
 
-func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential natscred.Credential, problems *settingProblems) {
+func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, boot bootConfig, problems *settingProblems) {
 	proxy, proxySet := env.lookup(natscred.SOCKS5ProxyEnvVar)
 	allowRemote := env.get(natsurl.AllowRemoteEnvVar) == "1"
 	if proxySet {
@@ -331,14 +336,12 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential 
 		urls, _, why := natsurl.Check(cfg.Envoy.NatsURLs)
 		if why != "" {
 			problems.invalid("NATS_URLS", fmt.Errorf("%s", why))
-		} else if !allowRemote {
-			for _, server := range urls {
-				if !natsurl.LocalNATSURL(server) {
-					problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
-					break
-				}
-			}
+		} else if !allowRemote && namesRemoteNATS(urls) {
+			problems.add("NATS_URLS", "conflict", natsurl.ErrRemoteNATS)
 		}
+	}
+	if !allowRemote && namesRemoteNATS(boot.NativeNATSURLs) {
+		problems.add(config.NativeNATSURLsVariable, "conflict", natsurl.ErrRemoteNATS)
 	}
 	var credentials []string
 	services := 0
@@ -359,8 +362,12 @@ func collectNATSSettings(env settingValues, cfg *config.EnvoyConfig, credential 
 	}
 	name := credentials[0]
 	if !problems.has(name) {
-		if _, _, err := credential.Option(); err != nil {
+		if _, _, err := boot.NATSCredential.Option(); err != nil {
 			problems.invalid(name, fmt.Errorf("unusable NATS credential"))
 		}
 	}
+}
+
+func namesRemoteNATS(urls []string) bool {
+	return slices.ContainsFunc(urls, func(server string) bool { return !natsurl.LocalNATSURL(server) })
 }

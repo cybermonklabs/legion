@@ -30,7 +30,7 @@ runtime:
       volume_mounts: [...]
     repository_cache:           # optional: the cache of each repository a live record names (docs/kubernetes/the-repository-cache.md)
       volume: 20Gi              # default 20Gi; the cache's own volume, which holds the bare clone
-      refresh_minutes: 10       # default 10; how long between the cache's fetches from GitHub
+      refresh_minutes: 10       # default 10; the least time between the cache's fetches from GitHub, which push notices, issue pods' tips and an hourly backstop start
       retain_hours: 168         # default 168; how long a cache outlives the last live record that names its repository
       resources: { cpu: 1, memory: 4Gi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi }   # the defaults
       bucket: example-legion-packs                # optional with service_account: a Cloud Storage bucket name or s3://<bucket>
@@ -95,7 +95,7 @@ One directory is per agent, its state home at `/legion/scratch/state/<agent>`, h
 it is per agent for a mechanism, not isolation, since every role of the issue can write it:
 Oh My Pi names its browser broker's lock from the state root, the name is an abstract unix socket, an abstract socket name is one name across a network namespace, and every role of a pod shares the pod's, so one state home would block every agent's broker but the first.
 An operator's arithmetic is therefore the issue's: one set of four, one Go pair, and one state home per agent the issue runs.
-The project controller's pod has a volume of the same size — its Sandbox's own, not its pod's — holding the scratch of its one role, and nothing prunes that volume: the controller's launcher serves its one role and runs no cache trimmer, or, where `session_database.writer_audience` is set, one that is given no settings and deletes nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
+The project controller's pod has a volume of the same size — its Sandbox's own, not its pod's — holding the scratch of its one role, and nothing prunes that volume: the controller's launcher serves its one role, and its cache trimmer is given no settings and deletes nothing (`serveVolumeTrim`, `packages/daemon/internal/launcher/launcher.go`).
 On an issue pod, the caches its cache trimmer holds are the only part of `/legion/scratch` that anything prunes ("A cache trimmer in each issue pod's launcher process" below): the rest grows for the life of the disk it sits on, which is the life of the pod, or the issue's time in the workflow on a kept volume, and this change raises `issue_volume`'s default from `20Gi` to `50Gi` (`defaultIssueVolume`, `packages/daemon/internal/config/kubernetes.go`)
 — a default that each project without its own `issue_volume` takes, so for such a project the apply this change needs is the image digest alone, with no deployment edit.
 The size rides in the pod's own ephemeral claim template, evaluated when the kubelet creates the claim, so a pod the daemon renders after that apply gets the configured size, 50 GiB by default, while a pod already running keeps the size it started with and a pod recreated from an existing Sandbox's template gets that template's size ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
@@ -113,7 +113,7 @@ the same clone, the same caches, the same size, and a single pod's life is long 
 A kept volume outlives the issue's pods, so what each pod writes outside the trimmer's caches stays on it for the issue's whole time in the workflow ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 
 A cache trimmer in each issue pod's launcher process deletes the oldest entries of four of those directories when the volume reaches a mark, and leaves everything else on the volume alone; the controller's pod trims nothing.
-Where `session_database.writer_audience` is set, the controller's launcher runs the roles-dir form and builds a trimmer, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`).
+The controller's launcher builds a trimmer too, but the controller's answer from the daemon carries no trimmer settings, so that trimmer reads, deletes and reports nothing (`serveVolumeTrim`).
 Every `interval_seconds`, 60 by default, it reads the volume with one `statfs` and compares the used bytes over the used plus the available bytes, which is the fraction `df` prints, against two marks.
 It compares that fraction unrounded, and `df` rounds its percentage up, so `df -h /legion` in the pod can print a number less than one point above the fraction the trimmer acted on: `df` printed 10% on a volume whose fraction was 9.26 per cent (`packages/daemon/internal/launcher/volumeusage.go`), and a volume `df` shows at 85% can still be below the default high mark.
 At or above `high_percent`, 85 by default, it sweeps, unless the sweep before it freed under one point of the volume and was not stopped by the settings, which holds sweeping off for the next ten intervals: it lists every eligible entry of the four roots with its time and deletes them oldest first, and it stops at the first fresh reading at or below `low_percent`, 70 by default, when three readings in a row show no decrease, when no entry is left eligible, when its own five-minute budget runs out, which it asks between entries and between the batches of an entry's directories but not inside a root's or a Go cache shard's own listing, read whole first, on a `/proc` read the kernel refused, when the volume cannot be read or the child it deletes through ends, or on a stop from the daemon or the container.
@@ -170,11 +170,23 @@ What it never writes to or deletes: `/legion/workspaces`, `/legion/repos`, `/leg
 The trimmer writes its lines behind the prefix `architect: volume trim: ` in the `roles` container's log, every one but the lines of the stack that follow the line of a panic it recovered from, which carry `architect: ` alone: among them one at its start naming the settings in force, one per interval reading naming what it decided, and one per sweep naming the bytes it freed, or, where its last reading of the volume is above its first, the bytes the volume grew by while it ran, and why it stopped, or, for a sweep the settings stopped, that they did.
 A sweep that ends with the volume still above the low mark sends the daemon one report, unless the settings stopped it, and the daemon turns that, within the bounds below, into one `volume-near-full` notice to the nearest architect at or above the issue whose claim runs, else the tree's architect, naming sizes, each with the bytes of its files not modified for more than an hour and for more than a day.
 A sweep that reaches the low mark sends none.
-The size walk measures each directory two levels under `/legion`, each regular file beside those directories in a child of `/legion`, and, whole, each child of `/legion` that holds no directory of its own: the ones in `/legion/scratch` first, then the ones in `/legion/go`, then the rest.
-Where it measured more than fifty, it keeps the largest fifty as it goes, still in the order it measured them, and counts the rest, and the report carries those fifty and that count (`walkResult.keep`, `packages/daemon/internal/launcher/volumewalk.go`).
+The size walk measures each directory two levels under `/legion`, each regular file beside those directories in a child of `/legion`, and, whole, each child of `/legion` that holds no directory of its own.
+It measures the directories that hold what a sweep can free first (`/legion/scratch/tmp`, `/legion/go/build`, `/legion/scratch/cache` and `/legion/scratch/bun`, from `ReclaimableRoots`), and only then lists `/legion` and measures the rest in the order of their names.
+The walk has one minute.
+One of those four that first appears during the walk is measured before the rest.
+Each path gets an equal share of the time that is left: that time divided by the number of paths that are not measured whole yet, where all that `/legion` still has to be listed for count as one.
+The listing of `/legion` rests too when its share is over, and the paths that rest go on before it does.
+So time that one path does not use goes to the others.
+A path that is not measured whole when its share is over rests, and the walk goes on with the next.
+When the walk has been at every path, it goes on with the ones that rest, each where it stopped and again with equal shares, until each is whole or the minute is over: first the ones that hold what a sweep can free, and then the others.
+No more than fifty paths rest at once, and each further one is cut short at the end of its share.
+So a volume that the walk can measure in one minute is measured whole, unless more than fifty of its paths need more than their share.
+Beside a path that is too large, a path that a sweep can free can be cut short too when it needs more than about half of the minute, because the other paths get their shares first.
+A path that is cut short is told as at least the bytes counted until then, with `what was left when its time was over` as the read that the walk could not make.
+Where it measured more than fifty, it keeps the ones that a sweep can free, then the ones that were cut short, then the largest of the others as it goes, fifty in all, still in the order it measured them, and counts the rest, and the report carries those fifty and that count (`walkResult.keep`, `packages/daemon/internal/launcher/volumewalk.go`).
 Each size is the apparent size of the files under the directory it names, or of the one file it names (a file's length, whatever blocks it holds), and a file linked under more than one name is counted under each name, as bun links its install cache into a workspace's `node_modules`, so the sizes can sum past the used bytes that same notice gives (`measureTree`, `packages/daemon/internal/launcher/volumewalk.go`).
 A size the walk could read only in part, because the kernel refused a read under it or because it holds a directory more than 64 levels below it, which the walk does not open (`volumeWalkDepth`, `packages/daemon/internal/launcher/volumewalk.go`), is told as at least the bytes the walk could read, with how many reads the walk did not make there and the first of them, named by the size's path and the name not read — `<dir>/<name>` for a name in the directory, `<dir>/.../<name> (depth N)` for one N levels below it, never the path between; neither ends anything, and the walk goes on to its end.
-Only a walk its one-minute budget or the container's stop cut is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the walk did not list one in full — a directory it could not open or list or a file whose lstat was refused, named with the read the kernel refused and its answer (`openat: permission denied`) and never as a size, or, of a cut walk, one the cut left unmeasured — is named as such; the trimmer's own line for that walk says the same facts.
+Only a walk that its one-minute budget or the container's stop ended before it reached every path is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the walk did not list one in full — a directory it could not open or list or a file whose lstat was refused, named with the read the kernel refused and its answer (`openat: permission denied`) and never as a size, or, of a cut walk, one that it never began or a directory whose other contents it did not list — is named as such; the trimmer's own line for that walk says the same facts.
 The launcher bounds what one report carries — how many sizes, how many names it could not measure, how many refused `/proc` reads and how many recovered faults, with each path, reason and stack cut in runes — and the report and the notice say how many entries that bound left out: a directory name under `/legion/scratch` is a name a role chose, and a report over the one-mebibyte line limit is one no connection carries at all.
 The daemon holds every report to the same caps on those four lists — 50 sizes, 50 unmeasured names, 25 refused `/proc` reads and 3 faults (`VolumeReportSizes` and the three beside it, `packages/daemon/internal/shimwire/frames.go`) — and refuses a report that holds more entries in any of them, whatever sent it (`LauncherVolumeReport.Validate`).
 For each report of an issue it records whose tree is live, the daemon writes one line of its own behind the prefix `volume near full: `: one when it writes the notice and one when a bound holds it back, each naming the issue, the pod, the trimmer, the episode and the count so far; a report it drops before that, one the frame's own rule refuses or one it could not record, is a warning behind `launcher volume: ` instead.
@@ -248,8 +260,8 @@ Exempt, each for a reason the list above does not hold:
   Oh My Pi's state-class directories (`run/daemons`, `logs`, `browser-profiles`, `reports`, `terminal-sessions`) hang under `$XDG_STATE_HOME/omp`, so they are this path's and not the shared data home's.
   A Claude Code agent's `CLAUDE_CONFIG_DIR` is this path's `claude` directory, its transcripts, its plugin data and the rest of Claude Code's own state, so it is held back with the rest of the path.
 
-- `/legion/scratch/leak-check` — the shared public leak check the pod's launcher installs once before any role starts, and which every role's `legion gh`, every push but one that can only write to a local path, and the shim read; installed software rather than a cache.
-  Nothing installs it again while the pod's launcher runs, so once it is gone every `legion gh` write, every push but one that can only write to a local path, and every agent start of the issue's roles refuses.
+- `/legion/scratch/leak-check` — the shared public leak check the pod's launcher installs once before any role starts, and which every role's `legion gh` and the shim read; installed software rather than a cache.
+  Nothing installs it again while the pod's launcher runs, so once it is gone every `legion gh` write and every agent start of the issue's roles refuses.
 
 - `/legion/scratch/data` — the shared `XDG_DATA_HOME`, the data-class home of the tools that honour it.
   Nothing re-derives it: the caches above are rebuilt by the next build or install, where what a tool stores in its data home is gone when it is deleted.
@@ -510,7 +522,7 @@ runtime:
 ```
 
 - It skips the daemon-launched controller (`LEGION_CONTROLLER` is set in the controller's agent and nowhere else).
-  The controller's shim runs in its container's own namespaces with no role home overlay in the launcher's single-role form, and under role-init with a home overlay of its own, on the controller's volume outside a microVM, where `session_database.writer_audience` is set (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone in the single-role form.
+  The controller's shim runs under role-init with a home overlay of its own, on the controller's volume outside a microVM (`command`, `packages/daemon/internal/launcher/launcher.go`), and no measurement covers a clone there.
 
 - It runs from `$HOME`.
   A role's `setup` runs in the issue's workspace, and from `$HOME` a project-scope plugin registry of the issue's repository (`omp plugin --scope project`) takes no part.
@@ -536,7 +548,7 @@ the worker image carries the claude-envoy plugin and Claude Code's pin, and such
 claude> -p …` in place of Oh My Pi, its launch failing loudly when the fetch fails or does not verify (the image's contents in [Worker image](worker-image.md#worker-image);
 the refusal that named `runtime: tmux` is gone; the loader still refuses the architect, whom no harness but Oh My Pi runs).
 What an operator supplies for such a role is its model route (`model_key_command` or `provider_keys`, and `pod.env`, above).
-Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
+Every address a pod is handed must be one a pod can reach, so `daemon_url`, `envoy_url`, `dispatch_url` and each `nats_urls` and `native_nats_urls` entry may be neither loopback nor the unspecified address, and neither may the worker-stream host a pod dials:
 `advertise_host` when the file sets one, `bind` otherwise.
 `bind` and the host of each of those URLs and of `agent_secrets.url` must be ASCII.
 This is a breaking configuration change for a file that names a host in Unicode; write it in its `xn--` form.
@@ -545,6 +557,11 @@ This is a breaking configuration change for a file that has either; put credenti
 `envoy_url`, `dispatch_url`, `daemon_url` and each `nats_urls` entry also refuse an `@` after the host, which is how a token or password holding an unescaped `/`, `?` or `#` written in the userinfo parses; write such a credential percent-encoded (`%2F`, `%3F`, `%23`).
 The check reads the decoded path, so a `%40` in the path is refused as an `@` is; an endpoint's path that holds one has to drop it.
 The refusal names the key, or a `nats_urls` entry by its position, and quotes none of the URL.
+`native_nats_urls` is optional, and each of its entries has the form and the checks of a `nats_urls` entry.
+It lists the NATS servers that a pod's Envoy client connects to when the Envoy listener puts the session on the native path, and every pod receives it as `ENVOY_NATIVE_NATS_URL`.
+The daemon itself connects to the servers of `nats_urls` alone, so where one set of servers carries both paths, name it in both keys.
+Without the key the variable is not set, and an agent has servers for the native path only where its own `envoy.json` names them (`envoy.nativeNatsUrls`).
+On a machine whose `envoy.json` asks for the broker's token (`natsAuth: broker`) and whose environment sets no `NATS_AUTH`, name the same servers in that file's `envoy.nativeNatsUrls` first: a session there leaves out a list that the file does not name, says so at its start and stays on the relay.
 A `runtime.kubernetes.plugins` http(s) source refuses an `@` in its query, in its fragment, or in any path segment other than the plugins' scope `@sjawhar`, which a registry tarball URL holds as a segment of its own (`/@sjawhar/pi-legion/-/pi-legion-<v>.tgz`, Artifactory's `/api/npm/<repo>/@sjawhar/…`, GitHub Packages' `/download/@sjawhar/…`), naming the key alone.
 The fragment and the path are read decoded, so a `%40` in either counts as an `@`; the query is read as written, so a `%40` there loads, and it is no userinfo for a credential to land in.
 A credential pasted as the URL's user lands there when it holds a `/`, `?` or `#`: write it percent-encoded (`%2F`, `%3F`, `%23`); an `@` the path itself holds outside the scope, remove.
@@ -601,7 +618,8 @@ After its `Config OK: project=…` line it prints one line per deployment capabi
 add to legion.yaml: capabilities.decided.<name>: "<reason>"`), and still exits 0:
 a report, not a refusal ([The deployment's capability report](the-deployments-capability-report.md#the-deployments-capability-report)).
 It prints each loader warning after that line too, and exits 0:
-`projects.<KEY>.deploys` is one, since the key is still accepted and read for nothing — no deploy run wakes a production check any more — and `legion start` logs the same warning as it boots.
+For example, the loader accepts `projects.<KEY>.deploys` and warns that the key is unused.
+`legion start` logs the same warning as it boots.
 What it does not do is what boot writes or runs: the state directory, secretsd's provider keys, the plugin gate and the image probe.
 
 The NATS nkey seed is optional, as on tmux:
@@ -629,7 +647,7 @@ The daemon's own NATS seed is optional too, and no pod ever gets it:
 `nats_daemon_nkey_seed_file` (relative to `legion.yaml`'s directory), else `NATS_DAEMON_NKEY_SEED_FILE`, else `NATS_DAEMON_NKEY_SEED` in the daemon's environment, is the `legion-daemon` user the daemon's connection authenticates as.
 That user's grants, which `legion-pane` does not hold, cover what the connection uses:
 publish `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`, `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.>`, `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.>` and `$JS.ACK.ENVOY_NOTIFICATIONS.>` (which its five durables for unscoped intake, `legion-go-<project>-dispatch`, `-wake`, `-wake-project`, `-private-wake` and `-kept`, use; the trailing `>` reaches every other consumer of the stream too, except that the auth service or a GCP hub denies the create, pull and acknowledgement of each protected consumer that a daemon does not own, and it lets the seed create a push consumer that delivers stream messages to any subject), `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` (the stored-message get with which `legion state` reads a consumer's oldest waiting message where the daemon does not hold it;
-without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
+without it the state's `consumers` show `unavailable: read the oldest waiting message: context deadline exceeded` on a consumer whose oldest waiting message the daemon does not hold, its waiting count still shown), and subscribe `notifications.github.repository_cache` (without it the daemon reads a renamed or changed repository again only on demand, and says so in a warning, and each repository cache fetches only on an issue pod's tip and its hourly backstop) and `_INBOX.>` (which receives every reply any client on the server gets, key-value reads and watch updates included, such as the listener's `envoy_roles` and `envoy_sessions` watchers).
 The `legion-go-<project>-kept` durable takes the notices Envoy stores for the project's daemon, filtered on `notifications.envoy.kept.daemon.<project>.>` ([Envoy](https://cybermonklabs.github.io/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what they carry), and needs no grant beyond those subjects.
 Since they reach every project's daemon consumers, its filter alone keeps one project's notices from another project's daemon.
 The daemon publishes on no core subject: role and controller notices go to the Envoy listener over HTTP, and control directives over the worker stream, so the Go daemon needs no `legion.ctl` grant.
@@ -645,6 +663,7 @@ While that read gets no answer, recovery changes nothing and tries again.
 The daemon checks the Dispatch consumer's position against that target before releasing held roots.
 If the consumer reports no work but its delivered sequence is short of the target, a leader probe can confirm that no matching message is left before the target.
 A failed probe leaves the hold in place until the consumer reaches the target or a later read confirms coverage.
+A user whose grant leaves out the create of these probes (`$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-<project>-dispatch-probe-leader` and `-probe-empty`) gets no answer to them, so recovery tries again without end, and a hold that already stands lasts longer, until the consumer itself reaches its target.
 With `scoped_nats_intake`, the daemon uses probes scoped to each consumer's filter, and `legion state` can report the age of an event only while the daemon holds it.
 The daemon never asks for the stream's info, although the user's grant holds `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS`; the grant of a `daemon/-/-` entry does not.
 The daemon's seed is read by the same rule and refusals as the pane seed, the group-readable mount included, and neither seed falls back to the other:
@@ -703,14 +722,37 @@ the wide grant may create such a consumer under any name, and it goes on deliver
 Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
 Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
 The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
+The one exception is `legion-go-<KEY>-dispatch-server`, which the project's own daemon may delete once its entry is `-`.
 Then list the stream's consumers named `legion-go-<KEY>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
-Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name:
-the scoped grant fixes the filter of each consumer that the daemon creates, but one that the wide grant made with another project's filter keeps it, and the daemon may pull it.
-`DaemonConsumers` gives `legion-go-<KEY>-github` no filter: only an earlier release opened that consumer, and the scoped grant lets the daemon read none of it.
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name.
+At each start the daemon sets the filter of every consumer that its release opens, and the consumer keeps its place in the stream.
+A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
+Where such a filter differs, run a daemon release that opens the consumer.
+No daemon release opens `legion-go-<token>-answers` yet.
+Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
+Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
+Leave the consumer's other fields as they are, and read its filter and its place back.
+Try this on a staging hub first, with messages that wait and messages in hand.
+The start under `-` is finished once each of these filters fits and `legion-go-<KEY>-dispatch-server` is gone.
+Each start asks the hub to delete that consumer, so restart the daemon where the list still shows it.
+A `legion-go-<KEY>-github` that an earlier release left does not keep the start open: `DaemonConsumers` gives it no filter, and the scoped grant lets the daemon read none of it.
 The broker builds the scoped grant from the consumers that its own release lists (`natsgrant.DaemonConsumers`).
 So while the entry is `-`, upgrade the broker before a daemon release that opens a new consumer, as the release that opens `legion-go-<project>-kept` does: a daemon that is refused the create of one of its consumers does not start.
 Where the daemon must go first, restore the entry to `*` until the broker runs an Envoy release that lists the new consumer.
-A daemon of a release that opens `legion-go-<project>-github` does not start while the entry is `-`, so upgrade that daemon before the broker.
+Before the entry becomes `-`, the broker must run `legion-envoy-v74.0.0` or later, and the daemon `legion-v42.0.12` or later.
+An earlier broker still lets a daemon at `-` read `legion-go-<KEY>-github`.
+An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
+At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
+A daemon that is refused either does not start, so upgrade the daemon before the broker.
+Before a daemon goes back to an earlier release, restore its entry to `*`.
+
+A project whose daemon does not run on the hub needs none of the steps under an entry that is still `*`.
+Give the broker the entry `daemon/-/-` first, with the broker and the daemon at the releases above, and the broker on an Envoy release that lists each consumer of the daemon's release.
+Then start the daemon with its own service token and `scoped_nats_intake: true`, and check as above that the start is finished.
+Where an older daemon of the project ran on that hub before, this start takes over its consumers, and opens the new Dispatch consumers as below.
+The start also deletes `legion-go-<KEY>-dispatch-server`, so do not start the daemon where messages wait in that consumer which `legion-go-<KEY>-dispatch` will not deliver.
+That is so where they are older than the place of `legion-go-<KEY>-dispatch`, and where neither the hub nor the daemon's database has a place for it, since it then begins at the next message.
+
 With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
 So take `role_service` out before anything else that this section puts back.
 For rollback, restore the broker entry to `*` and reconnect the daemon before disabling `scoped_nats_intake`.
@@ -722,9 +764,12 @@ If the publishers cannot stop or a consumer has work left, keep scoped intake on
 Before each opt-in, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
 It checks the image pin and the image that each pod of the daemon's Deployment runs.
 Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
-Its [guide](../../packages/envoy/scripts/README.md#daemon-release-gatesh) names the project manifest and the renderer that it needs.
+A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
+For a project with `replicas: 0` or `daemon: false` in the project manifest, the gate does not read the pin and gives `UNKNOWN` whatever the pin is.
+On either `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
+Run with no arguments, [the script](../../packages/envoy/scripts/daemon-release-gate.sh) names the project manifest and the renderer that it needs.
 Run `packages/envoy/scripts/scoped-daemon-proof.py --help` for the release proof inputs.
-The proof exits 0 when every check passed, 1 when a check failed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
+The proof exits 0 when every check passed, 1 when a check failed or neither try of a refusal check completed, 2 for an invalid input, and 3 (`UNKNOWN`) when it could not read the candidate or its scratch data, when another client of the daemon's account is connected, or when the hub refused a check at the second try alone.
 Start the exact candidate daemon on a disposable loopback hub named `legion-scoped-proof-<id>` with scratch-only credentials and a scoped broker entry.
 Keep it the only client of its account there: a second one could acknowledge the proof's wake in its place, so the proof then answers `UNKNOWN`.
 The proof checks one of the daemon's two readers of its project's own wakes.
@@ -750,14 +795,25 @@ The scoped grant names two readers of a project's own wakes, one for each subjec
 It lets the daemon make each with its own subject alone, and delete, pause or reset neither.
 Each daemon opens both at each start, whatever its project's privacy and its grant, beside `legion-go-<KEY>-wake` for the shared subject.
 A new or lost reader of a project's own wakes starts at the beginning of its subject, and a wake that the daemon applied or somebody discarded does nothing when it is read again.
-Boot creates the new Dispatch consumers at the old Dispatch consumer's acknowledgement floor plus one.
+Boot creates each new Dispatch consumer at the place that the daemon's database holds for it.
+Where the database holds none, the consumer begins at the old Dispatch consumer's acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
 A daemon that has no old consumer starts them at the next message.
-Boot then updates the Dispatch filter without changing its position.
 To find how far a consumer has read, the daemon opens a short-lived, bounded probe on that consumer's own filter.
 The grant also allows the daemon to publish GitHub rate telemetry.
-Before turning private project intake on, move every daemon sharing the account off the `*` grant.
-A daemon still on `*` can read other clients' replies through `_INBOX.>`.
-The listener family retains that access until its account is separate.
+Before the first private project of a stack turns private intake on, all of these must hold:
+
+- The start of its daemon under `-` is finished, as above.
+
+- No daemon of the stack still has an entry with `*`, or the person who answers for the private projects has accepted that.
+  Such a daemon can read every message of `ENVOY_NOTIFICATIONS`, and other clients' replies through `_INBOX.>`.
+  It can also take messages from the consumers of another project's daemon and acknowledge them, so that the other daemon never gets them.
+  The listeners keep that right to `_INBOX.>` until their account is separate.
+
+- You have looked at each consumer of `ENVOY_NOTIFICATIONS` that has a delivery subject, as above, and at each `legion-go-<KEY>-github` that an earlier release left.
+
+Keep private intake off while a consumer with a delivery subject has no known owner.
+Keep it off too while a `legion-go-<KEY>-github` has a delivery subject, no filter, or a filter outside `notifications.github.>`.
+A login from outside the broker must first correct or remove such a consumer: the daemon's own login may not.
 
 The broker also requires `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` while its auth service runs.
 Set the former to every project key on the hub and the latter to every configured listener machine id, including each listener, webhook-listener, dispatch, dispatch-listener and edge-listener service entry's id.
@@ -782,9 +838,9 @@ each refusal reaches the log at warn as `NATS reported an asynchronous error` na
 The hub ends each login at most 15 minutes after it began (`natscred.LoginLife`), however long the token lives, and NATS renews no login on a live connection.
 A hub that draws the length of each login can end one at seven tenths of that, or of the rest of the token when less is left (`natscred.ShortestCalloutLife`; all of it in the token's last two minutes).
 So the daemon starts to check the token file for its next login at a moment that it draws for each login, 2 minutes before that shortest end at the latest (`natscred.ServiceLoginRenewBefore`): 5 minutes 6 seconds to 8 minutes 30 seconds after a login on a token with 15 minutes or more left.
-The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
 From that start it reads the file again a second after each attempt that finds no token it may take: a read that begins more than 10 minutes before the token it presented expires (`natscred.ServiceRenewBefore`) takes a token that expires no sooner than it, and a later read takes only a later token, one the kubelet has written.
-When the file holds such a token, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
+The token it presented is, of the tokens its own connection presented since the login before and still alive at the login, refused tries included, the one that expires first, or the last token its connection read when there is none.
+When the file holds a token it may take, the daemon dials a throwaway connection with it to learn whether the auth service admits it, and a refused dial is an attempt that finds no token it may take.
 Only once the auth service admits that dial does the daemon reconnect its own connection, which reads the file again; a reconnect that succeeds logs one `NATS connection restored` line and no `NATS connection lost` line, since nats.go reports a reconnect the client forced with no cause.
 A reconnect that nats.go makes by itself while the daemon dials counts as the new login, so the daemon does not reconnect again after it.
 While its own connection is down, the daemon dials no throwaway connection and waits for the reconnect nats.go makes by itself, so it adds no login to nats.go's tries during an outage.
@@ -932,13 +988,19 @@ The pass reads the callers from the runtime's watch cache.
 After a watch breaks, the cache keeps its last state until a new list returns.
 While that list runs, a pass writes that state: a caller that ended stays in the record, and a new caller has no entry until then.
 If the list or the watch call fails, the pass fails and writes nothing.
-No running caller gets a class that it should not have: each pass reads the classes from the store, and the UID of a pod that ended is not used again.
+A pass writes `high` for the controller, with no read of the store, and for each other caller the class that the pass read from the store.
+The UID of a pod that ended is not used again.
+When the class of an issue drops, for example when the issue is no longer P0, a write based on a read after the drop replaces the previous class.
+A pass that read the classes before the drop can still write the previous class again.
+A failed pass can leave the previous class in the record, and it can also have changed the record: an update whose answer was lost can have reached the API server.
+The gateway stops counting the record at the latest 3 minutes after its `writtenAt` ([Removing the block, and rolling back](#removing-the-block-and-rolling-back)).
 
 The grant that the daemon needs is get and update on `configmaps`, with `resourceNames: [<project>-callers]`, in the namespace `model-gateway-callers`, in the cluster where the gateway reads the record ([RBAC the Go daemon needs](rbac-the-go-daemon-needs.md#rbac-the-go-daemon-needs)).
 The grant has no create, no delete, no list and no watch.
 The daemon makes these requests as its own in-cluster ServiceAccount, unless `caller_records.kubeconfig` and `caller_records.context` name another identity.
-The user of that kubeconfig must give a token, a token file or a client certificate.
-The daemon refuses a user that runs a credential command (`exec` or `auth-provider`), because client-go does not end that command when a request ends, so a pass could last longer than one minute.
+The daemon refuses an `exec` user of that kubeconfig, because client-go does not end its credential command when a request ends, so a pass could last longer than one minute.
+The daemon also refuses an `auth-provider` user, because client-go does not make an `auth-provider` plugin end its work when a request ends, so a pass could last longer than one minute.
+The daemon reads the user from the kubeconfig file, so it refuses these users for an `http` server too, where client-go leaves `exec` and `auth-provider` out of the client configuration.
 Without the object or the grant, the daemon still boots and runs its pods.
 It writes nothing, logs one warning, and tries again each minute.
 When a pass writes the record again, the daemon logs one line.

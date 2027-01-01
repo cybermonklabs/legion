@@ -324,7 +324,7 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 		lease := &fakeLease{}
 		booted := time.Now()
 		cancel, done := runLoop(duty.WokenLoop{
-			Lease: "legion-facts",
+			Lease: "woken-pass",
 			Wake:  wake,
 			Retry: 10 * time.Second,
 			Pass: func(ctx context.Context) time.Time {
@@ -347,7 +347,7 @@ func TestWakesDuringAPassMakeOneOwedPassAtItsEnd(t *testing.T) {
 }
 
 // A Backoff's waits begin at First and double up to Max, and Reset begins them again at First:
-// 250 ms doubling to the 10 s the Legion facts consumer retries a held-back event by at most.
+// 250 ms doubling to 10 s at most.
 func TestABackoffDoublesFromItsFirstWaitToItsMaxUntilReset(t *testing.T) {
 	t.Parallel()
 	b := duty.Backoff{First: 250 * time.Millisecond, Max: 10 * time.Second}

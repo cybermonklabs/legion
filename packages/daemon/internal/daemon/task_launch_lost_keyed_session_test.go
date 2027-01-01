@@ -43,7 +43,7 @@ func TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce(t *test
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, log: quietLogger(), handlers: []intake.Handler{engine},
 		dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: r.sup}}
 	r.sup.deps.SessionLost = w.sessionLost
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce(t *test
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue,
-		Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

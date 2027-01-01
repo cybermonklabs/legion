@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,7 +85,10 @@ func TestABootWritesNoStartForALaunchItsOwnRelaunchTakesUp(t *testing.T) {
 				t.Fatalf("reserve the previous daemon's task launch of %s: %v", relaunched, err)
 			}
 			snapshot := *boards[unfinished].snapshot
-			binding := taskLaunchBinding(snapshot, taken, snapshot.Tasks[0], reserved, taskAgentKey(snapshot, taken))
+			binding, err := taskLaunchBinding(snapshot, taken, snapshot.Tasks[0], reserved, taskAgentKey(snapshot, taken))
+			if err != nil {
+				t.Fatal(err)
+			}
 			if _, err := confirmTaskLaunch(ctx, boards[unfinished], reserved.TaskLaunch, binding); err != nil {
 				t.Fatalf("confirm the previous daemon's task launch of %s in Dispatch: %v", relaunched, err)
 			}
@@ -323,12 +328,11 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 			p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
 				func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
 			p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
-			lifecycle, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-			if err != nil {
+			if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
 				t.Fatal(err)
 			}
 			worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-			left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, TreeEpoch: lifecycle.Epoch, Issue: custodyTestIssue,
+			left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
 				Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation,
 				Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
 			left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
@@ -436,6 +440,21 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 type importingLaunchDispatch struct {
 	*pacedLaunchDispatch
 	dispatch.RunReports
+	sealed   map[uint64]bool
+	imported map[report.Placement]bool
+	ends     map[endSent]int
+	refuse   func(endSent) error
+}
+
+type endSent struct {
+	number    uint64
+	downgrade bool
+	result    string
+}
+
+func newImportingLaunchDispatch(d *pacedLaunchDispatch) importingLaunchDispatch {
+	return importingLaunchDispatch{pacedLaunchDispatch: d, sealed: make(map[uint64]bool),
+		imported: make(map[report.Placement]bool), ends: make(map[endSent]int)}
 }
 
 func (d importingLaunchDispatch) ImportTaskWorkflow(_ context.Context, _ string, body json.RawMessage) (dispatch.TaskWorkflowImportReceipt, error) {
@@ -448,8 +467,9 @@ func (d importingLaunchDispatch) ImportTaskWorkflow(_ context.Context, _ string,
 	}
 	d.change(func() {
 		held := &d.snapshot.Attempts[0]
-		held.Task, held.PlanID = input.Attempts[0].Task, input.Plan.ID
-		for _, sent := range input.Attempts[0].Launches {
+		attempt := input.Attempts[0]
+		held.Task, held.PlanID = attempt.Task, input.Plan.ID
+		for _, sent := range attempt.Launches {
 			launch := sent.WorkflowLaunch
 			launch.BindingID, launch.ReportWriteRoute = sent.BindingID, report.DurableWriteRoute
 			held.Launches = append(held.Launches, launch)
@@ -460,7 +480,15 @@ func (d importingLaunchDispatch) ImportTaskWorkflow(_ context.Context, _ string,
 
 func (d importingLaunchDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, sent report.Binding) (report.Confirmation, error) {
 	d.mu.Lock()
-	held := d.snapshot.Attempts[0].Launches
+	held, latest := d.snapshot.Attempts[0].Launches, dispatch.WorkflowLaunch{Retired: true}
+	if len(held) != 0 {
+		latest = held[len(held)-1]
+	}
+	stale := number < latest.Number || number == latest.Number && (latest.Retired || latest.Session != "") ||
+		number > latest.Number && (!latest.Retired || d.sealed[number])
+	for passed := latest.Number + 1; passed < number; passed++ {
+		stale = stale || !d.sealed[passed]
+	}
 	d.mu.Unlock()
 	for _, l := range held {
 		if !l.Retired && l.Number == number && l.BindingID == sent.BindingID && (sent.Session == "" || l.Session == sent.Session) &&
@@ -468,24 +496,108 @@ func (d importingLaunchDispatch) ConfirmTaskLaunch(ctx context.Context, issue, a
 			return report.Confirmation{ReportWriteRoute: l.ReportWriteRoute, Placement: l.Placement}, nil
 		}
 	}
-	if slices.ContainsFunc(held, func(l dispatch.WorkflowLaunch) bool { return l.Retired && l.Number+1 == number }) {
-		return d.pacedLaunchDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, sent)
+	if stale {
+		return report.Confirmation{}, staleLaunch
 	}
-	return report.Confirmation{}, staleLaunch
+	return d.pacedLaunchDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, sent)
+}
+
+func (d importingLaunchDispatch) retire(end endSent, binding string) (report.Retirement, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.ends[end]++
+	if d.refuse != nil {
+		if err := d.refuse(end); err != nil {
+			return report.Retirement{}, err
+		}
+	}
+	attempt := &d.snapshot.Attempts[0]
+	launches := slices.Clone(attempt.Launches)
+	at := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == end.number })
+	if at < 0 && end.downgrade {
+		d.sealed[end.number] = true
+		return report.Retirement{Retired: true}, nil
+	}
+	if at < 0 {
+		return report.Retirement{}, launchNotHeld
+	}
+	held := &launches[at]
+	if end.result != "" && (held.Placement == nil || held.BindingID != binding || held.Retired && held.EndResult != end.result) {
+		return report.Retirement{}, staleLaunch
+	}
+	if held.Retired {
+		return report.Retirement{Result: held.EndResult, Retired: end.downgrade}, nil
+	}
+	if standing := attempt.Report; standing != nil && standing.Launch == end.number && (!end.downgrade || standing.Status == report.Accepted) {
+		return report.Retirement{Receipt: standing}, nil
+	}
+	if taskFakeCheckoutMismatchRefusal(*held, end.result) != "" && (held.Session != "" || !d.imported[*held.Placement]) {
+		return report.Retirement{}, staleLaunch
+	}
+	held.Retired, held.EndResult = true, end.result
+	attempt.Launches = launches
+	return report.Retirement{Result: end.result, Retired: end.downgrade}, nil
 }
 
 func (d importingLaunchDispatch) RetireReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {
-	var err error = unknownLaunch
-	d.change(func() {
-		launches := slices.Clone(d.snapshot.Attempts[0].Launches)
-		for i := range launches {
-			if launches[i].Number == number {
-				launches[i].Retired, err = true, nil
+	return d.retire(endSent{number: number}, "")
+}
+
+func (d importingLaunchDispatch) SealReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {
+	return d.retire(endSent{number: number, downgrade: true}, "")
+}
+
+func (d importingLaunchDispatch) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, proof claim.TaskLaunchProof) (report.Retirement, error) {
+	return d.retire(endSent{number: launch.Launch, result: report.CheckoutMismatch}, proof.BindingID)
+}
+
+func TestALaunchWithNoProcessEndsInTheFormThatDispatchAccepts(t *testing.T) {
+	t.Parallel()
+	const binding = "01a2b04e-0000-4000-8000-000000000002"
+	worktree := report.Placement{Workspace: "worktree", PlaceKey: claim.TaskBranch(custodyTestIssue, "build"), Repository: pacedLaunchRepo}
+	atHead, atZeros := worktree, worktree
+	atHead.Revision, atZeros.Revision = pacedLaunchHead, strings.Repeat("0", 40)
+	contended := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ClaimContended}
+	for name, tc := range map[string]struct {
+		held     dispatch.WorkflowLaunch
+		imported bool
+		mismatch error
+		want     string
+		refused  error
+	}{
+		"at a revision":                        {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &atHead}, want: report.CheckoutMismatch},
+		"at the commit of zeros":               {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &atZeros}, want: report.CheckoutMismatch},
+		"at a revision, and retired already":   {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &atHead, Retired: true}},
+		"at a revision, with a session":        {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &atHead, Session: "ses-late"}},
+		"at a revision, with another binding":  {held: dispatch.WorkflowLaunch{BindingID: "another", Placement: &atHead}},
+		"at no revision":                       {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &worktree}},
+		"in an imported worktree":              {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &worktree}, imported: true, want: report.CheckoutMismatch},
+		"at a revision, while the write waits": {held: dispatch.WorkflowLaunch{BindingID: binding, Placement: &atHead}, mismatch: contended, refused: contended},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc.held.Number = 1
+			client := newImportingLaunchDispatch(&pacedLaunchDispatch{snapshot: &dispatch.WorkflowSnapshot{
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, Launches: []dispatch.WorkflowLaunch{tc.held}}}}})
+			client.imported[worktree] = tc.imported
+			client.refuse = func(end endSent) error {
+				if end.result != "" {
+					return tc.mismatch
+				}
+				return nil
 			}
-		}
-		d.snapshot.Attempts[0].Launches = launches
-	})
-	return report.Retirement{}, err
+			w := &workflowRuntime{dispatch: client}
+			_, err := w.endTaskLaunch(t.Context(), store.SavedTaskLaunch{
+				TaskLaunch:      claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1},
+				TaskLaunchProof: claim.TaskLaunchProof{BindingID: binding}})
+			if !errors.Is(err, tc.refused) {
+				t.Fatalf("the end of the launch answered %v, want %v", err, tc.refused)
+			}
+			if held := client.snapshot.Attempts[0].Launches[0]; held.Retired != (tc.refused == nil) || held.EndResult != tc.want {
+				t.Fatalf("Dispatch holds launch %+v, want retired %t with the result %q", held, tc.refused == nil, tc.want)
+			}
+		})
+	}
 }
 
 type importedBehindRelaunch struct {
@@ -500,7 +612,7 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 	attempt := workflow.StepID(custodyTestIssue, 1, record.StepPlace{Task: "build", Kind: "step", Place: 1}, 0)
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: pacedLaunchRepo},
 		func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].ID, s.Tasks[0].Attempt = attempt, attempt })
-	client := importingLaunchDispatch{pacedLaunchDispatch: p.dispatch}
+	client := newImportingLaunchDispatch(p.dispatch)
 	p.w.dispatch = client
 	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld, p.sup.deps.TaskSessionOwed = p.st.HasTaskClaim, p.st.TaskProcessHeld, p.st.TaskSessionOwed
 	if tree != custodyTestIssue {
@@ -512,13 +624,12 @@ func newImportedBehindRelaunch(t *testing.T, tree, session string, generation ui
 			t.Fatal(err)
 		}
 	}
-	lifecycle, err := p.st.OpenTreeLifecycle(p.ctx, p.project, tree, treelifecycle.AuthorityWorkflow)
-	if err != nil {
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, tree, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
 	worker := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
 	p.rt.ScriptPodRepository(worker, pacedLaunchRepo)
-	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, TreeEpoch: lifecycle.Epoch, Issue: custodyTestIssue,
+	left := supervise.Claim{Token: worker, Project: p.project, Tree: tree, Issue: custodyTestIssue,
 		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: generation, ServingGeneration: 1,
 		Session: session, SessionFile: "/sessions/implementer.jsonl", PluginContract: api.DaemonAPIVersion()}
 	left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
@@ -824,6 +935,326 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 	}
 }
 
+func newLaunchThatDispatchNeverGot(t *testing.T) (*importedBehindRelaunch, *supervise.Machine, store.SavedTaskLaunch) {
+	t.Helper()
+	const imported = 3
+	p := newImportedBehindRelaunch(t, custodyTestIssue, "ses-earlier", imported, func(c *supervise.Claim) {
+		c.Pending = &supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: c.Role,
+			Phase: phase.Implementing, Generation: 1, Entry: 1, PlanTask: "build", QueuedAt: time.Now().UTC().Add(-time.Minute)}
+	})
+	p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
+	m := p.relaunch()
+	if err := p.importWorkflow(); err != nil {
+		t.Fatalf("import the task workflow: %v", err)
+	}
+	p.conns.Register(p.worker, fake.NewConn())
+	p.sayReady(p.worker, m)
+	m.Wait()
+	if err := m.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker, DeliveryID: bootStoreQueuedDelivery}); err != nil {
+		t.Fatal(err)
+	}
+	p.deliverSettled()
+	m.Wait()
+	running := m.Claim()
+	if running.State != supervise.StateWorking || running.Locator == nil {
+		t.Fatalf("the pass left the agent in its turn %+v, want it working in its process", running)
+	}
+	if err := p.rt.Stop(p.ctx, *running.Locator); err != nil {
+		t.Fatal(err)
+	}
+	gone := runtime.Observation{Locator: *running.Locator, Kind: runtime.Gone, At: time.Now()}
+	if err := m.Handle(p.ctx, supervise.RuntimeObservation{Observation: gone}); err != nil {
+		t.Fatal(err)
+	}
+	m.Wait()
+	unknown := p.launched()
+	if unknown.Launch != imported+1 || unknown.ProcessGeneration != running.Generation || unknown.EndedAt != nil {
+		t.Fatalf("the launch of the process that ended in its turn is %+v, want launch %d bound to generation %d", unknown, imported+1, running.Generation)
+	}
+	if launches := p.held(); len(launches) != 1 || launches[0].Number != imported || !launches[0].Retired {
+		t.Fatalf("Dispatch holds launches %+v, want launch %d alone, retired", launches, imported)
+	}
+	return p, m, unknown
+}
+
+func (p *importedBehindRelaunch) held() []dispatch.WorkflowLaunch {
+	p.t.Helper()
+	snapshot, err := p.dispatch.WorkflowSnapshot(p.ctx, custodyTestIssue)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	return snapshot.Attempts[0].Launches
+}
+
+func (p *importedBehindRelaunch) reserveAfter(ended store.SavedTaskLaunch) store.SavedTaskLaunch {
+	p.t.Helper()
+	next := ended.TaskLaunch
+	next.Launch++
+	reserved, err := p.st.ReserveTaskLaunch(p.ctx, next, ended.TeamRun, p.worker)
+	if err != nil {
+		p.t.Fatalf("reserve launch %d: %v", next.Launch, err)
+	}
+	return reserved
+}
+
+func (p *importedBehindRelaunch) confirmLate(launch store.SavedTaskLaunch, session string) {
+	p.dispatch.change(func() {
+		attempt := &p.dispatch.snapshot.Attempts[0]
+		attempt.Launches = append(slices.Clone(attempt.Launches), dispatch.WorkflowLaunch{Number: launch.Launch, BindingID: launch.BindingID,
+			Session: session, Placement: attempt.Launches[0].Placement, ReportWriteRoute: report.DurableWriteRoute})
+	})
+}
+
+func TestATaskStartsAgainAfterLaunchesThatDispatchNeverGotOrGotLate(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name            string
+		reserved, ended bool
+		late            uint64
+		session         string
+		want            uint64
+	}{
+		{name: "one whose process ended in its turn", want: 5},
+		{name: "one before a launch that an earlier daemon reserved", reserved: true, want: 5},
+		{name: "two in a row, the later one with no process", reserved: true, ended: true, want: 6},
+		{name: "one that Dispatch confirmed after the daemon reserved the next", reserved: true, late: 4, session: "ses-implementer", want: 5},
+		{name: "two in a row, the later one with no process and confirmed late", reserved: true, ended: true, late: 5, session: "ses-implementer", want: 6},
+		{name: "two in a row, the later one with no process and confirmed late with no session", reserved: true, ended: true, late: 5, want: 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, m, unknown := newLaunchThatDispatchNeverGot(t)
+			client := p.w.dispatch.(importingLaunchDispatch)
+			if tc.reserved {
+				if err := p.st.RecordTaskProcessExit(p.ctx, unknown); err != nil {
+					t.Fatal(err)
+				}
+				next := p.reserveAfter(unknown)
+				if tc.ended {
+					if err := p.st.EndUnstartedTaskLaunch(p.ctx, next); err != nil {
+						t.Fatal(err)
+					}
+				}
+				switch tc.late {
+				case unknown.Launch:
+					p.confirmLate(unknown, tc.session)
+				case next.Launch:
+					client.sealed[unknown.Launch] = true
+					p.confirmLate(next, tc.session)
+				}
+				p.restartFrom(m.Claim())
+				restarted, unpin, found, err := p.sup.MachineOf(p.ctx, p.worker)
+				if err != nil || !found {
+					t.Fatalf("load the worker: found %t, %v", found, err)
+				}
+				t.Cleanup(unpin)
+				m = restarted
+			}
+			client.change(func() { clear(client.ends) })
+			ended := m.Claim().Generation
+			p.deliverSettled()
+			m.Wait()
+			if c := m.Claim(); c.Locator == nil || c.Generation == ended {
+				t.Fatalf("the pass started no process after generation %d; Dispatch holds launches %+v, and the daemon logged:\n%s", ended, p.held(), p.logs.String())
+			}
+			client.change(func() {
+				for end, times := range client.ends {
+					if times != 1 {
+						t.Errorf("one pass sent the end %+v %d times, want once", end, times)
+					}
+				}
+			})
+			conn := fake.NewConn()
+			p.conns.Register(p.worker, conn)
+			p.sayReady(p.worker, m)
+			m.Wait()
+			p.deliverSettled()
+			m.Wait()
+			told := conn.Prompts()
+			if len(told) != 1 {
+				t.Fatalf("the agent of the new process was first sent %+v, want the notice of its relaunch", told)
+			}
+			for _, ev := range []supervise.Event{
+				supervise.StreamTurnStart{Claim: p.worker, DeliveryID: told[0].DeliveryID},
+				supervise.StreamTurnEnd{Claim: p.worker},
+				supervise.StreamPromptResult{Claim: p.worker, DeliveryID: told[0].DeliveryID, AgentInvoked: true},
+			} {
+				if err := m.Handle(p.ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m.Wait()
+			p.deliverSettled()
+			m.Wait()
+			served := p.launched()
+			if served.Launch != tc.want || served.ProcessGeneration != m.Claim().Generation || served.EndedAt != nil {
+				t.Fatalf("the served launch is %+v, want launch %d bound to generation %d", served, tc.want, m.Claim().Generation)
+			}
+			if prompts := conn.Prompts(); len(prompts) != 2 || prompts[1].DeliveryID != served.BindingID {
+				t.Fatalf("the agent was sent %+v, want delivery %s once after the notice", prompts, served.BindingID)
+			}
+			launches := p.held()
+			last := launches[len(launches)-1]
+			if last.Number != tc.want || last.Retired || last.Session != served.Session ||
+				slices.ContainsFunc(launches[:len(launches)-1], func(l dispatch.WorkflowLaunch) bool { return !l.Retired }) {
+				t.Fatalf("Dispatch holds launches %+v, want launch %d in session %s after retired ones", launches, tc.want, served.Session)
+			}
+		})
+	}
+}
+
+func TestAnOldReadLeavesALaunchWithItsReportInDispatch(t *testing.T) {
+	t.Parallel()
+	p, m, reported := newLaunchThatDispatchNeverGot(t)
+	if err := p.st.RecordTaskProcessExit(p.ctx, reported); err != nil {
+		t.Fatal(err)
+	}
+	next := p.reserveAfter(reported)
+	old, err := p.dispatch.WorkflowSnapshot(p.ctx, custodyTestIssue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.confirmLate(reported, "ses-implementer")
+	p.dispatch.change(func() {
+		p.dispatch.snapshot.Attempts[0].Report = &report.Receipt{ID: "report", Launch: reported.Launch, Status: report.Applied}
+	})
+	ended := m.Claim().Generation
+	p.w.life = p.ctx
+	if err := p.w.launchSelectedTask(p.ctx, old, old.Tasks[0]); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the new read that a standing report asks for", p.applied)
+	m.Wait()
+	if launches := p.held(); len(launches) != 2 || launches[1].Number != reported.Launch || launches[1].Retired {
+		t.Fatalf("Dispatch holds launches %+v, want launch %d with its report and not retired", launches, reported.Launch)
+	}
+	if c, launch := m.Claim(), p.launched(); c.Generation != ended || launch.TaskLaunch != next.TaskLaunch || launch.ProcessGeneration != 0 {
+		t.Fatalf("the pass over the old read left claim %+v and launch %+v, want launch %d with no process", c, launch, next.Launch)
+	}
+}
+
+const pacedEndLine = "task launch: Dispatch has not ended it"
+
+func (p *importedBehindRelaunch) refuseEnds(refuse func(endSent) error) {
+	client := p.w.dispatch.(importingLaunchDispatch)
+	client.refuse = refuse
+	p.w.dispatch = client
+}
+
+func TestANotFoundOfAnotherKindSealsNoLaunch(t *testing.T) {
+	t.Parallel()
+	for name, reserved := range map[string]bool{"the ended launch": false, "a launch before the reserved one": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p, m, unknown := newLaunchThatDispatchNeverGot(t)
+			p.refuseEnds(func(end endSent) error {
+				if end.downgrade {
+					t.Errorf("the daemon sealed launch %d", end.number)
+				}
+				return unknownLaunch
+			})
+			want := unknown.TaskLaunch
+			if reserved {
+				if err := p.st.RecordTaskProcessExit(p.ctx, unknown); err != nil {
+					t.Fatal(err)
+				}
+				want = p.reserveAfter(unknown).TaskLaunch
+			}
+			ended := m.Claim().Generation
+			p.deliverSettled()
+			m.Wait()
+			for _, line := range []string{"Dispatch refused a task launch", pacedEndLine} {
+				if refusals := loggedLines(t, p.logs.String(), line); len(refusals) != 1 || refusals[0]["launch"] != float64(unknown.Launch) {
+					t.Fatalf("the log names the refusals %+v, want one, of launch %d", refusals, unknown.Launch)
+				}
+			}
+			if c, launch := m.Claim(), p.launched(); c.Generation != ended || launch.TaskLaunch != want {
+				t.Fatalf("the pass left claim %+v and launch %+v, want launch %d with no new process", c, launch, want.Launch)
+			}
+		})
+	}
+}
+
+func TestTheArchitectHearsWhichLaunchDispatchDoesNotEnd(t *testing.T) {
+	t.Parallel()
+	named := regexp.MustCompile(`launch (\d+)`)
+	for _, tc := range []struct {
+		name     string
+		reserved bool
+		sealed   bool
+		over     bool
+		refusal  *dispatch.Error
+	}{
+		{name: "an earlier launch, forbidden", reserved: true, refusal: forbiddenLaunch},
+		{name: "an earlier launch, refused for half an hour", reserved: true, refusal: staleLaunch},
+		{name: "the task's last launch, forbidden", refusal: forbiddenLaunch},
+		{name: "the task's last launch, refused for half an hour", refusal: staleLaunch},
+		{name: "the task's last launch, over in Dispatch too, refused for half an hour", over: true,
+			refusal: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.ClaimContended}},
+		{name: "the seal of the task's last launch, forbidden", sealed: true, refusal: forbiddenLaunch},
+		{name: "the seal of the task's last launch, refused for half an hour", sealed: true, refusal: staleLaunch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p, _, unended := newLaunchThatDispatchNeverGot(t)
+			p.refuseEnds(func(end endSent) error {
+				if tc.sealed && !end.downgrade {
+					return nil
+				}
+				return tc.refusal
+			})
+			if err := p.st.RecordTaskProcessExit(p.ctx, unended); err != nil {
+				t.Fatal(err)
+			}
+			p.w.custodyRefusals.settle(unended.TaskLaunch, false, true)
+			if tc.over {
+				p.confirmLate(unended, "ses-implementer")
+				p.dispatch.change(func() {
+					launches, now := p.dispatch.snapshot.Attempts[0].Launches, time.Now()
+					launches[len(launches)-1].EndedAt = &now
+				})
+			}
+			if tc.reserved {
+				p.reserveAfter(unended)
+			}
+			p.tellsTheArchitect()
+			var keys []string
+			keep := p.w.custodyRefusals.tell
+			p.w.custodyRefusals.tell = func(ctx context.Context, issue, key, reason string) error {
+				p.mu.Lock()
+				keys = append(keys, key)
+				p.mu.Unlock()
+				return keep(ctx, issue, key, reason)
+			}
+			if tc.refusal == forbiddenLaunch {
+				if err := p.deliver(); !dispatchForbidden(err) {
+					t.Fatalf("the pass ended with %v, want Dispatch's refusal", err)
+				}
+			} else {
+				p.deliverSettled()
+				p.pacedReadsFor(31 * time.Minute)
+			}
+			heard := p.noticesForTheArchitect()
+			if len(heard) != 1 {
+				t.Fatalf("the architect heard %q, want one notice", heard)
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			if want := []string{"launch/" + unended.BindingID + "/end"}; !slices.Equal(keys, want) {
+				t.Errorf("the notice is kept under %q, want %q", keys, want)
+			}
+			for _, launch := range named.FindAllStringSubmatch(heard[0], -1) {
+				if launch[1] != strconv.FormatUint(unended.Launch, 10) {
+					t.Errorf("the architect heard %q, want it to name launch %d alone", heard[0], unended.Launch)
+				}
+			}
+			if !named.MatchString(heard[0]) {
+				t.Errorf("the architect heard %q, want it to name launch %d", heard[0], unended.Launch)
+			}
+		})
+	}
+}
+
 func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -956,7 +1387,7 @@ func TestAFreshSessionsEarlierLaunchEndsOnlyWhenTheRuntimeSaysItsProcessEnded(t 
 	if first = p.launch(); first.Session != earlier || first.ProcessLocator == nil || first.EndedAt != nil {
 		t.Fatalf("the first launch is %+v, want it running in session %s", first, earlier)
 	}
-	p.w.dispatch = importingLaunchDispatch{pacedLaunchDispatch: p.dispatch}
+	p.w.dispatch = newImportingLaunchDispatch(p.dispatch)
 	if err := m.Handle(p.ctx, supervise.RequestFreshSession{Claim: first.Claim, By: supervise.AskedByOperator}); err != nil {
 		t.Fatalf("ask for a fresh session: %v", err)
 	}

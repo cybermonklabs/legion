@@ -1,5 +1,6 @@
 package core
 
 type DeploysDeps struct {
-	DeployRecorderRows DeployRecorderRows
+	DeployRecorderRows   DeployRecorderRows
+	DeployRecorderOrigin int64
 }

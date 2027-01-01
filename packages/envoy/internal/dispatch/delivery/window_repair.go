@@ -133,10 +133,13 @@ const windowGapKeep = 7 * 24 * time.Hour
 // It first applies each force push owed, when it starts, to one of its repositories
 // (markOwedBaseMoves), which needs no GitHub read, so a read that fails or a deadline that leaves a
 // repository unstarted does not keep that repository's push owed. Each attempt waits at most two
-// seconds for the repository's base lock, so a lock another session holds keeps no other
-// repository from its reads; a failure is logged and leaves the push owed. Each repository's read
-// tries again before its queue read and, where its queue read and base comparison succeed, after
-// them, for a push parked while the pass ran.
+// seconds for the repository's base lock and for each owed branch's row, which the intake holds for
+// a moment while it owes that branch a newer force push; a row held longer keeps only its own
+// branch owed, and a failure is logged and leaves the push owed. Each repository's read tries again
+// before its queue read and, where its queue read and base comparison succeed, after them, for a
+// push parked while the pass ran. The record of a lost base move found by the base comparison also
+// waits at most two seconds for the base lock; where it gives up, that repository's read fails and
+// the next pass compares again.
 //
 // It then reads the repositories within one windowPassTimeout, so the first repository of a pass
 // has the budget that the owed pushes leave. It gives the first turn to the repository whose last
@@ -153,7 +156,7 @@ func (r *WindowReconcile) Sweep(ctx context.Context, complete bool) (bool, error
 		return true, nil
 	}
 	complete = complete || r.events == nil
-	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(store.WithBackgroundPass(ctx), mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
 	defer cancel()
 	start := r.clock.Now()
@@ -443,22 +446,26 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 	return err
 }
 
-func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string) (bool, error) {
+func markWindowLostBaseMove(ctx context.Context, pool *store.Pool, repo, branch, prior string, priorMovedAt *time.Time) (bool, error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := limitWindowLockWaits(ctx, tx); err != nil {
+		return false, err
+	}
 	if err := lockWindowBase(ctx, tx, repo); err != nil {
 		return false, err
 	}
 	var still bool
 	if err := tx.QueryRow(ctx, `
-		select coalesce((select default_branch = $2 and base_sha = $3 from merge_window_repositories where repo = $1 for update), false)`,
-		repo, branch, prior).Scan(&still); err != nil || !still {
+		select coalesce((select default_branch = $2 and base_sha = $3 and base_moved_at is not distinct from $4::timestamptz
+			from merge_window_repositories where repo = $1 for update), false)`,
+		repo, branch, prior, priorMovedAt).Scan(&still); err != nil || !still {
 		return false, err
 	}
-	if _, err := markWindowBaseForcePush(ctx, tx, windowEnvelope{repo: repo, p: map[string]string{}}, branch); err != nil {
+	if _, err := markWindowBaseForcePush(ctx, tx, repo, branch, nil, false, false); err != nil {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
@@ -470,10 +477,10 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `set local lock_timeout = '2s'`); err != nil {
+	if err := limitWindowLockWaits(ctx, tx); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref for update`, repo)
+	rows, err := tx.Query(ctx, `select base_ref from merge_window_base_moves_owed where repo = $1 order by base_ref`, repo)
 	if err != nil {
 		return err
 	}
@@ -490,10 +497,12 @@ func markWindowOwedBaseMoves(ctx context.Context, pool *store.Pool, repo string)
 			failed = append(failed, fmt.Errorf("%s: %w", ref, err))
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	return errors.Join(failed...)
+	return errors.Join(append(failed, tx.Commit(ctx))...)
+}
+
+func limitWindowLockWaits(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `set local lock_timeout = '2s'`)
+	return err
 }
 
 func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) error {
@@ -502,8 +511,29 @@ func markWindowOwedBaseMove(ctx context.Context, tx pgx.Tx, repo, ref string) er
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, branch)
-	if _, err := markWindowBaseForcePush(ctx, branch, windowEnvelope{repo: repo, p: map[string]string{}}, ref); err != nil {
+	var uncertain, rewritten bool
+	var uncertainAt, rewrittenAt *time.Time
+	err = branch.QueryRow(ctx, `
+		select uncertain or coalesce(pushed_owed_at = owed_at and uncertain_pushed_at is not null, false), not uncertain,
+			case when pushed_owed_at = owed_at then nullif(uncertain_pushed_at, '-infinity') end,
+			case when pushed_owed_at = owed_at then nullif(rewrite_pushed_at, '-infinity') end
+		from merge_window_base_moves_owed where repo = $1 and base_ref = $2 for update`, repo, ref).Scan(&uncertain, &rewritten, &uncertainAt, &rewrittenAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	if uncertain {
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, uncertainAt, true, false); err != nil {
+			return err
+		}
+	}
+	if rewritten {
+		older := uncertain && uncertainAt == nil && rewrittenAt != nil
+		if _, err := markWindowBaseForcePush(ctx, branch, repo, ref, rewrittenAt, false, older); err != nil {
+			return err
+		}
 	}
 	if _, err := branch.Exec(ctx, `delete from merge_window_base_moves_owed where repo = $1 and base_ref = $2`, repo, ref); err != nil {
 		return err

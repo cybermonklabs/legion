@@ -61,3 +61,8 @@ bun_script_test(
 )
 
 all_files()
+
+exports_files(
+    ["display-read-census.ts"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)

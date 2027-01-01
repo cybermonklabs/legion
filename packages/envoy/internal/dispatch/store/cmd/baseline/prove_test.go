@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -22,7 +23,7 @@ func craftedHead(t *testing.T, set crafted) func() (headSet, error) {
 		}
 		files := set.fs()
 		return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-			return opened.MigrateSet(ctx, files)
+			return migrateSet(ctx, opened, files, nil)
 		}}, nil
 	}
 }
@@ -91,7 +92,7 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 		}
 		repo = checkoutRoot(t)
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, lists: shipped, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -114,15 +115,22 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 func TestTheBaselineEqualsItsHistory(t *testing.T) {
 	t.Parallel()
 	p, baselines := embeddedProof(t)
+	var histories sync.WaitGroup
 	for _, baseline := range baselines {
-		findings, err := p.history(context.Background(), baseline)
-		if err != nil {
-			t.Fatalf("the history of %s: %v", baseline.Name, err)
-		}
-		if len(findings) > 0 {
-			t.Errorf("the history of %s:%s", baseline.Name, findingsOf(findings))
-		}
+		own := *p
+		own.log = &testLog{t: t}
+		histories.Go(func() {
+			findings, err := own.history(context.Background(), baseline)
+			if err != nil {
+				t.Errorf("the history of %s: %v", baseline.Name, err)
+				return
+			}
+			if len(findings) > 0 {
+				t.Errorf("the history of %s:%s", baseline.Name, findingsOf(findings))
+			}
+		})
 	}
+	histories.Wait()
 }
 
 func TestTheBaselineUpgradesADatabaseThePreBaselineSetMigrated(t *testing.T) {

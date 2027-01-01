@@ -64,6 +64,16 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `stack_not_proven`, and the other pull requests go as before; print and stage mode take stacks
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
+- `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
+  letters and digits in words joined by single underscores, from a letter, as the secrets
+  broker's names are. Any other entry refuses startup, naming the setting and the entry. The bot
+  of a named repository takes the broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`,
+  `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` wherever the text below names
+  `GITHUB_MERGE_BOT_STAGE`, its `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS`
+  profile, at startup and for each write. So a test repository can hold grants that Legion's
+  profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
+  `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -168,8 +178,10 @@ A required `Dispatch verification` passes only with a passing run from Dispatch'
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
-The bot omits only `merge-bot` from its own App, and only for admission. The required check still
-applies to the merge. A stale or incomplete observation does not admit a candidate.
+The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
+window posts it with, and only for admission; the window's readiness omits them the same way, so a
+held pull request's own failed `merge-window` run does not make it unready. Both required checks
+still apply to the merge. A stale or incomplete observation does not admit a candidate.
 
 In every mode but off, the window publishes a verdict for each open pull request, draft or not.
 A draft holds nobody, and the window never admits it.
@@ -297,7 +309,11 @@ including its class prefix when present. The check still needs a `negative_contr
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
-A failure, a missing result or a target absent from that run holds the member at its tested head.
+A failure, a missing result or a target absent from that run makes the member leave the landing
+alone as `check_not_proven`, with the check's ID as its test, and its issue is told. The stack
+layers above it leave too, as `layer_below_left`. The other members merge from the same staging
+commit with no new test, and the full run on `main` tests the tree they land. Later groups leave
+the member's head out until the head changes. Where no member stays, the landing fails.
 The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
@@ -375,7 +391,8 @@ public API routes.
 
 Legion's `.github/workflows/ci.yaml` reports one required `ci` result on ready pull requests
 and on the bot's pushes to `automation/merge-bot/**`. On a pull request from a fork or from
-Dependabot, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
+Dependabot, and on any pull request while the repository variable `LEGION_PLAN_PULL_REQUESTS`
+is `true`, `prepare-packages` can divide the tests among `package-part` jobs; on any other pull
 request, both helpers skip. On a staging push, both helpers must be skipped.
 Only `ci` builds the targets the group affects
 against the `main` commit the group is built on and runs their small tests.
@@ -701,8 +718,9 @@ A layer cannot stay in a staging without the layer below it. When a staging ends
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+landing stops and the staging is discarded. The bot writes that departure and the landing's failure
+in one transaction, so a stop between them leaves neither. A `layer_below_left` departure keeps no
+head out of a later group: the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -1106,7 +1124,7 @@ The loop reads the staging it just advanced by repository and staging id, not by
 completed history. Ref retention walks a partial index of ended stagings with undeleted refs,
 ordered by repository, ending time and id.
 
-All five routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
+All four routes are read-only with respect to GitHub. Their `repo` is `owner/name`; `day` is a real
 UTC date in `YYYY-MM-DD` form.
 The [HTTP API reference](/legion/dispatch/reference/api/) describes each operation and its response.
 
@@ -1124,10 +1142,6 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
-- `GET /api/v2/merge-bot/tree-checks` reads stored tested-tree check intents created on that day,
-  including later phase updates. The bot creates no tree check; the route returns an empty list
-  when that day has none. Bound members contain only public pull-request identities, not private
-  issue rank fields.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure

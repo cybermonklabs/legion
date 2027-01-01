@@ -1372,11 +1372,19 @@ async function livePressThenTakenElsewhere(
       await act(async () => {
         await live.refuseWithRead?.();
         expect(pressMadeIn(live.pressedIn?.() ?? pane)).toBe(true);
+        const beforeHeldRead = getInbox.mock.calls.length;
         const read = queryClient.invalidateQueries({ queryKey: ["inbox"] });
-        if (waitsForSnoozeHold) await jump(SEND_DEADLINE_MS);
+        if (waitsForSnoozeHold) {
+          await jump(0);
+          expect(getInbox.mock.calls.length, "the Inbox read is still held").toBe(beforeHeldRead);
+          await jump(SEND_DEADLINE_MS);
+          expect(
+            getInbox.mock.calls.length,
+            "the held Inbox read starts when the send deadline passes"
+          ).toBeGreaterThan(beforeHeldRead);
+        }
         await read;
         if (waitsForSnoozeHold) {
-          expect(getInbox.mock.calls.length).toBeGreaterThan(inboxReads);
           const inbox = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
           expect(inbox?.map(({ id }) => id)).toEqual(ys.map(({ id }) => id));
           try {

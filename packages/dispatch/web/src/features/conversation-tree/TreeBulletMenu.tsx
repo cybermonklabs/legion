@@ -1,9 +1,17 @@
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import {
+  Kbd,
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  PaletteScope,
+  useFocusShown,
+} from "@legion/design/ui";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
-import { popPlace } from "../../lib/pop-place";
-import { pageMenu, pagePaperBg } from "../../theme/classes";
-import { roveFocus } from "../shell/roving";
+import { usePanelNesting } from "../../components/panel-nesting";
+import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { TREE_WORDS } from "./tree-words";
 
 export type BulletAct =
@@ -23,85 +31,81 @@ export interface BulletItem {
   readonly keys?: string;
 }
 
-const ITEM =
-  "flex min-h-8 items-center gap-3 rounded-[6px] px-2 py-1 text-left text-sm text-page-ink hover:bg-page-mark focus-visible:bg-page-mark focus-visible:outline-none";
-
 export function TreeBulletMenu({
-  head,
+  children,
   items,
+  label,
   onAct,
   onClose,
   row,
 }: {
-  readonly head: string;
+  readonly children: ReactNode;
+  readonly label: string;
   readonly items: readonly BulletItem[];
   readonly onAct: (act: BulletAct) => void;
   readonly onClose: () => void;
   readonly row: string;
 }): ReactNode {
-  const menu = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<{ readonly left: number; readonly top: number }>();
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  const rowElement = useRef<HTMLElement | null>(null);
+  useFocusShown(popup);
   useLayoutEffect(() => {
-    const box = menu.current;
-    const bullet = document.querySelector(`[data-tree-bullet="${CSS.escape(row)}"]`);
-    if (box === null) return;
-    const at = bullet?.getBoundingClientRect();
-    if (at !== undefined) setPlace(popPlace(at, box));
-    box.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
-  }, [row]);
-  useEffect(() => {
-    const pressed = (event: PointerEvent) => {
-      const box = menu.current;
-      if (box !== null && event.target instanceof Node && !box.contains(event.target)) onClose();
-    };
-    document.addEventListener("pointerdown", pressed, true);
-    return () => document.removeEventListener("pointerdown", pressed, true);
-  }, [onClose]);
-  return createPortal(
-    // biome-ignore lint/plugin/native-control: the bullet menu's own popup frame, which keeps the keys of a menu; the design popup takes no menu role
-    <div
-      aria-label={`${TREE_WORDS.menu.label}: ${head}`}
-      className={`${pageMenu} ${pagePaperBg} absolute z-(--layer-popup) mt-0 flex max-w-[20rem] flex-col border`}
-      data-tree-menu=""
-      onKeyDown={(event) => {
-        if (event.key === "Escape" || event.key === "Tab") {
-          event.preventDefault();
-          onClose();
-          return;
-        }
-        if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-        event.preventDefault();
-        roveFocus(
-          [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')],
-          event.target instanceof HTMLElement ? event.target : null,
-          event.key === "ArrowDown" ? 1 : -1
-        );
+    rowElement.current = document.querySelector(`[data-tree-row="${CSS.escape(row)}"]`);
+    popup?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+  }, [popup, row]);
+  usePanelNesting(popup, rowElement, onClose);
+  const bullet = () => document.querySelector(`[data-tree-bullet="${CSS.escape(row)}"]`);
+  const clicksBullet = (event: Event) =>
+    event.target instanceof Node &&
+    bullet()?.contains(event.target) === true &&
+    !(event instanceof MouseEvent && event.button !== 0);
+  return (
+    <Menu
+      highlightItemOnHover={false}
+      onOpenChange={(open, { event, reason }) => {
+        if (open || reason === "focus-out") return;
+        if (reason === "outside-press" && clicksBullet(event)) return;
+        onClose();
       }}
-      ref={menu}
-      role="menu"
-      style={{ left: place?.left ?? 8, top: place?.top ?? 4 }}
+      open
+      restoreFocusTo={() => false}
     >
-      <p className="px-2 pb-1 text-xs text-page-quiet" data-tree-menu-head="">
-        {head}
-      </p>
-      {items.map((item) => (
-        // biome-ignore lint/plugin/native-control: a menu item with its key beside its words; the design Button takes only a string child
-        <button
-          className={ITEM}
-          data-tree-menu-act={item.act}
-          key={item.act}
-          onClick={() => onAct(item.act)}
-          onMouseDown={(event) => event.preventDefault()}
-          role="menuitem"
-          type="button"
+      <PaletteScope name="page">
+        <MenuPopup
+          align="start"
+          anchor={bullet}
+          aria-label={`${TREE_WORDS.menu.label}: ${label}`}
+          className={pageMenu}
+          data-tree-menu=""
+          onKeyDown={(event) => {
+            if (event.key !== "Tab") return;
+            event.preventBaseUIHandler();
+            event.preventDefault();
+            onClose();
+          }}
+          ref={setPopup}
         >
-          <span className="min-w-0 grow truncate">{item.words}</span>
-          {item.keys === undefined ? null : (
-            <kbd className="shrink-0 font-sans text-xs text-page-quiet">{item.keys}</kbd>
-          )}
-        </button>
-      ))}
-    </div>,
-    document.body
+          <MenuGroup>
+            <MenuGroupLabel data-tree-menu-head="">{children}</MenuGroupLabel>
+            {items.map((item) => (
+              <MenuItem
+                className={pageMenuItem}
+                closeOnClick={false}
+                data-tree-menu-act={item.act}
+                key={item.act}
+                label={item.words}
+                onClick={(event) => {
+                  event.preventBaseUIHandler();
+                  onAct(item.act);
+                }}
+              >
+                <span className="min-w-0 grow truncate">{item.words}</span>
+                {item.keys === undefined ? null : <Kbd>{item.keys}</Kbd>}
+              </MenuItem>
+            ))}
+          </MenuGroup>
+        </MenuPopup>
+      </PaletteScope>
+    </Menu>
   );
 }

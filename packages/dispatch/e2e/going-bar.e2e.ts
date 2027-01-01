@@ -88,7 +88,7 @@ test("Ctrl+K (Cmd+K on a Mac) opens the bar from the issue list, an issue, a doc
     await expect(documentEditor(page)).toContainText(paragraph);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await closeBar(page);
@@ -180,7 +180,7 @@ test("the chip names what the bar will act on, and nothing where the page names 
     await closeBar(page);
 
     await page.goto("/agents");
-    await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
+    await expect(page.getByRole("heading", { exact: true, name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await openBar(page, [`${await modKey(page)}+k`]);
     await expect.soft(scope(page), "elsewhere, nothing").toHaveCount(0);
@@ -252,6 +252,43 @@ test("Tab narrows the chip to the block the cursor is in and Backspace widens it
 
     await page.keyboard.press("Backspace");
     await expect(scope(page)).toHaveText(/Acting on the project CORE/);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a document that draws a diagram is opened, and the bar is opened from two of its blocks.
+test("Tab narrows the chip to the code the cursor is in, and to a diagram by its source alone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const document = await createProjectDocument("CORE", {
+    content:
+      "```js\nconst lantern = 1;\n```\n\n```mermaid\ngraph TD\n  Reader --> Writer\n```\n\nThe last paragraph.\n",
+    name: documentName,
+  });
+  const context = await asUser(browser, "alice");
+
+  try {
+    const page = await context.newPage();
+    await page.goto(`/projects/CORE/documents/${document.artifact.slug}`);
+    await expect(
+      documentEditor(page).getByRole("img", { exact: true, name: "Rendered Mermaid diagram" })
+    ).toBeVisible();
+    for (const { caret, named } of [
+      { caret: "const lantern", named: "Acting on the block “const lantern = 1;”" },
+      { caret: "Reader -->", named: "Acting on the block “graph TD Reader --> Writer”" },
+    ]) {
+      await placeCaret(page, "after", caret);
+      await expect(documentEditor(page)).toBeFocused();
+      await openBar(page, [`${await modKey(page)}+k`]);
+      const box = bar(page).getByRole("combobox", { name: "Search" });
+      await expect(box).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(scope(page)).toContainText(named);
+      await expect(box).toBeFocused();
+      await closeBar(page);
+    }
   } finally {
     await context.close();
   }

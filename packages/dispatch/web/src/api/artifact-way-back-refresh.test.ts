@@ -1,16 +1,15 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent, ReferenceQuestions } from "@legion/contracts";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 import {
   blockQuery,
   questionReferences,
   questionsQuery,
   referencesQuery,
-} from "../features/refs/reference-target";
-
+} from "../features/refs/reference-queries";
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
 import { ownQuery, refreshQueries } from "./query-refresh";
-import type { DispatchEvent, ReferenceQuestions } from "./types";
 
 type WayBackType = "artifact.renamed" | "artifact.removed" | "artifact.restored";
 

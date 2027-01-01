@@ -10,7 +10,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -55,7 +57,7 @@ func TestLegionOutageAcceptsOnlyItsProvenProjectDaemon(t *testing.T) {
 	})
 	t.Run("daemon session on a person-scoped token", func(t *testing.T) {
 		token := testserver.LiveDaemonToken(caller.Jkt)
-		token.ProjectScope, token.Projects = ciphertoken.ProjectScopePerson, nil
+		token.ProjectScope, token.Projects = cipheroauth.ProjectScopePerson, nil
 		rig.Broker.Says("person", token)
 		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, "person", body))
 		apitest.RequireRefused(t, response, http.StatusForbidden, apicode.RoleHolderForbidden.V1Name())
@@ -346,29 +348,23 @@ func TestAnOutageJoinLocksItsIssueBeforeItsProject(t *testing.T) {
 }
 
 // A private project's daemon opens the project's outage although the token's person is not on the
-// project's list: the token names the project, so the project check takes the write by its list
-// (R-35), and the issue create the join runs holds the issue's project to the viewer the sight gate
-// made for that write (viewerFrom), which sees the project the token lists, not to the person's own.
-func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
+// project's list: the token acts for the project and sees it, in the project check and in the issue
+// create that the join runs.
+func TestAPrivateProjectsDaemonOpensItsOutageForAPersonWhoDoesNotSeeIt(t *testing.T) {
 	t.Parallel()
 	r := testserver.NewOutageRig(t)
 	const owner = "outage-owner"
 	apitest.SeedPeople(t, r.Database, owner)
-	tx, err := r.Database.Pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(t.Context())
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", apitest.BrokerTestProject, owner, err)
-	}
-	if _, _, err := access.SetVisibility(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", apitest.BrokerTestProject, err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	apitest.AccessWrite(t, r.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, owner, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(t.Context(), tx, r.Deps.Events, apitest.BrokerTestProject, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	joined := r.Send(t, "private-join", apitest.OutageJoin(1, 21, "A/x", "launch refused: no pod"))
 	if joined.Code != http.StatusOK {
 		t.Fatalf("the daemon's join on private %s, its person %s not listed: %d %s, want 200", apitest.BrokerTestProject, apitest.BrokerTestPerson, joined.Code, joined.Body.String())
