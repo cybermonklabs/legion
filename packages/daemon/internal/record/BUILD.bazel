@@ -360,6 +360,7 @@ go_test(
         "store_test.go",
         "task_holds_test.go",
         "task_lookups_test.go",
+        "task_tree_gate_test.go",
         "tick_slots_notice_test.go",
         "tree_generation_test.go",
         "tree_stalled_notice_test.go",
