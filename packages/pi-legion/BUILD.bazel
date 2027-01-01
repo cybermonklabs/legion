@@ -545,6 +545,28 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_launch_network",
+    size = "small",
+    srcs = ["scripts/skill-scenarios/rig.test.ts"],
+    bun_args = [
+        "--test-name-pattern",
+        "launch reaches the configured model host",
+        "scripts/skill-scenarios/rig.test.ts",
+    ],
+    data = _RIG_DATA + ["@bubblewrap//:bwrap"],
+    deadline = 60,
+    env = {"LEGION_TEST_BWRAP": "$(rlocationpath @bubblewrap//:bwrap)"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = [
+        "block-network",
+        "requires-userns",
+        "x86_64",
+    ],
+    tools = ["loopback_libpq"],
+)
+
+bun_test(
     name = "bun_test_judge_docker",
     size = "small",
     srcs = _JUDGE_DOCKER_TESTS,
