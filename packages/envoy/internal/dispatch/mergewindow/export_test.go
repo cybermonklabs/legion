@@ -111,6 +111,13 @@ func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflic
 	return PrepareAsk(s).Sequence(e, repo, known)
 }
 
+// InformationQuestions is each conflict question a pass of s asks only to name a conflict as
+// information (window.informationQuestions), in the order it asks them, after every question a
+// verdict needs, for those tests.
+func InformationQuestions(s Snapshot) []conflicts.Question {
+	return newWindow(s).informationQuestions()
+}
+
 // FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
 // the window may admit them, for those tests.
 func FirstTier(s Snapshot) []int {
