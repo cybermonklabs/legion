@@ -353,11 +353,11 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 	first, second := 0, 1
 	laterEdits := func(last *int) []model.EditOp {
 		return []model.EditOp{
-			{Op: "insert", After: "Intro.", Markdown: "See[^one] A[^two]B"},
+			{Op: "insert", After: "Intro.", Markdown: "See[^one]\n\n- A[^two]B"},
 			{Op: "replace", Find: "old", With: "[^one]: x"},
 			{Op: "replace", Find: "one", Occurrence: &second, With: "[t][r]\n\n[r]: /u"},
 			{Op: "replace", Find: "late", With: "[^two]: y"},
-			{Op: "replace", Find: "A B", Occurrence: last, With: "Done"},
+			{Op: "delete", Find: "- A B", Occurrence: last},
 		}
 	}
 	for _, test := range []struct {
@@ -445,23 +445,23 @@ func TestAnEditSpellsAReferenceLinkInline(t *testing.T) {
 		},
 		{
 			name: "a definition that a later edit writes into the label of a footnote in code", markdown: laterCode, ops: laterEdits(nil),
-			want: "Intro.\n\nSee[^one] Done\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n",
+			want: "Intro.\n\nSee[^one]\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n",
 		},
 		{
-			name: "such a batch whose last edit has a second place to go", markdown: laterCode + "\nA B\n", ops: laterEdits(&first),
-			want: "Intro.\n\nSee[^one] Done\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n\nA B\n",
+			name: "such a batch whose last edit has a second place to go", markdown: laterCode + "\n- A B\n", ops: laterEdits(&first),
+			want: "Intro.\n\nSee[^one]\n\n```\n[^[t][r]\n\n[r]: /u]: x\n[^two]: y\n```\n\none\n\n- A B\n",
 		},
 		{
 			name: "a footnote beside a block a write refuses, in a field the operation does not write", markdown: "Intro.\n",
 			ops: []model.EditOp{
-				{Op: "insert", After: "end", Markdown: "A[^1]B", With: "[^1]: x\n\n:::plan_task{#task size=\"90m\"}\nBody.\n:::"}, {Op: "replace", Find: "A B", With: "Done."},
+				{Op: "insert", After: "end", Markdown: "- A[^1]B", With: "[^1]: x\n\n:::plan_task{#task size=\"90m\"}\nBody.\n:::"}, {Op: "delete", Find: "- A B"},
 			},
-			want: "Intro.\n\nDone.\n",
+			want: "Intro.\n",
 		},
 		{
-			name: "a footnote in a field the operation does not write, whose reference the batch replaces", markdown: "Intro.\n",
-			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: "A[^1]B", With: "[^1]: x"}, {Op: "replace", Find: "A B", With: "Done."}},
-			want: "Intro.\n\nDone.\n",
+			name: "a footnote in a field the operation does not write, whose reference the batch deletes", markdown: "Intro.\n",
+			ops:  []model.EditOp{{Op: "insert", After: "end", Markdown: "- A[^1]B", With: "[^1]: x"}, {Op: "delete", Find: "- A B"}},
+			want: "Intro.\n",
 		},
 		{
 			name: "a footnote defined beside a link and one defined alone", markdown: document,

@@ -108,5 +108,4 @@ export * from "./dispatch-tools-constants";
 //carry:part packages/contracts/src/dispatch-tools/dispatch_state.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_settle.ts
 //carry:part packages/contracts/src/dispatch-tools/dispatch_proposed.ts
-//carry:part packages/contracts/src/dispatch-tools/dispatch_premortem_convert.ts
 //carry:part packages/contracts/src/dispatch-tools/catalogue.ts

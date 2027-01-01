@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -39,7 +38,7 @@ func (s *Server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[blockLinksV2Query](r)
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

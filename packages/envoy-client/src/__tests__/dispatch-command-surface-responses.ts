@@ -421,41 +421,6 @@ export function proposedBody() {
   };
 }
 
-export function premortemReportBody() {
-  const risk = (number: number, heading: string, preventedBy: string[], reason: string) => ({
-    number,
-    address: null,
-    heading,
-    early_warning: "A third issue parked until the graph lands.",
-    prevention: "Every slice ships one visible change.",
-    prevented_by: preventedBy,
-    reason,
-  });
-  return {
-    document: {
-      address: `dispatch://${ISSUE}/artifact/premortem-md`,
-      id: ARTIFACT_ID,
-      version: 1,
-      moved_to: null,
-    },
-    dry_run: true,
-    already_converted: false,
-    lens: { address: null, kind: "pre-mortem", on: `dispatch://${ISSUE}`, verdict: "Ship it." },
-    risks: [
-      risk(
-        0,
-        "Risk 0, the rewrite eats the quarter",
-        [`dispatch://${ISSUE}/artifact/verification-md#b-k1`],
-        "k1 fails a slice that ships nothing a user sees."
-      ),
-      risk(1, "1\\. Two indexers, one truth", [], "No check covers a second indexer yet."),
-    ],
-    summary:
-      `Dry run, nothing written: converting dispatch://${ISSUE}/artifact/premortem-md (version 1) ` +
-      `writes one pre-mortem lens under ${ISSUE} with 2 risks and moves the document's address to that lens.`,
-  };
-}
-
 export function lensesBody() {
   const spec = `dispatch://${ISSUE}/spec`;
   const premortem = `dispatch://lens/${OTHER_UUID}`;
