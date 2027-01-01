@@ -88,6 +88,7 @@ import {
 import {
   cannotUndo,
   type DiffLine,
+  endsSomething,
   fieldLabel,
   type Part,
   partsText,
@@ -1031,6 +1032,7 @@ function PlanRowItem({
   const kind = markOf(row, model, running, reversal);
   const failed = row.state === "failed";
   const quiet = kind === "undone" || kind === "rejected" || kind === "skipped";
+  const danger = !quiet && !failed && endsSomething(row, view);
   const fields = undoFields(model.undo, plan, row.row);
   const notUndone = fields.filter((field) => !field.ok).map(keptWords);
   const undoneInPart =
@@ -1098,6 +1100,7 @@ function PlanRowItem({
   return (
     <li
       className={`flex min-w-0 items-start gap-2 border-b px-3 py-2 text-sm last:border-b-0 any-pointer-coarse:pt-1 any-pointer-coarse:pb-3 ${borderDefault}`}
+      data-plan-danger={danger ? "" : undefined}
       data-plan-mark={kind}
       data-plan-row={row.row}
     >
@@ -1124,7 +1127,9 @@ function PlanRowItem({
             <NewIssueFields marks={marks} model={model} row={row.row} view={view} />
           ) : (
             <p
-              className={`min-w-0 break-words ${quiet ? textMutedOnSurface : textPrimaryOnSurface}`}
+              className={`min-w-0 break-words ${
+                quiet ? textMutedOnSurface : danger ? dangerText : textPrimaryOnSurface
+              }`}
             >
               {itemKey === undefined ? (
                 <Parts parts={view.sentence} />
@@ -1135,7 +1140,9 @@ function PlanRowItem({
             </p>
           )}
           {view.changes.length === 0 ? null : (
-            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            <div
+              className={`flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs ${danger ? dangerText : ""}`}
+            >
               {view.changes.map((change) => (
                 <ChangeLine change={change} key={change.field} />
               ))}
@@ -1272,11 +1279,8 @@ function PlanFoot({
             refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
             variant="secondary"
           >
-            Reject
+            Discard
           </Button>
-          <span className={`text-xs ${textMutedOnSurface}`}>
-            Nothing changes until you approve.
-          </span>
         </>
       );
       break;
@@ -1291,7 +1295,7 @@ function PlanFoot({
       );
       break;
     case "rejected":
-      body = <span className={textSecondaryOnSurface}>Rejected. Nothing changed.</span>;
+      body = <span className={textSecondaryOnSurface}>Discarded. Nothing changed.</span>;
       break;
     default: {
       const { undo } = model;
@@ -1302,7 +1306,7 @@ function PlanFoot({
               {undo !== undefined
                 ? undoneWords(rows, plan, undo)
                 : plan.state === "rejected"
-                  ? `${resultWords(plan)}. You rejected the rest.`
+                  ? `${resultWords(plan)}. You discarded the rest.`
                   : resultWords(plan)}
             </span>
             {notMade === undefined || undo !== undefined ? null : (
@@ -1428,7 +1432,7 @@ export function PlanList({
     model.undo !== undefined
       ? UNDO_HEADERS[undoStateOf(rows, plan, model.undo)]
       : model.phase === "rejected" || plan.state === "rejected"
-        ? "Plan · rejected"
+        ? "Plan · discarded"
         : model.phase === "landing"
           ? model.waitsForChanges
             ? "Plan · approved · waiting"

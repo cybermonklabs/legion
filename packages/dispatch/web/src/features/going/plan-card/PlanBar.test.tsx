@@ -371,12 +371,16 @@ test("a plan that moved under the approval says so on the screen, not only to a 
   }
 });
 
-test("the promise that nothing changes until an approval stands where there is no wide screen", async () => {
+test("a waiting plan's foot holds Approve and Discard and no other words", async () => {
   const bar = openBar();
   try {
     await planSeen(bar);
-    const promise = within(planFoot()).getByText("Nothing changes until you approve.");
-    expect(promise.className).not.toContain("hidden");
+    expect(
+      within(planFoot())
+        .getAllByRole("button")
+        .map((button) => button.textContent)
+    ).toEqual(["Approve 3 changes", "Discard"]);
+    expect(planFoot().textContent).not.toContain("Nothing changes until you approve.");
   } finally {
     bar.restore();
   }
@@ -805,7 +809,7 @@ test("words typed while a plan waits stop the run without rejecting its request,
   }
 });
 
-test("Reject ends the plan with nothing changed", async () => {
+test("Discard ends the plan with nothing changed", async () => {
   const bar = openBar();
   bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () => {
     const rejected = changePlan(threeRows, { state: "rejected" });
@@ -819,10 +823,10 @@ test("Reject ends the plan with nothing changed", async () => {
   });
   try {
     await planSeen(bar);
-    await bar.user.click(screen.getByRole("button", { name: "Reject" }));
+    await bar.user.click(screen.getByRole("button", { name: "Discard" }));
     await flush();
-    expect(runView().textContent).toContain("Plan · rejected");
-    expect(runView().textContent).toContain("Nothing changed.");
+    expect(runView().textContent).toContain("Plan · discarded");
+    expect(runView().textContent).toContain("Discarded. Nothing changed.");
     expect(runView().textContent).not.toContain("PLAN_REJECTED");
   } finally {
     bar.restore();

@@ -70,7 +70,7 @@ function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
         refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
         variant="secondary"
       >
-        Reject
+        Discard
       </Button>
     </>
   );
