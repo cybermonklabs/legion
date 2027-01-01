@@ -211,6 +211,7 @@ async function runPackedHook(
         source: "startup",
         turn_id: "turn-1",
         model: "gpt-5",
+        ...(event === "PreToolUse" ? { tool_name: "request_user_input_async" } : {}),
         ...(event === "PostToolUse"
           ? {
               transcript_path: join(
@@ -255,7 +256,14 @@ test("the packed Codex Stop hook command queries Codex's envoy.json and prints M
         groups.flatMap((group) => group.hooks).length,
       ]),
     ),
-  ).toEqual({ SessionStart: 3, SessionEnd: 1, UserPromptSubmit: 1, PostToolUse: 1, Stop: 1 })
+  ).toEqual({
+    SessionStart: 3,
+    SessionEnd: 1,
+    UserPromptSubmit: 1,
+    PreToolUse: 1,
+    PostToolUse: 1,
+    Stop: 1,
+  })
   const stopEntries = (hooksJson.hooks["Stop"] ?? []).flatMap((group) => group.hooks)
   expect(stopEntries).toHaveLength(1)
   const stopEntry = stopEntries[0]
@@ -368,6 +376,12 @@ appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(1)) 
           const output = JSON.parse(hook.stdout).hookSpecificOutput
           expect(output.hookEventName).toBe("SessionStart")
           expect(output.additionalContext).toStartWith("<dispatch-first-skill>")
+        }
+        if (event === "PreToolUse") {
+          expect(hook.stderr).toBe("")
+          const output = JSON.parse(hook.stdout).hookSpecificOutput
+          expect(output.permissionDecision).toBe("deny")
+          expect(output.permissionDecisionReason).toContain("`dispatch ask`")
         }
         if (event === "PostToolUse") {
           expect(hook.stderr).toBe("")
