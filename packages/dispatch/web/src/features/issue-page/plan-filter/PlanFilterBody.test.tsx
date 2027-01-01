@@ -413,10 +413,10 @@ const MINUTE = 60_000;
 /** Every task of the three-task plans below holds a size of 30 minutes. */
 const HALF_HOURS = { t1: 30, t2: 30, t3: 30 } as const;
 
-// The Plan filter opens on the timeline, whose rows keep the read's plan order, and its one
-// control switches to the ordered steps: one row per task, each after every task it needs,
-// labelled with the task's first line.
-test("the plan opens on the timeline in the read's order, and under Tasks its steps stand after every step they need", async () => {
+// The Plan filter opens on the timeline, whose rows stand in the order of the steps under Tasks
+// and not in the read's order, and its one control switches to the ordered steps: one row per
+// task, each after every task it needs, labelled with the task's first line.
+test("the plan opens on the timeline in the order of its steps, and under Tasks its steps stand after every step they need", async () => {
   setViewport(1440);
   const whole = issue([
     task("t3", { needs: ["t1"], parentLine: serves("r2", "The outline draws one body") }),
@@ -434,7 +434,7 @@ test("the plan opens on the timeline in the read's order, and under Tasks its st
       "true"
     );
     expect(view.getByRole("button", { name: "Tasks" }).getAttribute("aria-pressed")).toBe("false");
-    expect(timelineRows(view.container)).toEqual(["t2", "t1", "t3"]);
+    expect(timelineRows(view.container)).toEqual(["t1", "t3", "t2"]);
     await showSteps(view);
     expect(view.container.querySelectorAll("[data-timeline]")).toHaveLength(0);
     expect(rowIds(view.container)).toEqual([D("t1"), D("t3"), D("t2")]);
@@ -759,7 +759,7 @@ test("a Plan address whose timeline row arrives after the reader's act and a liv
     await act(async () => view.redraw(root, ANSWERED));
     await settled();
     await aFrame();
-    expect(timelineRows(view.container)).toEqual(["t1", "t3", "t2"]);
+    expect(timelineRows(view.container)).toEqual(["t1", "t2", "t3"]);
     expect(document.activeElement).toBe(document.body);
   } finally {
     view.unmount();

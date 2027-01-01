@@ -474,7 +474,7 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
         : []),
   ];
   if (used === 0 && words.length === 0) return null;
-  const finished = taskState(task) === "done";
+  const finished = taskState(task, frame.now) === "done";
   return (
     <span data-timeline-hours="" title={expectedDetail(task, frame)}>
       {used > 0 && finished ? TIMELINE_WORDS.took : null}
@@ -494,7 +494,7 @@ function HoursWords({ frame, task, used }: { frame: Frame; task: TimelineTask; u
 
 function Meter({ frame, task, used }: { frame: Frame; task: TimelineTask; used: number }) {
   const expected = expectedMinutes(task, frame.ratio);
-  if (used === 0 || expected === undefined || taskState(task) === "done") return null;
+  if (used === 0 || expected === undefined || taskState(task, frame.now) === "done") return null;
   const estimate = expected * MINUTE;
   return (
     <span
@@ -686,11 +686,11 @@ export function TaskRow({
   waits: Waits | undefined;
 }): ReactNode {
   const { axis, now } = frame;
-  const state = taskState(task);
+  const state = taskState(task, now);
   const [ring, tone] = RINGS[state];
   const used = hoursUsed(task, now);
   const done = instant(task.done_at);
-  const agents = agentCount(task);
+  const agents = agentCount(task, now);
   const back = sentBack(task);
   const late = done === undefined && planned !== undefined && frame.late.has(task.key);
   const date =

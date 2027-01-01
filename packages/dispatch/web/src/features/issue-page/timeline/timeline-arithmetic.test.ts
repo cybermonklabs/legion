@@ -370,7 +370,7 @@ test("a task that has not started waits for the need that ends last, a need with
     ["v", { from: at(4), to: at(5) }],
     ["z", { from: at(2), to: at(3) }],
   ]);
-  expect(Object.fromEntries(waitsFor(tasks, planned))).toEqual({
+  expect(Object.fromEntries(waitsFor(tasks, planned, NOW))).toEqual({
     after: { more: 0, need: "u" },
     v: { more: 1, need: "q" },
     w: { more: 2, need: "u" },
@@ -423,7 +423,7 @@ test("a task's agents are its distinct sessions, a run with no session is its ag
       timelineRun("accept", -0.25, 0, { agent: "", session_id: "" }),
     ],
   });
-  expect(agentCount(task)).toBe(3);
+  expect(agentCount(task, NOW)).toBe(3);
 });
 
 test("a task that has not started has no agents, though its planning ran in sessions", () => {
@@ -432,22 +432,28 @@ test("a task that has not started has no agents, though its planning ran in sess
     timelineRun("plan", -2, -1, { session_id: "two" }),
   ];
   expect([
-    agentCount(timelineTask("t1", { runs: planning })),
-    agentCount(timelineTask("t2", { runs: [...planning, timelineRun("implement", -1, null)] })),
+    agentCount(timelineTask("t1", { runs: planning }), NOW),
+    agentCount(
+      timelineTask("t2", { runs: [...planning, timelineRun("implement", -1, null)] }),
+      NOW
+    ),
   ]).toEqual([0, 3]);
 });
 
 test("the counts of an issue's tasks put each task in one of finished, started and not started, planning and no date counting as not started", () => {
   expect(
-    taskCounts([
-      timelineTask("a", { done_at: hoursFromNow(-1) }),
-      timelineTask("b", { runs: [timelineRun("implement", -1, null)] }),
-      timelineTask("c", { runs: [timelineRun("plan", -2, -1)] }),
-      timelineTask("d", { estimate_minutes: null, needs: ["d"] }),
-      timelineTask("x", { in_plan: false, runs: [timelineRun("review", -1, null)] }),
-    ])
+    taskCounts(
+      [
+        timelineTask("a", { done_at: hoursFromNow(-1) }),
+        timelineTask("b", { runs: [timelineRun("implement", -1, null)] }),
+        timelineTask("c", { runs: [timelineRun("plan", -2, -1)] }),
+        timelineTask("d", { estimate_minutes: null, needs: ["d"] }),
+        timelineTask("x", { in_plan: false, runs: [timelineRun("review", -1, null)] }),
+      ],
+      NOW
+    )
   ).toEqual({ done: 1, notStarted: 2, underWay: 2 });
-  expect(taskCounts([])).toEqual({ done: 0, notStarted: 0, underWay: 0 });
+  expect(taskCounts([], NOW)).toEqual({ done: 0, notStarted: 0, underWay: 0 });
 });
 
 test("a task the limit holds back names the task whose end frees its place, and a task that starts now, has begun or starts at a need's end names none", () => {
@@ -597,7 +603,7 @@ test("a task's state is done from its done time, under way from its first run, e
       timelineTask("a", { done_at: hoursFromNow(-1) }),
       timelineTask("b", { runs: [timelineRun("implement", -1, null)] }),
       timelineTask("c"),
-    ].map(taskState)
+    ].map((task) => taskState(task, NOW))
   ).toEqual(["done", "under_way", "not_started"]);
 });
 
@@ -745,9 +751,20 @@ test("a task under way falls quiet when no step has run for more than a day, pla
 test("a task whose runs are all planning has not started", () => {
   expect(
     taskState(
-      timelineTask("t", { runs: [timelineRun("plan", -5, -4), timelineRun("plan", -1, null)] })
+      timelineTask("t", { runs: [timelineRun("plan", -5, -4), timelineRun("plan", -1, null)] }),
+      NOW
     )
   ).toBe("not_started");
+});
+
+test("a task whose only run starts after the chart's clock has not started, and one whose run starts at the clock has", () => {
+  const ahead = timelineTask("a", { runs: [timelineRun("implement", 0.05, null)] });
+  const now = timelineTask("n", { runs: [timelineRun("implement", 0, null)] });
+  expect([
+    taskState(ahead, NOW),
+    taskCounts([ahead, now], NOW),
+    taskState(ahead, NOW + HOUR),
+  ]).toEqual(["not_started", { done: 0, notStarted: 1, underWay: 1 }, "under_way"]);
 });
 
 test("only a failed test or review sends a task back", () => {
@@ -783,13 +800,16 @@ test("the arrows of the task asked about reach it from every open need with an e
 
 test("more than five never-started tasks with no estimate in a row fold into one, planning runs counting as not started, and five or fewer stay", () => {
   const idle = (key: string, extra = {}) => timelineTask(key, { estimate_minutes: null, ...extra });
-  const rows = foldRuns([
-    timelineTask("a"),
-    ...["b", "c", "d", "e", "f"].map((key) => idle(key)),
-    idle("g", { runs: [timelineRun("plan", -2, -1)] }),
-    timelineTask("h"),
-    ...["i", "j", "k", "l", "m"].map((key) => idle(key)),
-  ]);
+  const rows = foldRuns(
+    [
+      timelineTask("a"),
+      ...["b", "c", "d", "e", "f"].map((key) => idle(key)),
+      idle("g", { runs: [timelineRun("plan", -2, -1)] }),
+      timelineTask("h"),
+      ...["i", "j", "k", "l", "m"].map((key) => idle(key)),
+    ],
+    NOW
+  );
   expect(rows.map((row) => ("tasks" in row ? `${row.key}:${row.tasks.length}` : row.key))).toEqual([
     "a",
     "+b:6",
@@ -811,17 +831,20 @@ test("a fold stands just after the last row with work, folds keeping their order
     rows.map((row) => ("tasks" in row ? `${row.key}:${row.tasks.length}` : row.key));
   expect(
     keysOf(
-      foldRuns([
-        worked("a"),
-        ...six("b"),
-        worked("c"),
-        ...six("d"),
-        timelineTask("e", { done_at: hoursFromNow(-1) }),
-        timelineTask("f"),
-      ])
+      foldRuns(
+        [
+          worked("a"),
+          ...six("b"),
+          worked("c"),
+          ...six("d"),
+          timelineTask("e", { done_at: hoursFromNow(-1) }),
+          timelineTask("f"),
+        ],
+        NOW
+      )
     )
   ).toEqual(["a", "c", "e", "+b0:6", "+d0:6", "f"]);
-  expect(keysOf(foldRuns([worked("a"), ...six("b"), timelineTask("c")]))).toEqual([
+  expect(keysOf(foldRuns([worked("a"), ...six("b"), timelineTask("c")], NOW))).toEqual([
     "a",
     "+b0:6",
     "c",
@@ -888,7 +911,7 @@ test("a task is finished by its done flag where the read has one, with no time t
       timelineTask("b", { done: false, done_at: hoursFromNow(-1) }),
       timelineTask("c", { done_at: hoursFromNow(-1) }),
       timelineTask("d"),
-    ].map((task) => [isDone(task), taskState(task)])
+    ].map((task) => [isDone(task), taskState(task, NOW)])
   ).toEqual([
     [true, "done"],
     [false, "not_started"],
@@ -948,7 +971,7 @@ test("forecasts, the late chain, arrows and what waits end on a circle across is
   expect([...planned.keys()]).toEqual(["r"]);
   expect([...lateChain(tasks, planned, at(0.5), NOW)]).toEqual(["r"]);
   expect(needArrows(tasks, planned, "a")).toEqual([]);
-  expect([...waitsFor(tasks, planned).keys()]).toEqual(["a"]);
+  expect([...waitsFor(tasks, planned, NOW).keys()]).toEqual(["a"]);
   expect([...waitingOn(tasks)]).toEqual([
     ["CHILD-2/b", 1],
     ["a", 1],
@@ -982,7 +1005,7 @@ test("child tasks count toward none of the own task counts", () => {
       childTask("CHILD-4", "c0", { issue_closed_at: hoursFromNow(-1), issue_status: "done" }),
     ],
   });
-  expect(taskCounts(tasks)).toEqual({ done: 0, notStarted: 1, underWay: 1 });
+  expect(taskCounts(tasks, NOW)).toEqual({ done: 0, notStarted: 1, underWay: 1 });
 });
 
 test("the finish runs the same forecast with the quartile ratios, with the same tasks at once, for its early and late ends", () => {

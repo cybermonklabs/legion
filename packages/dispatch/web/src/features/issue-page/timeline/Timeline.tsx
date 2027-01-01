@@ -395,7 +395,7 @@ function TimelineChart({
     () => (closed === undefined ? undatedTasks(all) : undefined),
     [all, closed]
   );
-  const waits = useMemo(() => waitsFor(all, planned), [all, planned]);
+  const waits = useMemo(() => waitsFor(all, planned, now), [all, now, planned]);
   const { names, reads: nameReads } = useTaskNames(all, read.issue_key);
   const navigate = useNavigate();
   const openChild = (key: string) => {
@@ -490,7 +490,7 @@ function TimelineChart({
         ]),
     ran === 0 ? TIMELINE_WORDS.finish_one_at_once : TIMELINE_WORDS.finish_at_once(most),
   ].join(" ");
-  const counts = taskCounts(all);
+  const counts = taskCounts(all, now);
   const owned = counts.done + counts.underWay + counts.notStarted;
   const omittedChildren = read.omitted_child_issues;
   const longChildren = groups.moving.filter((child) => longInStatus(child, now)).length;
@@ -536,7 +536,7 @@ function TimelineChart({
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [shut, setShut] = useState<ReadonlySet<string>>(() => new Set());
   const [reveal, setReveal] = useState<string | undefined>(undefined);
-  const folds = useMemo(() => foldRuns(own), [own]);
+  const folds = useMemo(() => foldRuns(own, now), [now, own]);
   const landFold =
     land === undefined
       ? undefined
@@ -708,6 +708,11 @@ function TimelineChart({
   };
   const shownTicks = axis.ticks.filter((tick) => !covered(share(axis, tick.at)));
   const label = "absolute bottom-2 -translate-x-1/2 text-[11px] leading-4 whitespace-nowrap";
+  const nowAt = Math.min(100, Math.max(0, nowPlace));
+  const nowLabel =
+    x(nowAt) + LABEL_ROOM / 2 > room
+      ? label.replace("-translate-x-1/2", "-translate-x-full")
+      : label;
   const key = keyOf(
     own,
     outputs,
@@ -844,9 +849,9 @@ function TimelineChart({
             ))}
             <span
               aria-hidden="true"
-              className={`${label} z-2 bg-page-paper px-1 font-semibold`}
+              className={`${nowLabel} z-2 bg-page-paper px-1 font-semibold`}
               data-timeline-now=""
-              style={{ left: `${Math.min(100, Math.max(0, nowPlace))}%` }}
+              style={{ left: `${nowAt}%` }}
             >
               {frame.closed ? TIMELINE_WORDS.closed : TIMELINE_WORDS.now}
             </span>

@@ -2427,6 +2427,17 @@ test.each(["child.added", "child.removed", "child.status"] as const)(
   }
 );
 
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
+  (type) => {
+    const listing = eventRefreshTargets(eventsByType[type], "alice").find(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing?.when?.({ child_issues: [{ key: "CORE-2" }] }, undefined as never)).toBe(true);
+  }
+);
+
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   "a live %s requests no reload",
   (type) => {

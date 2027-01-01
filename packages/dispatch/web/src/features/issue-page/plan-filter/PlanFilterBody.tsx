@@ -146,6 +146,10 @@ export function PlanFilterBody({
       });
     return { ...root, children: rows, held: heldBy(rows) };
   }, [entries, inView, root]);
+  const order = useMemo(
+    () => ordered.children.flatMap((node) => documentOfNode(node.id, artifacts)?.blockId ?? []),
+    [artifacts, ordered]
+  );
   const revealed = tree.reveal?.at(-1)?.id;
   const [taken, setTaken] = useState<string | undefined>(undefined);
   // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
@@ -296,7 +300,12 @@ export function PlanFilterBody({
             </p>
           ) : null}
           {drawsRows && !filtered && chartsWork ? (
-            <Timeline holdsEscape={tree.holdsEscape} issueKey={issue.key} onFocusRow={focusRow} />
+            <Timeline
+              holdsEscape={tree.holdsEscape}
+              issueKey={issue.key}
+              onFocusRow={focusRow}
+              order={order}
+            />
           ) : null}
         </div>
       ) : steps ? (
@@ -321,6 +330,7 @@ export function PlanFilterBody({
           onFocusRow={focusRow}
           onLand={land}
           only={only}
+          order={order}
         />
       )}
       {children?.(steps)}

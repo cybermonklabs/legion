@@ -87,8 +87,8 @@ function agentOf(run: TimelineRun): string | undefined {
   return run.session_id || run.agent || undefined;
 }
 
-export function agentCount(task: TimelineTask): number {
-  if (taskState(task) === "not_started") return 0;
+export function agentCount(task: TimelineTask, now: number): number {
+  if (taskState(task, now) === "not_started") return 0;
   return new Set(task.runs.flatMap((run) => agentOf(run) ?? [])).size;
 }
 
@@ -205,7 +205,10 @@ export interface Fold {
   readonly tasks: readonly TimelineTask[];
 }
 
-export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask | Fold)[] {
+export function foldRuns(
+  tasks: readonly TimelineTask[],
+  now: number
+): readonly (TimelineTask | Fold)[] {
   const rows: (TimelineTask | Fold)[] = [];
   let run: TimelineTask[] = [];
   let held: string | undefined;
@@ -217,7 +220,7 @@ export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask
   };
   for (const task of tasks) {
     const group =
-      task.estimate_minutes === null && taskState(task) === "not_started" ? "" : undefined;
+      task.estimate_minutes === null && taskState(task, now) === "not_started" ? "" : undefined;
     if (group !== held) close();
     held = group;
     if (group === undefined) rows.push(task);
@@ -227,7 +230,7 @@ export function foldRuns(tasks: readonly TimelineTask[]): readonly (TimelineTask
   const idleFold = (row: TimelineTask | Fold) => "tasks" in row;
   let worked = -1;
   rows.forEach((row, index) => {
-    if (!("tasks" in row) && taskState(row) !== "not_started") worked = index;
+    if (!("tasks" in row) && taskState(row, now) !== "not_started") worked = index;
   });
   const before = rows.slice(0, worked + 1);
   return [
@@ -243,8 +246,8 @@ export interface TaskCounts {
   readonly underWay: number;
 }
 
-export function taskCounts(tasks: readonly TimelineTask[]): TaskCounts {
-  const states = tasks.filter((task) => !isChild(task)).map(taskState);
+export function taskCounts(tasks: readonly TimelineTask[], now: number): TaskCounts {
+  const states = tasks.filter((task) => !isChild(task)).map((task) => taskState(task, now));
   return {
     done: states.filter((state) => state === "done").length,
     notStarted: states.filter((state) => state === "not_started").length,
@@ -264,7 +267,7 @@ export function waitingOn(tasks: readonly TimelineTask[]): ReadonlyMap<string, n
 }
 
 export function idleSince(task: TimelineTask, now: number): number | undefined {
-  if (taskState(task) !== "under_way" || task.runs.some(runOpen)) return undefined;
+  if (taskState(task, now) !== "under_way" || task.runs.some(runOpen)) return undefined;
   const ends = task.runs.flatMap((run) =>
     run.role === "plan" ? [] : (runSpan(run, now)?.to ?? [])
   );
@@ -272,9 +275,11 @@ export function idleSince(task: TimelineTask, now: number): number | undefined {
   return last === undefined || now - last <= DAY ? undefined : last;
 }
 
-export function taskState(task: TimelineTask): TaskState {
+export function taskState(task: TimelineTask, now: number): TaskState {
   if (isDone(task)) return "done";
-  return task.runs.some((run) => run.role !== "plan") ? "under_way" : "not_started";
+  return task.runs.some((run) => run.role !== "plan" && (instant(run.started_at) ?? now) <= now)
+    ? "under_way"
+    : "not_started";
 }
 
 export function expectedMinutes(
@@ -503,7 +508,7 @@ export function freedBy(
   const freed = new Map<string, string>();
   for (const task of open) {
     const start = planned.get(task.key)?.from;
-    if (start === undefined || start <= now || taskState(task) !== "not_started") continue;
+    if (start === undefined || start <= now || taskState(task, now) !== "not_started") continue;
     if (task.needs.some((key) => key !== task.key && endOf(key) === start)) continue;
     const freeing = open.find((other) => other.key !== task.key && endOf(other.key) === start);
     if (freeing !== undefined) freed.set(task.key, freeing.key);
@@ -518,13 +523,14 @@ export interface Waits {
 
 export function waitsFor(
   tasks: readonly TimelineTask[],
-  planned: ReadonlyMap<string, Span>
+  planned: ReadonlyMap<string, Span>,
+  now: number
 ): ReadonlyMap<string, Waits> {
   const byKey = new Map(tasks.map((task) => [task.key, task]));
   const waits = new Map<string, Waits>();
   const endOf = (key: string) => planned.get(key)?.to ?? Number.POSITIVE_INFINITY;
   for (const task of tasks) {
-    if (isChild(task) || taskState(task) !== "not_started") continue;
+    if (isChild(task) || taskState(task, now) !== "not_started") continue;
     const open = [...new Set(task.needs)].flatMap((key) => {
       const need = byKey.get(key);
       return need === undefined || key === task.key || isDone(need) ? [] : [need];
@@ -614,7 +620,8 @@ export function lateChain(
   for (let key: string | undefined = last; key !== undefined && !chain.has(key); ) {
     chain.add(key);
     const held = open.get(key);
-    if (held === undefined || held.bar.from <= now || taskState(held.task) === "under_way") break;
+    if (held === undefined || held.bar.from <= now || taskState(held.task, now) === "under_way")
+      break;
     const start = held.bar.from;
     const need = [...new Set(held.task.needs)]
       .filter((other) => other !== key && endOf(other) <= start)

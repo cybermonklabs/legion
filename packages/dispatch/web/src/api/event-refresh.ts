@@ -1204,18 +1204,22 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
-function movesChild(event: DispatchEvent): boolean {
+function movesChild(
+  event: DispatchEvent
+): event is Extract<DispatchEvent, { type: "child.added" | "child.removed" | "child.status" }> {
   return (
     event.type === "child.added" || event.type === "child.removed" || event.type === "child.status"
   );
 }
 
-function timelinesListing(key: string): RefreshTarget {
+function timelinesListing(keys: readonly string[]): RefreshTarget {
   return {
     queryKey: ["issue"],
     matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
     when: (data) =>
-      (data as IssueTimeline | undefined)?.child_issues.some((child) => child.key === key) === true,
+      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
+        keys.includes(child.key)
+      ) === true,
   };
 }
 
@@ -1541,7 +1545,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesTimeline(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
-  if (movesChild(event)) targets.push(timelinesListing(key));
+  if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
   if (
     event.type === "issue.closed" ||
     event.type === "workflow.report.accepted" ||

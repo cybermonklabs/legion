@@ -1953,6 +1953,33 @@ test("Now always shows, and the due label stands at its own flag on a side clear
   expect(spotOf(near, 390)).toMatchObject({ now: "Now", raised: true });
 });
 
+test("the Now label stands left of its line where half of it would pass the chart's right edge", () => {
+  const nowOf = (width: number) =>
+    withHeadWidth(width, () => {
+      const view = renderTimeline(
+        timelineRead([
+          timelineTask("a", {
+            done_at: hoursFromNow(-39),
+            runs: [timelineRun("implement", -40, -39)],
+          }),
+        ])
+      );
+      try {
+        const now = view.container.querySelector<HTMLElement>("[data-timeline-now]");
+        return {
+          end: now?.classList.contains("-translate-x-full"),
+          middle: now?.classList.contains("-translate-x-1/2"),
+        };
+      } finally {
+        view.unmount();
+      }
+    });
+  expect([nowOf(1000), nowOf(390)]).toEqual([
+    { end: false, middle: true },
+    { end: true, middle: false },
+  ]);
+});
+
 test("the finish is a line through the chart and a label on the axis, red when late, a line higher where Now stands, and no date under it", () => {
   const dueDay = (at: number) => new Date(at).toLocaleDateString("en-CA");
   const chartOf = (read: IssueTimeline, width: number) =>
