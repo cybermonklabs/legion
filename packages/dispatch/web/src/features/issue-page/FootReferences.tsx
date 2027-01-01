@@ -2,10 +2,10 @@ import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";
-import { useReferencedByMargin } from "../refs/referenced-by-pages";
+import { referencedByWindow, useReferencedByMargin } from "../refs/referenced-by-pages";
 import { buildDispatchReference } from "../refs/routes";
 import { useRetryHandOff } from "./details-error";
-import { useListPages } from "./details-leaves";
+import { LIST_MORE_WORDS } from "./details-leaves";
 import { referencedByControlName } from "./details-names";
 import { pageChrome } from "./page-structure";
 import { firstUsable } from "./usable-control";
@@ -15,7 +15,7 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
   const listed = useReferencedByMargin(reference, "details");
   const [open, setOpen] = useState(false);
   const panel = useId();
-  const pages = useListPages();
+  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   const value = useRef<HTMLDivElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const retry = useRetryHandOff(() =>
@@ -42,7 +42,6 @@ export function FootReferences({ issueKey }: { issueKey: string }): ReactNode {
       {open ? (
         <IssueReferencedBy
           className="w-full"
-          page
           pages={pages}
           reference={reference}
           {...retry}

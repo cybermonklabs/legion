@@ -43,7 +43,6 @@ export {
   type RowApproval,
   type RowContextLine,
   type RowFold,
-  type RowKind,
   type RowMark,
   type RowProps,
   type RowReference,

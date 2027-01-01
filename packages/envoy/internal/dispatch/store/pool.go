@@ -342,19 +342,36 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 }
 
 func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource) (pgx.Tx, error) {
+	var committed func()
+	if options.AccessMode != pgx.ReadOnly {
+		var err error
+		if committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
+	}
+	attempt := func(ctx context.Context, source TransactionViewerSource) (pgx.Tx, error) {
+		return p.beginAttempt(ctx, options, viewer, source, committed)
+	}
+	if options.Import != "" {
+		tx, err := attempt(ctx, source)
+		var restart *TransactionViewerRestartError
+		if errors.As(err, &restart) {
+			return nil, fmt.Errorf("store: cannot replace a supplied snapshot: %w", err)
+		}
+		return tx, err
+	}
+	return restartingViewer(ctx, source, attempt)
+}
+
+func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
 	}
-	state.runUnder(viewer)
+	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
 	if err != nil {
 		return nil, err
-	}
-	if !state.readOnly {
-		if state.committed, err = beforeWrite(ctx); err != nil {
-			return nil, err
-		}
 	}
 	conn, err := p.acquireToBegin(ctx, options)
 	if err != nil {
@@ -836,15 +853,21 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
 // background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
-// that production never runs. Each connection is hijacked as soon as it is opened, so it leaves
-// with its caller and the pool holds none between dials: what one bounds is dials in flight, not
-// connections held. A caller redialling while another dials waits that dial out, which is what a
-// loop that dials and then waits for notifications for the life of the process can afford.
+// that production never runs. Each connection is hijacked as its caller gets it, so what one bounds
+// is dials in flight, not connections held. Between dials the pool holds only a connection whose
+// login outlasted its caller's time (Listener). A caller redialling while another dials waits that
+// dial out, which is what a loop that dials and then waits for notifications for the life of the
+// process can afford.
 const listenerPoolSize = 1
 
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from the
 // shared pool's configuration and hijacked, so it holds no shared connection. The caller closes it.
 // Use Dedicated for a production listener so its role and application name are set.
+//
+// A login goes on after its caller has left. A cancelled caller may be the last one, so the
+// connection of its login is closed. A caller whose time ran out comes back, and while logins take
+// longer than its limit it can get no other connection than that of its last login, so that one
+// stays in the pool for the next caller.
 func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	if err := p.mayLend(ctx, "Listener"); err != nil {
 		return nil, err
@@ -855,6 +878,9 @@ func (p *Pool) Listener(ctx context.Context) (*pgx.Conn, error) {
 	}
 	conn, err := listen.Acquire(ctx)
 	if err != nil {
+		if errors.Is(err, context.Canceled) {
+			listen.Reset()
+		}
 		return nil, err
 	}
 	return conn.Hijack(), nil
@@ -906,7 +932,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -948,9 +974,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     goes before the BM25 counts fill in one job on one caller.
 //   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
 //     (documents.RunAnchorArtifactSpellingFill).
-//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes,
-//     fill-task-run-starts and seed-event-delivery-state: the five sequential boot repairs
-//     (bootRepairJobs in cmd/dispatch), which share one caller.
+//   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-task-run-starts and
+//     seed-event-delivery-state: the four sequential boot repairs (bootRepairJobs in
+//     cmd/dispatch), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -1012,7 +1038,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // reconcile one more, the merge window's evaluator one more, the BM25 counts fill and the search
 // word counts' walk one more, the anchor artifact spelling fill one more, the meaning vector fill
 // one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the five sequential boot repairs one more, the three CI intake holds
+// delivery resume one more, the four sequential boot repairs one more, the three CI intake holds
 // and renewals six more, the push sender's hold and renewal two more, and the search coverage
 // report one more. The search upkeep (upkeep.LeaseCallers) and the embedding queue
 // (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the worker role.

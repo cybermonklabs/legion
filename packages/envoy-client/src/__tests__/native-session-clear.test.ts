@@ -312,6 +312,33 @@ describe("a message that nobody holds any more is read again", () => {
     await mail.close(0);
   });
 
+  test("RD7: and one that the host has put off comes from memory where that page hides it", async () => {
+    const bench = new Bench();
+    bench.service.predecessor(A, "ended", RIGHTS);
+    bench.store(2);
+    bench.hold = "session";
+    const mail = inPlaceOfA(bench);
+    await bench.run(250);
+    for (const n of [2, 3, 4]) storeAtC(bench, n);
+    await bench.run(87_500);
+    expect(bench.seen).toEqual(["m2", "m3", "m4"]);
+    bench.answer("m2", "not-now");
+    bench.answer("m3", "not-now");
+    bench.answer("m4", "handled");
+    await bench.run(100);
+    bench.service.hide(C, 3n, true);
+    bench.service.predecessor(A, "live", RIGHTS);
+    await bench.run(12_000);
+    expect(bench.seen).toEqual(["m2", "m3", "m4", "m2", "m3"]);
+    bench.answer("m2", "handled");
+    await bench.run(60_000);
+    expect(bench.service.place(C).seq).toBe(2n);
+    bench.answer("m3", "handled");
+    await bench.run(1_000);
+    expect(bench.service.place(C).seq).toBe(4n);
+    await mail.close(0);
+  });
+
   test.each([
     { word: "not-now", shown: ["m1", "m1"], refusals: 0 },
     { word: "never", shown: ["m1"], refusals: 1 },

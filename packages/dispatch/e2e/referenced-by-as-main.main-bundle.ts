@@ -13,6 +13,7 @@ import {
   patchIssue,
   sessionCookie,
 } from "./api";
+import { keepTodaysConversation } from "./conversation-option";
 import { viewportAt } from "./issue-page";
 import { blockNode } from "./issue-page-g";
 import { primarySpec, rowFacts } from "./issue-page-m";
@@ -125,6 +126,7 @@ async function bothBundles(
     const atMain = await browser.newContext({ baseURL: main.origin });
     contexts.push(atMain);
     await atMain.addCookies([await sessionCookie(login)]);
+    await keepTodaysConversation(atMain, login);
     if (newPage) {
       await withIssuePage(head, login);
       await withIssuePage(atMain, login);

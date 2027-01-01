@@ -419,7 +419,7 @@ for (const under of PAGES) {
     await expectStays(page, replyRowId(seeded.message), MESSAGE, "a message");
 
     await page.goto(under.threads(key));
-    await page.route(new RegExp(`/api/v1/artifacts/${seeded.planId}(?:[/?]|$)`), (route) =>
+    await page.route(new RegExp(`/api/v[12]/artifacts/${seeded.planId}(?:[/?]|$)`), (route) =>
       route.request().method() === "GET"
         ? route.fulfill({
             json: { code: "FORBIDDEN", error: "this reader may not read the document" },

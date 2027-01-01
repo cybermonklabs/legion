@@ -459,7 +459,7 @@ function DetailsResizeHandle({
       aria-valuemax={maxMarginWidth()}
       aria-valuemin={MIN_MARGIN_WIDTH}
       aria-valuenow={width}
-      className={`${docked ? "absolute top-0 -left-1 h-full" : "fixed top-0 h-dvh"} w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
+      className={`${docked ? "absolute top-0 -left-1 h-full" : "fixed inset-y-0 h-auto min-[768px]:top-[var(--issue-identity-height,0px)]"} w-2 border-0 border-l cursor-col-resize focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing}`}
       style={docked ? undefined : { right: `${width - 4}px` }}
       onDoubleClick={() => onWidthChange(DEFAULT_MARGIN_WIDTH)}
       onKeyDown={(event) => {

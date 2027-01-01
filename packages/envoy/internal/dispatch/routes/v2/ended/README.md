@@ -10,6 +10,8 @@ Its one line says what took the route's place, in one of these forms:
 
 - `for programs: GET /api/internal/going-actions`: a route that only Dispatch's own programs call.
 
+- `GET /assets/{chunk}.js.map`: the source map of a script, the only address outside `/api/` that a line can name.
+
 - `none`: no route.
 
 A request at an ended route gets `410 API_ROUTE_ENDED`, whose text names what the line names.

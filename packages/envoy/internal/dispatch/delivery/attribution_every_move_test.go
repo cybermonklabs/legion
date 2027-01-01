@@ -368,15 +368,19 @@ func TestALinkToThePullRequestMovesItWithOneEventWhicheverPassReadsItFirst(t *te
 	m.moved("the head pass after it", number, m.issues.own, m.issues.bystander, sourceTitleBody, want)
 }
 
+// A body's trailer names an issue only while the id of the repository the issue resolves to holds
+// it, so a reparent under an issue of another repository takes the pull request from it, and the
+// reparent back gives it back, each with one event. (A branch's or a title's one key would keep it:
+// the project still names the pull request's repository, rule 22.)
 func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
 	const number = 2103
 	m.merge(number, &firstSourcePull{
-		title: "feat: the work", body: "Works on it.", branch: "legion/gdgt-48", commits: []string{"Do the work"},
+		title: "feat: the work", body: "Works on it.\n\nDispatch: " + m.issues.own, branch: "topic", commits: []string{"Do the work"},
 	})
 	m.credited(number, "the merge", m.issues.own)
-	m.moved("the merge", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 1})
+	m.moved("the merge", number, "", m.issues.own, sourceTitleBody, map[string]int{m.issues.own: 1})
 
 	elsewhere := "GDGT-649"
 	m.reparentOwn(&elsewhere)
@@ -390,7 +394,7 @@ func TestAReparentMovesTheMergedPullRequestWithOneEvent(t *testing.T) {
 	m.reparentOwn(nil)
 	m.pass()
 	m.credited(number, "the reparent back", m.issues.own)
-	m.moved("the reparent back", number, "", m.issues.own, sourceBranch, map[string]int{m.issues.own: 3})
+	m.moved("the reparent back", number, "", m.issues.own, sourceTitleBody, map[string]int{m.issues.own: 3})
 }
 
 func TestARuleRejudgeAppendsItsMoveOnce(t *testing.T) {
