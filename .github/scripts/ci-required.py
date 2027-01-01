@@ -89,6 +89,7 @@ DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
 SIGHT_WALK = DISPATCH_API + '/tests/sight'
+SIGHT_WALK_PARTS = {f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)}
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -284,7 +285,7 @@ RELATED_TESTS = {
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test'},
     CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
-    SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
+    SIGHT_WALK: SIGHT_WALK_PARTS,
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **MODULE_READERS,
     **API_DOCUMENT_READERS,

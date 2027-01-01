@@ -218,6 +218,9 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			pause.ID, req.At, string(req.By.Kind), req.By.Session)); err != nil {
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
+		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts where pause_id = $1`, pause.ID); err != nil {
+			return fmt.Errorf("clear the task starts held by pause %d: %w", pause.ID, err)
+		}
 		deleted, err := tx.Exec(ctx, `delete from outbox where `+pauseStopRowsOfPause+`
 			and project = $2 and (lease_until is null or lease_until <= $3)`,
 			pause.ID, req.Project, req.At)
@@ -341,6 +344,64 @@ func (s *Store) OpenPause(ctx context.Context, project string) (Pause, bool, err
 		return err
 	})
 	return pause, open, err
+}
+
+type PauseTaskStart struct {
+	ID      int64
+	Issue   string
+	Task    string
+	Attempt string
+	Claim   claim.Token
+	Since   time.Time
+}
+
+// ReplacePauseTaskStarts records all starts the issue's latest task reconcile found held by the
+// open pause. A repeat read of the same start keeps its row and waiting time. The rows of the kept
+// tasks, whose check failed in that reconcile, stay as an earlier read recorded them, also when the
+// reconcile read their start before the check failed; every other row the reconcile did not find is
+// removed.
+func (s *Store) ReplacePauseTaskStarts(ctx context.Context, pause int64, issue string, starts []PauseTaskStart, kept []string, at time.Time) error {
+	tasks := make([]string, len(starts))
+	attempts := make([]string, len(starts))
+	claims := make([]string, len(starts))
+	for i, start := range starts {
+		tasks[i], attempts[i], claims[i] = start.Task, start.Attempt, string(start.Claim)
+	}
+	kept = append(make([]string, 0, len(kept)), kept...)
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		held, err := LockPauseTx(ctx, tx, pause)
+		if err != nil || held.Ended() {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `delete from project_pause_task_starts
+			where pause_id = $1 and issue = $2 and task <> all($3::text[]) and task <> all($4::text[])`, pause, issue, tasks, kept); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into project_pause_task_starts as previous (pause_id, issue, task, attempt, claim, since)
+			select $1, $2, start.task, start.attempt, start.claim, $6
+			from unnest($3::text[], $4::text[], $5::text[]) as start(task, attempt, claim)
+			where start.task <> all($7::text[])
+			on conflict (pause_id, issue, task) do update
+				set attempt = excluded.attempt, claim = excluded.claim,
+					since = case when previous.attempt = excluded.attempt then previous.since else excluded.since end
+			where (previous.attempt, previous.claim) is distinct from (excluded.attempt, excluded.claim)`,
+			pause, issue, tasks, attempts, claims, at, kept)
+		return err
+	})
+}
+
+// PauseTaskStartsTx reads the task starts held by the pause through the caller's state transaction.
+func PauseTaskStartsTx(ctx context.Context, tx pgx.Tx, pause int64) ([]PauseTaskStart, error) {
+	rows, err := tx.Query(ctx, `select id, issue, claim, since from project_pause_task_starts
+		where pause_id = $1 order by since, id`, pause)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (PauseTaskStart, error) {
+		var start PauseTaskStart
+		err := row.Scan(&start.ID, &start.Issue, &start.Claim, &start.Since)
+		return start, err
+	})
 }
 
 func LockPauseTx(ctx context.Context, tx pgx.Tx, id int64) (Pause, error) {

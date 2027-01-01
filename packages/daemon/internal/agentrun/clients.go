@@ -40,7 +40,7 @@ func (t *turn) messageID() string {
 
 func (t *turn) stopReason() acp.StopReason {
 	switch {
-	case t.stopped:
+	case t.stopped, t.settled && t.ending.Reason != launcherwire.EndReasonCompleted, t.ending.Reason == launcherwire.EndReasonStopped:
 		return acp.StopReasonCancelled
 	case t.ending.Reason == launcherwire.EndReasonCompleted && t.reason != "":
 		return t.reason

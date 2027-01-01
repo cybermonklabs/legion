@@ -231,10 +231,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
-		switch statement.sql {
-		case pullRequestLinkReadsSQL:
-			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
-		case pullRequestLinkReadPairsSQL:
+		if statement.sql == pullRequestLinkReadPairsSQL {
 			return LockPullRequestLinkReadPairs([]string{in["repo"]}, []int{number})
 		}
 		return LockPullRequestLinkRead(in["repo"], number)
