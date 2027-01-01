@@ -4,6 +4,7 @@ import { act, screen, within } from "@testing-library/react";
 import { realClock } from "../../../__tests__/fake-clock";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { openGoingRun } from "../open-ask";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { RunContext } from "../plan-card/run-api";
 import type { RunLevel } from "../RunControls";
@@ -80,8 +81,27 @@ function storedTab(): ReadonlyMap<string, string> {
 async function askAtTheSide(words = ASKED, level?: RunLevel): Promise<void> {
   await flush();
   act(() =>
-    askInPanel({ level, line: "ask", place: { context: CONTEXT, scope: undefined }, words })
+    askInPanel({
+      level,
+      line: "ask",
+      mode: undefined,
+      place: { context: CONTEXT, scope: undefined },
+      words,
+    })
   );
+  await flush();
+}
+
+function panelApprovals(): string {
+  return (
+    within(panel()).getByTestId("run-controls").querySelector("[data-run-mode]")?.textContent ?? ""
+  );
+}
+
+async function firstWordsInPanel(shell: Shell, words: string): Promise<void> {
+  await shell.user.click(panelBox());
+  await shell.user.paste(words);
+  await shell.user.keyboard("{Enter}");
   await flush();
 }
 
@@ -408,6 +428,45 @@ test("a new conversation takes a first question typed in the panel's box", async
   }
 });
 
+test("a first question typed in the panel goes in the saved mode that its control shows", async () => {
+  const shell = openShell({ savedMode: "auto_review" });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    expect(panelApprovals()).toBe("Approvals: Auto-review");
+    await firstWordsInPanel(shell, "what waits on DEMO-3");
+    expect(runsStarted(shell).at(-1)).toEqual(
+      expect.objectContaining({ mode: "auto_review", words: "what waits on DEMO-3" })
+    );
+    expect(panelApprovals()).toBe("Approvals: Auto-review");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ask chosen in the panel before its first question goes with it", async () => {
+  const shell = openShell({ savedMode: "auto_review" });
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await shell.user.click(screen.getByRole("button", { name: "New conversation" }));
+    await flush();
+    await shell.user.click(within(panel()).getByRole("button", { name: /Approvals/u }));
+    await shell.user.click(screen.getByRole("radio", { name: /^Ask/u }));
+    await flush();
+    expect(panelApprovals()).toBe("Approvals: Ask");
+    await firstWordsInPanel(shell, "what waits on DEMO-3");
+    expect(runsStarted(shell).at(-1)).toEqual(
+      expect.objectContaining({ mode: "ask", words: "what waits on DEMO-3" })
+    );
+    expect(panelApprovals()).toBe("Approvals: Ask");
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Shift+Enter in a new conversation's box makes a new line and sends nothing", async () => {
   const shell = openShell();
   try {
@@ -618,8 +677,8 @@ test("a question from the panel carries the text selected on the page and its bl
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open: DEMO-7 and DEMO-10.");
     selectOnThePage(["The ferry leaves at noon.", "It returns at dusk."], 4, 10);
-    expect(within(panel()).getByTestId("going-panel-chip").textContent).toMatch(
-      /^the selection “ferry leaves at noon\. ?It returns”$/u
+    expect(within(panel()).getByTestId("search-scope").textContent).toMatch(
+      /^Acting on the selection “ferry leaves at noon\. ?It returns”$/u
     );
     const selected = await askFromThePanel(shell, "file this");
     expect(selected.blocks).toEqual(["dispatch://DEMO-1/spec#b-r1", "dispatch://DEMO-1/spec#b-r2"]);
@@ -771,6 +830,8 @@ test("an answer that grows with no new words, as its chips fill in, is still fol
   }
 });
 
+const FOOT_HIGH = 60;
+
 interface Resizable {
   above: number;
   high: number;
@@ -793,6 +854,10 @@ function resizableView(shape: Resizable): () => void {
     configurable: true,
     get: () => shape.reach + shape.high,
   });
+  Object.defineProperty(HTMLDivElement.prototype, "clientHeight", {
+    configurable: true,
+    get: () => shape.high,
+  });
   const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -801,12 +866,14 @@ function resizableView(shape: Resizable): () => void {
       return { ...rect(0, shape.high), right: shape.wide, width: shape.wide };
     }
     if (this.hasAttribute("data-plan-turn")) return rect(shape.above - (view?.scrollTop ?? 0), 40);
+    if (this.hasAttribute("data-plan-foot")) return rect(shape.high - FOOT_HIGH, FOOT_HIGH);
     return rect(0, 0);
   });
   return () => {
     place.mockRestore();
     Reflect.deleteProperty(HTMLDivElement.prototype, "scrollTop");
     Reflect.deleteProperty(HTMLDivElement.prototype, "scrollHeight");
+    Reflect.deleteProperty(HTMLDivElement.prototype, "clientHeight");
   };
 }
 
@@ -844,6 +911,76 @@ test("a resize of the view while an answer streams is no scroll of the person's,
     });
     expect(view.scrollTop).toBe(700);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("growth while the view shows the end of the conversation draws no New reply over it, since nothing new is below", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    view.scrollTop = 2000;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await give(shell, "run-2", "text", { text: "DEMO-10 waits longest." });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    expect(screen.getByRole("button", { name: "New reply" })).toBeTruthy();
+    view.scrollTop = 2000;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
+  } finally {
+    restore();
+    resizes.restore();
+    shell.restore();
+  }
+});
+
+test("New reply over a waiting plan stands above the plan's foot, so it covers none of its words", async () => {
+  const shell = openShell();
+  const resizes = holdResizes();
+  const shape: Resizable = { above: 800, high: 600, reach: 2000, wide: 400 };
+  const restore = resizableView(shape);
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "set DEMO-15 to P1");
+    await planned(shell, "run-2", changePlan([planRow(0), planRow(1)], { run: "run-2" }));
+    const view = within(panel()).getByTestId("plan-run");
+    view.scrollTop = 200;
+    await act(async () => {
+      view.dispatchEvent(new Event("scroll"));
+    });
+    await act(async () => {
+      resizes.grow();
+    });
+    const pill = panel().querySelector<HTMLElement>("[data-new-reply]")?.parentElement;
+    expect(pill?.style.bottom).toBe(`${FOOT_HIGH + 8}px`);
   } finally {
     restore();
     resizes.restore();
@@ -930,14 +1067,7 @@ test("a turn above that settles by a pixel or two as the follow-up starts does n
 test("new output while the person reads higher up shows New reply, which brings the newest turn back", async () => {
   const shell = openShell();
   const resizes = holdResizes();
-  const place = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    const view = this.closest<HTMLElement>("[data-testid='plan-run']");
-    if (this.getAttribute("data-testid") === "plan-run") return rect(0, 600);
-    if (this.hasAttribute("data-plan-turn")) return rect(800 - (view?.scrollTop ?? 0), 40);
-    return rect(0, 0);
-  });
+  const restore = resizableView({ above: 800, high: 600, reach: 2000, wide: 400 });
   try {
     await askAtTheSide();
     await answered(shell, "run-1", "Two are open.");
@@ -956,7 +1086,7 @@ test("new output while the person reads higher up shows New reply, which brings 
     expect(view.scrollTop).toBe(800);
     expect(screen.queryByRole("button", { name: "New reply" })).toBeNull();
   } finally {
-    place.mockRestore();
+    restore();
     resizes.restore();
     shell.restore();
   }
@@ -1104,8 +1234,37 @@ test("Continue after a Stop goes on with the question as a question, not as a ch
     await flush();
     expect(runsStarted(shell)).toEqual([
       { context: CONTEXT, level: "standard", line: "ask", words: ASKED },
-      { context: CONTEXT, continues: "run-1", level: "standard", line: "ask", words: ASKED },
+      {
+        context: CONTEXT,
+        continues: "run-1",
+        level: "standard",
+        line: "ask",
+        mode: "ask",
+        words: ASKED,
+      },
     ]);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("Ctrl-K, as the shell runs it, brings the panel's conversation back over the page, with its earlier turn and its draft", async () => {
+  const shell = openShell();
+  try {
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    await followUp(shell, "which waits longest");
+    await answered(shell, "run-2", "DEMO-10 waits longest.");
+    await shell.user.click(panelBox());
+    await shell.user.paste("and who owns it");
+    act(() => openGoingRun());
+    await flush();
+    expect(panelState().open).toBe(false);
+    const bar = screen.getByRole("dialog", { name: "Search" });
+    const view = within(bar).getByTestId("plan-run");
+    expect(view.textContent).toContain(ASKED);
+    expect(view.textContent).toContain("which waits longest");
+    expect(within(bar).getByRole<HTMLTextAreaElement>("combobox").value).toBe("and who owns it");
   } finally {
     shell.restore();
   }

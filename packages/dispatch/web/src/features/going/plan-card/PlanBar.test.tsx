@@ -70,6 +70,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
         context: expect.objectContaining({ path: PAGE }),
         level: "standard",
         line: "do",
+        mode: "ask",
         words: ASKED,
       },
     ]);

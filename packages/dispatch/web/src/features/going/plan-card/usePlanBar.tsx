@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -11,6 +12,7 @@ import {
 } from "react";
 
 import { isKeyInFlight, isRefusal } from "../../../api/client";
+import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
@@ -22,7 +24,7 @@ import {
   openRunAsked,
   subscribeOpenAsk,
 } from "../open-ask";
-import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
+import { type ApprovalMode, modeNow, type RunControlsModel, type RunLevel } from "../RunControls";
 import {
   type EndAction,
   errorWords,
@@ -31,6 +33,7 @@ import {
   signInEnded,
 } from "../run-states";
 import { valueName } from "./call-values";
+import type { NewReplyModel } from "./NewReply";
 import { closeOpenMarks } from "./open-marks";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import { rowEditors } from "./plan-edits";
@@ -174,7 +177,7 @@ export interface PlanBar {
   readonly askBelow: StepRow | undefined;
   readonly foot: StepRow | undefined;
   readonly fresh: (() => void) | undefined;
-  readonly newReply: (() => void) | undefined;
+  readonly newReply: NewReplyModel | undefined;
   readonly queued: QueuedFollowUp | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
@@ -209,6 +212,7 @@ interface Ticket {
   readonly continues: string | undefined;
   readonly key: string;
   readonly line: LineOf;
+  readonly mode: ApprovalMode | undefined;
   readonly said: readonly string[];
   stopLost?: boolean;
   readonly typed: string;
@@ -420,6 +424,25 @@ function viewSize(view: HTMLElement): string {
 
 function showNewest(view: HTMLElement): void {
   view.scrollTop += newestOffset(view) ?? 0;
+}
+
+const PILL_ROOM_PX = 48;
+
+function footCover(view: HTMLElement): number {
+  const bottom = view.getBoundingClientRect().bottom;
+  let cover = 0;
+  for (const foot of view.querySelectorAll<HTMLElement>("[data-plan-foot]")) {
+    const shown = foot.getBoundingClientRect();
+    if (shown.top < bottom && shown.bottom > bottom - PILL_ROOM_PX) {
+      cover = Math.max(cover, bottom - shown.top);
+    }
+  }
+  return cover;
+}
+
+function pillLift(view: HTMLElement): number | undefined {
+  if (view.scrollHeight - view.scrollTop - view.clientHeight <= 1) return undefined;
+  return footCover(view);
 }
 
 function focusElsewhere(box: HTMLElement | null, view: HTMLElement | null): boolean {
@@ -891,27 +914,29 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     if (now !== undefined && Math.abs(now - placedAt.current) <= 1) placedTop.current = top;
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
     else following.current = false;
+    if (!following.current) setBehind((lift) => (lift === undefined ? undefined : pillLift(view)));
   }, [followNewest]);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
     landsAtEnd.current = endTurn;
     following.current = true;
     placedAt.current = undefined;
-    setBehind(false);
+    setBehind(undefined);
     followNewest();
   }, [followNewest, endTurn, turnKey]);
   const watched = useRef<{ readonly stop: () => void; readonly view: HTMLElement } | undefined>(
     undefined
   );
-  const [behind, setBehind] = useState(false);
+  const [behind, setBehind] = useState<number | undefined>(undefined);
   const grew = useCallback(() => {
+    const view = viewRef.current;
     if (following.current) followNewest();
-    else setBehind(true);
+    else if (view !== null) setBehind(pillLift(view));
   }, [followNewest]);
   const catchUp = useCallback(() => {
     following.current = true;
     placedAt.current = undefined;
-    setBehind(false);
+    setBehind(undefined);
     followNewest();
   }, [followNewest]);
   useEffect(() => {
@@ -927,9 +952,14 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     setLevelOf(run.id);
     setLevel(run.level);
   }
+  // Only a bar whose agent can change things offers a run, so only it reads the saved mode.
+  const savedMode = useQuery(approvalModeQuery(input.canChange ? input.login : undefined));
+  // A run in the conversation, or a start on its way, shows the mode it went with until the person
+  // chooses one.
+  const mode = modeNow(chosenMode ?? run?.mode ?? shown?.ticket.mode, savedMode);
   const controls: RunControlsModel = {
     level,
-    mode: chosenMode ?? run?.mode ?? "ask",
+    mode,
     setLevel,
     setMode: setChosenMode,
   };
@@ -1141,6 +1171,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       held: false,
       key,
       line,
+      mode: mode.sent,
       moved: false,
       said: said ?? [words],
       typed,
@@ -1175,7 +1206,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             key,
             level: levelAsked ?? level,
             line,
-            mode: chosenMode,
+            mode: ticket.mode,
             words,
           },
           input.login
@@ -1445,6 +1476,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         held: false,
         key: newSendKey(),
         line: "do",
+        mode: undefined,
         moved: false,
         said: [],
         typed: kept.typed,
@@ -1893,7 +1925,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     controls,
     lead: undefined,
     marked: false,
-    newReply: behind ? catchUp : undefined,
+    newReply: behind === undefined ? undefined : { bring: catchUp, lift: behind },
     queued:
       queuedHere === undefined ? undefined : { cancel: cancelQueued, words: queuedHere.words },
     onKeyDown,

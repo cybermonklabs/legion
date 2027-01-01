@@ -13,7 +13,7 @@ import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import type { RunLevel } from "../RunControls";
+import type { ApprovalMode, RunLevel } from "../RunControls";
 import { callRow, changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 
@@ -89,18 +89,26 @@ export function levelOf(body: unknown): RunLevel {
   return level === "fast" || level === "deep" ? level : "standard";
 }
 
+export function modeOf(body: unknown, saved: ApprovalMode = "ask"): ApprovalMode {
+  const mode = typeof body === "object" && body !== null ? Reflect.get(body, "mode") : undefined;
+  return mode === "ask" || mode === "auto_review" ? mode : saved;
+}
+
 export function wordsOf(body: unknown): string {
   const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
   return typeof words === "string" ? words : "";
 }
 
 export function openBar({
+  approvalMode = () => Promise.resolve({ mode: "ask" }),
   asks = false,
   canAnswer = asks,
   canChange = true,
   capabilityAfter,
   hits = [],
 }: {
+  // The answer of the person's saved approval mode.
+  readonly approvalMode?: () => Promise<{ readonly mode: ApprovalMode }>;
   readonly asks?: boolean;
   readonly canAnswer?: boolean;
   readonly canChange?: boolean;
@@ -117,7 +125,12 @@ export function openBar({
       "POST /api/v2/going-runs",
       (body) => {
         const id = `run-${runs.size + 1}`;
-        const made = changeRun({ id, level: levelOf(body), words: wordsOf(body) });
+        const made = changeRun({
+          id,
+          level: levelOf(body),
+          mode: modeOf(body),
+          words: wordsOf(body),
+        });
         runs.set(id, made);
         return made;
       },
@@ -176,6 +189,7 @@ export function openBar({
         : capabilityAfter.then(() => capability)
     ),
     spyOn(api, "getNewIssueSettings").mockResolvedValue({ label: "", session: "" }),
+    spyOn(api, "getApprovalMode").mockImplementation(approvalMode),
     spyOn(api, "nameGoingLine").mockImplementation((async (input: {
       readonly context: unknown;
       readonly words: string;

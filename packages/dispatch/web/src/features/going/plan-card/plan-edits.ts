@@ -10,6 +10,7 @@ import { parseGitHubRepository } from "@legion/contracts/github-repository-names
 import { PROPERTY_LABELS } from "../../issue-page/property-labels";
 import { issueStatuses } from "../../project/board-model";
 import { issueKeyPattern } from "../../refs/page-routes";
+import { stable } from "./call-values";
 import type { PlanRow } from "./run-api";
 
 export type FieldEdits = Readonly<Record<string, string>>;
@@ -263,16 +264,6 @@ function parse(row: PlanRow, field: string, shape: Shape, words: string): Parsed
 
 function statusChoices(row: PlanRow): readonly string[] {
   return issueStatuses.filter((status) => status !== "done" || proposed(row, "status") === "done");
-}
-
-function stable(value: unknown): string {
-  return JSON.stringify(value, (_key, inner: unknown) =>
-    typeof inner === "object" && inner !== null && !Array.isArray(inner)
-      ? Object.fromEntries(
-          Object.entries(inner).sort(([left], [right]) => left.localeCompare(right))
-        )
-      : inner
-  );
 }
 
 interface Components {

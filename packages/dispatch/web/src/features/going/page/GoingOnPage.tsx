@@ -16,15 +16,17 @@ import { askOpenRun, runGoingOn } from "../open-ask";
 import { usePanelCovers } from "../panel/panel-covers";
 import { panelRun, panelState, subscribePanel } from "../panel/panel-store";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
+import { planTitle } from "../plan-card/plan-rows";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
-import { readChangeRun, runEnded } from "../plan-card/run-api";
-import { RUN_READS } from "../plan-card/run-reads";
+import { runEnded, runGone } from "../plan-card/run-api";
+import { runQuery } from "../plan-card/run-reads";
 import {
   endSeen,
   forgetRun,
   type KeptRun,
   keptChoices,
   keptRuns,
+  markGone,
   subscribeKeptRuns,
 } from "../plan-card/run-store";
 import { useRun, useRunRead } from "../plan-card/useRun";
@@ -33,6 +35,7 @@ import { type ChipKind, chipKind, chipWord } from "./going-words";
 import { PagePlanBar } from "./PagePlanBar";
 import { setPagePlan, useDrawnOnPage } from "./page-plan";
 import { RunChip } from "./RunChip";
+import { type NoticeHold, useHeldNotice } from "./useHeldNotice";
 
 const NO_TICKS: Ticks = {};
 
@@ -75,15 +78,19 @@ function useRanked(
   );
   const reads = useQueries({
     queries: free.map((one) => ({
+      ...runQuery(one.id),
       enabled: free.length > 1,
-      gcTime: 0,
-      queryFn: ({ signal }: { readonly signal: AbortSignal }) => readChangeRun(one.id, signal),
-      queryKey: [RUN_READS, one.id],
       refetchInterval: (query: { readonly state: { readonly data: ChangeRun | undefined } }) =>
         query.state.data === undefined || runEnded(query.state.data.state) ? false : OTHERS_READ_MS,
-      retry: false,
     })),
   });
+  const gone = free
+    .filter((_one, at) => runGone(reads[at]?.error))
+    .map((one) => one.id)
+    .join(" ");
+  useEffect(() => {
+    for (const id of gone.split(" ")) if (id !== "") markGone(id);
+  }, [gone]);
   const kinds = free.map((one, at) => ({
     id: one.id,
     kind: seen[at] === "1" ? undefined : chipKind(reads[at]?.data),
@@ -103,7 +110,8 @@ function useRanked(
 }
 
 function titleOf(run: ChangeRun | undefined, typed: string): string {
-  const words = run?.words ?? typed;
+  const rows = run?.plan?.rows ?? [];
+  const words = rows.length > 0 ? planTitle(rows) : (run?.words ?? typed);
   return words.length > 60 ? `${words.slice(0, 59)}…` : words;
 }
 
@@ -139,13 +147,12 @@ function useEndNotice(
   id: string | undefined,
   kind: ChipKind | undefined,
   quiet: boolean
-): { readonly hold: (held: boolean) => void; readonly shown: boolean } {
+): { readonly hold: NoticeHold; readonly shown: boolean } {
   const before = useRef<{ readonly id: string | undefined; readonly kind: ChipKind | undefined }>({
     id: undefined,
     kind: undefined,
   });
   const [notice, setNotice] = useState<string | undefined>(undefined);
-  const [held, setHeld] = useState(false);
   useEffect(() => {
     const was = before.current;
     before.current = { id, kind };
@@ -153,12 +160,8 @@ function useEndNotice(
     if (was.id === id && was.kind === "working") setNotice(`${id}:${kind}`);
   }, [id, kind, quiet]);
   const shown = !quiet && notice !== undefined && notice === `${id}:${kind}`;
-  useEffect(() => {
-    if (!shown || held) return;
-    const timer = window.setTimeout(() => setNotice(undefined), END_NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [held, shown]);
-  return { hold: setHeld, shown };
+  const hold = useHeldNotice(shown, END_NOTICE_MS, () => setNotice(undefined));
+  return { hold, shown };
 }
 
 function RunOnPage({
@@ -235,7 +238,7 @@ function RunOnPage({
           reject: live.reject,
           ticks,
           undo: run.undoable ? live.undoRun : undefined,
-          undone: live.local.undo,
+          undone: live.undo,
         }}
       />
     );
@@ -245,11 +248,11 @@ function RunOnPage({
   if (kind === undefined || word === undefined) return null;
   const shown = (
     <RunChip
+      hold={notice.hold}
       kind={kind}
       more={ranked.more}
       notice={notice.shown ? NOTICE_WORDS[kind] : undefined}
       onDismiss={runEnded(run.state) ? () => forgetRun(id) : undefined}
-      onHold={notice.hold}
       onOpen={() => {
         askOpenRun(id, "bar");
         onOpen();

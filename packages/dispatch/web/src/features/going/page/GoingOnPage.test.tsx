@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type RefObject, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { holdStreams } from "../../../__tests__/held-streams";
-import { api } from "../../../api/client";
+import { ApiError, api } from "../../../api/client";
 import { whoAmIQuery } from "../../../api/queries";
 import { forgetOpenAsk, openGoingRun, openRunAsked } from "../open-ask";
 import { keepAtSide, resetPanel } from "../panel/panel-store";
@@ -49,12 +49,14 @@ function showPage({
   corner,
   draws,
   earlier = [],
+  gone = [],
   run,
 }: {
   readonly barOpen?: boolean;
   readonly corner?: RefObject<HTMLElement | null>;
   readonly draws?: string;
   readonly earlier?: readonly ChangeRun[];
+  readonly gone?: readonly string[];
   readonly run: ChangeRun;
 }): Page {
   const sent: { method: string; path: string; body: unknown }[] = [];
@@ -64,6 +66,11 @@ function showPage({
     spyOn(api, "get").mockImplementation(((pattern: string, params?: { readonly id?: string }) => {
       if (pattern !== RUN_ROUTE) return Promise.reject(new Error(`nothing answers ${pattern}`));
       reads.push(pattern);
+      if (gone.includes(params?.id ?? "")) {
+        return Promise.reject(
+          new ApiError(404, { code: "GOING_RUN_NOT_FOUND", error: "no such run" })
+        );
+      }
       const other = earlier.find((one) => one.id === params?.id);
       return Promise.resolve(structuredClone(other ?? current));
     }) as unknown as typeof api.get),
@@ -214,7 +221,11 @@ test("a run that is done, failed or stopped says which", async () => {
 test("with more than one conversation, the chip names the most urgent and counts the others", async () => {
   open = showPage({
     earlier: [
-      changeRun({ id: "run-2", plan: waitingPlan(), words: "set DEMO-10 to P1" }),
+      changeRun({
+        id: "run-2",
+        plan: changePlan([planRow(0, { issue: "DEMO-10", item: "DEMO-10" })]),
+        words: "set DEMO-10 to P1",
+      }),
       changeRun({ id: "run-3", state: "done", words: "who owns DEMO-12" }),
     ],
     run: changeRun({ words: "set DEMO-15 to P1" }),
@@ -222,13 +233,23 @@ test("with more than one conversation, the chip names the most urgent and counts
   await waitFor(() => {
     expect(screen.getByTestId("going-chip")).toHaveAttribute("data-state", "approval");
   });
-  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · set DEMO-10 to P1");
+  expect(screen.getByTestId("going-chip-text")).toHaveTextContent("Needs you · Change DEMO-10");
   expect(screen.getByTestId("going-chip-open")).toHaveTextContent("+2");
   expect(screen.getByTestId("going-chip-open")).toHaveAccessibleName(
-    "Needs you · set DEMO-10 to P1 and 2 more"
+    "Needs you · Change DEMO-10 and 2 more"
   );
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));
   expect(openRunAsked("bar")).toBe("run-2");
+});
+
+test("a kept conversation that the server no longer has is dropped by the chip's read, as by the bar's", async () => {
+  open = showPage({
+    earlier: [changeRun({ id: "run-2", state: "done", words: "who owns DEMO-12" })],
+    gone: ["run-2"],
+    run: changeRun({ words: "set DEMO-15 to P1" }),
+  });
+  await chip();
+  await waitFor(() => expect(keptRuns().map((one) => one.id)).toEqual(["run-1"]));
 });
 
 test("the chip ranks Failed over Working, Working over Done, and Done over Stopped", async () => {
@@ -374,6 +395,30 @@ test("the page bar counts only the changes the person kept ticked", async () => 
   );
 });
 
+test("the page bar says how much an Undo made elsewhere took back, as the card does", async () => {
+  const rows = [planRow(0), planRow(1)];
+  const plan = changePlan(rows);
+  open = showPage({ draws: "DEMO-15", run: changeRun({ plan }) });
+  await waitFor(() => screen.getByTestId("going-page-bar"));
+  await open.end(
+    changeRun({
+      plan: changePlan(
+        rows.map((row) => ({ ...row, state: "done" as const })),
+        { state: "done" }
+      ),
+      reversals: [
+        { fields: [{ field: "priority", message: "", ok: true }], plan: plan.plan, row: 0 },
+      ],
+      state: "done",
+      undoable: true,
+    })
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId("going-page-bar")).toHaveTextContent("Undone 1 of 2 changes")
+  );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
 test("a run whose plan the server has not made yet still shows its chip", async () => {
   open = showPage({ run: { ...changeRun({}), plan: null } as unknown as ChangeRun });
   expect(await chip()).toHaveAttribute("data-state", "working");
@@ -425,7 +470,7 @@ test("a plan that comes to wait while the bar is closed says Needs you, with Rev
   open = showPage({ run: changeRun({}) });
   await chip();
   await open.end(changeRun({ plan: waitingPlan(), state: "waiting" }));
-  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · set this to P1");
+  expect(screen.getByTestId("going-chip-text").textContent).toBe("Needs you · Change DEMO-15");
   await userEvent.setup().click(screen.getByRole("button", { name: "Review" }));
   expect(open.onOpen).toHaveBeenCalled();
 });
