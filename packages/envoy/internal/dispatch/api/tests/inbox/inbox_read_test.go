@@ -519,7 +519,7 @@ func unreadAgain(t *testing.T, database *store.Store, threads []string) {
 }
 
 func raceBehindGate(
-	t *testing.T, round int, held apitest.GateHold, names [2]string, first, second func() *httptest.ResponseRecorder,
+	t *testing.T, round int, database *store.Store, held apitest.GateHold, names [2]string, first, second func() *httptest.ResponseRecorder,
 ) (*httptest.ResponseRecorder, *httptest.ResponseRecorder, int) {
 	t.Helper()
 	requests := [2]*apitest.PendingRequest{apitest.StartRequest(first), apitest.StartRequest(second)}
@@ -529,7 +529,7 @@ func raceBehindGate(
 		early   int
 	}
 	queue := testwait.Until(t, fmt.Sprintf(
-		"round %d: %s and %s to queue behind the gate row, or one of them to answer (the queue last read)",
+		"round %d: %s to queue behind the gate and %s behind it in memory, or one of them to answer (the queue last read)",
 		round, names[0], names[1],
 	), func() (gateQueue, bool) {
 		for which, request := range requests {
@@ -538,6 +538,7 @@ func raceBehindGate(
 			}
 		}
 		waiting, err := storetest.LockWaiters(context.Background(), held.Tx)
+		waiting += database.Pool.WritersInMemoryForTest()
 		return gateQueue{waiting: waiting, err: err, early: -1}, err != nil || waiting >= 2
 	})
 	held.Release()
@@ -569,7 +570,7 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 		mark := testserver.DatabaseNow(t, database.Pool)
 		later := mark.Add(time.Millisecond)
 		held := apitest.HoldGateThread(t, database)
-		first, second, queued := raceBehindGate(t, round, held,
+		first, second, queued := raceBehindGate(t, round, database, held,
 			[2]string{"the press with the earlier mark", "the press with the later mark"},
 			func() *httptest.ResponseRecorder {
 				return apitest.PatchMarksV2(t, handler, "alice", apitest.SetThroughV2("read_through", mark, nil))

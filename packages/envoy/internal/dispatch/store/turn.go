@@ -670,6 +670,11 @@ func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
 	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnExclusive, false)
 }
 
+// LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.
+func LockAdvisoryShared(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
+	return lockAdvisories(ctx, tx, []turnLock{{advisory: lock}}, turnShared, false)
+}
+
 // LockAdvisories takes the lock of each of args under one key, as LockAdvisory takes one. Those that
 // it waits for, it takes in the order of their keys.
 func LockAdvisories(ctx context.Context, tx pgx.Tx, key string, args []string) error {

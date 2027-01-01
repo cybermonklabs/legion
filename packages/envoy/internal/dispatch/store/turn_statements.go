@@ -108,10 +108,14 @@ func (l turnLock) tryAnswer() string {
 func turnTryStatement(locks []turnLock, mode turnMode) (string, []any) {
 	if advisory := locks[0].advisory; !locks[0].ofOwner() {
 		names := "select listed.arg from " + listedAdvisories + " where "
-		if mode == turnShared {
-			return names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ") order by " + advisory.keyOfListed(), advisoryArgs(locks)
+		if mode != turnShared {
+			return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
 		}
-		return names + "pg_try_advisory_xact_lock(" + advisory.inSpace(advisory.ofListed()) + ")", advisoryArgs(locks)
+		busy := names + "not pg_try_advisory_xact_lock_shared(" + advisory.inSpace(advisory.ofListed()) + ")"
+		if len(locks) > 1 {
+			busy += " order by " + advisory.keyOfListed()
+		}
+		return busy, advisoryArgs(locks)
 	}
 	_, args := turnStatement(locks, mode)
 	if mode == turnShared {
