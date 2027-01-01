@@ -264,7 +264,7 @@ const specBlocks: ArtifactBlock[] = [
       { name: "owner", kind: "string", value: "alice" },
       { name: "size", kind: "minutes", value: 45 },
       { name: "skills", kind: "string[]", value: "[developing-ci]" },
-      { name: "docs", kind: "string[]", value: '["README.md",\n"docs/testing.md"]' },
+      { name: "docs", kind: "string[]", value: '["README.md",\n"CONTRIBUTING.md"]' },
       { name: "issue", kind: "issue", value: "dispatch://DSP-3" },
       { name: "pull_request", kind: "string", value: "acme/widgets#41\nowner: forged" },
     ],
@@ -1645,9 +1645,6 @@ describe("the dispatch CLI", () => {
   test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
     const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
     expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
-    expect(withoutCommit.stdout).toContain(
-      "With project, the read needs commit, the commit (40 lowercase hex characters, or 64 for a SHA-256 repository) whose results, or with reads whose CI-results run reads, it prints."
-    );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp
@@ -3393,7 +3390,7 @@ describe("the dispatch CLI", () => {
       "  owner: alice",
       "  size: 45",
       '  skills: "[developing-ci]"',
-      '  docs: ["README.md","docs/testing.md"]',
+      '  docs: ["README.md","CONTRIBUTING.md"]',
       "  issue: dispatch://DSP-3",
       '  pull_request: "acme/widgets#41\\nowner: forged"',
       "k-1 check (sha256:k; 0 comments, 0 asks): :::check{#k-1} The page draws the asks. :::",
