@@ -79,7 +79,8 @@ export function pageAnswered(
   const isUnasked = ({ message_id: id }: SessionMailCopy): boolean =>
     !putAside.has(id) && !asked.entries.some(({ key, since }) => key === id && since !== undefined);
   const isWaitNamed = page.retry_after_ms !== undefined;
-  const givenAgain = page.gaps_full ? [] : page.given_again;
+  const isRead = (session: string): boolean => session === name || named.others.read.has(session);
+  const givenAgain = page.gaps_full ? [] : page.given_again.filter((one) => isRead(one.session));
   const furthest = turn.state.furthest.get(page.mailbox_id) ?? new Map<string, bigint>();
   const further = [...page.through].flatMap(([of, { seq }]) =>
     seq > (furthest.get(of) ?? 0n) ? [[of, seq] as const] : []

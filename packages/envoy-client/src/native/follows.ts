@@ -377,7 +377,7 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   const due = isOfNames ? namesDue(state.names, now) : [];
   const again = due.length === 0 ? undefined : due;
   const isWhole = lost !== undefined;
-  const replaces = start || isWhole ? namesForStart(state.names, isWhole) : again;
+  const replaces = start || isWhole ? namesForStart(state.names, isWhole || state.isNew) : again;
   const followed = changes.filter(({ kind }) => kind === "follow").map(({ topic }) => topic);
   return {
     call: state.calls + 1,

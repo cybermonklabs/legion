@@ -153,6 +153,8 @@ test("SU6: a program that starts after a restore of the session records gets the
     [[], []],
     [[{ session: E }], []],
     [[], [late]],
+    [[{ session: E }], [late]],
+    [[{ session: E }], [{ answer: { lateBy: 500 } }]],
   ] as const) {
     const bench = new Bench();
     bench.start();

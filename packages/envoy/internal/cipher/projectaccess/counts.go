@@ -13,6 +13,17 @@ import (
 // uncounted stands for a count that could not be read. No loss ever makes a count this one.
 const uncounted = -1
 
+var errUncounted = errors.New("projectaccess: how often access was lost could not be read before the question")
+
+// unstored is err, how the write of an answer stamped with counts ended. The store answers
+// accesscount.ErrMoved for uncounted too, where no loss need have come: that write failed.
+func unstored(err error, counts accesscount.Counts) error {
+	if errors.Is(err, accesscount.ErrMoved) && slices.Contains(slices.Collect(maps.Values(counts)), uncounted) {
+		return errUncounted
+	}
+	return err
+}
+
 // ErrOvertaken is a decision that losses of access overtook twice while it asked Dispatch.
 var ErrOvertaken = errors.New("projectaccess: the losses of access moved while the decision was made, and again when it was made anew")
 
@@ -83,7 +94,8 @@ func Settle[T any](ctx context.Context, decide func(ctx context.Context) (T, err
 }
 
 // AsOfNow is ctx for a list, whose rows are all judged by the counts from its start. A Settle within it
-// runs once, so that the list does not read the counts for each row.
+// runs once, so that the list does not read the counts for each row. Nobody reads them again for the list,
+// so it has to end by a clock of its own, well within the 10 seconds after which a loss shows nothing more.
 func AsOfNow(ctx context.Context) context.Context {
 	return context.WithValue(Expect(ctx, ""), settledKey{}, true)
 }
@@ -110,12 +122,7 @@ func (l *look) of(names []accesscount.Name, read func(context.Context, []accessc
 		asked := slices.Collect(maps.Keys(l.expected))
 		clear(l.expected)
 		now, err := read(l.ctx, asked)
-		for _, name := range asked {
-			l.counts[name] = uncounted
-			if err == nil {
-				l.counts[name] = now[name]
-			}
-		}
+		maps.Copy(l.counts, orUncounted(asked, now, err))
 	}
 	counts := accesscount.Counts{}
 	for _, name := range names {
@@ -137,32 +144,28 @@ func (l *look) moved() bool {
 		return false
 	}
 	before, names := l.counts, slices.Collect(maps.Keys(l.counts))
-	l.counts = accesscount.Counts{}
-	now, err := l.read(context.WithoutCancel(l.ctx), names)
+	read, err := l.read(context.WithoutCancel(l.ctx), names)
+	now := orUncounted(names, read, err)
+	l.counts = now
 	if err != nil {
+		l.counts = accesscount.Counts{}
 		for _, name := range names {
 			l.expected[name] = true
 		}
-		return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != uncounted })
-	}
-	for _, name := range names {
-		l.counts[name] = now[name]
 	}
 	return slices.ContainsFunc(names, func(name accesscount.Name) bool { return l.asked[name] && before[name] != now[name] })
 }
 
-type endedWithTokenKey struct{}
-
-// EndedWithToken is ctx for a caller of Client.MemberKind that lets a person in only with a token of
-// theirs that the database calls good. The loss that limits a person ends each token of theirs, so a full
-// in memory lets nobody in there who was limited since, and the question reads no count.
-func EndedWithToken(ctx context.Context) context.Context {
-	return context.WithValue(ctx, endedWithTokenKey{}, true)
-}
-
-func endedWithToken(ctx context.Context) bool {
-	marked, _ := ctx.Value(endedWithTokenKey{}).(bool)
-	return marked
+// orUncounted answers the count of each of names in read, or uncounted for each where the read failed.
+func orUncounted(names []accesscount.Name, read accesscount.Counts, err error) accesscount.Counts {
+	counts := accesscount.Counts{}
+	for _, name := range names {
+		counts[name] = uncounted
+		if err == nil {
+			counts[name] = read[name]
+		}
+	}
+	return counts
 }
 
 // counts answers what an answer of Dispatch to a question that is asked now is stamped with: the counts
@@ -184,11 +187,7 @@ func (c *Client) counts(ctx context.Context, names ...accesscount.Name) accessco
 		return counts
 	}
 	decision.Move()
-	counts = accesscount.Counts{}
-	for _, name := range names {
-		counts[name] = uncounted
-	}
-	return counts
+	return orUncounted(names, nil, err)
 }
 
 func (c *Client) readCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {

@@ -18,6 +18,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
@@ -427,6 +429,54 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 		}
 		if sent := sink.Text(); sent != "" {
 			t.Errorf("the stream sent %q to a caller whose sign-in had ended, want nothing", sent)
+		}
+	})
+
+	t.Run("a command run's, once its token lost a project", func(t *testing.T) {
+		t.Parallel()
+		verifies := clocktest.New(time.Now())
+		rig := testserver.NewBrokerTokenRig(t, func(options *ciphertoken.Options) { options.Now = verifies.Now })
+		caller := testserver.NewBrokerCaller(t)
+		const token = "a-token-that-loses-a-project"
+		listing := apitest.LiveNamedToken(caller.Jkt)
+		listing.ProjectScope, listing.Projects = cipheroauth.ProjectScopePerson, []string{"KEPT", "LOST"}
+		rig.Broker.Says(token, listing)
+		run := apitest.StartCommandBarRun(t, rig.Handler, apitest.BrokerTestPerson)
+		var passed atomic.Int64
+		(*api.ServerBrokerTokenCheckForTest(rig.Served)) = func(r *http.Request) error {
+			err := api.ServerBrokerTokenStillLiveForTest(rig.Served, r)
+			if err == nil {
+				passed.Store(rig.Broker.Count())
+			}
+			return err
+		}
+		sink := &apitest.StartedSink{GoingStreamSink: &apitest.GoingStreamSink{HeaderField: http.Header{}, Flushed: make(chan struct{}, 1)}, Started: make(chan struct{}), Wrote: func() {}}
+		request := caller.Presenting(t, http.MethodGet, apitest.CommandBarRuns+"/"+run+"/events", token, nil).WithContext(t.Context())
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			rig.Handler.ServeHTTP(sink, request)
+		}()
+		testwait.Receive(t, "the start of the stream", sink.Started)
+		renewed := func() func() bool {
+			asked := rig.Broker.Count()
+			verifies.Advance(apitest.BrokerAnswerHolds())
+			return func() bool { return passed.Load() > asked }
+		}
+		for range 2 {
+			apitest.WaitUntil(t, "a check of the open stream to pass on a new answer", renewed())
+		}
+
+		lost := listing
+		lost.Projects, lost.IssuedProjects = []string{"KEPT"}, listing.Projects
+		rig.Broker.Says(token, lost)
+		stands := renewed()
+		apitest.WaitUntil(t, "the open stream to end or to pass a check", func() bool { return apitest.Ended(served) || stands() })
+		if !apitest.Ended(served) {
+			t.Fatal("the stream is open after a check whose answer told of the loss")
+		}
+		if !running(rig.Served, `select state = 'queued' from going_runs where id = $1::uuid`, run)(t) {
+			t.Error("the stream's run had ended too, so the row does not show what ended the stream")
 		}
 	})
 

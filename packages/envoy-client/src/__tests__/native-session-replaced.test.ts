@@ -224,6 +224,39 @@ describe("the names of replaced sessions", () => {
     expect(told(rig)).toEqual([]);
   });
 
+  test("SU6: a new session names one with an answer too, since the service will not ask it", () => {
+    const replaced = [{ session: B }, { session: A, answer: "taken" }] as const;
+    const rig = withOptions({ changes: [], isNew: true, replaced });
+    rig.event({ kind: "up" }).run();
+    expect(listOf(rig)).toMatchObject({ start: true, replaces: [B, A] });
+  });
+
+  test("SU6: where one has an answer and another none, the sign-in names neither, and the other goes alone at once", () => {
+    const replaced = [{ session: B }, { session: A, answer: "later" }] as const;
+    const rig = withOptions({ changes: [], isNew: false, replaced });
+    rig.event({ kind: "up" }).run();
+    expect(listOf(rig)).toMatchObject({ start: true });
+    expect(listOf(rig)).not.toHaveProperty("replaces");
+    rig.answer("list", STORED);
+    expect(listOf(rig)).toMatchObject({ start: false, replaces: [B] });
+    rig.answer("mail", pageOf({ [OWN]: 1 }, [mailOf(OWN, 1)]));
+    expect(shown(rig)).toEqual([]);
+    rig.answer("list", { ...STORED, replaced: new Map([[B, { status: "taken" }]]) });
+    beat(rig, { ...names({ [OWN]: 1 }), replaces_wanted: true });
+    expect(listOf(rig)).toMatchObject({ start: true, replaces: [B, A] });
+  });
+
+  test("SU34: the own mail waits for a name that the sign-in left out, and for a minute at most", () => {
+    const replaced = [{ session: B }, { session: A, answer: "later" }] as const;
+    const rig = withOptions({ changes: [], isNew: false, replaced });
+    rig.event({ kind: "up" }).run().answer("list", STORED);
+    rig.answer("mail", pageOf({ [OWN]: 1 }, [mailOf(OWN, 1)]));
+    rig.advance(59_999);
+    expect(shown(rig)).toEqual([]);
+    rig.advance(60_000);
+    expect(shown(rig)).toEqual(["own1"]);
+  });
+
   test("rule 15: a session without names answers the service's question with none", () => {
     const rig = after({});
     beat(rig, { ...names({ [OWN]: 0 }), replaces_wanted: true });

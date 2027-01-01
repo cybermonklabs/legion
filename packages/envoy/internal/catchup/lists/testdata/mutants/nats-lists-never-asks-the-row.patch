@@ -9,8 +9,8 @@
  	previous, through, _ := r.Log.Previous()
  	f := mailrules.ReconcileFacts{
  		LogID: r.Log.Name, RecordLogID: r.recordLog(), Finished: r.finished, Before: r.before,
--		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
-+		Row: r.row, RowID: r.rowID, RowKnown: true, Copied: stands(r.CopyAt),
+-		Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, RowKnown: true, Copied: stands(r.CopyAt), Fanout: r.fanout,
++		Row: r.row, RowID: r.rowID, RowLogID: r.Row.LogID, RowKnown: true, Copied: stands(r.CopyAt),
  		Base: c.ask.Base, BaseWrite: c.ask.BaseWrite, Start: c.ask.Start, Whole: c.ask.Whole,
  		WholeWanted: r.Mark, PreviousLogID: previous, Through: through, LogLossAt: int64(r.Log.Loss.At),
  		LastCount: r.Copy.LastCount, LogLast: r.Log.Info.State.LastSeq, Now: c.now, AllSlicesPlaced: true,

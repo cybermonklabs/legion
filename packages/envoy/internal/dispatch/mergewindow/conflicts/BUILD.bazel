@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "conflicts",
     srcs = [
+        "ancestry.go",
         "client.go",
         "file_list_bases.go",
         "gitcommand.go",
@@ -28,9 +29,11 @@ go_library(
 go_test(
     name = "conflicts_test",
     srcs = [
+        "ancestry_test.go",
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
         "commit_id_forms_test.go",
+        "compare_batch_test.go",
         "export_hooks_test.go",
         "export_test.go",
         "gitrepo_argv_test.go",
@@ -44,6 +47,7 @@ go_test(
         "stage_test.go",
         "staging_refs_test.go",
         "stall_test.go",
+        "step3_compare_test.go",
         "worker_hooks_test.go",
         "worker_test.go",
     ],

@@ -1311,7 +1311,8 @@ Only these entries decide who reads what: the names that a session has stated sa
 A page (`page.ts`) takes the newest predecessor first, an order that the calls leave open.
 The stand-in looks at each call whether a predecessor is gone, and not once a minute as the service does.
 `predecessor` in `service.ts` puts a session into the situation in which its successor finds it.
-Neither the gap for a copy that a reader passed unseen nor mail that an operator gives again is modelled, so a test puts these into an answer by hand.
+The gap for a copy that a reader passed unseen is not modelled, so a test puts it into an answer by hand.
+Mail that is given again is (`session-mail/given-again.ts`).
 `serviceView` adds what is still owed to a session: the number that a list has to be above, each loss that no gap has named, and each topic in `taken_off`.
 Each of these ends only by its own end, so a new store identity or a whole list ends none of the others.
 Both views only look.
@@ -1359,10 +1360,12 @@ Else more than 16 messages could reach two sessions, where the replaced one runs
 Such a message holds up no read, since after a reconnect only a page can bring the place whose receipt gives its call back.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
-Each first list and each later sign-in carries `replaces`, with the names that have no answer yet.
-An empty `replaces` tells the service that this session replaced none, and then it asks for no name any more.
-So it goes out empty only where the host gave no name, and is left out where each name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
+Each first list and each later sign-in carries `replaces` where it can name every replaced session, since none of them has an answer yet.
+After a sign-in with `replaces`, also with an empty one, the service asks for no name any more.
+So it goes out empty only where the host gave no name, and is left out where a name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
+The names without an answer then go alone at once, without `start`, as they do after `try_again`.
 A whole list, and the sign-in that `replaces_wanted` asks for, carry all names whatever their answers were, since the service has lost what it knew of them.
+So does the first list of a new session, after which the service does not ask.
 Where that question comes while a sign-in is out that does not name all, another one goes once it is stored.
 An answer goes to the host in a `save`, and only where it differs from the one that the host gave.
 A name that no list can hold goes out in none, or the service would take no list of the session, and the host hears `unknown` for it.
@@ -1414,6 +1417,7 @@ Both wait for what each read waits for: a free call of the host, the sign-in, an
 A receipt for such mail goes at once, but after an answer with a lower place it waits with that place.
 A stretch ends where its mailbox is no longer read, and with another `mailbox_id`: then no receipt names it, and a page can begin it again.
 The ids that a replaced session passes on at its end name what was given again too, as the message's id, a space and its time, where no answered receipt covers it.
+They stay until such a receipt, also where the mailbox was restored in between and no page has named them since.
 The next host saves them as they are, and answers `handled-before` to a message with that id and time, also in a later program.
 For the bound of the calls a page counts as progress where a stretch has gone further, and not where each page names a new time.
 
@@ -1444,7 +1448,7 @@ The session is present and claims its roles meanwhile, and its first list waits,
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
 An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
-With "replaced" it waits for them longer, until 15 seconds after this session was opened: the host of the one before has five seconds to stop, and then its `end` takes ten at most (`END_MS`).
+With "replaced" it waits for them longer, until 16 seconds after this session was opened: the host of the one before has five seconds to stop, its `end` takes ten at most (`END_MS`), and the last second keeps the two from ending in the same moment.
 Else a second `/clear` in that time would show again what the first session has handled.
 A `close` or a plain `end` after it ends that longer wait, since no next session takes the ids then.
 Meanwhile no connection opens, or a heartbeat would go out that nothing ends.
@@ -1595,6 +1599,11 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
 - The `dispatch` command derives its commands and flags from the Dispatch tool specs in `@legion/contracts`.
   A new field or one-word command is a contracts change; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
   `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
+
+- A removed command keeps its name as data in `src/dispatch-retired-commands.ts`: its route, its method, an example body and, where the server takes the call only from some callers, that rule.
+  The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
+  Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.
+  A test looks each such call up in the server's OpenAPI documents, so the change that removes a route also changes the line that names it.
 
 - A client never leaves a topic out of a registration for being outside the stream subjects it was built with; the listener judges each topic against the deployed stream.
   During a roll that stream can capture subjects a newer build added, and a topic left out would drop out of the session's consumer filter.

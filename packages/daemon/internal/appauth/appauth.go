@@ -138,6 +138,7 @@ type Manager struct {
 	pending              map[scope]*pendingLease
 	installations        map[AppRole]map[string]string
 	listings             map[string]ownerListing
+	appAnswered          map[string]time.Time
 	identities           map[string]GitIdentity
 	pendingIdentities    map[string]*pendingIdentity
 	pendingInstallations map[AppRole]*pendingInstallations
@@ -237,6 +238,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		pending:              map[scope]*pendingLease{},
 		installations:        map[AppRole]map[string]string{},
 		listings:             map[string]ownerListing{},
+		appAnswered:          map[string]time.Time{},
 		identities:           map[string]GitIdentity{},
 		pendingIdentities:    map[string]*pendingIdentity{},
 		pendingInstallations: map[AppRole]*pendingInstallations{},
@@ -392,6 +394,7 @@ func (m *Manager) lease(ctx context.Context, request mintRequest) (Lease, error)
 			m.leases[cacheKey] = lease
 			delete(m.refusals, cacheKey)
 			maps.DeleteFunc(m.leases, func(_ scope, held Lease) bool { return !held.ExpiresAt.After(minted) })
+			m.answeredLocked(request.role, minted)
 		case NarrowingRefused(err):
 			m.refusals[cacheKey] = refusedNarrowingAt{err: err, at: minted}
 		}
@@ -592,6 +595,46 @@ func (m *Manager) installedOwnersHolding(ctx context.Context, role AppRole, hold
 	return m.InstalledOwners(ctx, role)
 }
 
+func (m *Manager) heldOwners(role AppRole) ([]string, bool) {
+	role = m.entryRole(role)
+	app, err := m.app(role)
+	if err != nil {
+		return nil, false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var owners []string
+	if app.TokenCommand == "" {
+		owners = slices.Sorted(maps.Keys(m.installations[role]))
+	} else if listing, listed := m.listings[app.AppID]; listed {
+		owners = slices.Sorted(maps.Keys(listing.owners))
+	}
+	if len(owners) == 0 {
+		return nil, false
+	}
+	return owners, true
+}
+
+func (m *Manager) answeredLocked(role AppRole, at time.Time) {
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return
+	}
+	if at.After(m.appAnswered[app.AppID]) {
+		m.appAnswered[app.AppID] = at
+	}
+}
+
+func (m *Manager) answeredSince(role AppRole, since time.Time) bool {
+	app, err := m.app(m.entryRole(role))
+	if err != nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.appAnswered[app.AppID].After(since)
+}
+
 var errInstallationGone = errors.New("the installation is gone")
 
 var ErrNarrowingRefused = errors.New("the installation does not hold the permissions asked for")
@@ -710,6 +753,7 @@ func (m *Manager) hold(role AppRole, found map[string]string, listedAt time.Time
 		}
 		m.listings[app.AppID] = listing
 	}
+	m.answeredLocked(role, m.now())
 	held := maps.Clone(m.installations)
 	for _, heldRole := range Roles {
 		heldApp, _ := m.app(heldRole)
