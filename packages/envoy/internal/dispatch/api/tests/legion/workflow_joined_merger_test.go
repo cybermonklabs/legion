@@ -1515,9 +1515,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 							if n := apitest.CountRows(t, f.Database, `select count(*) from workflow_task_attempt_inputs where issue_key = $1 and not attests`, f.Issue.Key); n != 0 {
 								t.Fatalf("%d stored inputs of %s still do not attest, so the row measures nothing", n, f.Issue.Key)
 							}
-							attesting := currentWorkflow()
-							if contributors := attesting.MergeContributors(attesting.Attempt(join.Run)); len(contributors) != 3 {
-								t.Fatalf("with every stored input attesting, the join's attempt %s has %d merge contributors, want itself, api and runner", join.Run, len(contributors))
+							if n := apitest.CountRows(t, f.Database, `select count(*) from workflow_task_attempt_inputs where issue_key = $1 and attempt = $2::uuid and input_attempt = any($3::uuid[])`,
+								f.Issue.Key, join.Run, []string{apiWork.Run, runnerWork.Run}); n != 2 {
+								t.Fatalf("the join's attempt %s holds %d stored inputs of api and runner, want 2", join.Run, n)
 							}
 							clearMarks("before a new plan version with every stored input attesting")
 							f.SetPlan(t, tasks...)
