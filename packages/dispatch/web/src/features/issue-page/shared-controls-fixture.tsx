@@ -15,7 +15,6 @@ import { PeoplePicker } from "../../components/PeoplePicker";
 import {
   focusBorder,
   focusRing,
-  groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
   THEME_COLORS,
@@ -121,9 +120,7 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [focusBorder, focusRing, focusVisibleRing, groupFocusVisibleRing, hasFocusVisibleRing].flatMap(
-    tokens
-  )
+  [focusBorder, focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;

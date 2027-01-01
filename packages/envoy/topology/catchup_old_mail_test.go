@@ -1,8 +1,6 @@
 package topology_test
 
 import (
-	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -22,17 +20,5 @@ func TestTheReaderOfOldMailIsDeclaredForThreeServersWithoutASearch(t *testing.T)
 
 func TestARowOfTheMailboxesCarriesTheReaderOfOldMail(t *testing.T) {
 	t.Parallel()
-	carried := func(rows ...topology.Store) bool {
-		return !slices.ContainsFunc(rows, func(row topology.Store) bool {
-			return row.Name() == native.MailboxStream && !slices.ContainsFunc(row.Consumers, func(consumer topology.Consumer) bool {
-				return reflect.DeepEqual(consumer, topology.CatchupOldMail())
-			})
-		})
-	}
-	bare := topology.Store{Stream: &nats.StreamConfig{Name: native.MailboxStream}}
-	require.False(t, carried(bare), "control: a row without the reader")
-	with := bare
-	with.Consumers = []topology.Consumer{topology.CatchupOldMail()}
-	require.True(t, carried(with), "control: a row with the reader")
-	require.True(t, carried(topology.Declared()...))
+	require.Equal(t, []topology.Consumer{topology.CatchupOldMail()}, rowNamed(t, native.MailboxStream).Consumers)
 }

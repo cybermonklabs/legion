@@ -141,7 +141,7 @@ export function OutlineSheet({ slot }: { slot: SlotProps }): ReactNode {
         <AppDialog
           className="flex flex-col"
           data-testid="issue-outline-sheet"
-          flush
+          padded={false}
           initialFocusRef={closeButton}
           label={CONTROL_LABELS.contents}
           onClose={close}

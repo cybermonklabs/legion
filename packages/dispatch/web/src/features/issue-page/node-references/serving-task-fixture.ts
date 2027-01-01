@@ -1,5 +1,5 @@
+import type { DisplayTree, GraphReferences, ReferenceTarget } from "@legion/contracts";
 import { graphNode } from "../../../__tests__/graph-fixture";
-import type { DisplayTree, GraphReferences, ReferenceTarget } from "../../../api/types";
 
 const STATEMENT = "dispatch://LAY-2/spec#b-r1";
 

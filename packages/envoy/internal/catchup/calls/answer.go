@@ -1,7 +1,6 @@
 package calls
 
 import (
-	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
@@ -44,7 +43,7 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 		SessionListBase: native.SessionListBase{LogID: at.Log.Name, ListSeq: valueOf(mailrules.HeartbeatListSequence(entry)), Write: mailrules.HeartbeatListWrite(entry)},
 		ListID:          at.NewestList.ListID,
 		Topics:          at.NewestList.Topics,
-		LeavesOut:       leavesOut(at.Session, scope, at.NewestList),
+		LeavesOut:       leavesOut(at, scope),
 		TakenOff:        at.NewestList.TakenOff,
 		LeftOut:         at.NewestList.LeftOut,
 		CameBy:          valueOf(at.NewestList.CameBy),
@@ -55,10 +54,10 @@ func listOf(at lists.State, scope native.CanonicalScope) *native.SessionList {
 	return list
 }
 
-func leavesOut(session string, scope native.CanonicalScope, list listentry.List) []native.SessionTopicGap {
+func leavesOut(at lists.State, scope native.CanonicalScope) []native.SessionTopicGap {
 	var out []native.SessionTopicGap
 	noneIsPrivate := visible.PrivateList{State: visible.ListWhole}
-	for _, verdict := range topics.Judge(session, scope, []string{topics.EveryTopic}, noneIsPrivate, list.Topics) {
+	for _, verdict := range topics.Judge(at.Session, scope, []string{topics.EveryTopic}, at.Log.Info.Config.Subjects, noneIsPrivate, at.NewestList.Topics) {
 		if len(verdict.LeavesOut) != 0 {
 			out = append(out, native.SessionTopicGap{Topic: verdict.Topic, What: verdict.LeavesOut})
 		}

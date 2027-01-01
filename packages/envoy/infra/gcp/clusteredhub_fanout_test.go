@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/nats"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -58,7 +57,7 @@ func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
 			user("static-everything", func(u *gcp.NATSUserArgs) {
 				u.Permissions = &gcp.PermissionsArgs{
 					Publish: nats.RulesArgs{Allow: []string{">"}, Deny: append(core.RequiredDenySubjects(),
-						bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
+						"envoy.catchup.v1.>", "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
 					Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
 				}
 			}),
