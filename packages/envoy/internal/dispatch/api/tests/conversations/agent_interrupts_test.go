@@ -1096,6 +1096,48 @@ func TestAStopReadsTheSessionsRolesAgainUntilTheListenerAnswers(t *testing.T) {
 	}
 }
 
+// A message to a role the stopping session holds, whose attempt from before the stop press is
+// pending when the stop reads which withdrawn messages are queued for a role, and which the relay
+// settles queued, naming no session, before the stop locks the message's owner, is withdrawn: the
+// stop marks that attempt, records its withdrawal and names the message in its answer.
+func TestAStopWithdrawsAMessageWhoseRoleAttemptIsQueuedAfterItsFirstRead(t *testing.T) {
+	t.Parallel()
+	stream := agentstream.NewMemory()
+	commits := storetest.NewCommitBetweenReads("d.session_id = '' and d.state = 'queued'")
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: withdrawalListenerURL(t), Tracer: commits})
+	issue := apitest.CreateInteractionIssue(t, handler, "STOP", "Test role withdrawal", "Spec").Key
+	held := seedRoleMessage(t, database, issue, withdrawalHeldRole)
+	apitest.SeedExec(t, database, "an attempt to role:"+withdrawalHeldRole+" that the relay has not settled", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		values ($1, 1, 'steer', '', 'pending', '{"kind":"user","id":"alice"}')
+	`, held)
+	apitest.SetStopped(t, stream, apitest.InterruptTestSession, held)
+	var settled int64
+	var settleErr error
+	commits.Arm(func() {
+		tag, err := database.Pool.Exec(t.Context(), `
+			update message_deliveries set state = 'queued'
+			where message_id = $1 and attempt = 1 and session_id = '' and state = 'pending'
+		`, held)
+		settled, settleErr = tag.RowsAffected(), err
+	})
+	stop := testserver.PostInterrupt(t, handler, "role turn")
+	if !commits.Fired() {
+		t.Fatal("the relay's settle did not commit at the end of the stop's read of the messages queued for a role")
+	}
+	if settleErr != nil || settled != 1 {
+		t.Fatalf("the relay's settle of the pending attempt as queued changed %d rows (%v), want 1", settled, settleErr)
+	}
+	expectInterrupt(t, stop, "role turn", agentstream.Stopped, []string{held}, "")
+	if got := readWithdrawnMessage(t, handler, held).Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateQueued || got[0].WithdrawnAt == nil {
+		t.Fatalf("attempts of the message queued for role:%s after the stop = %+v, want attempt 1 queued and withdrawn", withdrawalHeldRole, got)
+	}
+	want := model.MessageWithdrawnEventPayload{MessageID: held, Attempt: 1, SessionID: apitest.InterruptTestSession, Target: "role:" + withdrawalHeldRole, TurnID: "role turn"}
+	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+		t.Fatalf("withdrawal events = %+v, want one with payload %+v", got, want)
+	}
+}
+
 // A stop whose read of the session's roles fails still records the withdrawal of the message sent to
 // the session itself, whose attempt names the session whatever roles it holds, and answers 503
 // ENVOY_UNAVAILABLE that names it as recorded and names the message queued for a role, whose
