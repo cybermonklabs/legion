@@ -173,11 +173,14 @@ export class RoleChecks {
     if (this.shown.isKept) this.claimOwedAt = undefined;
     if (flight.word !== this.#judge.words) return;
     const own = ownEpochIn(answer);
-    if (own !== undefined && !isLeftOver) this.isWon = true;
+    const isOver = own !== undefined && this.#judge.over.has(own);
+    if (own !== undefined && !isLeftOver) {
+      this.isWon = true;
+      if (!isOver) this.claimOwedAt = undefined;
+    }
     if (request.verb !== "claim") return;
     this.isLeftOpen = isRefused && !isKept;
     if (isLast) this.isRefused = isRefused && isKept && request.request.mode === "soft";
-    const isOver = own !== undefined && this.#judge.over.has(own);
     if (isLast && isOver && this.isLostToNobodyKnown) this.claimOwedAt = undefined;
     if (isLast && this.isRefused && saysWho) this.claimOwedAt = undefined;
     if (this.heard?.kind === "lost") this.#weighsLoss(now);
