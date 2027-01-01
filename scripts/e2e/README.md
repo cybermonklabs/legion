@@ -89,7 +89,16 @@ It exits 2 on invalid input, and 3 when it reports a setup or log-collection fai
 
 ## `dispatch-compose-credential.sh`
 
-It loads its one image inside its own time: Dispatch, the identity issuer, the callout hub and the staging helper all run from `//packages/envoy:dispatch_proof_image`, the smoke image's Debian layers, account, user and environment, with `envoy-dispatch` and the web app as its only programs.
+It loads its one image inside its own time: Dispatch, the identity issuer, the callout hub and the staging helper all run from `//packages/envoy:dispatch_proof_image`.
+That image has the smoke image's account, user, environment and CA certificates, `envoy-dispatch`, and from the smoke image's Debian base only the shell and the few commands that the proof starts.
+It is small because the load takes its time from the proof's.
+`dispatch_proof_shell` in `packages/envoy/image_targets.bzl` lists what it takes from that base: the shell, `cat`, `mkdir`, `rm`, `sleep`, `stat` and `true`, the libraries that they load, and the directory `/tmp`, into which the driver copies the issuer and the hub.
+`envoy-dispatch`, the issuer and the hub are built without cgo, so they load no library of the base.
+A listed path that the base does not hold fails the image's build, which names the path.
+A path that the proof needs and the list lacks fails the proof at the step that needs it, and the message names that step.
+The reason, such as `Could not find the file /tmp in container` or `error while loading shared libraries`, is in `command-failure.log` in the test outputs or in the container's log, which the test log prints.
+Three of these steps keep no reason: `stage failed to start` (no shell), `reading PID 1's private environment` (no `cat`) and `removing daemon-side token staging` (no `rm`).
+It has no web app, so Dispatch serves only its API there, and no `curl`, so the Compose file's own health check fails in it; the driver reads `/healthz` itself.
 
 Three chains run side by side: `Dispatch inputs` creates the Dispatch volumes and databases; `NATS store` provisions the hub's stream and buckets, creates the callout hub's container, starts the issuer and the staging helper, and stages the tokens; the third has Compose resolve the unset-directory start's inputs.
 When they have ended, the unset-directory Dispatch starts.
