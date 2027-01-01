@@ -3,10 +3,14 @@ import { createProofEditor, type ProofEditorHandle } from "@legion/proof-editor"
 import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import userEvent from "@testing-library/user-event";
+import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { issueSummary } from "../../__tests__/issue-picks";
+import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -14,9 +18,12 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { documentIssueQuery } from "../../api/issue-query";
 import { liveSocketFor } from "../../api/live-socket";
+import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type { DispatchEvent } from "../../api/types";
+import { useFocusAfterPress } from "../../components/press-focus";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssueListReference } from "../refs/routes";
@@ -428,4 +435,105 @@ test("a document query displays simple labels and quotes a label containing comm
     client.clear();
     get.mockRestore();
   }
+});
+
+function PageWithTable(): ReactNode {
+  const main = useRef<HTMLElement>(null);
+  useFocusAfterPress(main);
+  return (
+    <main ref={main} tabIndex={-1}>
+      <a href="#before">A link before the table</a>
+      {drawTable("project=CORE")}
+    </main>
+  );
+}
+
+async function withTable(
+  first: () => TestPage | Promise<TestPage>,
+  body: (page: {
+    readonly answer: (next: () => TestPage | Promise<TestPage>) => void;
+    readonly readAgain: () => Promise<void>;
+    readonly sent: () => number;
+  }) => Promise<void>
+): Promise<void> {
+  let next = first;
+  const get = answerIssues(() => next());
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retryDelay: 0 } } });
+  const restoreHeight = tracksRows();
+  const stopFixup = emulateChromiumFocusFixup();
+  const mounted = mountDocument(client, () => <PageWithTable />);
+  const { queryKey } = documentIssueQuery(queryOf("project=CORE"));
+  try {
+    await body({
+      answer: (given) => {
+        get.mockClear();
+        next = given;
+      },
+      readAgain: () => act(() => client.refetchQueries({ exact: true, queryKey })),
+      sent: () => get.mock.calls.length,
+    });
+  } finally {
+    mounted.stop();
+    stopFixup();
+    restoreHeight();
+    client.clear();
+    get.mockRestore();
+  }
+}
+
+const unanswered = () => Promise.reject(noAnswer());
+const drawnRow = () => screen.queryByRole("link", { name: "CORE-1 Kept issue" });
+
+test.each(["that was loaded", "that never loaded"])(
+  "Retry of an issue table in a document %s stays while its read is out, sends one read for two presses, and gives the focus to a control of the table",
+  async (which) => {
+    const loaded = which === "that was loaded";
+    await withTable(loaded ? () => page("Kept issue") : unanswered, async (table) => {
+      if (loaded) {
+        await screen.findByRole("link", { name: "CORE-1 Kept issue" });
+        table.answer(unanswered);
+        await table.readAgain();
+      }
+      const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+      const read = Promise.withResolvers<TestPage>();
+      table.answer(() => read.promise);
+      await pressHeld(userEvent.setup(), retry, { name: "Retry", sent: table.sent });
+      expect(retry).toHaveTextContent("Retrying…");
+
+      await act(async () => read.resolve(page("Kept issue")));
+      await afterFrameAndTasks();
+      expect(drawnRow()).toBeInTheDocument();
+      expect(retry).not.toBeInTheDocument();
+      expect(document.activeElement).not.toHaveAttribute("href", "#before");
+      expect(screen.getByRole("region", { name: "Issues: Project CORE" })).toContainElement(
+        document.activeElement as HTMLElement
+      );
+    });
+  }
+);
+
+test("the rows of an issue table in a document stay when a later read gets no answer, and go when Dispatch refuses it, until it loads again", async () => {
+  await withTable(
+    () => page("Kept issue"),
+    async (table) => {
+      const row = await screen.findByRole("link", { name: "CORE-1 Kept issue" });
+      act(() => row.focus());
+      table.answer(unanswered);
+      await table.readAgain();
+      expectKept("the issues", row, "CORE-1");
+
+      table.answer(() => Promise.reject(refusal()));
+      await table.readAgain();
+      expect(drawnRow()).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+      table.answer(unanswered);
+      await table.readAgain();
+      expect(drawnRow()).toBeNull();
+
+      table.answer(() => page("Kept issue"));
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry loading issues" }));
+      expect(await screen.findByRole("link", { name: "CORE-1 Kept issue" })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+  );
 });
