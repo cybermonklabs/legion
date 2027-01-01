@@ -416,6 +416,41 @@ func TestAReaderOfTheGroupsFollowsWhatTheServiceFollows(t *testing.T) {
 		}
 	})
 
+	t.Run("with an answer that is late, since another call has read a newer record", func(t *testing.T) {
+		s := newReaderScene(t, r, onListener(7))
+		direct := s.conn
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+groupsStream)
+		s.connectsAs(r.reader, relay.URL())
+		conns := make(chan *nats.Conn, 1)
+		reader := rolestore.NewGroupReader(func() *nats.Conn { return <-conns })
+		reads := func(conn *nats.Conn) (rolestore.GroupRead, error) {
+			conns <- conn
+			return reader.ReadGroup(testwait.Context(t), bus.RoleGroupRest)
+		}
+		if got, err := reads(s.conn); err != nil || !got.Equal(onListener(7)) {
+			t.Fatalf("with the stores open the reader finds %+v (%v)", got, err)
+		}
+		relay.Arm(1000)
+		late := make(chan func(), 1)
+		go func() {
+			got, err := reads(s.conn)
+			late <- func() {
+				if err != nil || !got.Equal(onService(8)) || !got.Whole {
+					t.Errorf("the late call finds %+v (%v), want %+v and nothing that differs", got, err, onService(8))
+				}
+			}
+		}()
+		testwait.Until(t, "the late call to have its records", func() (int, bool) { return relay.Sent(), relay.Sent() > 0 })
+		for _, bucket := range bothBuckets {
+			s.writes(bucket, bus.RoleGroupRest, onService(8))
+		}
+		if got, err := reads(direct); err != nil || !got.Equal(onService(8)) {
+			t.Errorf("the other call finds %+v (%v), want %+v", got, err, onService(8))
+		}
+		relay.Arm(0)
+		testwait.Receive(t, "the end of the late call", late)()
+	})
+
 	for name, keeps := range map[string]int64{"": rolestore.KeptValues, ", and whose settings are wrong too": 1} {
 		t.Run("with a record in a store that somebody still installs"+name, func(t *testing.T) {
 			s := newReaderScene(t, r)

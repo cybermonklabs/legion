@@ -112,8 +112,7 @@ Move in this order, so that each program finds what it uses:
    The service is not ready before it has opened each store.
    Write the records into the bucket `envoy_role_groups` alone, each with the present time in seconds since 1970 (`date +%s`) as its `number`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
-   `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and because an empty bucket is as good as a lost one.
-   No program writes into `envoy_role_groups_copy` yet, so with this release it stays 1.
+   `envoy_role_service_group_stores_differ` stays 1 with this release, because no program writes into `envoy_role_groups_copy` yet, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
 
 4. The programs that send to it.
@@ -183,13 +182,12 @@ Write a group's record into the bucket `envoy_role_groups` alone, and never into
 Move no group before a release of the service fills that bucket: until then the loss of `envoy_role_groups` loses the side of every group.
 
 Each record has a `number`: the present time in seconds since 1970 (`date +%s`), or one more than the last number if that is higher.
-Each step of a move takes one more than the last number.
 The higher number is the newer record, and nothing else orders two of them.
 A record without a number counts as a spoiled one.
 
 Write it with `nats kv create` or `nats kv update`, which name the revision that they replace.
 The service takes a record that `nats kv put` wrote for one that the hub was made to store.
-It goes on with the last good one and leaves yours over it, and three such values push the good one out of the bucket.
+It goes on with the last good one and leaves yours over it, and three spoiled values in a row lose the record in that bucket.
 If the key had no good record before, every send to a role of the group hears `unavailable`.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
@@ -206,10 +204,12 @@ The service reads both and writes neither, and `roles.JoinGroup` says what count
 - Where one bucket is missing, does not answer, or has no good record or a lower number than was read before, the other bucket counts.
   No role stops.
 
-- Nobody serves the group at a process that has read two different records under one number, at once or one after the other, also while one of the buckets is silent or gone.
+- A process that has read both of two different records under one number, at once or one after the other, serves nobody in the group until it reads a higher number, also while one of the buckets is silent or gone.
+  A process that starts while one of the buckets is silent cannot know of another record there, and follows the one that it reads.
   Write the right record into the first bucket with a higher number.
 
 - Nobody serves the group while one bucket has a record of a later version than this release knows, whatever its number.
+  A process does not remember such a record: once that bucket is silent, it follows a good older record in the other one.
   Run the release that wrote it.
 
 - Nobody serves the group at a process that has read a higher `number` than is left, as after the loss of a bucket that alone had the last record.
