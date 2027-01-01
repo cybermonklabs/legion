@@ -18,4 +18,4 @@
 -- table. The statement also locks the table's TOAST table, which the runner does not lock first. So this
 -- file sets no shorter limit than the runner's (pgmigrate.LockTimeout): after deadlock_timeout PostgreSQL
 -- ends a routine autovacuum that is in the way, there too.
-alter table public.search_items set (autovacuum_vacuum_scale_factor = 0.02);
+select 1;
