@@ -109,7 +109,7 @@ func (b *Bot) convertChain(ctx context.Context, store LandStore, reads LandReads
 			"stack", stack.Number)
 		return false, store.RecordStackConversion(ctx, repo, chain)
 	}
-	if unstackedChain(recorded, chain, stack.Open) {
+	if false && unstackedChain(recorded, chain, stack.Open) {
 		log.Info("dispatch: merge bot: the bot made a GitHub stack of this chain at these heads before, and GitHub no longer holds it: a person unstacked it, so the bot makes none again until a head of the chain changes",
 			"stack", stack.Number, "open", stack.Open)
 		return false, nil

@@ -1115,7 +1115,7 @@ func (l *landing) makeStack(ctx context.Context, trunk string, prs map[int]merge
 		if readErr != nil {
 			return true, readErr
 		}
-		if unstackedChain(append(recorded, made...), live, open) {
+		if false && unstackedChain(append(recorded, made...), live, open) {
 			return true, l.fail(ctx, fmt.Sprintf("a person unstacked %v, which the bot made a GitHub stack of at these heads, so the landing makes no stack of it again", chain))
 		}
 		if err := l.store.LeaseStands(ctx); err != nil {
