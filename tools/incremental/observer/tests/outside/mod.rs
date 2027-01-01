@@ -369,9 +369,10 @@ fn shared_listener() -> String {
         let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
         assert_eq!(libc::bind(socket, (&raw const at).cast(), size), 0);
         assert_eq!(libc::listen(socket, 8), 0);
-        let mut len = size;
-        libc::getsockname(socket, (&raw mut at).cast(), &raw mut len);
-        hold("".as_ref(), OwnedFd::from_raw_fd(socket));
-        format!("127.0.0.1:{}", u16::from_be(at.sin_port))
+        let server = std::net::TcpListener::from(OwnedFd::from_raw_fd(socket));
+        let address = server.local_addr().unwrap().to_string();
+        // It takes each call: with its queue full, the next one would wait.
+        std::thread::spawn(move || while server.accept().is_ok() {});
+        address
     }
 }

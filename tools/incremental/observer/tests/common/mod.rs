@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 /// A directory of its own for one test, which goes away with it.
 pub struct Scratch {
@@ -113,6 +113,20 @@ pub fn each_alone(test: &str, count: usize) -> Option<usize> {
         assert!(end.status.success() && said.contains("1 passed"), "{said}");
     }
     None
+}
+
+/// Does this with each of these, so many at a time.
+pub fn side_by_side<T: Sync>(at_once: usize, all: &[T], does: impl Fn(&T) + Sync) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..at_once {
+            scope.spawn(|| {
+                while let Some(one) = all.get(next.fetch_add(1, Relaxed)) {
+                    does(one);
+                }
+            });
+        }
+    });
 }
 
 /// Does this with a table of descriptors of its own. The other tests of this process start programs meanwhile, and until such a
