@@ -1,8 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 
 import { tick } from "../../__tests__/fake-clock";
+import { keptLinesEntry } from "./kept-lines";
+import { KEY } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
-import type { LineKind } from "./tree-lines";
+import { editRequest, type LineKind, rowLine, storedRowId } from "./tree-lines";
 import {
   beginNew,
   KINDS,
@@ -13,6 +15,7 @@ import {
   SAVED,
   type SentBody,
   type Server,
+  STORED,
   settleAll,
   shownIn,
   storedText,
@@ -131,6 +134,25 @@ for (const kind of WORDED) {
       const only = tab();
       const key = openSaved(only);
       only.write(key, MINE);
+      await settleAll(server, [only]);
+      expect(storedText(server)).toEqual([MINE]);
+      expect(Object.keys(bodyOf(server, 0))).toEqual([kind === "post" ? "body" : "question"]);
+    }, kind));
+
+  test(`an edit of a saved ${kind} kept from an earlier build, which names no revision, goes out over other words when the server gives no words revision`, () =>
+    onIssue(async (server, tab) => {
+      server.state.words = false;
+      const stored = { id: SAVED, kind: STORED[kind] } as const;
+      const row = server.tree().rows.get(storedRowId(stored));
+      const line = row === undefined ? undefined : rowLine(row);
+      const request = editRequest(stored, MINE);
+      if (line === undefined || request === undefined) throw new Error("the saved row is drawn");
+      const before = "Words from before the row changed.";
+      const edit = { key: "edit-from-before", over: [{ text: before }], request, text: MINE };
+      const kept = [{ ...line, edit, savedText: before, text: MINE }];
+      window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify(kept));
+      const only = tab();
+      only.read();
       await settleAll(server, [only]);
       expect(storedText(server)).toEqual([MINE]);
       expect(Object.keys(bodyOf(server, 0))).toEqual([kind === "post" ? "body" : "question"]);
