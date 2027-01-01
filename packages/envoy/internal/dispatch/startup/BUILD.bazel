@@ -13,7 +13,6 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/deleteflag",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/processes",

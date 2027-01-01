@@ -14,10 +14,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deleteflag"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 )
+
+// PodReportSigner signs and checks a pod report under a purpose. The server passes its
+// auth.SigningKeys; the startup layer stands below auth and names no type of it.
+type PodReportSigner interface {
+	SignFor(purpose, payload string) string
+	VerifyFor(purpose, payload, signature string) bool
+}
 
 // FleetPodChannel carries signed, short-lived document-delete flag reports on the shared listener.
 const FleetPodChannel = "dispatch_fleet_pod"
@@ -28,7 +34,7 @@ const fleetPodPurpose = "dispatch fleet pod report v1"
 // RegistrationID is called only once the announcer is running, after the process has registered.
 type PodReportConfig struct {
 	PodName            string
-	SigningKeys        auth.SigningKeys
+	SigningKeys        PodReportSigner
 	RegistrationID     func() string
 	DocumentDeleteFile string
 }
