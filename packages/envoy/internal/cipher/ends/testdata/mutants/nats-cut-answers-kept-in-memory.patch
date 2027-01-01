@@ -1,5 +1,6 @@
-# nats-cut-answers-kept-in-memory: each auth process remembers the answers of today's servers for itself, so a new one asks about each end again before it has a connection.
+# nats-cut-answers-kept-in-memory: each auth process remembers the answers of today's servers for itself, so a new one asks about each end again.
 # package: ./cmd/cipherd/
+# must fail: TestTodaysServersAloneFinishNothing/one_process
 # must fail: TestTodaysServersAloneFinishNothing/a_restart_in_between
 --- a/packages/envoy/internal/cipher/ends/ends.go
 +++ b/packages/envoy/internal/cipher/ends/ends.go
