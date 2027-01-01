@@ -13,10 +13,10 @@ import { scopedHourPieces } from "./scoped-hours";
 import { hourMs } from "./storage";
 
 const gradesView = "events.experiment_grade_facts_scoped";
-// The projection's times are `DateTime64(3, 'UTC')` (LINUX-2194 plan v418, line 304); reading each
+// The projection's times are `DateTime64(3, 'UTC')` (the grade read's plan); reading each
 // as epoch milliseconds keeps them exact, and a column of another type fails the read rather than
 // being decoded as a time. `ci_run` is not read: it is the projection's own check that the result
-// came from the grading job ("If a result exists, its `ci_run` must agree", line 306), and Activity
+// came from the grading job ("If a result exists, its `ci_run` must agree", in the same plan), and Activity
 // has no form of it to verify.
 const gradesSql = `SELECT kind, project, measure, experiment_id, run_key, state, reason,
   toUnixTimestamp64Milli(covered_from) AS covered_from,
@@ -196,8 +196,8 @@ function gradeFailure(reason: string, failure: GradeFailure): SurfacePreparation
  * The reason in a scoped grade failure receipt, or the plain reason a failure with no receipt kept,
  * and whether the earlier read may still be served. A refusal leaves it unknown ("A piece that is
  * missing, refused or not covered makes that read unknown", INFRA-9398's API design), since the
- * caller may no longer be allowed what was kept ("Recheck revocation for both paths", LINUX-2194
- * plan v418, line 308). So does a receipt that does not parse, which cannot show it was not a
+ * caller may no longer be allowed what was kept ("Recheck revocation for both paths", the grade
+ * read's plan). So does a receipt that does not parse, which cannot show it was not a
  * refusal and gives no text of its own, since that may be a provider's payload.
  */
 export function gradeRefresh(

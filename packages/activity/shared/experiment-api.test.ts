@@ -601,7 +601,7 @@ describe("the item's answer", () => {
     ["exp_a", false],
     ["EXP-a-02", false],
     ["9lives", false],
-  ])("the experiment ID %p follows LINUX-3995's rule: %p", (id, valid) => {
+  ])("the experiment ID %p follows the launcher's rule: %p", (id, valid) => {
     expect(accepts(experimentItemSchema, { ...item(), experiment: id })).toBe(valid);
   });
 
@@ -1045,7 +1045,7 @@ describe("the item's answer", () => {
     expect(named("2026-12-26T20:05:02.000000001Z")).toBe(false);
   });
 
-  test("a record reading holds only LINUX-3995's six metric keys", () => {
+  test("a record reading holds only the record's six metric keys", () => {
     const other = changed(item(), (answer) => answer.record, {
       readings: [{ at, step: 1, values: { "checked.points": 0, "derived.rate": 1 } }],
     });

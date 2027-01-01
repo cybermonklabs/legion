@@ -165,7 +165,7 @@ export interface CollectionFacts {
  * its words. Before that, the membership reason replaces it. This read model knows a label only by
  * the writer's rows, which it keeps for a label with a tie in the data set's window; a label with
  * no tie there is unknown, and its item is NOT_FOUND too. A stored label whose ID breaks
- * LINUX-3995's rule names no experiment, so the reader leaves it out, and the list is complete
+ * the launcher's rule names no experiment, so the reader leaves it out, and the list is complete
  * without it.
  */
 export function readCollectionFromExperimentReader(
