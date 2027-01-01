@@ -40,7 +40,7 @@ chmod +x "$root/program" "$root/gitdir/git" "$root/bin/fake_test"
 real_rm=$(command -v rm)
 cat > "$work/bin/rm" << RM
 #!/usr/bin/env bash
-if [ -e "$work/rm-fails" ]; then echo "rm: refused for the test" >&2; exit 1; fi
+if [ -e "$work/rm-fails" ] && [ "\$1" = -rf ]; then echo "rm: refused for the test" >&2; exit 1; fi
 exec "$real_rm" "\$@"
 RM
 chmod +x "$work/bin/rm"
@@ -92,10 +92,17 @@ unremovable() {
   RM_FAILS=$work/rm-fails action ./program "$work/seen" "$status" 2> /dev/null || got=$?
   check "$name: exit status" "$got" "$want"
   check "$name: the program ran" "$(test -e "$work/seen/tmpdir" && echo yes || echo no)" yes
+  local kept
+  kept=$(basename "$(cat "$work/seen/tmpdir" 2> /dev/null)" .d)
+  check "$name: what the action leaves" "$(leftovers)" "$kept.d $kept.lock "
+  "$real_rm" -f "$work/rm-fails"
+  action true > /dev/null
+  check "$name: what a later action leaves" "$(leftovers)" ""
   clear_base
 }
 
 for command in "$@"; do
+  [[ $command == /* ]] || command=$PWD/$command
   label=${command##*/}
   case $label in
     *-go-test.sh)

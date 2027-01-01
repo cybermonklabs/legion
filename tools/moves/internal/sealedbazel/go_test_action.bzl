@@ -9,8 +9,9 @@ def scratch_command(run):
     and removes that directory when run exits. From before it makes the directory until it exits, the
     command and every process it starts hold a lock on <X>.lock beside it, which the kernel drops when
     the last of them exits, also when Bazel kills them. Before it makes its own directory, the command
-    removes each directory there whose lock no process holds: what a killed action left. It exits with
-    run's exit status, or 1 when run exits 0 and its directory cannot be removed. It makes a tree
+    removes each directory there whose lock no process holds: what a killed action left. When it
+    cannot remove its own directory, it keeps the lock file, so that a later action removes both. It
+    exits with run's exit status, or 1 when run exits 0 and its directory cannot be removed. It makes a tree
     owner-writable and readable before it removes it, since Bazel leaves a nested Bazel's output tree
     read-only. It needs flock.
 
@@ -38,8 +39,7 @@ def scratch_command(run):
         run,
         ")",
         "status=$?",
-        'remove "$scratch" || [ "$status" -ne 0 ] || status=1',
-        'rm -f "$lock"',
+        'if remove "$scratch"; then rm -f "$lock"; elif [ "$status" -eq 0 ]; then status=1; fi',
         'exit "$status"',
     ])
 
