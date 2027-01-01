@@ -10,10 +10,12 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { expectRootFont, setDefaultFont } from "./default-font";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, readingView, selectRow } from "./inbox-pane";
 import { asSession, openThread, seedAskThread } from "./inbox-threads";
 import { inboxRead } from "./pick-writes";
+import { hasReadingPane } from "./reading-pane";
 import { expect, test } from "./test";
 
 const PROJECT = "TWICE";
@@ -83,6 +85,19 @@ const paneApprove = (page: Page, askId: string) =>
     .locator(`[data-ask-card="${askId}"]`)
     .getByRole("button", { exact: true, name: "Approve" });
 
+async function freeAt(page: Page, control: Locator, spot: Spot): Promise<void> {
+  await control.waitFor({ state: "visible" });
+  const drawn = await control.elementHandle();
+  if (drawn === null) throw new Error("the control is not drawn");
+  await page.waitForFunction(
+    ({ control: free, spot: { x, y } }) =>
+      free.getAttribute("aria-disabled") !== "true" &&
+      free.contains(document.elementFromPoint(x, y)),
+    { control: drawn, spot },
+    { polling: "raf" }
+  );
+}
+
 async function pressTwice(
   page: Page,
   press: (page: Page, spot: Spot) => Promise<void>,
@@ -91,16 +106,7 @@ async function pressTwice(
   second: Spot = spot
 ): Promise<() => Promise<void>> {
   await press(page, spot);
-  await next.waitFor({ state: "visible" });
-  const nextControl = await next.elementHandle();
-  if (nextControl === null) throw new Error("the next item's control is not drawn");
-  await page.waitForFunction(
-    ({ control, spot: { x, y } }) =>
-      control.getAttribute("aria-disabled") !== "true" &&
-      control.contains(document.elementFromPoint(x, y)),
-    { control: nextControl, spot: second },
-    { polling: "raf" }
-  );
+  await freeAt(page, next, second);
   await press(page, second);
   return () => press(page, second);
 }
@@ -695,3 +701,117 @@ test.describe("on a phone", () => {
     await changesRefusedForANewVersion(page, asked, card, "tap");
   });
 });
+
+const HELD_WORDS = "Not approved: this appeared just as you pressed. Press again.";
+
+interface Placed {
+  readonly height: number;
+  readonly name: string;
+  readonly width: number;
+  readonly x: number;
+  readonly y: number;
+}
+
+// Every button in the card's row beside Approve, where the second of two frames draws it.
+const rowBoxes = (card: Locator): Promise<Placed[]> =>
+  card
+    .locator('[data-ask-box-controls] :is(button, [role="button"])')
+    .evaluateAll(async (controls) => {
+      for (const _ of [1, 2]) {
+        const { promise: drawn, resolve: draw } = Promise.withResolvers<number>();
+        requestAnimationFrame(draw);
+        await drawn;
+      }
+      return controls.map((control) => {
+        const { height, width, x, y } = control.getBoundingClientRect();
+        const name = control.getAttribute("aria-label") ?? control.textContent?.trim() ?? "";
+        return { height, name, width, x, y };
+      });
+    });
+
+// A spot in the card's foot, or the card where it has no foot, with no control under it.
+async function emptySpotIn(card: Locator): Promise<Spot> {
+  const foot = card.locator("[data-held-foot]");
+  const frame = (await foot.count()) === 0 ? card : foot;
+  const spot = await frame.evaluate((box) => {
+    const control =
+      'a, button, input, textarea, select, label, summary, [contenteditable], [data-held-press], [role="button"], [role="link"], [role="radio"], [role="checkbox"], [role="menuitem"], [role="option"], [role="tab"], [role="textbox"], [role="combobox"]';
+    const inControl = (at: Element): boolean => {
+      for (let up: Element | null = at; up !== null && up !== box; up = up.parentElement) {
+        if (up.matches(control)) return true;
+      }
+      return false;
+    };
+    const { bottom, left, right, top } = box.getBoundingClientRect();
+    for (let y = bottom - 3; y > top; y -= 4) {
+      for (let x = left + 3; x < right; x += 4) {
+        const at = document.elementFromPoint(x, y);
+        if (at !== null && box.contains(at) && !inControl(at)) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (spot === null) throw new Error("the card has no spot without a control");
+  return spot;
+}
+
+for (const width of [390, 1023, 1024, 1440] as const) {
+  test.describe(`at ${width} px`, () => {
+    test.use(
+      width === 390
+        ? { isMobile: true, viewport: { height: 844, width } }
+        : { viewport: { height: 900, width } }
+    );
+
+    for (const look of ["light", "dark", "32 px font"] as const) {
+      // SLOW(>=2s): seeds two documents, approves one, holds a press on the other, and waits out the hold.
+      // If this test fails because it is brittle, delete it.
+      test(`the line over a held Approve comes and goes and moves no button: ${width} px, ${look}`, async ({
+        page,
+      }) => {
+        await page.emulateMedia({ colorScheme: look === "dark" ? "dark" : "light" });
+        if (look === "32 px font") await setDefaultFont(page, 32);
+        await createProject({ default_assignee: "alice", key: PROJECT, name: "Twice" });
+        const asked = [await approval("Ledger"), await approval("Mirror")];
+        await page.goto("/");
+        if (look === "32 px font") await expectRootFont(page, 32);
+        const pane = hasReadingPane(page);
+        const [first, next] = await inListOrder(page.locator("body"), asked);
+        const card = (id: string) =>
+          (pane ? inboxPane(page) : readingView(page)).locator(`[data-ask-card="${id}"]`);
+        const approve = (id: string) =>
+          card(id).getByRole("button", { exact: true, name: "Approve" });
+        for (const id of pane ? [next, first] : [first]) {
+          await selectRow(page, id);
+          await expect(approve(id)).not.toHaveAttribute("aria-disabled", "true");
+        }
+        await expect(readingView(page)).toHaveCount(pane ? 0 : 1);
+        const press = width === 390 ? POINTERS.tap : POINTERS.click;
+
+        const spot = await centreOf(approve(first));
+        await press(page, spot);
+        await freeAt(page, approve(next), spot);
+        const before = await rowBoxes(card(next));
+        await press(page, spot);
+        const line = page.locator("[data-held-press]");
+        await expect(line).toBeVisible();
+        await expect(line).toHaveText(HELD_WORDS);
+        const during = await rowBoxes(card(next));
+        await press(page, await emptySpotIn(card(next)));
+        await expect(line).toHaveCount(0);
+        const after = await rowBoxes(card(next));
+        const layout = pane ? "pane" : "reading view";
+        console.log(`HELD-ROW ${JSON.stringify({ after, before, during, layout, look, width })}`);
+
+        expect(before.map(({ name }) => name)).toEqual(
+          expect.arrayContaining(["Reply", "More actions", "Approve", "Request changes"])
+        );
+        expect(during, "the row's buttons while the line shows").toEqual(before);
+        expect(after, "the row's buttons after the line goes").toEqual(before);
+        await expect.poll(() => stateOf(first)).toBe("answered");
+        await page.waitForTimeout(AFTER_THE_HOLD_MS);
+        expect(await stateOf(next)).toBe("open");
+      });
+    }
+  });
+}
