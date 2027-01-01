@@ -201,7 +201,7 @@ if opt['do'] in ('phrases', 'gaps'):
         x['gaps'] = sum(not p and len(w) > 1 for w, p in got); arms = {'v.search': [], 'v.match_search': []}
         for w, p in got:
             numbers = sorted({int(sure(f'select z_places.pair_number({lit(unquote(a))}, {lit(unquote(b))})')[0][0]) for a, b in p})
-            for col, out in arms.items(): one_ = f'z_places.word_pairs({col}, v.kind)'; close = f"{one_} @> '{{{','.join(map(str, numbers))}}}'::integer[]"; close = close if x['kinds'] and 'issue' not in x['kinds'] else f"({close} or {one_} @> '{{-1}}'::integer[])"; out.append(f"({col} @@ {lit(' & '.join(w))}::tsquery" + (f' and {close})' if p else ')'))
+            for col, out in arms.items(): one_ = f'z_places.word_pairs({col}, v.kind)'; close = f"{one_} @> '{{{','.join(map(str, numbers))}}}'::integer[]"; close = close if x['kinds'] and 'issue' not in x['kinds'] else f"({close} or {one_} @> '{{-1}}'::integer[])"; words_ = f"{lit(' & '.join(w))}::tsquery"; out.append(f"({col} @@ (select {words_}) and {close})" if p else f"({col} @@ {words_})")
         x['zero'], x['today'] = ('(' + ' or '.join(arms[c]) + ')' for c in ('v.search', 'v.match_search')); S_.append(x)
         for name, how in (('pairs', dict(near=x['zero'])), ('open', dict(near=x['zero'], phrase=False))): f = f'zero_{name}_{n}'; drop += f'drop function if exists z_places.{f}{GIVES};\n'; sure(f'drop function if exists z_places.{f}{GIVES};\n' + hot(f, **how))
     atexit.register(lambda: run(drop)); FORMS = ('today', 'form 0') if GAPS else ('today', "today's with the pairs", 'form 0', 'form 0 with the pairs')
