@@ -1096,6 +1096,7 @@ test("a suggestion whose Accept was refused as already decided offers no Accept 
     actionFailure: {
       decided: true,
       id: suggested.root.comment.id,
+      kind: "accept",
       message: "This suggestion was already decided.",
       retryable: false,
     },
@@ -1258,6 +1259,7 @@ test("a failed action shows its reason, with Retry only when a retry can succeed
     const view = renderCard(thread(), {
       actionFailure: {
         id: "comment-1",
+        kind: "resolve",
         message: 'ask block "a1" holds a second bullet list',
         retryable,
       },

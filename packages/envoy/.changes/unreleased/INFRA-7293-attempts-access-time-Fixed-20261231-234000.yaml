@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `envoy_dispatch_auth_duration_seconds` now counts the read that decides whether a person may see what
+  became of a message that they send once more (`POST /api/v2/messages/{id}/deliveries`).
+time: 2026-12-31T23:40:00Z
+custom:
+  Issue: INFRA-7293

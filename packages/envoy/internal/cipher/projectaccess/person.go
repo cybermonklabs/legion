@@ -30,11 +30,12 @@ type cachedPerson struct {
 	counts accesscount.Counts
 }
 
-// personUse is what one reader takes from a person's answer: how long an answer is young, and whether it
-// refuses the person what the reader asks for.
+// personUse is what one reader takes from a person's answer: how long an answer is young, whether it
+// refuses the person what the reader asks for, and whether a loss of access can make it untrue.
 type personUse struct {
 	keep    func(cachedPerson) time.Duration
 	refuses func(cachedPerson) bool
+	losable bool
 }
 
 type failedRead struct {
@@ -75,17 +76,18 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 			return CacheTTL
 		},
 		refuses: func(answer cachedPerson) bool { return answer.kind == MemberRestricted },
+		losable: !endedWithToken(ctx),
 	})
-	if err != nil {
-		if c.kept != nil && Unanswered(err) {
-			return c.keptKind(ctx, person, err)
-		}
-		return "", err
+	if err == nil && !knownKind(answer.kind) {
+		err = fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
 	}
-	if !knownKind(answer.kind) {
-		return "", fmt.Errorf("%w: %q for %s", ErrUnknownMemberKind, answer.kind, person)
+	switch {
+	case err == nil:
+		return answer.kind, nil
+	case c.kept != nil:
+		return c.keptKind(ctx, person, err)
 	}
-	return answer.kind, nil
+	return "", err
 }
 
 func knownKind(kind string) bool {
@@ -130,7 +132,11 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 }
 
 func (c *Client) personAnswer(ctx context.Context, person string, use personUse) (cachedPerson, error) {
-	basis := c.basisOf(ctx, accesscount.Person(person))
+	var basis basis
+	if use.losable || accesscount.From(ctx) != nil {
+		ctx = Expect(ctx, person)
+		basis = c.basisOf(ctx, accesscount.Person(person))
+	}
 	if isAskedNow(ctx) {
 		return c.personAnswerNow(ctx, person, use, basis)
 	}
@@ -165,8 +171,12 @@ func (c *Client) personAnswer(ctx context.Context, person string, use personUse)
 	}
 	select {
 	case <-flight.done:
-		if flight.err == nil && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
+		switch {
+		case flight.err != nil, basis.takes(flight.answer.counts, use.refuses(flight.answer)):
+		case basis.decision != nil:
 			basis.decision.Move()
+		case joined:
+			return c.personAnswerNow(ctx, person, use, basis)
 		}
 		return flight.answer, flight.err
 	case <-ctx.Done():

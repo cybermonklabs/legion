@@ -1,9 +1,11 @@
 package lookpath
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -87,6 +89,9 @@ func Kind(path string) (script, compiled bool, err error) {
 	return len(head) >= 2 && string(head[:2]) == "#!", compiled, nil
 }
 
+// ResolveSessionAgent returns the program that runs for the Oh My Pi entry at path.
+// Behind a marked wrapper it is a compiled omp.real: the one beside the wrapper, or, where an
+// image wraps Oh My Pi twice and that one is a script, the one beside path.
 func ResolveSessionAgent(path string) (string, error) {
 	agent, err := filepath.EvalSymlinks(path)
 	if err != nil || filepath.Base(agent) != "omp" {
@@ -116,17 +121,40 @@ func ResolveSessionAgent(path string) (string, error) {
 		return agent, nil
 	}
 
-	backing := agent + ".real"
-	binary, err := os.Lstat(backing)
+	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
+	compiledAt := func(backing string) (bool, error) {
+		binary, err := os.Lstat(backing)
+		if err != nil {
+			return false, err
+		}
+		binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
+		if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
+			wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
+			!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
+			return false, fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+		}
+		_, compiled, err := Kind(backing)
+		return compiled, err
+	}
+	runs := agent + ".real"
+	switch compiled, err := compiledAt(runs); {
+	case err != nil:
+		return "", err
+	case compiled:
+		return runs, nil
+	}
+	parent, _ := filepath.Split(path)
+	dir, err := filepath.EvalSymlinks(cmp.Or(parent, "."))
 	if err != nil {
 		return "", err
 	}
-	wrapperStat, wrapperOK := wrapper.Sys().(*syscall.Stat_t)
-	binaryStat, binaryOK := binary.Sys().(*syscall.Stat_t)
-	if !wrapperOK || !binaryOK || wrapperStat.Uid != binaryStat.Uid ||
-		wrapper.Mode().Perm()&0o022 != 0 || binary.Mode().Perm()&0o022 != 0 ||
-		!binary.Mode().IsRegular() || binary.Mode().Perm()&0o111 == 0 {
-		return "", fmt.Errorf("installed OMP wrapper %s must name a regular executable of the same owner at %s; neither file may be group- or world-writable", agent, backing)
+	if beside := filepath.Join(dir, "omp.real"); beside != runs {
+		switch compiled, err := compiledAt(beside); {
+		case compiled:
+			return beside, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return "", err
+		}
 	}
-	return backing, nil
+	return "", fmt.Errorf("installed OMP wrapper %s runs %s, which is not a compiled executable, and the entry %s has no compiled omp.real beside it", agent, runs, path)
 }

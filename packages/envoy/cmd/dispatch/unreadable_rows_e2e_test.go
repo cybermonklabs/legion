@@ -351,14 +351,14 @@ func TestUnreadableRowsLive(t *testing.T) {
 	settings["DISPATCH_SIGNING_KEY"] = e2eRandom(t)
 	client := openAPILiveClient(t, "127.0.0.1")
 	servers := [2]*unreadableLiveServer{
-		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
-		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, mergeBase, storetest.Empty(t), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "head", unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, false)),
+		unreadableLiveFixtures(t, rig, client, "merge base", unreadableStart(t, rig, dispatchOptions{Binary: mergeBase, EarlierBuild: true}, storetest.Empty(t), settings, false)),
 	}
 	requireLiveBuildsDiffer(t, servers[0].server.process, servers[1].server.process)
 	for _, live := range servers {
 		live.requireNoHooks(t)
 	}
-	servers[0].hooks = unreadableStart(t, rig, hooked, servers[0].server.process.databaseURL, settings, false).process
+	servers[0].hooks = unreadableStart(t, rig, dispatchOptions{Binary: hooked}, servers[0].server.process.databaseURL, settings, false).process
 	unreadableLiveSameCredentials(t, servers[0].server.process, servers[0].hooks)
 
 	for _, caller := range servers[0].callers {
@@ -1379,6 +1379,8 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 		rows[unreadableLiveAsk] = append(rows[unreadableLiveAsk], unreadableLiveRow{
 			name: "the question on " + files, relationship: conversation.relationship, id: conversation.ask, author: conversation.session, askKind: "question"})
 	}
+	l.server.exec(t, "the project of session "+unreadableLiveStranger,
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLiveStranger, capabilityLiveProject)
 	return rows
 }
 

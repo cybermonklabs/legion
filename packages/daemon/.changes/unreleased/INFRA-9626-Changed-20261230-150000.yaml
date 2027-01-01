@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Each daemon opens two more durable consumers at every start, whatever its project's privacy, `scoped_nats_intake` and `consumer_names`: `legion-go-<project>-wake-project` on the project's public wake subject, `notifications.legion.<token>.wake`, and `legion-go-<project>-private-wake` on its private one, `private.<project>.notifications.legion.wake`. A stopped agent now also wakes when its wake is stored on its project's own subject alone. Both keep these names under `consumer_names: fresh`, and `legion state` lists both.
+  Each daemon opens two more durable consumers at every start, whatever its project's privacy and `scoped_nats_intake`: `legion-go-<project>-wake-project` on the project's public wake subject, `notifications.legion.<token>.wake`, and `legion-go-<project>-private-wake` on its private one, `private.<project>.notifications.legion.wake`. A stopped agent now also wakes when its wake is stored on its project's own subject alone. `legion state` lists both.
 
   **Order of the update:** these two consumers put no order on the broker and the daemon. A daemon under a `daemon/-/-` entry of the broker starts only where the broker grants it `legion-go-<project>-wake-project`, and every Envoy release that takes such an entry does. The same daemon also opens `legion-go-<project>-kept`, whose entry in this changelog (INFRA-8537) says to move the broker first.
 
@@ -14,7 +14,7 @@ body: |-
 
   Before it takes the project's lock, the daemon reads whether a wake was applied or discarded and, for an agent or followed-topic wake, whether it knows the session. A wake that leaves it nothing to do takes no lock, so old wakes that are read again hold up no other event, and neither do the wakes of other projects' sessions on the shared subject. A new wake on the same subject still waits until its reader has passed the old ones. With PostgreSQL on a disk, that took 1 min 17 s behind 20,000 old wakes, and 1 min 39 s where the daemon knew none of their sessions. The time grows with the round trip to the database.
 
-  Under `consumer_names: fresh` an earlier release read `-private-wake` through a consumer named `legion-go-<project>-private-wake~<id>`. No daemon reads that one any more, and nothing ends it. It holds back no message. An operator deletes it with the operator's login, which may delete a consumer only while a writer hold stands.
+  A daemon of an earlier release that ran with `consumer_names: fresh` read `-private-wake` through a consumer named `legion-go-<project>-private-wake~<id>`. No daemon reads that one any more, and nothing ends it. It holds back no message. An operator deletes it with the operator's login, which may delete a consumer only while a writer hold stands.
 time: 2026-12-30T15:00:00Z
 custom:
   Issue: INFRA-9626

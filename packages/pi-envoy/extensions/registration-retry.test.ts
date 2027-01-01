@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { LISTENER_CALL_ATTEMPTS, SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
+import { messageFor } from "@legion/envoy-client/errors";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { rememberedTopics } from "@legion/envoy-client/stream-topics";
 import {
@@ -15,6 +16,9 @@ import {
   WITHIN_MS,
 } from "@legion/envoy-client/test/registration-outage";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
+import { claimRoleAgainOnBusy, roleClaimWords } from "@legion/pi-shared/legion-claim-core";
+import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
+import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { resolveSubagentTopicRelay, type SubagentTopicTarget } from "../src/envoy-session";
 import { peer } from "../test/consumer-delivery-session";
@@ -22,6 +26,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   followedTopics,
+  onPassClock,
   type PiFixture,
   rowProbe,
   sessionContext,
@@ -124,6 +129,7 @@ async function withOutageHost<T>(
       return answer;
     }
     if (answer === "accept") {
+      failedAttempts.delete(registration.sessionID);
       sent.push({ atMs, sessionID: registration.sessionID, accepted: true });
       return responseWithRegistration(input, init, {});
     }
@@ -911,7 +917,7 @@ describe("envoy OMP extension", () => {
                   .map(({ atMs, accepted }) => ({ atMs, accepted }))
               ).toEqual([{ atMs: 2_000, accepted: false }]);
               expect(await subscribed).toMatchObject({
-                details: { added: [], registrationError: expect.any(String) },
+                details: { added: [], registration_error: expect.any(String) },
               });
               const next = received.filter(({ sessionID }) => sessionID === B);
               expect(next.length).toBeGreaterThan(0);
@@ -964,8 +970,8 @@ describe("envoy OMP extension", () => {
               expect(await subscribed).toMatchObject({
                 details:
                   reason === "stay"
-                    ? { added: [], refused: [topic] }
-                    : { added: [], registrationError: expect.any(String) },
+                    ? { added: [], refused: [{ topic, reason: "topic_not_in_project" }] }
+                    : { added: [], registration_error: expect.any(String) },
               });
               if (reason !== "stay") {
                 const next = received.filter(({ sessionID }) => sessionID === B);
@@ -1007,7 +1013,7 @@ describe("envoy OMP extension", () => {
                 details:
                   answer === "accept"
                     ? { added: [topic] }
-                    : { added: [topic], registrationError: expect.any(String) },
+                    : { added: [topic], registration_error: expect.any(String) },
               });
               const later = received.filter(({ atMs }) => atMs >= 2_000);
               expect(later.length).toBeGreaterThan(0);
@@ -1673,7 +1679,10 @@ describe("envoy OMP extension", () => {
           expect({
             refused: answered.details.refused,
             notices: session.notices(FIRST),
-          }).toEqual({ refused: [FIRST], notices: 1 });
+          }).toEqual({
+            refused: [{ topic: FIRST, reason: "topic_not_in_project" }],
+            notices: 1,
+          });
         })
       )
     );
@@ -1762,7 +1771,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: answered.details.registrationError,
+            failed: answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: undefined, unsubscribed: true });
         })
@@ -1779,7 +1788,7 @@ describe("envoy OMP extension", () => {
           await session.tool("envoy_unsubscribe", { topics: [FIRST] });
           expect({
             added: answered.details.added,
-            failed: typeof answered.details.registrationError,
+            failed: typeof answered.details.registration_error,
             unsubscribed: session.unsubscribed.includes(FIRST),
           }).toEqual({ added: [FIRST], failed: "string", unsubscribed: true });
         })
@@ -1905,7 +1914,7 @@ describe("envoy OMP extension", () => {
     );
 
     test(
-      "a topic whose tool's registration met a 503 stays out of the session file's record, so a return to the session after a switch away does not carry it",
+      "a topic whose tool's registration met a 503 is in the session file's record, and a return to the session after a switch away carries it",
       inRow(() =>
         withToolTopics(
           "tool-topic-failed-return",
@@ -1917,16 +1926,20 @@ describe("envoy OMP extension", () => {
             const onReturn = await awayAndBack(session, "ses_tool_topic_failed_return_b");
             expect({
               added: answered.details.added,
+              error: typeof answered.details.registration_error,
+              saved: answered.details.saved,
               remembered,
               followed: (await session.followed()).includes(FIRST),
               registeredOnReturn: onReturn.length > 0,
               carriedOnReturn: onReturn.some(({ topics }) => topics.includes(FIRST)),
             }).toEqual({
               added: [FIRST],
-              remembered: false,
-              followed: false,
+              error: "string",
+              saved: undefined,
+              remembered: true,
+              followed: true,
               registeredOnReturn: true,
-              carriedOnReturn: false,
+              carriedOnReturn: true,
             });
           },
           { transcripts: true }
@@ -2078,4 +2091,438 @@ describe("envoy OMP extension", () => {
       )
     );
   });
+});
+
+const WORKER_ROLE = "legion-acme-repo-1-implementer";
+const REGISTERED_NOTE = "envoy: this session is registered";
+
+interface ClaimingWorker {
+  readonly session: string;
+  readonly host: OutageHost;
+  readonly lines: readonly string[];
+  readonly rolePaths: readonly string[];
+  readonly holder: () => string | undefined;
+  readonly takenBy: (session: string) => void;
+  readonly claim: (failed?: () => void) => {
+    readonly landed: Promise<void>;
+    readonly ended: () => boolean;
+  };
+}
+
+async function withClaimingWorker(
+  query: string,
+  answer: () => Answer | Response | Promise<Answer | Response>,
+  body: (worker: ClaimingWorker) => Promise<void>
+): Promise<void> {
+  const session = `ses_${query.replaceAll("-", "_")}`;
+  const lines: string[] = [];
+  const rolePaths: string[] = [];
+  let holder: string | undefined;
+  await withOutageHost(
+    {
+      query,
+      firstID: session,
+      startMs: 0,
+      answer,
+      other: (url) => {
+        const conditional = url.pathname === "/v1/roles/set-if-holder";
+        if (!conditional && url.pathname !== "/v1/roles/set") return undefined;
+        rolePaths.push(url.pathname);
+        if (conditional && holder !== undefined && holder !== session) {
+          return Response.json(
+            { error: `role ${WORKER_ROLE} is held`, role: WORKER_ROLE, holder },
+            { status: 409 }
+          );
+        }
+        holder = session;
+        return claimGranted(session, WORKER_ROLE);
+      },
+    },
+    async (host) => {
+      await host.start();
+      await body({
+        session,
+        host,
+        lines,
+        rolePaths,
+        holder: () => holder,
+        takenBy: (other) => {
+          holder = other;
+        },
+        claim: (failed) => {
+          let ended = false;
+          const landed = claimRoleAgainOnBusy(
+            (retryState) =>
+              claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
+            roleClaimWords(WORKER_ROLE),
+            {
+              log: (line) => {
+                lines.push(line);
+                failed?.();
+              },
+              firstDelayMs: 1,
+            }
+          ).finally(() => {
+            ended = true;
+          });
+          landed.catch(() => undefined);
+          return { landed, ended: () => ended };
+        },
+      });
+    }
+  );
+}
+
+const refusedConnection = (): never => {
+  throw Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
+    code: "ECONNREFUSED",
+  });
+};
+const timedOut = (): never => {
+  throw new DOMException("The operation timed out.", "TimeoutError");
+};
+const consumerFailure = (): Response =>
+  Response.json(
+    {
+      error: "the session consumer of this session could not be read or created",
+      reason: "consumer_error",
+    },
+    { status: 503 }
+  );
+
+describe("a role claim made while the session cannot register", () => {
+  for (const { query, cause, reason, fail } of [
+    {
+      query: "claim-refused",
+      cause: "a refused connection",
+      reason: "ECONNREFUSED",
+      fail: refusedConnection,
+    },
+    {
+      query: "claim-timed-out",
+      cause: "a listener that gives no answer in time",
+      reason: "TimeoutError",
+      fail: timedOut,
+    },
+    {
+      query: "claim-503",
+      cause: "a listener that answers 503",
+      reason: "listener overloaded",
+      fail: (): Answer => "unavailable",
+    },
+    {
+      query: "claim-consumer",
+      cause: "a listener that cannot make the session's consumer",
+      reason: "consumer_error",
+      fail: consumerFailure,
+    },
+  ]) {
+    test(
+      `is made again after ${cause}, each failed try on one line with its reason, until it lands once`,
+      inRow(async () => {
+        let down = true;
+        await withClaimingWorker(
+          query,
+          () => (down ? fail() : "accept"),
+          async (worker) => {
+            const claim = worker.claim();
+            await until(
+              "two failed tries, or the claim's end",
+              rowProbe(() => worker.lines.length >= 2 || claim.ended())
+            );
+            expect(claim.ended()).toBe(false);
+            expect(worker.rolePaths).toEqual([]);
+
+            down = false;
+            await settled("the claim to land", claim.landed);
+            expect(worker.holder()).toBe(worker.session);
+            expect(worker.rolePaths).toHaveLength(1);
+            for (const line of worker.lines) expect(line).toContain(reason);
+          }
+        );
+      })
+    );
+  }
+
+  test(
+    "is made again while the session has no relay subject, until it lands once",
+    inRow(async () => {
+      natsState.failConnects = Number.POSITIVE_INFINITY;
+      await withClaimingWorker(
+        "claim-no-relay",
+        () => "accept",
+        async (worker) => {
+          const claim = worker.claim();
+          await until(
+            "two failed tries, or the claim's end",
+            rowProbe(() => worker.lines.length >= 2 || claim.ended())
+          );
+          expect(claim.ended()).toBe(false);
+          expect(worker.host.sent).toEqual([]);
+
+          natsState.failConnects = 0;
+          await settled("the claim to land", claim.landed);
+          expect(worker.holder()).toBe(worker.session);
+          expect(worker.rolePaths).toHaveLength(1);
+        }
+      );
+    })
+  );
+
+  test(
+    "leaves the role with a session that took it meanwhile, and ends",
+    inRow(async () => {
+      let down = true;
+      await withClaimingWorker(
+        "claim-taken-meanwhile",
+        () => (down ? "unreached" : "accept"),
+        async (worker) => {
+          const claim = worker.claim();
+          await until(
+            "a failed try, or the claim's end",
+            rowProbe(() => worker.lines.length >= 1 || claim.ended())
+          );
+          worker.takenBy("ses_other");
+          down = false;
+          const refused = await settled(
+            "the claim to end",
+            claim.landed.then(
+              () => undefined,
+              (error: unknown) => error
+            )
+          );
+          expect(messageFor(refused)).toContain("ses_other");
+          expect(worker.holder()).toBe("ses_other");
+          expect(worker.rolePaths).toEqual(["/v1/roles/set-if-holder"]);
+        }
+      );
+    })
+  );
+
+  test(
+    "ends naming the stop when the session stops with its registration on the wire, and claims nothing",
+    inRow(async () => {
+      const release = Promise.withResolvers<void>();
+      let onWire = 0;
+      let holding = false;
+      await withClaimingWorker(
+        "claim-stopped-on-wire",
+        async () => {
+          if (!holding) return "accept";
+          onWire += 1;
+          await release.promise;
+          return "unreached";
+        },
+        async (worker) => {
+          holding = true;
+          const claim = worker.claim();
+          await until(
+            "the claim's registration on the wire",
+            rowProbe(() => onWire > 0)
+          );
+          const stopping = Promise.resolve(
+            worker.host.fixture.handlers.get("session_shutdown")?.({}, worker.host.context)
+          );
+          release.resolve();
+          const refused = await settled(
+            "the claim to end",
+            claim.landed.then(
+              () => undefined,
+              (error: unknown) => error
+            )
+          );
+          await settled("the session's stop to end", stopping);
+          expect(claimRefusedForStop(refused)).toBe(true);
+          expect(worker.lines).toEqual([]);
+          expect(worker.rolePaths).toEqual([]);
+        }
+      );
+    })
+  );
+
+  test(
+    "is cancelled at a pass deadline of 5 s beside a heartbeat of 5 s, and is made again only once that request has ended",
+    inRow(async () => {
+      const EACH_MS = 5_000;
+      const RETRY_MS = 1_000;
+      const session = "ses_claim_given_up";
+      const ended = Promise.withResolvers<void>();
+      const lines: string[] = [];
+      let asked = 0;
+      await withEnvoyTimings({ heartbeatMs: EACH_MS, passDeadlineMs: EACH_MS }, () =>
+        withOutageHost(
+          {
+            query: "claim-given-up",
+            firstID: session,
+            startMs: 0,
+            answer: () => "accept",
+            other: async (url, _timeline, init) => {
+              if (!url.pathname.startsWith("/v1/roles/set")) return undefined;
+              asked += 1;
+              if (asked > 1) return claimGranted(session, WORKER_ROLE);
+              await ended.promise;
+              throw init?.signal?.reason;
+            },
+          },
+          async (host) => {
+            await host.start();
+            await onPassClock(async (clock) => {
+              const claiming = claimRoleAgainOnBusy(
+                (retryState) =>
+                  claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
+                roleClaimWords(WORKER_ROLE),
+                { log: (line) => lines.push(line), firstDelayMs: RETRY_MS }
+              );
+              await clock.hold("the claim to reach the listener", () => asked === 1);
+              await clock.advance(EACH_MS);
+              await clock.hold("the claim to be given up", () => lines.length === 1);
+              await host.timeline.run(() => EACH_MS, settle);
+              const registered = host.sent.length;
+              await clock.advance(RETRY_MS);
+              await clock.hold("the next try to register", () => host.sent.length > registered);
+              await clock.turns(50, "the next try to ask for the role too early", () => asked > 1);
+              expect(asked).toBe(1);
+              ended.resolve();
+              await clock.stepping("the claim to land", claiming, EACH_MS);
+              expect(asked).toBe(2);
+              expect(lines).toHaveLength(1);
+            });
+          }
+        )
+      );
+    })
+  );
+
+  for (const { query, when, handBacksRefused } of [
+    { query: "claim-after-new", when: "the listener is back", handBacksRefused: 0 },
+    {
+      query: "claim-after-new-hand-back-fails",
+      when: "the listener takes hand-backs again, and names the earlier session until then",
+      handBacksRefused: 2 * LISTENER_CALL_ATTEMPTS,
+    },
+  ]) {
+    test(
+      `after a /new in an outage takes the role from the session it left, once ${when}`,
+      inRow(async () => {
+        const left = `ses_left_${handBacksRefused}`;
+        const next = `ses_next_${handBacksRefused}`;
+        const lines: string[] = [];
+        const freed: string[] = [];
+        let down = false;
+        let refusals = handBacksRefused;
+        let holder: { readonly session: string; readonly process: string } | undefined;
+        await withOutageHost(
+          {
+            query,
+            firstID: left,
+            startMs: 0,
+            answer: () => (down ? refusedConnection() : "accept"),
+            other: (url, _timeline, init) => {
+              if (url.pathname === "/v1/interests/unsubscribe") {
+                if (down) refusedConnection();
+                const release = JSON.parse(String(init?.body));
+                if (!release.topics.includes(`notifications.role.${WORKER_ROLE}`)) {
+                  return response({});
+                }
+                if (refusals-- > 0) refusedConnection();
+                if (
+                  holder?.session === release.session_id &&
+                  holder?.process === release.client_instance_id
+                ) {
+                  freed.push(release.session_id);
+                  holder = undefined;
+                }
+                return response({});
+              }
+              const conditional = url.pathname === "/v1/roles/set-if-holder";
+              if (!conditional && url.pathname !== "/v1/roles/set") return undefined;
+              if (down) refusedConnection();
+              const claim = JSON.parse(String(init?.body));
+              if (conditional && holder !== undefined && holder.session !== claim.session_id) {
+                return Response.json(
+                  { error: "the role is held", role: WORKER_ROLE, holder: holder.session },
+                  { status: 409 }
+                );
+              }
+              holder = { session: claim.session_id, process: claim.client_instance_id };
+              return claimGranted(claim.session_id, WORKER_ROLE);
+            },
+          },
+          async (host) => {
+            await host.start();
+            await claimEnvoyRole(left, WORKER_ROLE, host.context);
+            down = true;
+            await settled("the /new to end", host.switchTo(next, "new"));
+            let ended = false;
+            const landed = claimRoleAgainOnBusy(
+              (retryState) =>
+                claimEnvoyRole(next, WORKER_ROLE, host.context, undefined, retryState),
+              roleClaimWords(WORKER_ROLE),
+              { log: (line) => lines.push(line), firstDelayMs: 1 }
+            ).finally(() => {
+              ended = true;
+            });
+            await until(
+              "a failed try, or the claim's end",
+              rowProbe(() => lines.length >= 1 || ended)
+            );
+            expect(holder?.session).toBe(left);
+
+            const inOutage = lines.length;
+            down = false;
+            await settled("the claim to land", landed);
+            expect(holder?.session).toBe(next);
+            expect(freed).toEqual([left]);
+            const waited = lines.slice(inOutage).filter((line) => line.includes(left));
+            expect(waited).toHaveLength(handBacksRefused / LISTENER_CALL_ATTEMPTS);
+          }
+        );
+      })
+    );
+  }
+
+  for (const { query, first, run } of [
+    {
+      query: "claim-registers-first",
+      first: "the claim's own retry",
+      run: async (worker: ClaimingWorker, restore: () => void) => {
+        await settled("the claim to land", worker.claim(restore).landed);
+        expect(worker.lines).toHaveLength(1);
+      },
+    },
+    {
+      query: "start-registers-first",
+      first: "the start's retry",
+      run: async (worker: ClaimingWorker, restore: () => void) => {
+        restore();
+        await worker.host.run(() => START_CADENCE_MS);
+        expect(worker.host.sent.filter(({ accepted }) => accepted)).toHaveLength(1);
+        await settled("the claim to land", worker.claim().landed);
+        expect(worker.lines).toEqual([]);
+      },
+    },
+  ]) {
+    test(
+      `a registration that ${first} gets accepted ends the retries of both`,
+      inRow(async () => {
+        let down = true;
+        await withClaimingWorker(
+          query,
+          () => (down ? "unreached" : "accept"),
+          async (worker) => {
+            await run(worker, () => {
+              down = false;
+            });
+            const sent = worker.host.sent.length;
+            await worker.host.run(() => 5 * START_CADENCE_MS);
+            expect(worker.host.sent).toHaveLength(sent);
+            expect(worker.rolePaths).toHaveLength(1);
+            expect(
+              worker.host.notes.filter(({ message }) => message === REGISTERED_NOTE)
+            ).toHaveLength(1);
+          }
+        );
+      })
+    );
+  }
 });

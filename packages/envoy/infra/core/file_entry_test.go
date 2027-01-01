@@ -83,3 +83,19 @@ func TestFileEntryOfAnotherFormIsRefusedByEachReadOfTheFile(t *testing.T) {
 		require.False(t, set)
 	})
 }
+
+// The reported level is a mark by itself: a file that lost the level's queue and its name in auth_users
+// is refused with an envoy-file entry as it is without one.
+func TestFileEntryHidesNoReportedLevel(t *testing.T) {
+	t.Parallel()
+	text := replacedOnce(t, golden(t, "authorization-login-level-1.golden"), "$SYS.REQ.USER.AUTH envoy-auth-1", "$SYS.REQ.USER.AUTH")
+	text = replacedOnce(t, text, `, "envoy-login-level-1"]`, "]")
+	named, err := natslayout.WithFileEntry("example-config", []byte(text))
+	require.NoError(t, err)
+	require.Contains(t, string(named), `"envoy-login-level": "1", "envoy-file"`)
+	for _, file := range [][]byte{[]byte(text), named} {
+		_, set, err := core.LoginLevelOf(file)
+		require.ErrorContains(t, err, "server_metadata reports login level 1")
+		require.False(t, set)
+	}
+}

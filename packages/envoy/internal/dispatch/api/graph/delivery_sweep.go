@@ -1,0 +1,131 @@
+package graph
+
+import (
+	"context"
+
+	"fmt"
+	"log/slog"
+
+	"sync"
+	"sync/atomic"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+
+	"github.com/sjawhar/envoy/poolguard"
+)
+
+const deliverySweepWorkers = 4
+
+func (s *Server) SendOwedSideQuestions(ctx context.Context, owed []string) (wait func() error) {
+	if len(owed) == 0 {
+		return func() error { return nil }
+	}
+	if apiMoveCore.SweepStopped(ctx) {
+		return func() error { return core.ErrSweepCutoff }
+	}
+	slog.Info("dispatch: resume side questions a process left owed", "questions", len(owed))
+	workers := min(deliverySweepWorkers, len(owed))
+	pending := make(chan string, workers)
+	ready := make(chan struct{}, workers)
+	var sends sync.WaitGroup
+	var taken atomic.Int64
+	for range workers {
+		ready <- struct{}{}
+		sends.Go(func() {
+			for definitionID := range pending {
+				if !apiMoveCore.SweepStopped(ctx) {
+					worker, err := poolguard.ForConcurrentRead(ctx)
+					if err == nil {
+						err = s.ResumeSideQuestion(worker, context.WithoutCancel(worker), definitionID)
+					}
+					failure := core.SweepPassError(ctx, err)
+					if failure != nil {
+						slog.Error("dispatch: resume an owed side question", "definition", definitionID, "error", failure)
+					}
+					if err == nil || failure != nil {
+						taken.Add(1)
+					}
+				}
+				ready <- struct{}{}
+			}
+		})
+	}
+	sends.Go(func() {
+		defer close(pending)
+		for _, definitionID := range owed {
+			if apiMoveCore.SweepStopped(ctx) {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ready:
+			}
+			if apiMoveCore.SweepStopped(ctx) {
+				return
+			}
+			pending <- definitionID
+		}
+	})
+	return func() error {
+		sends.Wait()
+		if taken.Load() < int64(len(owed)) {
+			return core.ErrSweepCutoff
+		}
+		return nil
+	}
+}
+
+func (s *Server) OwedSideQuestions(ctx context.Context) ([]string, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select id::text from definitions
+		where agent_answer is null and `+core.SideQuestionClaimable+`
+		  and created_at < now() - $1::interval and created_at + $2::interval > now()
+		order by created_at
+		limit $4
+	`, core.IntervalOf(dispatchenvoy.CallWindow), core.IntervalOf(core.SideQuestionWait), core.IntervalOf(core.SideQuestionClaimBound), s.SweepBatchSize())
+	if err != nil {
+		return nil, fmt.Errorf("read the owed side questions: %w", err)
+	}
+	questions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the owed side questions: %w", err)
+	}
+	return questions, nil
+}
+
+const lapsedSideQuestion = apiMoveCore.SideQuestionClaimable + ` and (agent_answer is not null or created_at + $1::interval <= now())`
+
+func (s *Server) SettleLapsedSideQuestions(ctx context.Context) error {
+	var total int64
+	defer func() {
+		if total > 0 {
+			slog.Info("dispatch: settled side questions whose wait ended or that an answer reached", "definitions", total)
+		}
+	}()
+	for {
+		if core.SweepStopped(ctx) {
+			return core.ErrSweepCutoff
+		}
+		settled, err := s.Deps.Store.Pool.Exec(ctx, `
+			update definitions set `+core.SettleUnsentSideQuestionSet+`
+			where `+lapsedSideQuestion+` and id in (
+				select id from definitions
+				where `+lapsedSideQuestion+`
+				order by created_at
+				limit $2
+			)`, core.IntervalOf(core.SideQuestionWait), s.SweepBatchSize(), core.IntervalOf(core.SideQuestionClaimBound))
+		if err != nil {
+			return fmt.Errorf("settle the side questions nothing sends any more: %w", err)
+		}
+		total += settled.RowsAffected()
+		if settled.RowsAffected() < int64(s.SweepBatchSize()) {
+			return nil
+		}
+	}
+}

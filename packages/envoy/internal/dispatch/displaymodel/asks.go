@@ -109,6 +109,12 @@ type AskWriteV2 struct {
 	ScopeArtifactID string              `json:"scope_artifact_id,omitempty"`
 }
 
+// AskEditV2 is the answer to an edit of an ask on /api/v2.
+type AskEditV2 struct {
+	AskWriteV2
+	WordsRevision string `json:"words_revision" description:"The revision of the ask's words, for the words_revision of the next reword."`
+}
+
 type AskV2 struct {
 	AskWriteV2
 	Thread *AskThread `json:"thread,omitempty"`

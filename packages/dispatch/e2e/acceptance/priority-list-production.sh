@@ -38,7 +38,6 @@ readonly agent_prefix=priority-list-production probe_route=/api/v1/issues
 
 work_dir
 trap 'rm -rf "$work"' EXIT
-printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 
 probe_first_answer() {
   local issues
