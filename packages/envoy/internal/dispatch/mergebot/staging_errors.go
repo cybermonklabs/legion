@@ -45,12 +45,6 @@ func stagingStallReason(s Staging, now time.Time) string {
 	return ""
 }
 
-// buildStallReason is why a staging tested on the build service ends stalled after a pass that
-// failed: its push is sent and no bot's read of its build gave no error (StagingPush.BuildReadAt)
-// for StagingStallAfter since the send or the last such read. A read of one bot counts for every
-// bot, so a bot whose reads all fail does not end a build that another bot reads. The store ends
-// the staging only while the push's journal holds no start of a Job (BuildStartKinds): a started
-// build that no bot can read is not ended here.
 func buildStallReason(s Staging, now time.Time) string {
 	if s.Tester != TesterBuild || s.SHA == "" || len(s.Pushes) == 0 {
 		return ""

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// sentBuildStaging is a staging tested on the build service whose first push is sent.
 func sentBuildStaging(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 	t.Helper()
 	s, p := openStore(t)
@@ -201,13 +200,11 @@ func TestABuildJobStartWaitsForTheStagingRowAStalledEndHolds(t *testing.T) {
 	}
 }
 
-// stalledEnd is what a stalled end gave.
 type stalledEnd struct {
 	ended bool
 	err   error
 }
 
-// endStalled ends g stalled from judged in a goroutine, and gives what the end gave.
 func endStalled(ctx context.Context, s *mergebotstore.Store, g, judged mergebot.Staging) <-chan stalledEnd {
 	ends := make(chan stalledEnd, 1)
 	go func() {
@@ -217,8 +214,6 @@ func endStalled(ctx context.Context, s *mergebotstore.Store, g, judged mergebot.
 	return ends
 }
 
-// returnsOrWaits waits until done gives a value, or a backend of the test's database waits for a
-// lock in a statement that starts like statement, and gives done's value and whether it gave one.
 func returnsOrWaits[T any](t *testing.T, p *store.Pool, done <-chan T, statement string) (T, bool) {
 	t.Helper()
 	var got T
@@ -305,7 +300,6 @@ func TestAJobStartHoldsTheStagingRowUntilItsWriteCommits(t *testing.T) {
 			s, p, g := sentBuildStaging(t)
 			ctx := t.Context()
 			judged := inFlight(t, s, g.Repo)
-			// A lock of the journal holds the start's write after the start took the staging's row.
 			journal, err := p.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
@@ -350,7 +344,6 @@ func TestAStalledEndWaitsForAStampThatHoldsTheStagingRow(t *testing.T) {
 	s, p, g := sentBuildStaging(t)
 	ctx := t.Context()
 	judged := inFlight(t, s, g.Repo)
-	// A lock of the pushes holds the stamp's write after the stamp took the staging's row.
 	pushes, err := p.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

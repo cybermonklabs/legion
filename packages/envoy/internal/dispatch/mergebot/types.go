@@ -414,15 +414,13 @@ type StagingCooldown struct {
 
 // StagingPush is a persisted intent, written before the worker pushes its ref.
 type StagingPush struct {
-	N           int
-	Ref         string
-	Reason      string
-	IntendedAt  time.Time
-	SentAt      time.Time
-	CompletedAt time.Time
-	Run         int64
-	// BuildReadAt is the database time of the last pass of any bot whose read of the push's build
-	// on the build service gave no error: zero where none did, or the push is not sent.
+	N            int
+	Ref          string
+	Reason       string
+	IntendedAt   time.Time
+	SentAt       time.Time
+	CompletedAt  time.Time
+	Run          int64
 	BuildReadAt  time.Time
 	HasRetry     bool
 	Retry        []RetryPair

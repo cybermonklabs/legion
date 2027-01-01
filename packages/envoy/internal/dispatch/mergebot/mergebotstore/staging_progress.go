@@ -10,11 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// stagingProgressMatches says whether staging id still holds expected, in the transaction of its
-// stalled end, which holds the staging's row (transition). It also refuses where the push's build
-// journal holds a start of a Job (mergebot.BuildStartKinds). A start of a Job of a staging in flight
-// waits for the staging's row (AppendBuildEvent), so one written before this read is in it, and one
-// written after the end is written after the staging ended.
 func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, expected mergebot.StagingProgress) (bool, error) {
 	var sha string
 	var sent, completed, read *time.Time
@@ -33,21 +28,13 @@ func stagingProgressMatches(ctx context.Context, tx pgx.Tx, repo string, id uuid
 		sameTime(read, expected.BuildReadAt) && lost == expected.Lost && timedOut == expected.TimedOut, nil
 }
 
-// rowLockKeyShare is the row lock that a start of a Job and a read stamp take on the row of their
-// staging in flight (lockInFlightStaging): it waits for a stalled end's FOR UPDATE (transition) and
-// for no other start or stamp.
 const rowLockKeyShare = "key share"
 
-// lockInFlightStaging takes the row of staging id of repo, while the staging is in flight, in tx with
-// the row lock mode, and answers whether it took it. The take waits for a holder past the role's
-// default statement_timeout (store.ExecLockWaitTag): a stalled end holds the row for its whole
-// transaction.
 func lockInFlightStaging(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, mode string) (bool, error) {
 	tag, err := store.ExecLockWaitTag(ctx, tx, `select from merge_bot_stagings where repo=$1 and id=$2 and ended_at is null for `+mode, repo, id)
 	return tag.RowsAffected() > 0, err
 }
 
-// sameTime says whether a nullable stored time is at, where a null is the zero time.
 func sameTime(stored *time.Time, at time.Time) bool {
 	if stored == nil {
 		return at.IsZero()

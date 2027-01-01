@@ -677,8 +677,6 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 	if err != nil {
 		return false, err
 	}
-	// A read that is not due returns here too: it gives no error only while this process's last due
-	// read gave none (readAgain), and the time that read set has not come.
 	if dbNow.Sub(push.BuildReadAt) >= BuildReadStampEvery {
 		if err := b.Stagings.RecordBuildRead(ctx, s.Repo, s.ID, push.N); err != nil {
 			t.log().Warn("dispatch: merge bot: could not record a good read of the build", "repo", s.Repo, "staging", s.ID, "push", push.N, "error", err)

@@ -43,8 +43,6 @@ type StagingStore interface {
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
-	// RecordBuildRead stamps push n of staging id, when it is sent, with the database time of a
-	// pass whose read of its build on the build service gave no error (StagingPush.BuildReadAt).
 	RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error
 	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)

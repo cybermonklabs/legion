@@ -12,10 +12,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// stallStore is the store that the bots of one rig share, as the replicas of a deployment share
-// the database. Like mergebotstore, RecordBuildRead stamps the push with the database clock (the
-// rig's now), and EndStalledStaging ends the staging only while it still holds the progress the
-// caller judged from and the push's journal holds no start of a Job.
 type stallStore struct {
 	*buildStagings
 	journal   *memJournal
@@ -69,7 +65,6 @@ func (stallGroups) LastGroup(context.Context, string) (Group, bool, error) {
 
 var errStallNoAnswer = errors.New("the manager gave no answer")
 
-// unansweringManager is the build service's manager as a replica whose reads of it all fail sees it.
 type unansweringManager struct{ BuildManager }
 
 func (unansweringManager) CreateJob(context.Context, json.RawMessage) (string, string, error) {
@@ -88,21 +83,16 @@ func (unansweringManager) Workload(context.Context, string) (BuildWorkload, bool
 	return BuildWorkload{}, false, errStallNoAnswer
 }
 
-// sentStall gives the rig's push its send at the rig's now, and the store its bots share.
 func (r *buildRig) sentStall() *stallStore {
 	r.push.SentAt = r.now
 	r.s.Pushes = []StagingPush{r.push}
 	return &stallStore{buildStagings: &buildStagings{staging: &r.s}, journal: r.jr, now: func() time.Time { return r.now }}
 }
 
-// replica is a bot of the deployment that shares store, with tester as its build tester (nil for
-// a bot that has none).
 func (r *buildRig) replica(store *stallStore, tester *BuildTester) *Bot {
 	return &Bot{Modes: Modes{r.s.Repo: ModeStage}, Store: stallGroups{}, Stagings: store, BuildTester: tester, NewStagingTester: TesterBuild}
 }
 
-// otherProcess is a second build tester beside the rig's, on the same journal and the same build
-// service, with edit applied. It holds nothing of the rig's tester in memory.
 func (r *buildRig) otherProcess(edit func(*BuildTester)) *BuildTester {
 	old := r.tester
 	tester := &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
@@ -113,8 +103,6 @@ func (r *buildRig) otherProcess(edit func(*BuildTester)) *BuildTester {
 	return tester
 }
 
-// stallPass is one step of b on the rig's staging: up to StagingTransitionsPerStep moves, each
-// from the staging the store holds, as Bot.Step reads it.
 func (r *buildRig) stallPass(b *Bot) error {
 	r.t.Helper()
 	store := b.Stagings.(*stallStore)
@@ -127,8 +115,6 @@ func (r *buildRig) stallPass(b *Bot) error {
 	return nil
 }
 
-// stallPasses steps each bot in turn, 2 minutes apart, for d. A pass of a bot in failing fails and
-// a pass of any other bot does not, and no pass ends the staging.
 func (r *buildRig) stallPasses(d time.Duration, bots []*Bot, failing ...*Bot) {
 	r.t.Helper()
 	store := bots[0].Stagings.(*stallStore)
@@ -145,9 +131,6 @@ func (r *buildRig) stallPasses(d time.Duration, bots []*Bot, failing ...*Bot) {
 	}
 }
 
-// stallTicks runs the step of each bot every minute for d, as the ticker of Bot.Run does, in the
-// order of bots and offset apart within each minute: a bot passes on the staging where it claims
-// the staging step. It gives the passes of each bot, and stops at the first end.
 func (r *buildRig) stallTicks(d, offset time.Duration, bots []*Bot) []int {
 	r.t.Helper()
 	store := bots[0].Stagings.(*stallStore)
@@ -177,7 +160,6 @@ func (r *buildRig) noJobAnswer() {
 	r.mgr.mu.Lock()
 	r.mgr.getError = errStallNoAnswer
 	r.mgr.mu.Unlock()
-	// A change of the Job makes the next read of it due at once.
 	r.mgr.edit(r.jobName(r.jobsOf(BuildRolePlan)[0]), func(*fakeBuildJob) {})
 }
 
@@ -209,8 +191,6 @@ func TestMergeBotBuildStallWaitsWhileAnotherReplicaReadsTheBuild(t *testing.T) {
 			r := newBuildRig(t)
 			store := r.sentStall()
 			healthy, faulty := r.replica(store, r.tester), r.replica(store, tc.faulty(r))
-			// The healthy replica launches the plan Job, which then waits for its admission: the
-			// manager admits a Job in up to 60 minutes (admit_limit).
 			r.stallPasses(50*time.Minute, []*Bot{healthy, faulty}, faulty)
 			plan := r.jobsOf(BuildRolePlan)[0]
 			r.admit(plan)
