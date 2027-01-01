@@ -220,8 +220,8 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 					t.Fatalf("create issue %s: %v", issue, err)
 				}
 			}
-			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, "", model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, "decisions", agentOfTheReleaseBefore,
+			spec = r.issueDocument(t, ctx, issue, project, "spec", "spec.md", true, model.Actor{Kind: "user", ID: "alice"}, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
+			decisions = r.issueDocument(t, ctx, issue, project, "decisions-md", "decisions.md", false, agentOfTheReleaseBefore,
 				"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database of dispatch://CORE-1.\n")
 			for document, refKey := range map[string]*string{spec: &specRefKey, decisions: &decisionsRefKey} {
 				if err := r.database.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1`, document).Scan(refKey); err != nil {
@@ -278,18 +278,14 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 
 const excerptRecordStatement = "with p(from_kind, from_id, to_kind, to_id, block_id, text) as materialized ( select 'artifact', $1::text, s.kind, s.id, case when not s.cleared then s.block_id end,"
 
-func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, role string, author model.Actor, markdown string) string {
+func (r *docsWriterRig) issueDocument(t *testing.T, ctx context.Context, issue, project, slug, name string, primary bool, author model.Actor, markdown string) string {
 	t.Helper()
 	var id string
-	var rolePointer *string
-	if role != "" {
-		rolePointer = &role
-	}
 	if err := r.database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-		values ($1, $2, $3, $4, 'doc', $5, $6, '{"kind":"user","id":"alice"}')
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, $2, $3, $4, 'doc', $5, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, issue, project, slug, name, primary, rolePointer).Scan(&id); err != nil {
+	`, issue, project, slug, name, primary).Scan(&id); err != nil {
 		t.Fatalf("create document %s of %s: %v", slug, issue, err)
 	}
 	if err := joinedWrite(r.service, func(ctx context.Context) error {

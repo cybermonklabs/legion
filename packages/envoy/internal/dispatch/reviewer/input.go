@@ -19,9 +19,6 @@ const (
 	// aroundLimit is how much of a document the call reads on each side of the place the text
 	// stands at, and from the start of a document the text does not stand in.
 	aroundLimit = 8000
-	// decisionsLimit is how much of the issue's decisions document the call reads, from its
-	// start.
-	decisionsLimit = 12000
 	// entryLimit is how much of one text of a thread the call reads, and writerEntryLimit of
 	// one text of the writer's.
 	entryLimit       = 4000
@@ -69,9 +66,6 @@ func (r Record) input(x extra) (message string, cut int) {
 			place = "document the text stands in"
 		}
 		fmt.Fprintf(&b, "\n<document name=%s role=%s>\n%s\n</document>\n", strconv.Quote(embedded(d.Name)), strconv.Quote(place), embedded(d.around()))
-	}
-	if r.Decisions != "" {
-		fmt.Fprintf(&b, "\n<decisions>\n%s\n</decisions>\n", embedded(head(r.Decisions, decisionsLimit)))
 	}
 	if len(r.WriterTexts) > 0 {
 		b.WriteString("\n<writer_texts>\n")

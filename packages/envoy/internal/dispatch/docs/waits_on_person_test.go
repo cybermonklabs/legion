@@ -181,11 +181,11 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 		reading           string
 	}{
 		{name: "moved with its question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q1"))
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+inquiry("q1"))
 			return "q1", "Which transport?", blockAskOn(t, issue.service, decisions, "q1").ID
 		}},
 		{name: "rebuilt from its row's wording", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q2"))
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+inquiry("q2"))
 			held := blockAskOn(t, issue.service, decisions, "q2").ID
 			if _, err := issue.database.Pool.Exec(t.Context(), `update asks set question = $2, edited_at = now() where id = $1`, held, reworded); err != nil {
 				t.Fatalf("reword the row of q2: %v", err)
@@ -193,7 +193,7 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			return "q2", reworded, held
 		}},
 		{name: "moved with no question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("p3"))
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+inquiry("p3"))
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			if _, err := joinedReplaceText(issue.service, decisions, "# Decisions\n\n"+inquiry("p3")+"\n"+inquiry("q3"), alice); err != nil {
 				t.Fatalf("add q3 to the decisions document: %v", err)
@@ -222,18 +222,18 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			issue.replaceAsPerson(issue.spec, specHead+"\n"+inquiry("q8"))
 			held := issue.answer(issue.spec, "q8", "REST.")
 			issue.replace(issue.spec, specHead)
-			issue.document("decisions-md", "decisions.md", false, "decisions",
+			issue.document("decisions-md", "decisions.md", false,
 				"# Decisions\n\n## Calls go over REST\n\nWe keep one port for every call. Decided in dispatch://DOC-1/ask/"+held+".\n")
 			return "q8", "Which transport?", held
 		}},
 		{name: "rebuilt after an agent dropped it from the room before the room settled", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q6"))
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+inquiry("q6"))
 			held := blockAskOn(t, issue.service, decisions, "q6").ID
 			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
 			return "q6", "Which transport?", held
 		}},
 		{name: "rebuilt by the pass's own plan after an agent dropped it from the room", waits: "inquiry", typ: "inquiry", state: "open", unlisted: true, write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q7"))
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+inquiry("q7"))
 			held := blockAskOn(t, issue.service, decisions, "q7").ID
 			browserReplaceText(t, issue.service, decisions, "# Decisions\n", agentOfTheReleaseBefore)
 			return "q7", "Which transport?", held

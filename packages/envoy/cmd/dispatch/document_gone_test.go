@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -325,7 +326,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	var role *string
 	if err := database.QueryRow(ctx, `select role from artifacts where id = $1::uuid`, decisions).Scan(&role); err != nil || role != nil {
-		t.Fatalf("after this branch's migrations the decisions document's role reads %v (%v), want null: no migration rewrites a row", role, err)
+		t.Fatalf("after this branch's migrations the decisions document's role reads %v (%v), want null as it was", role, err)
 	}
 	var found []string
 	rows, err := database.Query(ctx, `select id::text from decisions_documents() where issue_key = $1`, issue)
@@ -336,8 +337,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	if err != nil || !slices.Equal(found, []string{decisions}) {
 		t.Fatalf("decisions_documents() answers %v (%v) for %s, want the roleless document %s by its slug", found, err, issue, decisions)
 	}
-	if a, b := storedSteps(t, ctx, database, "GSA"), storedSteps(t, ctx, database, "GSB"); !slices.Equal(a, []string{"decisions", "criteria", "spec"}) || !slices.Equal(b, []string{"decisions"}) {
-		t.Fatalf("after this branch's migrations the stored steps read %v and %v, want them as the base release published them", a, b)
+	if a, b := storedSteps(t, ctx, database, "GSA"), storedSteps(t, ctx, database, "GSB"); !slices.Equal(a, []string{"criteria", "spec"}) || !slices.Equal(b, []string{"spec"}) {
+		t.Fatalf("after this branch's migrations the stored steps read %v and %v, want the base release's lists without decisions, and [spec] for the list of it alone", a, b)
 	}
 
 	installedNumbersOf(t, ctx, migrated.Pool)
@@ -538,8 +539,8 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := probe.Exec(ctx, write.statement); err != nil {
-			t.Errorf("%s refuses decisions (%v), want it still admitted for one release", write.what, err)
+		if _, err := probe.Exec(ctx, write.statement); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
+			t.Errorf("%s answers a write of decisions with %v, want it refused", write.what, err)
 		}
 		if err := probe.Rollback(ctx); err != nil {
 			t.Fatal(err)

@@ -144,7 +144,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	before, loaded = nil, LoadedDocument{}
 
 	body := strings.Repeat(paragraph+"\n\n", conversionParagraphs)
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"## Keep each reading\n\n"+body+"## Keep files out\n\n"+other+"\n")
 	drainBlockIndex(t, service, "the complete decisions document before conversion")
 	versionsOf := func(document string) map[int]string {

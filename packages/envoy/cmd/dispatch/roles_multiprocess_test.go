@@ -3054,8 +3054,8 @@ func (r *workerAloneRig) seedDecisionStep() {
 		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
 	})
 	var document string
-	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
-		values ('ACME-8', 'ACME', 'decisions-md', 'decisions.md', 'doc', 'decisions', `+workerAloneActor+`)
+	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('ACME-8', 'ACME', 'decisions-md', 'decisions.md', 'doc', `+workerAloneActor+`)
 		returning id::text`, nil, &document)
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`, document, decisions)
 	r.seedUpdates(issue.Artifact, spec)

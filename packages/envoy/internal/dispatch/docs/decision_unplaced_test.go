@@ -229,7 +229,7 @@ func TestTheConversionMakesADecisionOfEachSectionItCannotPlaceUnderOneAsk(t *tes
 			if test.replaced {
 				prefix += "Replaced\n\n### "
 			}
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", prefix+title+"\n\n"+test.section(asked))
+			decisions := issue.document("decisions-md", "decisions.md", false, prefix+title+"\n\n"+test.section(asked))
 			heading := issue.headingID(decisions, title)
 
 			result := issue.run(true)
@@ -274,7 +274,7 @@ func TestAConvertedDecisionWaitsForReviewWhereAPersonWroteItsSectionLast(t *test
 			", which shapes dispatch://DOC-1/spec#b-r1.\n\n" +
 			"## " + agents + "\n\nEach reading holds one line.\n"
 	}
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n")
+	decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n")
 	issue.replace(decisions, sections("We write no file", "Both rest on one choice"))
 	issue.replaceAsPerson(decisions, sections("We write no file at all", "Both rest on one shared choice"))
 	headings := map[string]string{}
@@ -343,8 +343,8 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 	const shelf = ":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n"
 	const title = "Which shelf holds the printed corpus"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	issue.document("notes-md", "notes.md", false, "", "# Notes\n\n"+shelf)
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	issue.document("notes-md", "notes.md", false, "# Notes\n\n"+shelf)
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## "+title+"\n\n"+shelf+"\nWe lean towards the top shelf, which dispatch://DOC-1/spec#b-r1 depends on.\n")
 	var rows int
 	if err := issue.database.Pool.QueryRow(ctx, `select count(*) from asks where block_artifact_id = $1`, decisions).Scan(&rows); err != nil || rows != 0 {
@@ -380,7 +380,7 @@ func TestTheConversionMovesTheAskBlockASectionStillHoldsAndConvertsTheRest(t *te
 func TestTheConversionWritesNoReadingUnderAnAskBlockThatWasItsSectionsWholeBody(t *testing.T) {
 	t.Parallel()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe corpus is written once.\n:::\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## Which line names a moved block\n\n:::ask{#q-doc urgency=\"low\" multiple=\"false\"}\nWhich line names a block that moved?\n:::\n")
 	moved := issue.answer(decisions, "q-doc", "The census names each move.")
 
@@ -408,7 +408,7 @@ func TestTheConversionRetiresADecisionsDocumentThatHoldsNothingButItsSections(t 
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-format urgency=\"med\" multiple=\"false\"}\nHow is a reading written?\n:::\n")
 	format := issue.answer(issue.spec, "q-format", "One line for each measurement.")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"## "+decided+"\n\n"+words+"\n\n## "+restating+": dispatch://DOC-1/ask/"+format+"\n\n"+restated+"\n")
 
 	result := issue.run(true)
@@ -434,7 +434,7 @@ func TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk(t
 	const title = "Which shelf holds the printed corpus"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+shelf)
 	source := blockAskOn(t, issue.service, issue.spec, "q-shelf").ID
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## "+title+"\n\n"+shelf+"\nWe lean towards the top shelf until someone rules.\n")
 	var rows int
 	if err := issue.database.Pool.QueryRow(ctx, `select count(*) from asks where block_artifact_id = $1`, decisions).Scan(&rows); err != nil || rows != 0 {
@@ -501,7 +501,7 @@ func TestTheConversionLeavesASectionHoldingAnUnindexedAskBlockForTheNextPass(t *
 	const plain = "## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	const title = "Which region goes first"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+plain)
+	decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n"+plain)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	base := liveDocumentToken(t, issue.service, decisions)
 	if err := joinedWrite(issue.service, func(ctx context.Context) error {
@@ -632,7 +632,7 @@ func TestARestoreAloneLeavesASectionAboutAnAskTheSpecHoldsWithItsLinksForTheConv
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n")
 	stored := issue.answer(issue.spec, "q-store", "The seeded database.")
 	paragraph := words + " dispatch://DOC-1/ask/" + stored + ", which shapes dispatch://DOC-1/spec#b-r1."
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n## "+title+"\n\n"+
+	decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n## "+title+"\n\n"+
 		":::ask{#q-shelf urgency=\"low\" multiple=\"false\"}\nWhich shelf holds the printed corpus?\n:::\n\n"+paragraph+"\n")
 	heading := issue.headingID(decisions, title)
 
@@ -685,7 +685,7 @@ func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *tes
 			name: "a third document, which holds the answered ask's block",
 			spec: head,
 			write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-				notes := issue.document("notes-md", "notes.md", false, "",
+				notes := issue.document("notes-md", "notes.md", false,
 					"# Notes\n\n:::ask{#q-notes urgency=\"med\" multiple=\"false\"}\n"+question+"\n:::\n")
 				noted := issue.answer(notes, "q-notes", "The seeded database.")
 				settleCurrentGeneration(t, issue.service, notes)
@@ -702,7 +702,7 @@ func TestAPassLeavesAnIssueADocumentOfWhichOwesItsBlockIndexForALaterPass(t *tes
 			ctx := context.Background()
 			issue := newRestoreIssue(t, test.spec)
 			ask, holder, owing := test.write(t, issue)
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n## "+title+"\n\n"+
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n## "+title+"\n\n"+
 				words+" dispatch://DOC-1/ask/"+ask+", which shapes dispatch://DOC-1/spec#b-r1.\n")
 			heading := issue.headingID(decisions, title)
 			if _, err := issue.database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1`, owing); err != nil {

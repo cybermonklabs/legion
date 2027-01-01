@@ -373,7 +373,7 @@ func declaredBlockTextSince(t *testing.T, v backgroundVariant) {
 func declaredKeptAcrossRenderers(t *testing.T, v backgroundVariant) {
 	ctx := context.Background()
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## The corpus lists three sources\n\nThe sources are these:\n\n"+looseList)
 	sections := decisionSectionsOf(liveTree(t, issue.service, decisions))
 	if len(sections) != 1 {
@@ -466,7 +466,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 	const ask = ":::ask{#q-loose urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	const section = "\n## Files stay out of the corpus\n\nWe write no file beside the database"
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions", "# Decisions\n\n"+ask+section+".\n")
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "# Decisions\n\n"+ask+section+".\n")
 	named := latestVersionNumber(t, issue.service, decisions)
 	request := openStoredApprovalAsk(t, issue.database, decisions, named)
 	if err := pgx.BeginFunc(ctx, issue.database.Pool, func(tx pgx.Tx) error {
@@ -509,7 +509,7 @@ func declaredRollbackSettlement(t *testing.T, v backgroundVariant) {
 
 func declaredDecisionsCensus(t *testing.T, v backgroundVariant) {
 	issue := newRestoreIssue(t, "# Spec\n\nThe spec.\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## The corpus lists three sources\n\nThree.\n\n## The store keeps every source\n\nEvery one.\n")
 	sections := len(decisionSectionsOf(liveTree(t, issue.service, decisions)))
 	if sections < 2 {

@@ -85,7 +85,7 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		t.Fatalf("the person's own drop of q-marked left the removals %+v, want one asserted to alice", marked)
 	}
 
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := issue.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n")
 	issue.replace(decisions, "# Decisions\n\n## Which store holds the corpus\n\nThe person chose the database. Decided in dispatch://DOC-1/ask/"+asked["q-person"]+".\n\n"+
 		"## Which way the census reads\n\n"+removedRestoreAsk("q-moved", "Which way does the census read?")+

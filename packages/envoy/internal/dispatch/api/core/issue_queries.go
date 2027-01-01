@@ -6,7 +6,6 @@ import (
 
 const IssueDesignGatesStatement = `
 		select step, artifact_id, holds from design_gates where issue = $1
-		  and step = any($2::text[]) -- kept for one release: design-gate-rows
 		order by array_position($2::text[], step)
 	`
 

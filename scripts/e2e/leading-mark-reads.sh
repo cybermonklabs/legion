@@ -917,7 +917,7 @@ def seed_issue(project, label, marked, cut, current=False):
           "head_version = null, doc_update_row = null where artifact_id = :'v3'::uuid and number = :'v4'::integer;"
           "insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by) "
           "values (:'v3'::uuid, :'v5', :'v6', :'v4'::integer, 'alice');"
-          "update artifacts set role = 'decisions' where id = :'v3'::uuid;"
+          "update artifacts set slug = 'decisions-md' where id = :'v3'::uuid;"
           "commit;", stored, old_renderer, doc, number, heading, keep_sha)
     state = r.sql("select octet_length(case when markdown is not null then markdown "
                   "else artifact_version_text(artifact_id, number) end) || ':' || coalesce(renderer_version::text, 'null') "

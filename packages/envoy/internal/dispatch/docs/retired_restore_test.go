@@ -14,8 +14,8 @@ func TestARetiredDocumentThatOwesItsBlockIndexHoldsNoRestoreBack(t *testing.T) {
 	issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"+
 		":::ask{#q-store urgency=\"med\" multiple=\"false\"}\nWhich store holds the corpus?\n:::\n")
 	stored := issue.answer(issue.spec, "q-store", "The seeded database.")
-	notes := issue.document("notes-md", "notes.md", false, "", "# Notes\n\nThe corpus is large.\n")
-	decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n## "+title+"\n\n"+
+	notes := issue.document("notes-md", "notes.md", false, "# Notes\n\nThe corpus is large.\n")
+	decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\n## "+title+"\n\n"+
 		words+" dispatch://DOC-1/ask/"+stored+", which shapes dispatch://DOC-1/spec#b-r1.\n")
 	heading := issue.headingID(decisions, title)
 	if _, err := issue.database.Pool.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1`, notes); err != nil {

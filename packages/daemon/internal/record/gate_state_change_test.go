@@ -52,10 +52,7 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 	inTx(t, st, func(tx pgx.Tx) {
 		seedAt(t, tx, issue, issue.Phase)
 		seedAt(t, tx, child, child.Phase)
-		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
-			values ($1, 'decisions', 'artifact-303-decisions', 2, 2)`, child.Key); err != nil {
-			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", child.Key, err)
-		}
+		must(t, NewStore().PutGate(ctx, tx, DesignGate{Issue: child.Key, Step: DesignStepSpec, ArtifactID: "artifact-303", LatestVersion: 2}))
 	})
 	records := NewStore()
 	queued := 0
@@ -102,15 +99,16 @@ func TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves(t *test
 		if got := after[len(before):]; fmt.Sprint(got) != fmt.Sprint(step.want) {
 			t.Errorf("%s queued the designGate changes %q, want %q", step.name, got, step.want)
 		}
-		if got := queued - calls; got != len(step.want) {
-			t.Errorf("%s called the publication's queued %d times, want once for each row it queued: %d", step.name, got, len(step.want))
+		rows := len(step.want) + len(gateChangesOf(t, st.Pool(), child.Project, child.Key))
+		if got := queued - calls; got != rows {
+			t.Errorf("%s called the publication's queued %d times, want once for each row it queued: %d", step.name, got, rows)
 		}
 	}
 	if want := []string{issue.Key, child.Key}; !slices.Equal(emptied, want) {
-		t.Errorf("the tree's clear answered %q as emptied, want %q: each issue it deleted a row of, the decisions row's included", emptied, want)
+		t.Errorf("the tree's clear answered %q as emptied, want %q: each issue it deleted a row of", emptied, want)
 	}
-	if got := gateChangesOf(t, st.Pool(), child.Project, child.Key); len(got) != 0 {
-		t.Errorf("the tree's clear queued %q for %s, whose only row is a decisions row, want none", got, child.Key)
+	if got, want := gateChangesOf(t, st.Pool(), child.Project, child.Key), []string{`[spec "closed"→null]`}; !slices.Equal(got, want) {
+		t.Errorf("the tree's clear queued %q for %s, want %q", got, child.Key, want)
 	}
 
 	quiet, other := NewStore(), issueFixture("LEGION-302")
@@ -147,9 +145,6 @@ func TestAGateAnswerIsOpenClosedOrNull(t *testing.T) {
 		if string(got) != tc.want || !json.Valid(got) {
 			t.Errorf("gateAnswer(%+v) = %s, want %s", tc.gate, got, tc.want)
 		}
-	}
-	if got := gateChange(DesignStep("decisions"), nil, &open); got != nil {
-		t.Errorf("a decisions row's write changes %+v on the lane, want nothing: no reader of this release is handed its row", got)
 	}
 }
 

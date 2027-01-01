@@ -218,7 +218,7 @@ func TestAWriteKeepsTheLinkOfEachPictureThatItBrings(t *testing.T) {
 	// kept for one release: decisions-step
 	t.Run("a section that the decisions step moves into a spec that holds no picture", func(t *testing.T) {
 		issue := newRestoreIssue(t, "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n")
-		issue.document("decisions-md", "decisions.md", false, "decisions", "## The badge stands first\n\nWe show "+linked+" above the text.\n")
+		issue.document("decisions-md", "decisions.md", false, "## The badge stands first\n\nWe show "+linked+" above the text.\n")
 		if result := issue.run(true); result.Decisions != 1 || result.Left != 0 || !result.Retired {
 			t.Fatalf("the decisions step did %+v, want its one section a decision and the document retired", result)
 		}

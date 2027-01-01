@@ -25,8 +25,8 @@ func TestARetiredDocumentsNodeStaysGoneThroughTheDecisionsStep(t *testing.T) {
 	}
 	var document, refKey string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-		values ('ACME-1', 'ACME', 'decisions-md', 'decisions.md', 'doc', false, 'decisions', '{"kind":"user","id":"alice"}')
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('ACME-1', 'ACME', 'decisions-md', 'decisions.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text, ref_key
 	`).Scan(&document, &refKey); err != nil {
 		t.Fatalf("write the decisions document of ACME-1: %v", err)

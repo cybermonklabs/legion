@@ -17,9 +17,6 @@ export type LegionStepRole = string;
 
 export const DESIGN_GATE_STEPS = ["criteria", "spec"] as const;
 
-// kept for one release: contract-read-side
-export const GATED_STEPS = ["decisions", ...DESIGN_GATE_STEPS] as const;
-
 export const LEGION_PLAN_RATING_LEAST = 1;
 export const LEGION_PLAN_RATING_MOST = 5;
 

@@ -12,7 +12,7 @@ import (
 func newRetiredDecisionsDocument(t *testing.T) (*restoreIssue, string) {
 	t.Helper()
 	issue := newRestoreIssue(t, "# Spec\n\nThe store holds the corpus.\n")
-	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false, "decisions",
+	decisions := issue.document(refs.RetiredDecisionsSlug, "decisions.md", false,
 		"# Decisions\n\n## Store the corpus in Postgres\n\nWe write the corpus in one transaction.\n")
 	if result := issue.run(true); result.Decisions != 1 || !result.Retired {
 		t.Fatalf("the first pass did %+v, want one decision and the document retired", result)

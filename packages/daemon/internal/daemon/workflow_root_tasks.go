@@ -47,10 +47,6 @@ func (w *workflowRuntime) rootTask(ctx context.Context, c supervise.Claim, d sup
 			return err
 		}
 		stays, left, root = record.KeptDecisions{KeptApproval: named.KeptApproval}, nil, nil
-		// kept for one release: design-gate-rows
-		if stays.Step != "" && !stays.Step.Valid() {
-			stays.KeptApproval = record.KeptApproval{}
-		}
 		for _, mark := range named.Decisions {
 			if !slices.Contains(holds, mark.Ref) {
 				continue

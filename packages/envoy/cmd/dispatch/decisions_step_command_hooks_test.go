@@ -36,10 +36,10 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	t.Cleanup(func() { _ = server.Shutdown(context.Background()) })
 	const ask = ":::ask{#q-open urgency=\"low\" multiple=\"false\"}\nWhich region goes first?\n\n- East: The quiet one.\n- West: The busy one.\n:::\n"
 	const region = "## Which region goes first\n\n" + ask + "\nWe lean east until someone rules.\n"
-	spec := seedDryRunDocument(t, database, server, "spec", "spec.md", true, "",
+	spec := seedDryRunDocument(t, database, server, "spec", "spec.md", true,
 		"# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n",
 		"# Spec\n\n:::requirement{#r1}\nThe store holds the corpus once.\n:::\n")
-	decisions := seedDryRunDocument(t, database, server, "decisions-md", "decisions.md", false, "decisions",
+	decisions := seedDryRunDocument(t, database, server, "decisions-md", "decisions.md", false,
 		"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n\n"+region,
 		"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database, nor a copy of it.\n\n"+region,
 		"# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database, nor a copy of it, nor a log.\n\n"+region)
@@ -52,15 +52,15 @@ func seedDryRunIssue(t *testing.T, database *store.Store) []string {
 	return []string{spec, decisions}
 }
 
-func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Service, slug, name string, primary bool, role string, versions ...string) string {
+func seedDryRunDocument(t *testing.T, database *store.Store, service *docs.Service, slug, name string, primary bool, versions ...string) string {
 	t.Helper()
 	ctx := context.Background()
 	var id string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-		values ('DRY-1', 'DRY', $1, $2, 'doc', $3, nullif($4, ''), '{"kind":"user","id":"alice"}')
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ('DRY-1', 'DRY', $1, $2, 'doc', $3, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, slug, name, primary, role).Scan(&id); err != nil {
+	`, slug, name, primary).Scan(&id); err != nil {
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	alice := model.Actor{Kind: "user", ID: "alice"}

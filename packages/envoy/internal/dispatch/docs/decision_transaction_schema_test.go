@@ -44,7 +44,7 @@ func TestADecisionsDocumentIsNotRetiredFromANoEditJudgmentAnInstallOvertakes(t *
 			waiting := pmdoctest.BothWaitingSchema("poll")
 			pmdoctest.UseBlockSchema(t, pmdoctest.WaitingCopySchema("poll"))
 			issue := newRestoreIssue(t, "# Spec\n\nPlain spec.\n")
-			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\nA plain introduction.\n")
+			decisions := issue.document("decisions-md", "decisions.md", false, "# Decisions\n\nA plain introduction.\n")
 			const pending = "# Decisions\n\n:::ask{#q-schema urgency=\"med\" multiple=\"false\"}\nKeep this question.\n:::\n"
 			base := liveDocumentToken(t, issue.service, decisions)
 			if err := joinedWrite(issue.service, func(ctx context.Context) error {

@@ -496,9 +496,9 @@ func TestAPassOfTheThirdPhaseStopsWhereAProcessOfAnotherBuildGoesLiveDuringIt(t 
 	ctx := context.Background()
 	const section = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
 	first := newRestoreIssue(t, "# Spec\n\nThe corpus.\n")
-	firstDecisions := first.document("decisions-md", "decisions.md", false, "decisions", section)
+	firstDecisions := first.document("decisions-md", "decisions.md", false, section)
 	second := first.another(2, "# Spec\n\nThe corpus.\n")
-	secondDecisions := second.document("decisions-md", "decisions.md", false, "decisions", section)
+	secondDecisions := second.document("decisions-md", "decisions.md", false, section)
 	database := first.database
 	specBefore := specVersions(t, database, second.spec)
 	joining := &joiningBuild{t: t, database: database, issue: "DOC-1"}

@@ -38,14 +38,14 @@ func seedRestoreFixture(t *testing.T, database *store.Store) restoreFixture {
 		insert into issues (key, project_key, number, title, created_by, rank) values
 			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
 	`)
-	document := func(slug, name string, primary bool, role *string) testDocument {
+	document := func(slug, name string, primary bool) testDocument {
 		t.Helper()
 		var written testDocument
 		if err := database.Pool.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-			values ('CORE-1', 'CORE', $1, $2, 'doc', $3, $4, '{"kind":"user","id":"alice"}')
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('CORE-1', 'CORE', $1, $2, 'doc', $3, '{"kind":"user","id":"alice"}')
 			returning id::text, ref_key
-		`, slug, name, primary, role).Scan(&written.id, &written.refKey); err != nil {
+		`, slug, name, primary).Scan(&written.id, &written.refKey); err != nil {
 			t.Fatalf("create %s: %v", name, err)
 		}
 		exec("write version 1 of "+name, `
@@ -55,11 +55,10 @@ func seedRestoreFixture(t *testing.T, database *store.Store) restoreFixture {
 		exec("stand the block index of "+name, `update document_block_versions set version = 1 where artifact_id = $1::uuid`, written.id)
 		return written
 	}
-	decisionsRole := "decisions"
 	fixture := restoreFixture{
-		spec:      document("spec", "spec.md", true, nil),
-		decisions: document("decisions-md", "decisions.md", false, &decisionsRole),
-		notes:     document("notes-md", "notes.md", false, nil),
+		spec:      document("spec", "spec.md", true),
+		decisions: document("decisions-md", "decisions.md", false),
+		notes:     document("notes-md", "notes.md", false),
 	}
 	insertTestBlock(t, database, fixture.spec, "held-x", "paragraph")
 	insertTestBlock(t, database, fixture.decisions, "ask-b", "ask")

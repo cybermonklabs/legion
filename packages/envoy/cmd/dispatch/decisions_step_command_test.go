@@ -53,7 +53,7 @@ func TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne(t *test
 			values ('LEFT-1', 'LEFT', 1, 'Left', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by) values
 			('LEFT-1', 'LEFT', 'spec', 'spec.md', 'doc', true, null, '{"kind":"user","id":"alice"}'),
-			('LEFT-1', 'LEFT', 'decisions-md', 'decisions.md', 'doc', false, 'decisions', '{"kind":"user","id":"alice"}')`,
+			('LEFT-1', 'LEFT', 'decisions-md', 'decisions.md', 'doc', false, null, '{"kind":"user","id":"alice"}')`,
 		`insert into artifact_versions (artifact_id, number, markdown)
 			select id, 1, '# ' || name || E'\n' from artifacts where issue_key = 'LEFT-1'`,
 	} {

@@ -121,7 +121,7 @@ func TestTheRestoresFinderListsNoWorkOfARetiredSpec(t *testing.T) {
 		listed = append(listed, issue.key+" "+graphcensus.RestoreReturns+" "+ask)
 	}
 	moving := first.another(4, "# Spec\n\nThe corpus.\n")
-	decisions := moving.document("decisions-md", "decisions.md", false, "decisions",
+	decisions := moving.document("decisions-md", "decisions.md", false,
 		"# Decisions\n\n## Which build writes the corpus\n\n:::ask{#q-moving urgency=\"low\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n")
 	listed = append(listed, moving.key+" "+graphcensus.RestoreMoves+" "+moving.answer(decisions, "q-moving", "The base release."))
 	if work := restoreWorkOf(t, first.database); !slices.Equal(work, listed) {

@@ -343,7 +343,6 @@ func TestARewriteThatPastesTheRecordIsNotApplied(t *testing.T) {
 		"the issue's document": {Text: comment, Document: &Document{Name: "spec.md", Markdown: spec}},
 		"a text of the thread": {Text: comment, Thread: []Entry{{Kind: KindComment, Author: "person sami", Text: spec}}},
 		"the writer's texts":   {Text: comment, WriterTexts: []Entry{{Kind: KindComment, Author: authorWriter, Text: spec}}},
-		"the decisions":        {Text: comment, Decisions: spec},
 	} {
 		pasted := strings.ReplaceAll(strings.ReplaceAll(spec, "## Problem", "**Problem.**"), ". The", ".\nThe")
 		if got := Preserve(record, "", with(pasted)); got == nil || got.Rule != KeepNoRecordRun || got.Reason != reason {

@@ -413,26 +413,14 @@ step_admission() {
       if [[ ("$bare" == "| ${quoted_word}" && "$declaration" == TreeRead) ||
         ("$bare" == "${quoted_word}," && "$declaration" == TREE_READS) || "$text" == *"answered(${quoted_word});"* ]]; then
         printf 'test material: the Decisions read the issue tree waits on'
-      elif [[ "$text" == *"{ role: ${quoted_word} }"* ]]; then
-        printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)'
       fi
       ;;
     packages/dispatch/web/src/features/issue-page/outline-reads.test.tsx)
       [[ "$bare" != "answer(${quoted_word}, decisionsRead([]))" && "$bare" != "source: ${quoted_word}," ]] ||
         printf 'test material: the Decisions read an issue outline observes' ;;
-    packages/dispatch/web/src/features/issue-page/issue-tree.test.ts)
-      [[ "$bare" != "role: ${quoted_word}," ]] ||
-        printf 'test material: a decisions document an earlier release stored, whose role DocumentRoleSchema still reads (contract-read-side)' ;;
-    packages/dispatch/web/src/features/issue/gated-steps.test.ts)
-      [[ "$text" != *"gatedStepEntries(gating(${quoted_word}, "* ]] ||
-        printf 'test material: a stored step list holding the retired step, which GATED_STEPS still reads (contract-read-side)' ;;
     packages/contracts/src/dashboard-pages.json)
       [[ "$bare" != "${dq}page${dq}: ${quoted_word}," && "$bare" != "${dq}reference${dq}: ${quoted_word}" ]] ||
         printf 'the Decisions tab of the dashboard'"'"'s pages file' ;;
-    packages/contracts/src/legion-roles.ts)
-      [[ "$text" != *"GATED_STEPS ="* ]] || printf 'GATED_STEPS, kept for one release (contract-read-side)' ;;
-    packages/contracts/src/dispatch-api-documents.ts)
-      [[ "$text" != *"DocumentRoleSchema ="* ]] || printf 'DocumentRoleSchema, kept for one release (contract-read-side)' ;;
     packages/contracts/src/dispatch-api.generated.ts)
       [[ ! "$text" =~ steps?:\ (null\ \|\ \()?${dq}decisions${dq} ]] ||
         printf 'the generated step types, since the gated-steps write still admits the step (steps-write-admits)' ;;

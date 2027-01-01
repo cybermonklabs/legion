@@ -408,8 +408,8 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	ctx := context.Background()
 	var document string
 	if err := r.database.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, role, created_by)
-		values ($1, $2, 'decisions-md', 'decisions.md', 'doc', false, 'decisions', '{"kind":"user","id":"alice"}')
+		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values ($1, $2, 'decisions-md', 'decisions.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
 	`, issue, project).Scan(&document); err != nil {
 		t.Fatalf("write the decisions document of %s: %v", issue, err)
