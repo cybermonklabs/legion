@@ -22,6 +22,12 @@ done
 ((runs == 1)) || refuse "want one -test.run, got $runs"
 [[ $run =~ ^\^\(([A-Za-z0-9_|]+)\)\$$ ]] || refuse "-test.run lists no whole test names: $run"
 listed=$(tr '|' '\n' <<<"${BASH_REMATCH[1]}" | LC_ALL=C sort)
+if [[ -n ${REQUIRED_CASES+set} ]]; then
+  read -ra required <<<"$REQUIRED_CASES"
+  ((${#required[@]} > 0)) || refuse "REQUIRED_CASES names no test"
+  [[ $listed == "$(printf '%s\n' "${required[@]}" | LC_ALL=C sort)" ]] ||
+    refuse "-test.run lists ${listed//$'\n'/ }, not the tests REQUIRED_CASES names: ${required[*]}"
+fi
 
 pinned_jq="${TEST_SRCDIR:?Bazel sets TEST_SRCDIR for a test}/_main/packages/envoy/scripts/pinned-jq"
 [[ -x $pinned_jq/jq ]] || refuse "no jq at $pinned_jq/jq: the check's target holds //packages/envoy/scripts:pinned_jq in its data"

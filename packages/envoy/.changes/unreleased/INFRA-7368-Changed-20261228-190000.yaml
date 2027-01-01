@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  Dispatch's shutdown now stops the API's background work in one step: once HTTP has drained, or
+  once its HTTP drain bound has passed with requests still in flight, no request starts more of it,
+  and one join then waits for all of it before the database pools close. A request that starts
+  such work after it commits (a Define, an ask's Rewrite, a going request, a search route's record,
+  an agent stop) holds that work's place before it commits: at the stop it is answered
+  `503 SHUTTING_DOWN` with nothing committed, and once it has committed, its work runs. A keyed
+  write whose body is still arriving at that bound is answered `503 SHUTTING_DOWN`. The join waits
+  for the agent-stream subscriptions and interrupts until the exit deadline, 25 seconds after the
+  signal, and then names them in one `WARN` (`dispatch: stopped waiting for agent-stream work at
+  the exit deadline`, with `agent_subscriptions` and `interrupts` counts), which replaces the two
+  lines `dispatch: stopped waiting for agent-stream subscriptions at exit` and `dispatch: stopped
+  waiting for agent-stream interrupts at exit`. At the exit deadline shutdown passes all its work
+  that has not ended: one `WARN` (`dispatch: stopped waiting for background work at the exit
+  deadline`) names the step it waits at, each kind of the API's work still running with its count,
+  and the connections in use, and the process deregisters and exits without closing the
+  database pools. A request still in flight at the exit deadline holds that exit until it is
+  answered, as before. A document or live socket that is open when the stop begins stays open while the
+  documents settle, and its credential is still checked. A socket's `101` now has a 10-second write
+  bound, so a page that stops reading during an upgrade no longer holds shutdown.
+time: 2026-12-28T19:00:00Z
+custom:
+    Issue: INFRA-7368

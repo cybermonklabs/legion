@@ -135,9 +135,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.lease.Unsettle(t.leaseTerm)
 	conn := r.client.Connection()
 	_ = conn.FlushTimeout(receiveFlushWait)
-	writesCtx, cancel := context.WithTimeout(budget, handBackRelayWritesWait)
-	r.relays.waitCleanStopWrites(writesCtx)
-	cancel()
+	r.relays.waitCleanStopWrites(budget, handBackRelayWritesWait)
 	releaseCtx, cancel := context.WithTimeout(budget, handBackReleaseWait)
 	err := r.lease.Release(releaseCtx)
 	cancel()
@@ -146,8 +144,8 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	}
 	drained := r.drainComplete(t)
 	if drained {
-		readCtx, cancel := context.WithTimeout(budget, handBackReadWait)
-		unbound := r.readsUnbound(readCtx)
+		readCtx, cancel := context.WithTimeout(budget, r.timing.handBackRead)
+		unbound := r.readsUnbound(readCtx, r.lease.releasedWithStaleBinding())
 		cancel()
 		clearCtx, cancel := context.WithTimeout(budget, handBackClearWait)
 		if err := r.lease.Drained(clearCtx, unbound); err != nil {
@@ -166,7 +164,7 @@ func (r *durableReceiver) handBack(t *receiveTerm) {
 	r.logger.Info("handed the durable's messages back to the next holder", fields...)
 }
 
-func (r *durableReceiver) readsUnbound(ctx context.Context) bool {
+func (r *durableReceiver) readsUnbound(ctx context.Context, again bool) bool {
 	for {
 		info, err := listenerDurable(ctx, r.client, r.consumer)
 		if err != nil {
@@ -175,7 +173,7 @@ func (r *durableReceiver) readsUnbound(ctx context.Context) bool {
 		if info == nil || !info.PushBound {
 			return true
 		}
-		if err := clock.Real().Sleep(ctx, handBackReadAgain); err != nil {
+		if !again || clock.Real().Sleep(ctx, handBackReadEvery) != nil {
 			return false
 		}
 	}

@@ -3,17 +3,12 @@
 # must fail: TestAWholeListKeepsAFollowedTopicThatWaits/list
 --- a/packages/envoy/internal/catchup/mailrules/list.go
 +++ b/packages/envoy/internal/catchup/mailrules/list.go
-@@ -203,12 +203,7 @@
- 		forgetTopic(&next.TopicList, topic)
- 	}
+@@ -202,7 +202,7 @@
+ 	next.TakenOff = slices.DeleteFunc(next.TakenOff, func(v TopicRefusal) bool { return removed[v.Topic] || saved[v.Topic] })
+ 	next.Waiting = slices.DeleteFunc(next.Waiting, func(w WaitingTopic) bool { return removed[w.Topic] })
  	out := ListDecision{Status: "stored", Write: true, List: &next, NewSession: r.NewSession && f.NewSession, BaseLost: f.BaseLost, Gap: ListAnswerGap("stored", f.BaseLost, false, f.Gap)}
--	var requests []string
--	for _, topic := range r.Add {
--		if !slices.Contains(requests, topic) {
--			requests = append(requests, topic)
--		}
--	}
+-	requests := distinct(r.Add)
 +	requests := slices.Clone(r.Add)
  	var old []string
  	if r.Start {
- 		for _, topic := range f.OldTopics {
+ 		old = distinct(f.OldTopics, setOf(r.Add), removed)

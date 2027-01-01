@@ -210,7 +210,7 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 		return nil, fmt.Errorf("take index build lock: %w", err)
 	}
 	if !granted {
-		pooled.Release()
+		ReleaseAsNew(ctx, pooled)
 		return nil, held
 	}
 	if err := s.locking.PinSession(ctx, conn); err != nil {
@@ -388,6 +388,12 @@ func (s *Store) buildSearchIndexesWith(ctx context.Context, indexes []SearchInde
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
 			if overRows {
 				logBM25Repack(ranking.version, target)
+			}
+		}
+		if index.bm25() {
+			if _, err := conn.Exec(ctx, writeOutSearchIndexQuery, target); err != nil {
+				failedIndex = target
+				return built, fmt.Errorf("write the built search index %s out: %w", target, err)
 			}
 		}
 		if swap {
