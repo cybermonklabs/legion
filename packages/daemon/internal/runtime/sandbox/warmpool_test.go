@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -89,6 +90,41 @@ func TestAnAdoptedPodsStartNamesTheOwnersItReceives(t *testing.T) {
 	}
 	if got, want := startedGitHubOwners(t, g, spec.Claim, spec.Role, "acme", "sjawhar"), []string{"acme", "sjawhar"}; !slices.Equal(got, want) {
 		t.Errorf("adopted pod start names %q, want %q", got, want)
+	}
+}
+
+// The Sandbox that an issue adopted is deleted before the end of its process was recorded. The issue's
+// pod of today then has another name, and the pod's UID still tells whose process it was.
+func TestAProcessInAnAdoptedPodThatIsGoneHasEnded(t *testing.T) {
+	t.Parallel()
+	g := newWarmRig(t, 1)
+	name := g.awaitReadyGuests(1)[0].Name
+	loc := g.spawn(workerSpec(t))
+	if loc.Sandbox.Name != name {
+		t.Fatalf("started in %s, want the adopted pod %s", loc.Sandbox.Name, name)
+	}
+	if observed, err := g.r.Probe(g.ctx, loc); err != nil || observed.Kind != runtime.Alive {
+		t.Fatalf("control: the process in the adopted pod is %s, %v, want alive", observed.Kind, err)
+	}
+	if err := errors.Join(g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name), g.kube.Tracker().Delete(podsGVR, testNamespace, name)); err != nil {
+		t.Fatal(err)
+	}
+	g.eventually("the issue to have a pod of another name", func() bool { return g.r.sandboxOf(loc.Claim) != name })
+	if observed, err := g.r.Probe(g.ctx, loc); err != nil || observed.Kind != runtime.Gone {
+		t.Errorf("the adopted pod is gone, and its process is %s, %v, want gone", observed.Kind, err)
+	}
+	if err := g.r.Stop(g.ctx, loc); err != nil {
+		t.Errorf("the adopted pod is gone, and the stop of its process says %v", err)
+	}
+	// The connection of a pod's launcher ends with the pod.
+	if session := launcherSessionOf(g, loc.Claim); session != nil && session.PodUID == loc.Sandbox.PodUID {
+		session.Close()
+	}
+	if ended, err := g.r.TaskScopeEnd(g.ctx, loc, loc.Sandbox.Generation); err != nil || !ended {
+		t.Errorf("the adopted pod is gone, and the end of its task scope is %t, %v, want ended", ended, err)
+	}
+	if err := g.r.StopTaskScope(g.ctx, loc, loc.Sandbox.Generation); err != nil {
+		t.Errorf("the adopted pod is gone, and the stop of its task scope says %v", err)
 	}
 }
 
