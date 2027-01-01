@@ -210,7 +210,7 @@ describe("the names of replaced sessions", () => {
     ] as const;
     const rig = withOptions({ changes: [], isNew: false, replaced });
     rig.event({ kind: "up" }).run();
-    expect(listOf(rig).replaces).toEqual([]);
+    expect(listOf(rig)).not.toHaveProperty("replaces");
     rig.answer("list", STORED);
     beat(rig, { ...names({ [OWN]: 0 }), replaces_wanted: true });
     expect(listOf(rig)).toMatchObject({ start: true, replaces: [B, A] });

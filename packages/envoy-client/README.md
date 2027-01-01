@@ -121,11 +121,12 @@ export interface Store {
 export function openMail(
   opening: Omit<SessionMailOpening, "host" | "start">,
   store: Store,
-  show: (text: string) => Promise<void>
+  show: (text: string) => Promise<void>,
+  handledBefore: readonly string[] | Promise<readonly string[]> = []
 ): SessionMail {
   const mail: SessionMail = openSessionMail({
     ...opening,
-    start: store.start(),
+    start: { ...store.start(), handledBefore },
     host: {
       give: async (item) => {
         const { id, text } = read(item);
@@ -203,8 +204,7 @@ export async function clear(
     .stop()
     .then(() => old.mail.end(5_000, "replaced"))
     .then(({ handled }) => handled);
-  const start = () => ({ ...store.start(), handledBefore });
-  return openMail(opening, { ...store, start }, show);
+  return openMail(opening, store, show, handledBefore);
 }
 ```
 

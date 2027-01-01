@@ -276,12 +276,13 @@ function takeStored(
     now,
     random
   );
-  return queueList(
+  const isPaid = paysSignIn(state, call);
+  const next = queueList(
     projectsBack(
       {
         ...adopted,
         under: holdOwnList(state.under, list, call),
-        debts: paysSignIn(state, call) ? {} : { start: state.debts.start },
+        debts: isPaid ? {} : { start: state.debts.start },
         changes,
         saved: new Map(
           [...adopted.saved].filter(
@@ -313,6 +314,7 @@ function takeStored(
     },
     { gap: lossOf(state, answer), holds: "host" }
   );
+  return isPaid && names.isAllWanted ? signIn(next, "start") : next;
 }
 
 function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {

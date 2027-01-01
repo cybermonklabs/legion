@@ -1324,8 +1324,11 @@ At most 16 calls of the host are open, and a finished message of a replaced sess
 Else more than 16 messages could reach two sessions, where the replaced one runs again before the receipt.
 
 The names of the replaced sessions come from the host alone, and stand in `replaced-names.ts`.
-Each first list and each later sign-in carries `replaces`, with the names that have no answer yet, and it goes out empty where there is none.
+Each first list and each later sign-in carries `replaces`, with the names that have no answer yet.
+An empty `replaces` tells the service that this session replaced none, and then it asks for no name any more.
+So it goes out empty only where the host gave no name, and is left out where each name has an answer: if the session records were restored meanwhile, the next heartbeat still asks for the names.
 A whole list, and the sign-in that `replaces_wanted` asks for, carry all names whatever their answers were, since the service has lost what it knew of them.
+Where that question comes while a sign-in is out that does not name all, another one goes once it is stored.
 An answer goes to the host in a `save`, and only where it differs from the one that the host gave.
 A name that no list can hold goes out in none, or the service would take no list of the session, and the host hears `unknown` for it.
 `try_again` is no answer: that name goes again alone at its time, without `start`, and the own mail waits for it for a minute at most.
@@ -1374,6 +1377,9 @@ The session is present and claims its roles meanwhile, and its first list waits,
 Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
 Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
 An `end` waits for ids that are still on their way, within its own time, and the log says so where they do not come.
+With "replaced" it waits for them longer, until 15 seconds after this session was opened: the host of the one before has five seconds to stop, and then its `end` takes ten at most (`END_MS`).
+Else a second `/clear` in that time would show again what the first session has handled.
+A `close` or a plain `end` after it ends that longer wait, since no next session takes the ids then.
 Meanwhile no connection opens, or a heartbeat would go out that nothing ends.
 
 `end` counts at once, also while a stop runs, and it rejects where that stop has finished, since the list then goes on until it is too old.
