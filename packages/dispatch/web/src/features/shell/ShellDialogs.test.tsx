@@ -10,15 +10,17 @@ import { api } from "../../api/client";
 import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Issue, IssueDetails, Message, Project } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import { NewIssue } from "../issue/NewIssue";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
+import { ShellSearch } from "../search/ShellSearch";
 import { searchAnswer } from "../search/search-fixture";
 import * as loader from "./dialog-parts-loader";
 import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
 import { KeymapProvider } from "./KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./keymap";
-import { ShellDialogs, ShellSearch } from "./ShellDialogs";
+import { ShellShortcuts } from "./ShellDialogs";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
 import { useDialog } from "./useDialog";
 
@@ -122,12 +124,8 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
       </button>
       <p data-testid="address">{useLocation().pathname}</p>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
-      <ShellDialogs
-        creating={creating}
-        onCreateClose={() => setCreating(false)}
-        onHelpClose={() => setShortcuts(null)}
-        shortcuts={shortcuts}
-      />
+      <ShellShortcuts onClose={() => setShortcuts(null)} snapshot={shortcuts} />
+      {creating ? <NewIssue onClose={() => setCreating(false)} /> : null}
     </>
   );
 }

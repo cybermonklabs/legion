@@ -134,7 +134,7 @@ export function ReadOnlyScopes({
   );
 }
 
-const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
+const LABEL_OF_TOKEN_SCOPE: Readonly<Record<DispatchTokenScope, string>> = {
   approve: "Approve",
   "issue-create": ISSUE_CREATE.label,
   p0: SET_P0.label,
@@ -162,7 +162,7 @@ export function ScopeLabels({
     >
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
+          <Pill className={tight ? "px-0!" : undefined}>{LABEL_OF_TOKEN_SCOPE[scope]}</Pill>
         </li>
       ))}
     </ul>

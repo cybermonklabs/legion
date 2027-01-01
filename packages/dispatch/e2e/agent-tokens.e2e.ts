@@ -445,7 +445,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const WRITABLE_SCOPES = DISPATCH_TOKEN_SCOPES.filter((scope) => scope !== "read");
 
-const WRITABLE_SCOPE_LABELS: Readonly<Record<Exclude<DispatchTokenScope, "read">, string>> = {
+const LABEL_OF_WRITABLE_SCOPE: Readonly<Record<Exclude<DispatchTokenScope, "read">, string>> = {
   approve: "Approve",
   "issue-create": "Create issues",
   p0: "Set P0",
@@ -856,7 +856,7 @@ test("c-c-expiry-notice: at 1440 px each token is a card in an 896 px column and
     name: "Scopes of Every scope",
   });
   await expect(labels.getByRole("listitem")).toHaveText(
-    WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope])
+    WRITABLE_SCOPES.map((scope) => LABEL_OF_WRITABLE_SCOPE[scope])
   );
   const cell = await labels.locator("xpath=ancestor::td[1]").boundingBox();
   for (const label of await labels.getByRole("listitem").all()) {
@@ -1033,7 +1033,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
   expect(
     labels.map((label) => label.text),
     "the every-scope card's labels"
-  ).toEqual(WRITABLE_SCOPES.map((scope) => WRITABLE_SCOPE_LABELS[scope]));
+  ).toEqual(WRITABLE_SCOPES.map((scope) => LABEL_OF_WRITABLE_SCOPE[scope]));
   for (const { insideCard, insideWindow, text, whole } of labels) {
     expect(
       { insideCard, insideWindow, whole },
@@ -2377,7 +2377,7 @@ test("at 390 px the scope labels a card draws without their padding keep the gap
     const tight = drawn[name];
     expect(tight.padding, `${name}'s labels drawn without their padding`).toBe("0px");
     expect(tight.texts, `${name}'s labels`).toEqual(
-      cards[name].map((scope) => WRITABLE_SCOPE_LABELS[scope])
+      cards[name].map((scope) => LABEL_OF_WRITABLE_SCOPE[scope])
     );
     expect(tight.gaps.length, `${name}'s labels that share a line`).toBeGreaterThan(0);
     for (const between of tight.gaps) {

@@ -23,7 +23,6 @@ import {
   NavigationType,
   Route,
   useLocation,
-  useNavigate,
   useNavigationType,
   useRoutes,
 } from "react-router-dom";
@@ -36,9 +35,15 @@ import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queri
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+import { armHandOff } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import {
+  type ShellMountPlace,
+  ShellMountProvider,
+  SignInLinkWordsProvider,
+  useShellMount,
+} from "./contributions/mount";
 import { DRAFT_STORES } from "./drafts.generated";
 import {
   type AgentWorkspace,
@@ -52,10 +57,9 @@ import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kep
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
-import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
+import { preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
   useDrawnInboxCount,
   useInboxCount,
@@ -77,13 +81,10 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
-import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
 import {
-  buildProjectPath,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -93,7 +94,6 @@ import {
   threadsTabRoute,
 } from "./features/refs/page-routes";
 import { isPlainClick } from "./features/refs/picture-lightbox";
-import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
@@ -112,7 +112,7 @@ import {
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
+import { ShellShortcuts } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import {
   type OpenNavigation,
@@ -129,7 +129,6 @@ import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  useCloseOnNavigation,
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
@@ -138,11 +137,8 @@ import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userP
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
-import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./writes.generated";
-import { KeptWrites } from "./features/writes/KeptWrites";
 import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
-import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
@@ -150,6 +146,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
+import { MOUNTS } from "./mounts.generated";
 import { ROUTES } from "./route-data";
 import { routeAt } from "./route-loaders";
 import { ROUTE_COMPONENTS } from "./route-table";
@@ -188,19 +185,17 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-const noPushUI = () => ({ default: () => null });
-const PushBrowser = lazy(() =>
-  import("./features/push/PushBrowser").then(
-    ({ PushBrowser }) => ({ default: PushBrowser }),
-    noPushUI
-  )
-);
 const CloseFormerPush = lazy(() =>
   import("./features/push/PushBrowser").then(
     ({ CloseFormerPush }) => ({ default: CloseFormerPush }),
-    noPushUI
+    () => ({ default: () => null })
   )
 );
+
+/** The mounts of one place of the frame, in their order (web/src/contributions/mount.ts). */
+function Mounts({ place }: { place: ShellMountPlace }): ReactNode {
+  return MOUNTS[place].map(({ id, Mount }) => <Mount key={id} />);
+}
 
 async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
   if (!navigator.serviceWorker) return api.logout();
@@ -358,7 +353,11 @@ function SignInPage(): ReactNode {
       >
         Sign in with Google
       </a>
-      <KeptWrites notKeptWordsId={notKeptWordsId} />
+      <ShellMountProvider>
+        <SignInLinkWordsProvider id={notKeptWordsId}>
+          <Mounts place="signed-out" />
+        </SignInLinkWordsProvider>
+      </ShellMountProvider>
     </ShellMessagePage>
   );
 }
@@ -421,10 +420,7 @@ function NavigationContents({
   closeButtonRef,
   compact,
   onClose,
-  onCreateIssue,
   onHideSidebar,
-  onOpenInboxDrawer,
-  onSearch,
   onSignOut,
   signOutError,
   signOutPending,
@@ -433,15 +429,15 @@ function NavigationContents({
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   compact: boolean;
   onClose: () => void;
-  onCreateIssue: () => void;
   onHideSidebar: () => void;
-  onOpenInboxDrawer: () => void;
-  onSearch: () => void;
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
   user: SignedInUser;
 }): ReactNode {
+  const [, setSearchOpen] = useShellMount("search");
+  const [, setCreateOpen] = useShellMount("create-issue");
+  const [, setInboxDrawerOpen] = useShellMount("inbox-drawer");
   return (
     <PaletteScope name="rail">
       <div className={`flex flex-col bg-surface text-text ${CONTROL_GAP}`} data-palette="rail">
@@ -460,7 +456,7 @@ function NavigationContents({
           label="Search"
           onOpen={() => {
             onClose();
-            onSearch();
+            setSearchOpen(true);
           }}
           shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
         />
@@ -469,14 +465,14 @@ function NavigationContents({
           label="New issue"
           onOpen={() => {
             onClose();
-            onCreateIssue();
+            setCreateOpen(true);
           }}
           shortcut="c"
         />
         <Sidebar
           onHide={compact ? undefined : onHideSidebar}
           onNavigate={onClose}
-          onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
+          onOpenInboxDrawer={compact ? undefined : () => setInboxDrawerOpen(true)}
           user={user}
         />
       </div>
@@ -533,6 +529,21 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
+function PeekAtInbox(): ReactNode {
+  const [, setInboxDrawerOpen] = useShellMount("inbox-drawer");
+  return (
+    <Button
+      aria-label="Peek at the inbox without leaving this page"
+      onClick={() => setInboxDrawerOpen(true)}
+      onFocus={preloadInboxDrawer}
+      onPointerEnter={preloadInboxDrawer}
+      variant="plain"
+    >
+      Peek
+    </Button>
+  );
+}
+
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
   return <IconRail {...props} inboxCount={useInboxCount()} />;
 }
@@ -560,10 +571,6 @@ function LiveUpdatesStopped(): ReactNode {
 function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
-  const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
-  useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
-  const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -733,98 +740,17 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         : undefined,
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
-  const navigate = useNavigate();
-  const goTo = (path: string) => {
-    if (path !== location.pathname) endPressOnLeaving();
-    navigate(path);
-  };
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
-  const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
-    {
-      effect: "moves the reader",
-      id: "search",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Search and actions",
-      run: () => setBarOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "search-only",
-      keys: "/",
-      label: "Search",
-      palette: false,
-      run: () => setBarOpen(true),
-    },
     {
       effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
       run: () => setHelpSnapshot(appKeymap.describe()),
-    },
-    {
-      effect: "moves the reader",
-      id: "create",
-      keys: "c",
-      label: "Create issue",
-      run: () => setCreateOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-inbox",
-      keys: "g i",
-      label: "Go to Inbox",
-      run: () => goTo("/"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-agents",
-      keys: "g a",
-      label: "Go to Agents",
-      run: () => goTo("/agents"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-settings",
-      keys: "g s",
-      label: "Go to Settings",
-      run: () => goTo("/settings"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-documents",
-      keys: "g d",
-      label: "Go to Documents",
-      run: () => {
-        if (routeProject !== undefined) {
-          goTo(buildProjectPath({ kind: "documents", project: routeProject }));
-        }
-      },
-      when: () => routeProject !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "go-project",
-      keys: "g p",
-      label: "Go to project…",
-      palette: false,
-      run: () => setBarOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "inbox-drawer",
-      keys: "i",
-      label: "Open the inbox",
-      run: () => {
-        void preloadInboxDrawer();
-        setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
-      },
-      when: () => !routeIsInbox(location.pathname),
     },
     {
       effect: "moves nothing",
@@ -909,10 +835,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
       onClose={() => setNavigationOpen(false)}
-      onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
-      onOpenInboxDrawer={() => setInboxDrawer("open")}
-      onSearch={() => setBarOpen(true)}
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
@@ -966,8 +889,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
-          <PendingWritesIndicator />
-          <DraftsNotKept />
+          <Mounts place="status-corner" />
           {connection === "stuck" ? (
             <LiveUpdatesStopped />
           ) : connection === "reconnecting" ? (
@@ -996,15 +918,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                     <CompactInboxBadge onInboxPage />
                   ) : (
                     <>
-                      <Button
-                        aria-label="Peek at the inbox without leaving this page"
-                        onClick={() => setInboxDrawer("open")}
-                        onFocus={preloadInboxDrawer}
-                        onPointerEnter={preloadInboxDrawer}
-                        variant="plain"
-                      >
-                        Peek
-                      </Button>
+                      <PeekAtInbox />
                       <CompactInboxBadge onInboxPage={false} />
                     </>
                   )}
@@ -1164,23 +1078,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
-        {inboxDrawer !== "unopened" ? (
-          <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
-            <Suspense fallback={null}>
-              <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-        <ShellDialogs
-          creating={createOpen}
-          onCreateClose={() => setCreateOpen(false)}
-          onHelpClose={() => setHelpSnapshot(null)}
-          shortcuts={helpSnapshot}
-        />
-        <LinkClickHost />
-        <RefPreviewHost surface="reference-hover-card" />
-        <SelectedWordsBar />
+        <Mounts place="overlay" />
+        <ShellShortcuts onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
       </div>
     </ShellProviders>
   );
@@ -1204,17 +1103,14 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   useEventFeed();
   return (
     <KeymapProvider>
-      <AgentRegistryPoller />
-      {navigator.serviceWorker ? (
-        <Suspense fallback={null}>
-          <PushBrowser login={login} />
-        </Suspense>
-      ) : null}
-      <TextAskCard.Provider value={TextAskBlockCard}>
-        <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <AppShell user={user} />
-        </StandaloneParagraphClassifier.Provider>
-      </TextAskCard.Provider>
+      <ShellMountProvider>
+        <Mounts place="signed-in" />
+        <TextAskCard.Provider value={TextAskBlockCard}>
+          <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
+            <AppShell user={user} />
+          </StandaloneParagraphClassifier.Provider>
+        </TextAskCard.Provider>
+      </ShellMountProvider>
     </KeymapProvider>
   );
 }

@@ -1,22 +1,10 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
+import type { KeymapScope } from "../../contributions/ids.generated";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 
-export type KeymapScope =
-  | "global"
-  | "dialog"
-  | "inbox"
-  | "project"
-  | "architecture"
-  | "board"
-  | "issue"
-  | "document"
-  | "agents"
-  | "agent-live"
-  | "answers"
-  | "ask"
-  | "threads"
-  | "tree";
+// The scopes are contributions: each `*.scope.ts` file of a feature names one (web/src/contributions/scope.ts).
+export type { KeymapScope } from "../../contributions/ids.generated";
 
 export type ShortcutEffect = "moves the reader" | "moves nothing";
 
