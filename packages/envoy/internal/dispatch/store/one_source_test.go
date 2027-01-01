@@ -16,12 +16,14 @@ const (
 	columnDerived   = "derived"
 	columnOnlyHere  = "only here"
 	columnRowAccess = "row access"
+	columnGiven     = "given"
 	columnGoes      = "goes"
 	columnLater     = "later"
 )
 
 const columnClassMeanings = `
 "derived": it repeats a fact of the graph, and the database fills and checks it, so its derivation returns it.
+"given": it repeats a fact of the graph and its derivation returns it, but the database does not check it yet.
 "goes": it repeats a fact of the graph, no read needs it, and a later release drops it.
 "later": it repeats a fact of the graph, and no change has decided it yet.
 "row access": the row's protection computes it.
@@ -34,15 +36,18 @@ type columnsOfTable struct {
 
 func statedColumns() map[string]columnsOfTable {
 	return map[string]columnsOfTable{
-		"asks": {columns: map[string]string{
+		"asks": {derivation: "ask_copies", columns: map[string]string{
 			columnOnlyHere:  "id issue_key question options multiple urgency edited_at kind approval block_id search handed_back_reply_id written_version asked_of asked_of_by asked_of_at turn node_kind node_address",
-			columnLater:     "author created_at artifact_id block_artifact_id anchor state answer resolution",
+			columnDerived:   "artifact_id block_artifact_id anchor",
+			columnGiven:     "state",
+			columnLater:     "author created_at answer resolution",
 			columnRowAccess: "project_key",
 		}},
-		"comments": {columns: map[string]string{
+		"comments": {derivation: "comment_copies", columns: map[string]string{
 			columnOnlyHere: "id issue_key body reply_to resolved suggestion ask_id search resolved_by resolved_at edited_at turn written_version replies_to_block answers node_kind node_address deleted_at deleted_by replies_to_quote replies_to_occurrence " +
 				"direct_session_id broadcast_id broadcast_position",
-			columnLater:     "author created_at artifact_id anchor",
+			columnDerived:   "author artifact_id anchor",
+			columnLater:     "created_at",
 			columnRowAccess: "project_key",
 		}},
 		"ask_followers": {columns: map[string]string{
@@ -108,8 +113,8 @@ func columnProblems(stated map[string]columnsOfTable, read map[string]columnsRea
 		if got, want := of(columnRowAccess), read[table].Protected; !slices.Equal(got, want) {
 			problems = append(problems, fmt.Sprintf("%s has the row access columns %v in statedColumns, and its zz_row_security_stamp sets %v", table, got, want))
 		}
-		if got, want := of(columnDerived), read[table].Derived; !slices.Equal(got, want) {
-			problems = append(problems, fmt.Sprintf("%s has the derived columns %v in statedColumns, and its derivation returns %v", table, got, want))
+		if got, want := append(of(columnDerived), of(columnGiven)...), read[table].Derived; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
+			problems = append(problems, fmt.Sprintf("%s has the derived and given columns %v in statedColumns, and its derivation returns %v", table, got, want))
 		}
 	}
 	return problems
@@ -126,7 +131,8 @@ func TestEachCopiedColumn(t *testing.T) {
 				array(select distinct set_column[1] from pg_trigger t join pg_proc p on p.oid = t.tgfoid,
 						regexp_matches(p.prosrc, '\mnew\.([a-z_]+) := ', 'g') set_column
 					where t.tgrelid = $1::text::regclass and t.tgname = 'zz_row_security_stamp' order by 1),
-				array(select argument.name from pg_proc p, unnest(p.proargnames, p.proargmodes) argument (name, mode)
+				array(select case argument.name when 'anchor_artifact_id' then 'anchor' else argument.name end
+					from pg_proc p, unnest(p.proargnames, p.proargmodes) argument (name, mode)
 					where p.proname = $2 and argument.mode = 't' order by 1)`, table, of.derivation)
 		if err != nil {
 			t.Fatalf("read the columns of %s: %v", table, err)
@@ -142,7 +148,7 @@ func TestEachCopiedColumn(t *testing.T) {
 	for _, control := range []struct {
 		name, table, class, columns, want string
 	}{
-		{"a new column", "asks", columnLater, "author created_at artifact_id block_artifact_id anchor state answer", "asks.resolution has no class"},
+		{"a new column", "asks", columnLater, "author created_at answer", "asks.resolution has no class"},
 		{"a column that is gone", "ask_followers", columnOnlyHere, "node_kind node_address note", "names ask_followers.note, which the table does not have"},
 		{"a copy that no derivation returns", "going_requests", columnDerived, "author project cancelled_at", "its derivation returns [author project]"},
 		{"a protection column of another class", "comments", columnRowAccess, "", "its zz_row_security_stamp sets [project_key]"},

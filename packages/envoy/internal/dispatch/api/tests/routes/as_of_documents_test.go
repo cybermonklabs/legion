@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -472,6 +473,7 @@ func TestAMovedAskBlockStandsAtACutWhereItStoodThen(t *testing.T) {
 	testserver.SettleServed(t, served)
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	facts.LetRowsDiffer(t, database.Pool)
 	if tag, err := database.Pool.Exec(t.Context(), `update asks set block_artifact_id = $2, block_id = 'moved' where id = $1`, wave, issue.PrimaryArtifactID); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("move the ask's block: %v, %v", tag, err)
 	}

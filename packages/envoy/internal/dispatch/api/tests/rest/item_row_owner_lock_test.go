@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -813,11 +814,9 @@ func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 			return fmt.Sprintf("%d row(s) with error %v", rewritten, fillErr)
 		},
 		Meanwhile: func(t *testing.T, holder pgx.Tx) {
-			if _, err := holder.Exec(ctx,
+			facts.ExecItems(t, holder,
 				`update asks set anchor = jsonb_set(anchor, '{artifact_id}', to_jsonb($2::text)) where id = $1`,
-				askID, "{"+other+"}"); err != nil {
-				t.Fatalf("re-anchor the ask to the other document while the fill waits: %v", err)
-			}
+				askID, "{"+other+"}")
 		},
 		Wrote: func(t *testing.T) {
 			if fillErr != nil {

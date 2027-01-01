@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -331,7 +332,7 @@ func TestAKindWithFewMatchesOfAConditionIsListedWithoutItsScan(t *testing.T) {
 		}
 	}
 	database := newKeywordListWorld(t, rows, "HOME")
-	apitest.SeedExec(t, database, "bob writes the comments that hold the phrase", `update comments set author = '{"kind":"user","id":"bob"}' where body ~ '^vandorq'`)
+	facts.ExecItems(t, database.Pool, `update comments set author = '{"kind":"user","id":"bob"}' where body ~ '^vandorq'`)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 	scansTheComments := func(parameters core.SearchParametersForTest) (scanned bool) {

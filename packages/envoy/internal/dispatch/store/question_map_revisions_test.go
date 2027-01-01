@@ -372,13 +372,15 @@ func TestEveryWriteOfAQuestionMapInputMovesItsKeys(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				var askID string
 				if err := pool.QueryRow(ctx, `
-					insert into asks (issue_key, author, question, block_artifact_id, block_id, anchor)
-					values ('ACME-1', '{"kind":"user","id":"alice"}', 'Weird anchor?', $1::uuid, $2,
-					        jsonb_build_object('artifact_id', $3::jsonb, 'mark_id', 'm1'))
+					insert into asks (issue_key, author, question, block_artifact_id, block_id)
+					values ('ACME-1', '{"kind":"user","id":"alice"}', 'Weird anchor?', $1::uuid, $2)
 					returning id::text
-				`, doc1A, tc.blockID, tc.rawJSON).Scan(&askID); err != nil {
-					t.Fatalf("insert ask with %s anchor: %v", tc.name, err)
+				`, doc1A, tc.blockID).Scan(&askID); err != nil {
+					t.Fatalf("insert ask in a block: %v", err)
 				}
+				execSQL(t, ctx, pool, "store the anchor "+tc.name+", which the guard refuses", `
+					set local session_replication_role = replica;
+					update asks set anchor = jsonb_build_object('artifact_id', '`+tc.rawJSON+`'::jsonb, 'mark_id', 'm1') where id = '`+askID+`'`)
 				assertDelta(t, ctx, pool,
 					[]watchedKey{docKey("doc1A", doc1A)},
 					append([]watchedKey{ownerIssueKey("ACME-1", "ACME-1")}, unrelated...),

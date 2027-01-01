@@ -492,10 +492,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			apitest.QmInsertVersion(t, db, anchorDoc, "# WeirdAnchor\n\n"+apitest.QuestionBlockText("wa1", "Weird?"))
 			waAsk := uuid.NewString()
 			apitest.SeedExec(t, db, "block ask "+tc.name, `
-				insert into asks (id, issue_key, author, question, block_artifact_id, block_id, anchor)
-				values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Weird?', $3::uuid, 'wa1',
-				        jsonb_build_object('artifact_id', $4::jsonb, 'mark_id', 'm1'))
-			`, waAsk, issue.Key, anchorDoc, tc.rawJSON)
+				insert into asks (id, issue_key, author, question, block_artifact_id, block_id)
+				values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Weird?', $3::uuid, 'wa1')
+			`, waAsk, issue.Key, anchorDoc)
+			apitest.SeedExec(t, db, tc.name+", which the guard refuses", `
+				set local session_replication_role = replica;
+				update asks set anchor = jsonb_build_object('artifact_id', '`+tc.rawJSON+`'::jsonb, 'mark_id', 'm1') where id = '`+waAsk+`'`)
 			apitest.SeedAskOpenedEvent(t, db, issue.Key, waAsk)
 			testserver.AwaitSettledDocuments(t, db)
 			tagBefore, _ := requireFreshTag(t, srv, "alice", "artifact", anchorDoc, "before answer "+tc.name)

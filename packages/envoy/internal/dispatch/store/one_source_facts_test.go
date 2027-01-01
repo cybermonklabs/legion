@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,6 +31,21 @@ const (
 	factsAskedAt      = "2026-12-01T10:00:00.123456Z"
 	factsRequestGuard = "going_requests_follow_graph"
 	factsRunGuard     = "going_runs_follow_graph"
+)
+
+const (
+	factsDocument        = "70000000-0000-4000-8000-00000000000a"
+	factsOtherDocument   = "70000000-0000-4000-8000-00000000000b"
+	factsComment         = "80000000-0000-4000-8000-000000000001"
+	factsDocumentComment = "80000000-0000-4000-8000-000000000002"
+	factsDirectPost      = "80000000-0000-4000-8000-000000000003"
+	factsNewComment      = "80000000-0000-4000-8000-000000000004"
+	factsAsk             = "90000000-0000-4000-8000-000000000001"
+	factsBlockAsk        = "90000000-0000-4000-8000-000000000002"
+	factsNewAsk          = "90000000-0000-4000-8000-000000000003"
+	factsQuotingBlockAsk = "90000000-0000-4000-8000-000000000004"
+	factsCommentGuard    = "comments_follow_graph"
+	factsAskGuard        = "asks_follow_graph"
 )
 
 func requestNodeSQL(id string) string {
@@ -71,6 +87,68 @@ func seedCommandBar(t *testing.T, database *Store) {
 }
 
 const factsOlderServerWrites = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', 'alice@example.com', 'w', '` + factsAskedAt + `', '` + factsNewRun + `');`
+
+func itemNodeSQL(kind, id string) string {
+	return `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key) values
+		('` + kind + `', '` + id + `', '` + kind + `', 'project', 'live', '` + factsAskedAt + `', '` + factsAsker + `', 0, 'BAR');`
+}
+
+func documentFactSQL(kind, id, relation, address string, asserted bool) string {
+	return `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
+		('` + kind + `', '` + id + `', '` + relation + `', 'artifact', '` + address + `', '` + factsAskedAt + `', '{}', 0, ` + strconv.FormatBool(asserted) + `);`
+}
+
+func statedDocumentSQL(kind, id, relation string) string {
+	return documentFactSQL(kind, id, relation, "BAR-1/a", false) + documentFactSQL(kind, id, relation, "BAR-1/a", true)
+}
+
+func commentRowSQL(id string) string {
+	return `insert into comments (id, artifact_id, author, body) values ('` + id + `', '` + factsDocument + `', null, 'b');`
+}
+
+func askRowSQL(id string) string {
+	return `insert into asks (id, artifact_id, author, question) values ('` + id + `', '` + factsDocument + `', '` + factsAsker + `', 'q');`
+}
+
+// seedItems stores a comment and a question that quote a document, in the spelling of capital letters,
+// a comment on a document, a post of a direct conversation, and two questions in a block of a
+// document, of which the second quotes another document.
+func seedItems(t *testing.T, database *Store) {
+	t.Helper()
+	const quote = `{"artifact_id":"{70000000-0000-4000-8000-00000000000A}","quote":"q"}`
+	execFixture(t, t.Context(), database, "seed comments and questions", `
+		insert into issues (key, project_key, number, title, status, created_by, rank) values ('BAR-1', 'BAR', 1, 't', 'todo', '{}', 'a0');
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, ref_key, created_by) values
+			('`+factsDocument+`', 'BAR-1', 'BAR', 'a', 'a.md', 'doc', 'BAR-1/a', '{}'),
+			('`+factsOtherDocument+`', 'BAR-1', 'BAR', 'b', 'b.md', 'doc', 'BAR-1/b', '{}');`+
+		itemNodeSQL("comment", factsComment)+statedDocumentSQL("comment", factsComment, "anchored_to")+`
+		insert into comments (id, issue_key, author, body, anchor) values ('`+factsComment+`', 'BAR-1', '`+factsAsker+`', 'b', '`+quote+`');`+
+		itemNodeSQL("comment", factsDocumentComment)+statedDocumentSQL("comment", factsDocumentComment, "owned_by")+commentRowSQL(factsDocumentComment)+
+		itemNodeSQL("comment", factsDirectPost)+documentFactSQL("comment", factsDirectPost, "mentions", "BAR-1/a", true)+`
+		insert into comments (id, direct_session_id, author, body) values ('`+factsDirectPost+`', 's1', '`+factsAsker+`', 'b');`+
+		itemNodeSQL("ask", factsAsk)+statedDocumentSQL("ask", factsAsk, "anchored_to")+`
+		insert into asks (id, issue_key, author, question, anchor) values ('`+factsAsk+`', 'BAR-1', '`+factsAsker+`', 'q', '`+quote+`');`+
+		itemNodeSQL("ask", factsBlockAsk)+statedDocumentSQL("ask", factsBlockAsk, "owned_by")+statedDocumentSQL("ask", factsBlockAsk, "part_of")+
+		statedDocumentSQL("ask", factsBlockAsk, "anchored_to")+`
+		insert into asks (id, artifact_id, author, question, block_id, block_artifact_id) values
+			('`+factsBlockAsk+`', '`+factsDocument+`', '`+factsAsker+`', 'q', 'q1', '`+factsDocument+`');`+
+		itemNodeSQL("ask", factsQuotingBlockAsk)+documentFactSQL("ask", factsQuotingBlockAsk, "part_of", "BAR-1/b", true)+statedDocumentSQL("ask", factsQuotingBlockAsk, "anchored_to")+`
+		insert into asks (id, issue_key, author, question, block_id, block_artifact_id, anchor) values
+			('`+factsQuotingBlockAsk+`', 'BAR-1', '`+factsAsker+`', 'q', 'q2', '`+factsOtherDocument+`', '`+quote+`')`)
+}
+
+func itemsOf(t *testing.T, database *Store) string {
+	t.Helper()
+	var stored string
+	if err := database.Pool.QueryRow(t.Context(), `select concat_ws(E'\n',
+		(select string_agg(to_jsonb(c)::text, E'\n' order by c.id) from comments c),
+		(select string_agg(to_jsonb(a)::text, E'\n' order by a.id) from asks a),
+		(select string_agg(to_jsonb(n)::text, E'\n' order by n.kind, n.id) from graph_nodes n where n.kind in ('ask', 'comment')),
+		(select string_agg(to_jsonb(f)::text, E'\n' order by f.seq) from graph_tuples f where f.from_kind in ('ask', 'comment')))`).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	return stored
+}
 
 func commandBarOf(t *testing.T, database *Store) string {
 	t.Helper()
@@ -152,6 +230,84 @@ func TestOneSourceFactsRefusedWhereOneSideChangesAlone(t *testing.T) {
 	}
 }
 
+func TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	comment, ask := ` where id = '`+factsComment+`'`, ` where id = '`+factsAsk+`'`
+	elsewhere := `anchor = jsonb_set(anchor, '{artifact_id}', '"` + factsOtherDocument + `"')`
+	type refusal struct{ name, write, constraint, id string }
+	refusals := []refusal{
+		{"a comment without a node", `insert into comments (id, issue_key, author, body) values ('` + factsNewComment + `', 'BAR-1', '{}', 'b')`, factsCommentGuard, factsNewComment},
+		{"a new comment of another author", itemNodeSQL("comment", factsNewComment) + `insert into comments (id, issue_key, author, body) values ('` + factsNewComment + `', 'BAR-1', '{}', 'b')`, factsCommentGuard, factsNewComment},
+		{"a new comment on a document that the graph lacks", itemNodeSQL("comment", factsNewComment) + commentRowSQL(factsNewComment), factsCommentGuard, factsNewComment},
+		{"the author of a comment", `update comments set author = '{}'` + comment, factsCommentGuard, factsComment},
+		{"the author of a comment that no longer names its node", `update comments set author = '{}', node_kind = null, node_address = null` + comment, factsCommentGuard, factsComment},
+		{"the document of a comment", `update comments set artifact_id = '` + factsOtherDocument + `' where id = '` + factsDocumentComment + `'`, factsCommentGuard, factsDocumentComment},
+		{"the document that a comment quotes", `update comments set ` + elsewhere + comment, factsCommentGuard, factsComment},
+		{"a comment that quotes nothing any more", `update comments set anchor = null` + comment, factsCommentGuard, factsComment},
+		{"the id of a comment", `delete from comment_block_state; update comments set id = '` + factsNewComment + `'` + comment, factsCommentGuard, factsNewComment},
+		{"the author on the node of a comment", `update graph_nodes set made_by = '{}'` + comment, factsCommentGuard, factsComment},
+		{"a question without a node", `insert into asks (id, issue_key, author, question) values ('` + factsNewAsk + `', 'BAR-1', '{}', 'q')`, factsAskGuard, factsNewAsk},
+		{"a new question on a document that the graph lacks", itemNodeSQL("ask", factsNewAsk) + askRowSQL(factsNewAsk), factsAskGuard, factsNewAsk},
+		{"the document of a question", `update asks set artifact_id = '` + factsOtherDocument + `' where id = '` + factsBlockAsk + `'`, factsAskGuard, factsBlockAsk},
+		{"the document of a question's block", `update asks set block_artifact_id = '` + factsOtherDocument + `' where id = '` + factsBlockAsk + `'`, factsAskGuard, factsBlockAsk},
+		{"the document that a question quotes", `update asks set ` + elsewhere + ask, factsAskGuard, factsAsk},
+		{"the document that a question in a block quotes", `update asks set ` + elsewhere + ` where id = '` + factsQuotingBlockAsk + `'`, factsAskGuard, factsQuotingBlockAsk},
+		{"a word for the document that a question in a block quotes", `update asks set anchor = jsonb_set(anchor, '{artifact_id}', '"word"') where id = '` + factsQuotingBlockAsk + `'`, factsAskGuard, factsQuotingBlockAsk},
+		{"the block of a question that quotes another document", `update asks set block_artifact_id = '` + factsDocument + `' where id = '` + factsQuotingBlockAsk + `'`, factsAskGuard, factsQuotingBlockAsk},
+		{"the id of a question", `delete from ask_block_state; update asks set id = '` + factsNewAsk + `'` + ask, factsAskGuard, factsNewAsk},
+		{"a document for a post that has none", documentFactSQL("comment", factsDirectPost, "owned_by", "BAR-1/a", true), factsCommentGuard, factsDirectPost},
+		{"two documents for a post that has none", documentFactSQL("comment", factsDirectPost, "owned_by", "BAR-1/a", true) + documentFactSQL("comment", factsDirectPost, "owned_by", "BAR-1/b", true), factsCommentGuard, factsDirectPost},
+		{"a second document, of a lower id, for the block of a question", documentFactSQL("ask", factsQuotingBlockAsk, "part_of", "BAR-1/a", true), factsAskGuard, factsQuotingBlockAsk},
+		{"an address without a document for a post that has none", documentFactSQL("comment", factsDirectPost, "owned_by", "BAR-1/gone", true), factsCommentGuard, factsDirectPost},
+		{"a mention that becomes the document of a post", `update graph_tuples set kind = 'owned_by' where from_id = '` + factsDirectPost + `'`, factsCommentGuard, factsDirectPost},
+	}
+	for _, item := range []struct{ name, kind, id, constraint string }{
+		{"a comment", "comment", factsDirectPost, factsCommentGuard}, {"a question", "ask", factsAsk, factsAskGuard},
+	} {
+		node := ` where kind = '` + item.kind + `' and id = '` + item.id + `'`
+		refusals = append(refusals,
+			refusal{"the node of " + item.name + " removed", `delete from graph_nodes` + node, item.constraint, item.id},
+			refusal{"the node of " + item.name + " under another id", `update graph_nodes set id = '` + factsOther + `'` + node, item.constraint, item.id},
+			refusal{"the node of " + item.name + " under another kind", `update graph_nodes set kind = 'x'` + node, item.constraint, item.id})
+	}
+	for _, document := range []struct{ name, kind, id, relation, constraint string }{
+		{"the document of a comment", "comment", factsDocumentComment, "owned_by", factsCommentGuard},
+		{"the document that a comment quotes", "comment", factsComment, "anchored_to", factsCommentGuard},
+		{"the document of a question", "ask", factsBlockAsk, "owned_by", factsAskGuard},
+		{"the document of a question's block", "ask", factsBlockAsk, "part_of", factsAskGuard},
+		{"the document that a question quotes", "ask", factsAsk, "anchored_to", factsAskGuard},
+		{"the document that a question in a block quotes", "ask", factsQuotingBlockAsk, "anchored_to", factsAskGuard},
+	} {
+		facts := ` where from_kind = '` + document.kind + `' and from_id = '` + document.id + `' and kind = '` + document.relation + `' and to_kind = 'artifact'`
+		for _, change := range []struct{ name, write string }{
+			{"a second one", documentFactSQL(document.kind, document.id, document.relation, "BAR-1/b", true)},
+			{"another one", `update graph_tuples set to_id = 'BAR-1/b'` + facts + ` and asserted`},
+			{"ended by a newer fact", documentFactSQL(document.kind, document.id, document.relation, "BAR-1/a", false)},
+			{"ended by an older fact that becomes the newest", `update graph_tuples set seq = nextval('graph_tuples_seq_seq')` + facts + ` and not asserted`},
+			{"ended in place", `update graph_tuples set asserted = false` + facts},
+			{"given to another item", `update graph_tuples set from_id = '` + factsOther + `'` + facts},
+			{"given to another kind of item", `update graph_tuples set from_kind = 'x'` + facts},
+			{"under another relation", `update graph_tuples set kind = 'mentions'` + facts},
+			{"as another kind of thing", `update graph_tuples set to_kind = 'issue'` + facts},
+			{"removed", `delete from graph_tuples` + facts},
+		} {
+			refusals = append(refusals, refusal{document.name + ", " + change.name, change.write, document.constraint, document.id})
+		}
+	}
+	for _, test := range refusals {
+		t.Run(test.name, func(t *testing.T) {
+			before := itemsOf(t, database)
+			requireGuardRefused(t, commitOf(t.Context(), database, test.write), test.constraint, test.id)
+			if after := itemsOf(t, database); after != before {
+				t.Errorf("the refused commit left\n%s\nwant\n%s", after, before)
+			}
+		})
+	}
+}
+
 func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, write, read, want string }{
@@ -186,11 +342,44 @@ func TestOneSourceFactsPassWhereBothSidesAgree(t *testing.T) {
 			`select count(*)::text from graph_tuples where from_id = '` + factsNewRun + `'`, `0`},
 		{"a run that is gone for the reader", `update graph_nodes set state = 'gone' where kind = 'interaction'`,
 			`select count(*)::text from going_requests`, `1`},
+		{"a comment that says no author gets it from its node",
+			itemNodeSQL("comment", factsNewComment) + documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/a", true) + commentRowSQL(factsNewComment),
+			`select author ->> 'id' from comments where id = '` + factsNewComment + `'`, `s1`},
+		{"a post of a direct conversation that says no author gets it from its node",
+			itemNodeSQL("comment", factsNewComment) + `insert into comments (id, direct_session_id, author, body) values ('` + factsNewComment + `', 's1', null, 'b')`,
+			`select author ->> 'id' from comments where id = '` + factsNewComment + `'`, `s1`},
+		{"a comment before its node and its fact",
+			strings.Replace(commentRowSQL(factsNewComment), `null`, `'`+factsAsker+`'`, 1) + documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/a", true) + itemNodeSQL("comment", factsNewComment),
+			`select count(*)::text from comments`, `4`},
+		{"the author of a comment and of its node changed together",
+			`update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsComment + `'; update comments set author = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsComment + `'`,
+			`select author ->> 'id' from comments where id = '` + factsComment + `'`, `bob@example.com`},
+		{"a question's block moved to another document with its fact",
+			`update asks set block_artifact_id = '` + factsOtherDocument + `' where id = '` + factsBlockAsk + `';` +
+				documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/a", false) + documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/b", true),
+			`select block_artifact_id::text from asks where id = '` + factsBlockAsk + `'`, factsOtherDocument},
+		{"a question in a block that quotes nothing, whatever the graph says that it quotes",
+			documentFactSQL("ask", factsBlockAsk, "anchored_to", "BAR-1/b", true),
+			`select count(*)::text from asks where anchor is null`, `1`},
+		{"the anchors of a comment and of a question in the usual spelling",
+			`update comments set anchor = jsonb_set(anchor, '{artifact_id}', '"` + factsDocument + `"') where id = '` + factsComment + `';
+			update asks set anchor = jsonb_set(anchor, '{artifact_id}', '"` + factsDocument + `"') where id = '` + factsAsk + `'`,
+			`select (c.anchor = a.anchor)::text from comments c, asks a where c.id = '` + factsComment + `' and a.id = '` + factsAsk + `'`, `true`},
+		{"comments and questions removed with their nodes",
+			`delete from graph_nodes where kind in ('ask', 'comment'); delete from graph_tuples where from_kind in ('ask', 'comment'); delete from asks; delete from comments`,
+			`select count(*)::text from (select id from asks union all select id from comments) left_over`, `0`},
+		{"comments and questions removed with their nodes while the facts stay",
+			`delete from graph_nodes where kind in ('ask', 'comment'); delete from asks; delete from comments`,
+			`select (count(*) > 0)::text from graph_tuples where from_kind in ('ask', 'comment')`, `true`},
+		{"the documents of items that have neither a row nor a node, one of them under a word for its id",
+			documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/a", true) + documentFactSQL("ask", factsNewAsk, "part_of", "BAR-1/a", true) + documentFactSQL("comment", "word", "owned_by", "BAR-1/a", true),
+			`select count(*)::text from graph_tuples where from_id in ('` + factsNewComment + `', '` + factsNewAsk + `', 'word')`, `3`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
 			seedCommandBar(t, database)
+			seedItems(t, database)
 			if err := commitOf(t.Context(), database, test.write); err != nil {
 				t.Fatalf("the commit was refused: %v", err)
 			}
@@ -209,6 +398,7 @@ func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedCommandBar(t, database)
+	seedItems(t, database)
 	const started = "a guard started"
 	starts := func(t *testing.T, statements string) bool {
 		t.Helper()
@@ -217,7 +407,7 @@ func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		for _, guard := range []string{"graph_nodes_interaction_guard", "graph_tuples_interaction_guard"} {
+		for _, guard := range []string{"graph_nodes_interaction_guard", "graph_tuples_interaction_guard", "graph_nodes_item_guard", "graph_tuples_item_guard", "comments_guard", "asks_guard"} {
 			if _, err := tx.Exec(t.Context(), `create or replace function `+guard+`() returns trigger language plpgsql as $$ begin raise exception '`+started+`'; end $$`); err != nil {
 				t.Fatalf("replace %s: %v", guard, err)
 			}
@@ -243,12 +433,65 @@ func TestOneSourceFactsStartNoFunctionForAnotherItem(t *testing.T) {
 			update graph_nodes set owner = 'person:alice@example.com', parties = '{person:alice@example.com}' where kind = 'interaction'`, false},
 		{"the state of a short answer", `update graph_nodes set state = 'gone' where kind = 'interaction'`, false},
 		{"a fact about the conversation", conversationFactSQL(factsRun, factsRun), true},
+		{"a mention of a comment, of a question and in each", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+			('comment', '` + factsComment + `', 'mentions', 'ask', '` + strings.ToUpper(factsAsk) + `', now(), '{}', 0),
+			('ask', '` + factsAsk + `', 'mentions', 'comment', '` + strings.ToUpper(factsComment) + `', now(), '{}', 0),
+			('comment', '` + factsNewComment + `', 'mentions', 'artifact', 'BAR-1/a', now(), '{}', 0);
+			update graph_tuples set to_id = 'BAR-1/b' where kind = 'mentions' and to_kind = 'artifact'; delete from graph_tuples where kind = 'mentions'`, false},
+		{"the place of a comment and of a question in the conversation of their issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
+			('comment', '` + factsComment + `', 'part_of', 'issue', 'BAR-1', now(), '{}', 0), ('ask', '` + factsAsk + `', 'part_of', 'comment', '` + factsComment + `', now(), '{}', 0)`, false},
+		{"the quote of a comment and of a question", `update comments set anchor = anchor || '{"quote":"z","orphaned":true}'; update asks set anchor = anchor || '{"quote":"z","orphaned":true}'`, false},
+		{"the words of a comment and of a question", `update comments set body = 'z', edited_at = now(); update asks set question = 'z', edited_at = now()`, false},
+		{"the protection keys of comments, questions, their nodes and their facts", `update comments set project_key = 'ELSE'; update asks set project_key = 'ELSE';
+			update graph_nodes set project_key = 'ELSE', owner = 'person:alice@example.com', parties = '{person:alice@example.com}' where kind in ('ask', 'comment');
+			update graph_tuples set project_key = 'ELSE', owner = 'person:alice@example.com' where from_kind in ('ask', 'comment')`, false},
+		{"the state of a comment's and a question's node", `update graph_nodes set state = 'gone', attributes = '{"x":1}' where kind in ('ask', 'comment')`, false},
+		{"the author of a comment", `update comments set author = '{}'`, true},
+		{"the document of a question", documentFactSQL("ask", factsAsk, "owned_by", "BAR-1/a", true), true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if got := starts(t, test.write); got != test.starts {
 				t.Errorf("the write starts a guard: %t, want %t", got, test.starts)
 			}
 		})
+	}
+}
+
+// TestOneSourceFactsReadTheFactsOfOneItemAlone holds the guard to the index by the item. By the index
+// of a document's facts, each new comment on a document would read the facts of all the others.
+func TestOneSourceFactsReadTheFactsOfOneItemAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	const comments, readForEach = 200, 20
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), `
+		with item as materialized (select md5('read-' || n)::uuid as id from generate_series(1, `+strconv.Itoa(comments)+`) n),
+		made as (insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'comment', id::text, 'comment', 'project', 'live', now(), '`+factsAsker+`', 0 from item),
+		stated as (insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select 'comment', id::text, 'owned_by', 'artifact', 'BAR-1/a', now(), '{}', 0 from item)
+		insert into comments (id, artifact_id, author, body) select id, '`+factsDocument+`', '`+factsAsker+`', 'b' from item`); err != nil {
+		t.Fatal(err)
+	}
+	factsRead := func() (read int64) {
+		t.Helper()
+		if err := tx.QueryRow(t.Context(), `select seq_tup_read + idx_tup_fetch from pg_stat_xact_user_tables where relid = 'graph_tuples'::regclass`).Scan(&read); err != nil {
+			t.Fatal(err)
+		}
+		return read
+	}
+	before := factsRead()
+	if _, err := tx.Exec(t.Context(), `set constraints item_guard_insert immediate`); err != nil {
+		t.Fatal(err)
+	}
+	if read := factsRead() - before; read == 0 || read > comments*readForEach {
+		t.Errorf("the guard read %d facts for %d new comments on one document, want at least one and at most %d for each", read, comments, readForEach)
 	}
 }
 
@@ -300,6 +543,30 @@ func TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst(t *testing.T) {
 	requireGuardRefused(t, <-committed, factsRunGuard, factsRun)
 }
 
+func TestOneSourceFactsLetTheSecondWriterOfAnItemSeeTheFirst(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, kind, id, relation, row, constraint string }{
+		{"a comment", "comment", factsDocumentComment, "owned_by", `update comments set artifact_id`, factsCommentGuard},
+		{"a question", "ask", factsBlockAsk, "part_of", `update asks set block_artifact_id`, factsAskGuard},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedCommandBar(t, database)
+			seedItems(t, database)
+			first := openFactsWriter(t, database, documentFactSQL(test.kind, test.id, test.relation, "BAR-1/a", false)+documentFactSQL(test.kind, test.id, test.relation, "BAR-1/b", true)+
+				test.row+` = '`+factsOtherDocument+`' where id = '`+test.id+`'; set constraints all immediate`)
+			second := openFactsWriter(t, database, documentFactSQL(test.kind, test.id, test.relation, "BAR-1/a", true))
+			second.untilItEndsOrWaits(t, database, func() error { return second.tx.Commit(context.WithoutCancel(t.Context())) })
+			if err := first.tx.Commit(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			<-second.ended
+			requireGuardRefused(t, second.err, test.constraint, test.id)
+		})
+	}
+}
+
 type factsWriter struct {
 	tx      pgx.Tx
 	backend int32
@@ -322,6 +589,13 @@ func openFactsWriter(t *testing.T, database *Store, statements string) *factsWri
 		t.Fatal(err)
 	}
 	return writer
+}
+
+func (writer *factsWriter) execAndCommit(ctx context.Context, statements string) error {
+	if _, err := writer.tx.Exec(ctx, statements); err != nil {
+		return err
+	}
+	return writer.tx.Commit(ctx)
 }
 
 func (writer *factsWriter) untilItEndsOrWaits(t *testing.T, database *Store, end func() error) {
@@ -351,6 +625,8 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 		newRun     = `insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsNewRun + `', null, 'w', null, null)`
 		newAuthor  = `update graph_nodes set made_by = '{"kind":"user","id":"bob@example.com"}' where id = '` + factsNewRequest + `'`
 	)
+	newComment := itemNodeSQL("comment", factsNewComment) + documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/a", true)
+	newAsk := itemNodeSQL("ask", factsNewAsk) + documentFactSQL("ask", factsNewAsk, "owned_by", "BAR-1/a", true)
 	for _, test := range []struct{ name, node, row, change, constraint, id string }{
 		{"the author on the node", requestNodeSQL(factsNewRequest), newRequest, newAuthor, factsRequestGuard, factsNewRequest},
 		{"the author on the node that a row moves to", requestNodeSQL(factsNewRequest),
@@ -362,6 +638,17 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 			`insert into going_runs (id, author_login, words, created_at, conversation_id) values ('` + factsRequest + `', 's1', 'w', '` + factsAskedAt + `', '` + factsRequest + `')`,
 			conversationFactSQL(factsRequest, factsOther), factsRunGuard, factsRequest},
 		{"a fact about the conversation of a node that is new with its row", "", runNodeSQL(factsNewRun, factsNewRun) + factsOlderServerWrites, conversationFactSQL(factsNewRun, factsOther), factsRunGuard, factsNewRun},
+		{"the author on the node of a comment", newComment, commentRowSQL(factsNewComment), `update graph_nodes set made_by = '{}' where id = '` + factsNewComment + `'`, factsCommentGuard, factsNewComment},
+		{"the author on the node that a comment moves to", itemNodeSQL("comment", factsNewComment), `delete from comment_block_state; update comments set id = '` + factsNewComment + `' where id = '` + factsDirectPost + `'`,
+			`update graph_nodes set made_by = '{}' where id = '` + factsNewComment + `'`, factsCommentGuard, factsNewComment},
+		{"the node of a comment removed", newComment, commentRowSQL(factsNewComment), `delete from graph_nodes where id = '` + factsNewComment + `'`, factsCommentGuard, factsNewComment},
+		{"the document of a comment", newComment, commentRowSQL(factsNewComment), documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/b", true), factsCommentGuard, factsNewComment},
+		{"the document of a comment that is new with its node", "", newComment + commentRowSQL(factsNewComment), documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/b", true), factsCommentGuard, factsNewComment},
+		{"the node that a question moves to removed", itemNodeSQL("ask", factsNewAsk) + documentFactSQL("ask", factsNewAsk, "anchored_to", "BAR-1/a", true),
+			`delete from ask_block_state; update asks set id = '` + factsNewAsk + `' where id = '` + factsAsk + `'`, `delete from graph_nodes where id = '` + factsNewAsk + `'`, factsAskGuard, factsNewAsk},
+		{"the node of a question removed", newAsk, askRowSQL(factsNewAsk), `delete from graph_nodes where id = '` + factsNewAsk + `'`, factsAskGuard, factsNewAsk},
+		{"the document of a question", newAsk, askRowSQL(factsNewAsk), documentFactSQL("ask", factsNewAsk, "owned_by", "BAR-1/b", true), factsAskGuard, factsNewAsk},
+		{"the document of a question that is new with its node", "", newAsk + askRowSQL(factsNewAsk), documentFactSQL("ask", factsNewAsk, "owned_by", "BAR-1/b", true), factsAskGuard, factsNewAsk},
 	} {
 		for _, order := range []struct {
 			name     string
@@ -371,6 +658,7 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
 				seedCommandBar(t, database)
+				seedItems(t, database)
 				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
 				first, second := openFactsWriter(t, database, test.row), openFactsWriter(t, database, test.change)
 				if !order.rowFirst {
@@ -396,6 +684,98 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	}
 }
 
+func TestOneSourceFactsHoldWhereTheNodeOfAnItemIsReplacedOrNotCommittedYet(t *testing.T) {
+	t.Parallel()
+	type order struct{ name, seed, replace, first, last, constraint, id string }
+	var orders []order
+	for _, item := range []struct{ name, kind, id, row, constraint string }{
+		{"a comment", "comment", factsNewComment, commentRowSQL(factsNewComment), factsCommentGuard}, {"a question", "ask", factsNewAsk, askRowSQL(factsNewAsk), factsAskGuard},
+	} {
+		node, document := itemNodeSQL(item.kind, item.id), documentFactSQL(item.kind, item.id, "owned_by", "BAR-1/a", true)
+		removeNode := `delete from graph_nodes where id = '` + item.id + `';`
+		orders = append(orders,
+			order{"the node of " + item.name + " is written again beside the new row, then removed", node + document, removeNode + node, item.row, removeNode + removeNode, item.constraint, item.id},
+			order{"an older document of " + item.name + " is removed beside the new node and its row", document, "", node + item.row,
+				`delete from graph_tuples where from_id = '` + item.id + `'`, item.constraint, item.id},
+			order{"the node of " + item.name + " is written again beside a second document, then the row is added", node + document, removeNode + node,
+				documentFactSQL(item.kind, item.id, "owned_by", "BAR-1/b", true), item.row, item.constraint, item.id})
+	}
+	for _, test := range orders {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedCommandBar(t, database)
+			seedItems(t, database)
+			execFixture(t, t.Context(), database, "seed one side of an item", test.seed)
+			ctx := context.WithoutCancel(t.Context())
+			replacing, first, last := openFactsWriter(t, database, test.replace), openFactsWriter(t, database, test.first), openFactsWriter(t, database, "")
+			first.untilItEndsOrWaits(t, database, func() error {
+				_, err := first.tx.Exec(ctx, `set constraints all immediate`)
+				return err
+			})
+			replacing.untilItEndsOrWaits(t, database, func() error { return replacing.tx.Commit(ctx) })
+			<-first.ended
+			last.untilItEndsOrWaits(t, database, func() error { return last.execAndCommit(ctx, test.last) })
+			if err := errors.Join(first.err, first.tx.Commit(ctx)); err != nil {
+				t.Fatalf("the first writer: %v", err)
+			}
+			<-replacing.ended
+			if replacing.err != nil {
+				t.Fatalf("the writer of the node: %v", replacing.err)
+			}
+			<-last.ended
+			requireGuardRefused(t, last.err, test.constraint, test.id)
+		})
+	}
+}
+
+func TestOneSourceFactsLetTwoWritersOfTwoItemsEnd(t *testing.T) {
+	t.Parallel()
+	for _, items := range []struct{ name, kind, one, other, seed string }{
+		{"comments", "comment", factsDocumentComment, factsNewComment, commentRowSQL(factsNewComment)}, {"questions", "ask", factsBlockAsk, factsNewAsk, askRowSQL(factsNewAsk)},
+	} {
+		for _, turns := range []struct {
+			name  string
+			locks []Owner
+		}{{"under the lock of their owner", []Owner{IssueOwner("BAR-1")}}, {"without it", nil}} {
+			t.Run(items.name+", "+turns.name, func(t *testing.T) {
+				t.Parallel()
+				database := openTestStore(t)
+				seedCommandBar(t, database)
+				seedItems(t, database)
+				execFixture(t, t.Context(), database, "seed a second item", itemNodeSQL(items.kind, items.other)+documentFactSQL(items.kind, items.other, "owned_by", "BAR-1/a", true)+items.seed)
+				ctx := context.WithoutCancel(t.Context())
+				restate := func(id string) string {
+					return documentFactSQL(items.kind, id, "owned_by", "BAR-1/a", true) + `set constraints all immediate;`
+				}
+				first, second := openFactsWriter(t, database, ""), openFactsWriter(t, database, "")
+				if err := LockOwners(ctx, first.tx, turns.locks...); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := first.tx.Exec(ctx, restate(items.one)); err != nil {
+					t.Fatal(err)
+				}
+				second.untilItEndsOrWaits(t, database, func() error {
+					if err := LockOwners(ctx, second.tx, turns.locks...); err != nil {
+						return err
+					}
+					return second.execAndCommit(ctx, restate(items.other)+restate(items.one))
+				})
+				first.err = first.execAndCommit(ctx, restate(items.other))
+				<-second.ended
+				for _, err := range []error{first.err, second.err} {
+					var refused *pgconn.PgError
+					deadlocked := errors.As(err, &refused) && refused.Code == pgerrcode.DeadlockDetected
+					if err != nil && (!deadlocked || turns.locks != nil) {
+						t.Errorf("a writer of two items: %v", err)
+					}
+				}
+				execFixture(t, t.Context(), database, "compare each item with the graph", `select comment_guard(id) from comments; select ask_guard(id) from asks`)
+			})
+		}
+	}
+}
+
 func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 	t.Parallel()
 	const (
@@ -407,6 +787,9 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 		statements string
 	}
 	const commit = "commit"
+	removeOneOfTwo := func(pick, kind, id, relation string) string {
+		return `delete from graph_tuples where seq = (select ` + pick + `(seq) from graph_tuples where from_kind = '` + kind + `' and from_id = '` + id + `' and kind = '` + relation + `' and asserted)`
+	}
 	for _, test := range []struct {
 		name, node string
 		steps      []step
@@ -422,14 +805,23 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 			{graphWriter, conversationFactSQL(factsRun, factsRun)}, {graphWriter, commit},
 			{rowWriter, `update going_runs set conversation_id = '` + factsOther + `' where id = '` + factsRun + `'`}, {rowWriter, commit},
 		}},
+		{"each removes one of two equal facts about a comment", documentFactSQL("comment", factsComment, "anchored_to", "BAR-1/a", true), []step{
+			{rowWriter, removeOneOfTwo("min", "comment", factsComment, "anchored_to")}, {graphWriter, removeOneOfTwo("max", "comment", factsComment, "anchored_to")},
+			{rowWriter, commit}, {graphWriter, commit},
+		}},
+		{"each removes one of two equal facts about a question", documentFactSQL("ask", factsBlockAsk, "part_of", "BAR-1/a", true), []step{
+			{rowWriter, removeOneOfTwo("min", "ask", factsBlockAsk, "part_of")}, {graphWriter, removeOneOfTwo("max", "ask", factsBlockAsk, "part_of")},
+			{rowWriter, commit}, {graphWriter, commit},
+		}},
 	} {
 		for _, level := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
 			t.Run(test.name+", at "+string(level), func(t *testing.T) {
 				t.Parallel()
 				database := openTestStore(t)
 				seedCommandBar(t, database)
+				seedItems(t, database)
 				execFixture(t, t.Context(), database, "seed a node without a row", test.node)
-				before := commandBarOf(t, database)
+				before := commandBarOf(t, database) + itemsOf(t, database)
 				var writers [2]pgx.Tx
 				var refused [2]error
 				for i := range writers {
@@ -453,8 +845,8 @@ func TestOneSourceFactsRefuseAFixedSnapshot(t *testing.T) {
 						t.Errorf("the writer of the %s answered %v, want a refusal that names %s", name, refused[i], level)
 					}
 				}
-				if commandBarOf(t, database) != before {
-					t.Error("a writer at a fixed snapshot changed the command bar")
+				if commandBarOf(t, database)+itemsOf(t, database) != before {
+					t.Error("a writer at a fixed snapshot changed a row or its facts")
 				}
 			})
 		}
@@ -470,6 +862,26 @@ func TestOneSourceFactsWaitForNoNodeWhereTheRowIsThere(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if err := commitOf(t.Context(), database, `set local lock_timeout = '1s';`+conversationFactSQL(test.id, factsRun)); err != nil {
 				t.Errorf("a fact beside a writer of the node: %v", err)
+			}
+		})
+	}
+}
+
+func TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedCommandBar(t, database)
+	seedItems(t, database)
+	execFixture(t, t.Context(), database, "seed a node without a row", itemNodeSQL("comment", factsNewComment)+documentFactSQL("comment", factsNewComment, "owned_by", "BAR-1/a", true))
+	openFactsWriter(t, database, `update graph_nodes set state = 'gone' where kind in ('ask', 'comment'); update comments set body = 'x'; update asks set question = 'x'`)
+	for _, test := range []struct{ name, write string }{
+		{"a fact about a comment", documentFactSQL("comment", factsComment, "anchored_to", "BAR-1/a", true)},
+		{"a fact about a question", documentFactSQL("ask", factsAsk, "anchored_to", "BAR-1/a", true)},
+		{"a new comment", commentRowSQL(factsNewComment)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := commitOf(t.Context(), database, `set local lock_timeout = '1s';`+test.write); err != nil {
+				t.Errorf("a write beside an open writer of the nodes and the rows: %v", err)
 			}
 		})
 	}

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const beforeUserThreads = 94
@@ -86,6 +88,7 @@ func TestUserThreadsSeedStartsReadAndTriggersKeepEachRow(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	facts.LoadHandWrittenRows(t, store.Pool)
 
 	for _, want := range []struct{ thread, kind string }{{comment, "comment"}, {ask, "ask"}, {message, "message"}} {
 		row, ok := readUserThread(t, store, "alice", want.thread)
@@ -254,6 +257,7 @@ func TestUserThreadsCountAnAnswerAsAWrite(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	facts.LoadHandWrittenRows(t, store.Pool)
 	for _, login := range []string{"alice", "bob"} {
 		if row, ok := readUserThread(t, store, login, ask); !ok || row.unread {
 			t.Fatalf("%s's row after the deploy: %+v (found %v), want read", login, row, ok)

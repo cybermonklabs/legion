@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const countedComment = "c1000000-0000-4000-8000-000000000001"
@@ -13,6 +15,7 @@ const countedComment = "c1000000-0000-4000-8000-000000000001"
 func openCountedVectors(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	contentExec(t, database, `insert into comments (id, issue_key, author, body) values ('`+countedComment+`', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'words')`)
 	contentExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'comment/`+countedComment+`#b1', 'words', 'hash')`)

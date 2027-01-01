@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func errorAuthorSteps() []keyFill {
@@ -146,6 +148,7 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LoadHandWrittenRows(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plant(t, database, "agent_sessions", map[string]any{"id": "the writer", "project_key": "SEEDB", "placed_by_broker": true})
@@ -191,6 +194,7 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 
 func plantErrorTexts(t *testing.T, database *Store, count int) {
 	t.Helper()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	const post = `('9f000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid`
 	for _, statement := range []string{

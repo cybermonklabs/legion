@@ -253,15 +253,19 @@ func requireNoUnexpectedDeferredCheckOnAProjection(t *testing.T, ctx context.Con
 	expected := []string{
 		"comments constraint comments_scope_marks deferred=true type=t",
 		"comments constraint comments_watermark deferred=true type=t",
+		"comments constraint item_guard_insert deferred=true type=t",
+		"comments constraint item_guard_update deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden deferred=true type=t",
 		"comments constraint meaning_vectors_comment_hidden_delete deferred=true type=t",
 		"comments trigger comments_scope_marks function=public.comments_scope_marks enabled=A deferred=true events=29",
 		"comments trigger comments_watermark function=public.comments_watermark enabled=A deferred=true events=29",
+		"comments trigger item_guard_insert function=public.comments_guard enabled=O deferred=true events=5",
+		"comments trigger item_guard_update function=public.comments_guard enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=17",
 		"comments trigger meaning_vectors_comment_hidden_delete function=public.meaning_vectors_owner_hidden enabled=O deferred=true events=9",
 	}
 	if !slices.Equal(deferred, expected) {
-		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters and the two that take a hidden comment out of meaning_vectors %v", deferred, expected)
+		t.Errorf("the projected tables carry deferred objects %v, want only the two cache counters, the two that compare a comment with the graph and the two that take a hidden comment out of meaning_vectors %v", deferred, expected)
 	}
 	keys, err := apitest.ReadStrings(ctx, run.database.Pool, `
 		select c.relname || ' deferred=' || n.condeferrable::text

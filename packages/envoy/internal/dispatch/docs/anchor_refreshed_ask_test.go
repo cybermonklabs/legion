@@ -31,6 +31,7 @@ func TestRefreshedAnchorsAnswerOverAnArtifactIDThatDoesNotCast(t *testing.T) {
 	const canonical, uncastable = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
 	insertAnchorRow(t, service, artifactID, "ask", canonical, "canonical", "brown")
 	insertAnchorRow(t, service, artifactID, "ask", uncastable, "uncastable", "brown")
+	facts.LetRowsDiffer(t, service.store.Pool)
 	facts.ExecItems(t, service.store.Pool, `
 		update asks
 		set anchor = jsonb_set(anchor, '{artifact_id}', '"not-a-uuid"'), block_artifact_id = $2

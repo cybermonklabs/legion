@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -23,6 +24,7 @@ type oldCatalog struct {
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
+	facts.LoadHandWrittenRows(t, catalog.database.Pool)
 	seedContentProjects(t, catalog.database)
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)

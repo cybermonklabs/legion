@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const beforeBlockIDKey = 126
@@ -82,6 +84,7 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate over the rows main wrote: %v", err)
 	}
+	facts.LoadHandWrittenRows(t, store.Pool)
 
 	if err := writeAskBlock(store, document, incompressible); err != nil {
 		t.Fatalf("write the ask block of 3200 random hex characters: %v", err)

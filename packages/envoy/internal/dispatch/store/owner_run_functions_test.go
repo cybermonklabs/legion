@@ -13,6 +13,8 @@ import (
 )
 
 var ownerRunFunctions = []string{
+	"ask_guard",
+	"asks_guard",
 	"check_scope_owe_applicability",
 	"check_scope_owe_document_version",
 	"check_scope_owe_former_head",
@@ -25,6 +27,9 @@ var ownerRunFunctions = []string{
 	"check_states_owe_project_approval_requirement",
 	"check_states_owe_reparented_approval",
 	"check_states_owe_verification_approval",
+	"comment_guard",
+	"comments_fill",
+	"comments_guard",
 	"delivery_mirror_attribution",
 	"delivery_mirror_deploy",
 	"delivery_pull_requests_changed",
@@ -49,9 +54,12 @@ var ownerRunFunctions = []string{
 	"going_runs_fill",
 	"going_runs_guard",
 	"graph_nodes_interaction_guard",
+	"graph_nodes_item_guard",
 	"graph_tuples_interaction_guard",
+	"graph_tuples_item_guard",
 	"interaction_guard",
 	"issue_sessions_session_projects_inserted",
+	"item_guard",
 	"meaning_vectors_document_marked",
 	"meaning_vectors_document_unmarked",
 	"meaning_vectors_owner_changed",

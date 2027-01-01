@@ -98,11 +98,20 @@ func TryExecItems(ctx context.Context, database itemDatabase, statement string, 
 }
 
 // LetRowsDiffer lets a test hold a comment or a question that has no node, or that differs from the
-// graph. From then on its database gives no row its facts.
+// graph. From then on its database gives no row its facts and refuses none.
 func LetRowsDiffer(t testing.TB, database itemExecer) {
 	t.Helper()
 	byHand(t, database, `
 		drop trigger if exists hand_written_facts on public.asks;
 		drop trigger if exists hand_written_facts on public.comments;
-		drop trigger if exists hand_written_facts on public.ask_followers`)
+		drop trigger if exists hand_written_facts on public.ask_followers;
+		drop trigger if exists item_guard_insert on public.asks;
+		drop trigger if exists item_guard_update on public.asks;
+		drop trigger if exists item_guard_insert on public.comments;
+		drop trigger if exists item_guard_update on public.comments;
+		drop trigger if exists item_guard_update on public.graph_nodes;
+		drop trigger if exists item_guard_delete on public.graph_nodes;
+		drop trigger if exists item_guard_insert on public.graph_tuples;
+		drop trigger if exists item_guard_update on public.graph_tuples;
+		drop trigger if exists item_guard_delete on public.graph_tuples`)
 }

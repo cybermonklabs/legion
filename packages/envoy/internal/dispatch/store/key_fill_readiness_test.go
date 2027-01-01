@@ -3,6 +3,8 @@ package store
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func installStamps(t *testing.T, database *Store, tables ...string) {
@@ -48,6 +50,7 @@ func TestAGoingRequestAndItsPostBothTakeKeys(t *testing.T) {
 		for _, order := range [][]string{{"going_request_posts", "going_requests"}, {"going_requests", "going_request_posts"}} {
 			t.Run(home.name+", "+strings.Join(order, " then "), func(t *testing.T) {
 				database := openTestStore(t)
+				facts.LoadHandWrittenRows(t, database.Pool)
 				seedContentProjects(t, database)
 				installStamps(t, database, order...)
 				changeRow(t, database, `insert into comments (id, issue_key, author, body)

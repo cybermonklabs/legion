@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -125,6 +126,7 @@ func TestAWorkerThatSearchesNoFileFinishesTheirQueueRows(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	seedFileTextIssue(t, store)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	file := seedQueuedTextFiles(t, store, "audit.log")[0]
 	drainSearchItems(t, store)
 	if _, _, ok := readSearchItemOf(t, store, file); !ok {
@@ -184,6 +186,7 @@ func TestOtherRowsPassTheTextFilesThatWait(t *testing.T) {
 	ctx := context.Background()
 	store := openTestStore(t)
 	seedFileTextIssue(t, store)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	files := seedQueuedTextFiles(t, store, "first.log", "second.log", "third.log")
 	document := seedFileTextArtifact(t, store, "doc", "notes.md")
 	seedSearchItemsExec(t, store, "the document's version", `
@@ -408,6 +411,7 @@ func TestAFailedBatchEndsItsTurn(t *testing.T) {
 			store := searchItemsTheLimitEnds(t, 0)
 			seedFaultOfSlowItems(t, store, 0, "a fault of the item", pgerrcode.InternalError)
 			seedFileTextIssue(t, store)
+			facts.LoadHandWrittenRows(t, store.Pool)
 			drainSearchItems(t, store)
 			seedQueuedTextFiles(t, store, row.files...)
 			store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
@@ -444,6 +448,7 @@ func TestABatchLeavesAListedTextFileWhereItIs(t *testing.T) {
 	ctx := testwait.Context(t)
 	store := searchItemsTheLimitEnds(t, 0)
 	seedFileTextIssue(t, store)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	drainSearchItems(t, store)
 	store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
 	listed := SearchItemKey{Kind: "document", ID: seedQueuedTextFiles(t, store, "listed.log")[0]}
@@ -512,6 +517,7 @@ func TestTextFilesHaveATurnWhileOtherRowsKeepComing(t *testing.T) {
 	ctx := testwait.Context(t)
 	store := searchItemsTheLimitEnds(t, 0)
 	seedFileTextIssue(t, store)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	drainSearchItems(t, store)
 	files := seedQueuedTextFiles(t, store, "first.log", "second.log", "third.log", "fourth.log")
 	written := func() (n int) {
@@ -555,6 +561,7 @@ func TestACommentPassesALongQueueOfTextFiles(t *testing.T) {
 	ctx := testwait.Context(t)
 	store := openTestStore(t)
 	seedFileTextIssue(t, store)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	drainSearchItems(t, store)
 	const files, rowsOfAFile, readsOfEachRow = 1_000, 50, 4
 	seedSearchItemsExec(t, store, "no autovacuum of the queue", `alter table search_items_queue set (autovacuum_enabled = false)`)

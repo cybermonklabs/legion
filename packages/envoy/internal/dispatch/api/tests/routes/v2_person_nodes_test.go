@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestTheV2PersonNodesAreACrossProjectListInTheEnvelope(t *testing.T) {
@@ -135,6 +136,7 @@ func requirePersonNodesFollowTheGraph(t *testing.T, handler http.Handler, databa
 	apitest.SeedExec(t, database, "the private project", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 	apitest.SeedExec(t, database, "the gone comment", `update graph_nodes set state = 'gone' where kind = 'comment' and id = $1`, gone)
 	apitest.SeedExec(t, database, "the comment that names no node", `update comments set node_kind = null, node_address = null where id = $1::uuid`, nodeless)
+	facts.LetRowsDiffer(t, database.Pool)
 	apitest.SeedExec(t, database, "the comment with no node row", `delete from graph_nodes where kind = 'comment' and id = $1`, nodeless)
 	result, lens, risk, constraint, onIssue, goneConstraint := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	finding := "lens/" + lens + "#f1"

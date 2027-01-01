@@ -53,11 +53,17 @@ _TABLE_CLASSES = [
 # keep
 _ONE_SOURCE = [
     "TestEachCopiedColumn",
+    "TestOneSourceFactsHoldWhereTheNodeOfAnItemIsReplacedOrNotCommittedYet",
     "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsLetTheSecondWriterOfAnItemSeeTheFirst",
+    "TestOneSourceFactsLetTwoWritersOfTwoItemsEnd",
     "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsReadTheFactsOfOneItemAlone",
+    "TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone",
     "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
     "TestOneSourceFactsStartNoFunctionForAnotherItem",
     "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode",
 ]
 
 # keep

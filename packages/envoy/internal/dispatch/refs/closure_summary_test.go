@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -29,7 +30,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 	for index, row := range rows {
 		lookups[index] = edgeRow{otherKind: row.kind, otherID: row.id}
 	}
-	setCommentAuthor(t, ctx, database.Pool, summaryUndecodedComment, undecodableAuthor)
+	setCommentAuthor(t, database.Pool, summaryUndecodedComment, undecodableAuthor)
 	if _, err := resolveNodes(ctx, database.Pool, accessOutsider, true, allScopes, lookups); err == nil {
 		t.Fatalf("the comment %s loads though its author does not decode", summaryUndecodedComment)
 	}
@@ -40,7 +41,7 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			t.Fatalf("name the nodes for %s while one does not load: %v", reader.name, err)
 		}
 	}
-	setCommentAuthor(t, ctx, database.Pool, summaryUndecodedComment, decodableAuthor)
+	setCommentAuthor(t, database.Pool, summaryUndecodedComment, decodableAuthor)
 	kinds := map[string]bool{}
 	for index, reader := range summaryReaders {
 		nodes, err := resolveNodes(ctx, database.Pool, reader.who, true, allScopes, lookups)
@@ -111,7 +112,7 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		linkOut(7, "90 hours"), linkOut(8, "20 hours"), linkOut(9, "10 hours"),
 	}, ", ")})
 	seedInOneTransaction(t, ctx, database.Pool, "mentions by time", statements)
-	setCommentAuthor(t, ctx, database.Pool, id(1), undecodableAuthor)
+	setCommentAuthor(t, database.Pool, id(1), undecodableAuthor)
 
 	everyRow := func(string) bool { return true }
 	ids := func(links []SummaryLink) (ids []string) {
@@ -226,11 +227,9 @@ func summaryCharterRef(t *testing.T, ctx context.Context, q store.Queryer) strin
 	return refKey
 }
 
-func setCommentAuthor(t *testing.T, ctx context.Context, pool *store.Pool, comment, author string) {
+func setCommentAuthor(t *testing.T, pool *store.Pool, comment, author string) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `update comments set author = $1::jsonb where id = $2`, author, comment); err != nil {
-		t.Fatalf("store the author %s on the comment %s: %v", author, comment, err)
-	}
+	facts.SetAuthor(t, pool, "comment", comment, author)
 }
 
 func summaryCensusRows(t *testing.T, ctx context.Context, q store.Queryer) []linkRow {

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func searchRowShapes(t *testing.T, ctx context.Context, store *Store, suffix string) map[string]string {
@@ -76,6 +78,7 @@ func TestSearchTextMigrationKeepsEveryRowShapesVector(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("apply 0056-0062: %v", err)
 	}
+	facts.LoadHandWrittenRows(t, store.Pool)
 
 	after := readVectors(t, ctx, store, generated)
 	for shape, vector := range before {
