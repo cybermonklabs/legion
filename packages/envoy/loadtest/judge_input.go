@@ -272,6 +272,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		SearchFound:           searchFoundOf(sum.Mix),
 		LiveDeliveries:        liveDeliveriesOf(sum.Live),
 		DisturbedPods:         disturbed,
+		FixedCalculation:      readStepFixedCalculation(filepath.Join(step, fixedCalculationFile)),
 		FixturePreparation:    readStepFixturePreparation(step),
 	}
 	if sum.Mix != nil {

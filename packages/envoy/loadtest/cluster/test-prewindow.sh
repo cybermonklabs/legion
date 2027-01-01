@@ -271,6 +271,7 @@ steps=(
   "replay's personal token|$(rline 'loadgen mix-credentials')"
   "delivery settings|$(rline 'loadgen delivery-settings')"
   "file store's rewrite|$(rline 'file-store-rewrite -pg-file')"
+  "the fixed calculation before any load|$(rline '# fixed-calculation')"
   "Legion stand-in's settings|$(rline 'loadgen legion-settings')"
   "the pull request subscribers|$(rline2 "secrets='/work/secrets/pr-subscribers-pw." 'sh -c name=')"
   "step 0's count|$(rline2 "secrets='/work/secrets/background-before-pw." 'sh -c name=')"
@@ -294,6 +295,7 @@ steps=(
   "the window's run|$(rline2 "secrets='/work/secrets/replay-mix-pw." 'sh -c name=')"
   "the window's webhook sender|$(rline2 "secrets='/work/secrets/webhooks-pw." 'sh -c name=')"
   "the read of the window's attribution passes|$(rline '/work/loadgen attribution-passes ')"
+  "the fixed calculation after the load|$(kline_after "$(rline '/work/loadgen attribution-passes ')" '# fixed-calculation')"
   "judge-input|$(rline 'loadgen judge-input')"
 )
 prev=0
@@ -340,8 +342,11 @@ done
 grep -qF -- '-out /work/steps/pw/background-drain.json' <<<"$(grep '^background-drain-pw ' "$fake/runner-starts")" || fail "step 1 writes no background-drain.json"
 grep -qE -- " -copy /work/copy/copy.json -api-pods [1-9][0-9]* -embed-pending 1500 -embed-floor 1200 -out /work/steps/pw/background-before.json " <<<"$(grep '^background-before-pw ' "$fake/runner-starts")" ||
   fail "step 0 names not the copy's copy.json, no api pod count, no pending target or not the floor of four times --phase-pending 300: $(grep '^background-before-pw ' "$fake/runner-starts")"
-[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m window " ] ||
-  fail "the Legion stand-in was not told hold, the phase's copies and the window, once each in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
+[ "$(cut -d' ' -f1 "$fake/legion-publishing" | tr '\n' ' ')" = "hold phase&copies=10&for=5m window hold " ] ||
+  fail "the Legion stand-in was not told hold, the phase's copies, the window and, after the load, hold, once each in that order: $(cat "$fake/legion-publishing" 2>/dev/null)"
+
+[ "$(jq -c '[.[] | [.when, .where]]' "$run_dir/steps/pw/fixed-calculation.json")" = '[["before","database"],["before","dispatch-a1"],["before","dispatch-a2"],["before","dispatch-worker-w1"],["after","database"],["after","dispatch-a1"],["after","dispatch-a2"],["after","dispatch-worker-w1"]]' ] ||
+  fail "the fixed calculation was not timed on the database and on each of the three servers, before the pre-window phase and after the load: $(cat "$run_dir/steps/pw/fixed-calculation.json" 2>/dev/null)"
 
 got=$(grep '^phase-pw ' "$fake/runner-starts") || fail "step 3 started no loadgen run"
 for want in "/work/loadgen run -source mix " " -out /work/steps/pw/phase " " -mix /work/steps/pw/mix-2026-11-30.json " \
