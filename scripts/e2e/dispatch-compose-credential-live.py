@@ -20,6 +20,13 @@ import urllib.parse
 import urllib.request
 
 
+DOCKER_RUNNER = Path(__file__).absolute().parent / "lib/docker-call.py"
+
+
+def bounded_argv(seconds, arguments, control="-"):
+    return [sys.executable, str(DOCKER_RUNNER), str(seconds), str(control), "", *arguments]
+
+
 AUTHORIZATION_VIOLATION = "authorization violation"
 
 
@@ -219,7 +226,7 @@ class ProcessLogs:
         if self.process.poll() is None:
             self.process.terminate()
         try:
-            self.process.wait(timeout=0.2)
+            self.process.wait(timeout=0.6)
         except subprocess.TimeoutExpired:
             self.process.kill()
             # A slow machine can need longer to end a killed process; the cleanup's own time is the bound.
@@ -367,23 +374,47 @@ class CredentialProof:
         content = json.dumps(value, indent=2, sort_keys=True) + "\n"
         (self.evidence / (name + ".json")).write_text(self.sanitize(content), encoding="utf-8")
 
+    def run_docker(self, what, arguments, environment, bound, executable=None):
+        with tempfile.TemporaryDirectory(prefix="docker-call-", dir=self.work) as control:
+            command = bounded_argv(bound, [str(executable or arguments[0]), *arguments[1:]], control)
+            with subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env=environment, text=True, encoding="utf-8", errors="replace",
+            ) as process:
+                try:
+                    stdout, stderr = process.communicate()
+                except BaseException:
+                    if process.poll() is None:
+                        process.terminate()
+                    process.communicate()
+                    raise
+            identity = Path(control).name
+            result = Path(control) / "result"
+            record = result.read_text(encoding="ascii") if result.is_file() else ""
+            if process.returncode == 137 and record.startswith(f"v1 {identity} deadline "):
+                raise subprocess.TimeoutExpired(arguments, bound)
+            require(
+                record == f"v1 {identity} exit complete {process.returncode} yes\n",
+                what + " did not complete with both output streams",
+            )
+            return subprocess.CompletedProcess(arguments, process.returncode, stdout, stderr)
+
     def run(self, what, arguments, *, executable=None, environment=None, check=True, private=False):
         bound = self.remaining()
         if self.cleaning:
             self.cleanup_calls -= 1
             bound = max(min(bound, 2), bound - 2 * max(0, self.cleanup_calls))
         try:
-            result = subprocess.run(
-                [str(argument) for argument in arguments],
-                executable=executable,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                env=self.environment if environment is None else environment,
-                timeout=bound,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-            )
+            environment = self.environment if environment is None else environment
+            is_docker = arguments[0] == "docker" or arguments[0] == getattr(self, "compose_binary", None)
+            arguments = [str(argument) for argument in arguments]
+            if is_docker:
+                result = self.run_docker(what, arguments, environment, bound, executable=executable)
+            else:
+                result = subprocess.run(
+                    arguments, executable=executable, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=environment, timeout=bound, text=True, encoding="utf-8", errors="replace",
+                )
         except subprocess.TimeoutExpired:
             raise OutOfTime(what + " exceeded the remaining budget") from None
         except OSError:
@@ -510,7 +541,7 @@ class CredentialProof:
 
     def follow_logs(self, container):
         self.logs[container] = ProcessLogs(
-            self, ["docker", "logs", "--follow", container], executable=self.docker_program,
+            self, bounded_argv(self.remaining(), [self.docker_program or "docker", "logs", "--follow", container]),
         )
 
     def start_program(self, role, binary, *arguments, environment=None):

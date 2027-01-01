@@ -308,12 +308,16 @@ harness_test(
     tags = ["block-network"],
 )
 
+_CI_REQUIRED_GUARDS_PARTS = 4
+
 # keep
-tool_harness_test(
-    name = "ci_required_guards_test",
+[tool_harness_test(
+    name = "ci_required_guards_test" + ("_shard_%d" % part if part > 1 else ""),
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
+        "--part",
+        "%d/%d" % (part, _CI_REQUIRED_GUARDS_PARTS),
         ".github/scripts",
         "ci_selector_guards_test",
     ],
@@ -323,7 +327,10 @@ tool_harness_test(
     ],
     tags = ["block-network"],
     tools = ["git"],
-)
+) for part in range(
+    1,
+    _CI_REQUIRED_GUARDS_PARTS + 1,
+)]
 
 # keep
 tool_harness_test(
