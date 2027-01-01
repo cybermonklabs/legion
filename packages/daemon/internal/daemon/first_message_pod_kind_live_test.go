@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -193,7 +194,7 @@ func TestFirstMessageInIssuePod(t *testing.T) {
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, tester, pod)
 	firstMessagePodOneProcess(t, r, kubeconfig, kubecontext, reviewer, pod)
 	repository := ghrepo.MustParse(strings.ToLower(firstMessagePodRepository.name))
-	worktree, err := sandbox.WorkspaceDir(repository, issue)
+	worktree, err := rolestart.WorkspaceDir(repository, issue)
 	if err != nil {
 		t.Fatalf("find the issue's worktree: %v", err)
 	}
