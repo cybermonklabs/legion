@@ -7,6 +7,7 @@ import { renderWithQueries } from "../../../__tests__/query-provider";
 import { api } from "../../../api/client";
 import { PriorityEditor } from "../../../components/list/priority";
 import { issuePriority } from "../../issue/issue-priority";
+import { AnswerBlocks, blockCaption } from "./AnswerBlock";
 import type { BlockOf } from "./block-cells";
 import { TableBlock } from "./TableBlock";
 
@@ -230,6 +231,23 @@ test("Show all calls the conversation's own opener where one is given, and a who
   expect(cellWords()).toHaveLength(10);
   expect(screen.queryByTestId("going-block-show-all")).toBeNull();
   await chipsRead(10);
+});
+
+test("an answer's table says when its run ended, and Show all opens the whole table over the bar until it is closed", async () => {
+  const user = userEvent.setup();
+  const ended = Date.parse("2026-12-31T16:40:00Z");
+  const caption = blockCaption(issues.title, ended);
+  renderWithQueries(<AnswerBlocks asOf={ended} blocks={[issues]} />);
+  expect(screen.getByTestId("going-block-caption")).toHaveTextContent(caption);
+  expect(cellWords()).toHaveLength(8);
+  await user.click(screen.getByTestId("going-block-show-all"));
+  const whole = screen.getByRole("dialog", { name: caption });
+  expect(within(whole).getAllByRole("row").slice(1)).toHaveLength(10);
+  expect(within(whole).queryByTestId("going-block-show-all")).toBeNull();
+  await chipsRead(18);
+  await user.click(within(whole).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(cellWords()).toHaveLength(8);
 });
 
 test("an issue's focused link keeps its focus when that issue's status changes", async () => {
