@@ -29,7 +29,7 @@ type SessionsClient interface {
 	Follows(ctx context.Context, subject string) ([]listenerwire.InterestRow, error)
 	Unfollow(ctx context.Context, sessionID string, topics []string, asker listenerwire.UnfollowAsker) ([]string, error)
 	Read(ctx context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error)
-	Resolve(ctx context.Context, request listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
+	Resolve(ctx context.Context, request listenerwire.SendsResolveRequest, limitPassed func() bool) (listenerwire.SendsResolveAnswer, error)
 	Successors(ctx context.Context, sessionID string) (listenerwire.SessionSuccessors, error)
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)

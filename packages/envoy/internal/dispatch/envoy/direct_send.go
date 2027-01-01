@@ -64,10 +64,7 @@ func (d *Direct) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if input.Private {
 		request.Project = &project
 	}
-	if input.limitPassed() {
-		return SendResult{}, ErrSendLimit
-	}
-	answer, err := d.sessions.Resolve(ctx, request)
+	answer, err := d.sessions.Resolve(ctx, request, input.limitPassed)
 	if err != nil {
 		return SendResult{}, d.resolveFailure(asked, err)
 	}
@@ -125,6 +122,8 @@ func (d *Direct) resolveFailure(asked string, err error) error {
 		return unreachable(keepCanceled(fmt.Errorf("%w: %w: %s: %v", ErrUnavailable, ErrReceiptTimeout, asked, err), err))
 	case errors.As(err, &refused):
 		return requestRefusedError{refused}
+	case errors.Is(err, envoybus.ErrLimitPassed):
+		return ErrSendLimit
 	case errors.Is(err, envoybus.ErrTooLarge):
 		return tooLargeError{text: err.Error()}
 	}
