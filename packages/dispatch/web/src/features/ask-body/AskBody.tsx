@@ -1072,13 +1072,6 @@ export function AskBody({
       )}
     </form>
   );
-  const heldForm = framed ? (
-    <HeldFoot held={holdsFoot} key="answer">
-      {answerForm}
-    </HeldFoot>
-  ) : (
-    answerForm
-  );
   const threadBlock =
     thread === undefined ? null : (
       <div
@@ -1089,6 +1082,14 @@ export function AskBody({
         {thread}
       </div>
     );
+  const heldForm = framed ? (
+    <HeldFoot held={holdsFoot} key="answer">
+      {answerForm}
+      {threadBlock}
+    </HeldFoot>
+  ) : (
+    answerForm
+  );
   const questionText = renderText({
     markdown: ownWording ?? blockQuestion ?? displayedAsk.question,
     pictures: framed ? "framed" : undefined,
@@ -1243,7 +1244,6 @@ export function AskBody({
       ) : null}
       {documents !== undefined
         ? [
-            threadBlock,
             <div
               className={`mt-4 min-w-0 ${AFTER_RULED_THREAD}`}
               data-ask-documents=""
@@ -1256,7 +1256,7 @@ export function AskBody({
           ]
         : answerFirst && !inFoot
           ? [heldForm, threadBlock]
-          : [threadBlock, inFoot ? turnRegion : null, heldForm]}
+          : [inFoot ? turnRegion : null, heldForm]}
       {menu.overlays}
     </>
   );
