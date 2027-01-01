@@ -340,7 +340,7 @@ func (p *sentPart) readT0(results pgx.BatchResults) error {
 		return err
 	}
 	var final net.Conn
-	if conn := rows.Conn(); conn != nil {
+	if conn := p.arm.conn; conn != nil {
 		final = conn.PgConn().Conn()
 	}
 	if err = scanRow(rows, &p.t0); err != nil {
