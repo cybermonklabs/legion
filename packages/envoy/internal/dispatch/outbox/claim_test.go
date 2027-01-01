@@ -34,7 +34,7 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	}
 	var written int
 	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from events where next_attempt_at is not null or attempt_count <> 0`).Scan(&written); err != nil {
+		`select count(*) from event_delivery where next_attempt_at is not null or attempt_count <> 0`).Scan(&written); err != nil {
 		t.Fatalf("read the events' retry state: %v", err)
 	}
 	if written != 0 {
@@ -93,14 +93,14 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	waiting := message("T-1", "waiting")
 	otherWaiting := message("T-2", "other waiting")
 	if _, err := database.Pool.Exec(ctx, `
-		update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour', attempt_count = 1,
 		       published_destinations = array['notifications.dispatch.issue.T-1.message.created', 'notifications.dispatch.issue.TT.T-1.message.created']
 		where id = $1
 	`, waiting.ID); err != nil {
 		t.Fatalf("back the first event off: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx,
-		`update events set next_attempt_at = now() + interval '1 hour', attempt_count = 1 where id = $1`, otherWaiting.ID); err != nil {
+		`update event_delivery_state set next_attempt_at = now() + interval '1 hour', attempt_count = 1 where id = $1`, otherWaiting.ID); err != nil {
 		t.Fatalf("back the other issue's event off: %v", err)
 	}
 	fresh := message("T-1", "fresh")
@@ -127,7 +127,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	var freshAttempts int
 	if err := database.Pool.QueryRow(ctx, `
 		select w.next_attempt_at, f.next_attempt_at, f.attempt_count
-		from events w, events f where w.id = $1 and f.id = $2
+		from event_delivery w, event_delivery f where w.id = $1 and f.id = $2
 	`, waiting.ID, fresh.ID).Scan(&waitingUntil, &freshUntil, &freshAttempts); err != nil {
 		t.Fatalf("read the two events: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	waiting := seedUnpublishedEvents(t, database, broker, batchSize)
 	if _, err := database.Pool.Exec(ctx, `
-		update events set next_attempt_at = now() + interval '1 hour' + make_interval(secs => id), attempt_count = 1
+		update event_delivery_state set next_attempt_at = now() + interval '1 hour' + make_interval(secs => id), attempt_count = 1
 		where id = any($1)
 	`, waiting); err != nil {
 		t.Fatalf("back the window off: %v", err)
@@ -162,8 +162,8 @@ func TestADueEventPastItsOwnersWindowWaitsOnTheWindow(t *testing.T) {
 	}
 	var pastUntil, earliest time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select (select next_attempt_at from events where id = $1),
-		       (select min(next_attempt_at) from events where id = any($2))
+		select (select next_attempt_at from event_delivery where id = $1),
+		       (select min(next_attempt_at) from event_delivery where id = any($2))
 	`, past[0], waiting).Scan(&pastUntil, &earliest); err != nil {
 		t.Fatalf("read the events: %v", err)
 	}

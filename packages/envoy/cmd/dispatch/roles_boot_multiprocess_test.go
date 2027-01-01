@@ -206,7 +206,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm:
 			continue
 		}
 		if set&job.roles != 0 {
@@ -233,7 +233,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-health"
 		case "health retirement":
 			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL", "listener: event relay":
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -305,7 +305,7 @@ func eventLogListeners(t *testing.T, database *store.Store) []string {
 		select application_name || ': ' || query from pg_stat_activity
 		where datname = current_database() and pid <> pg_backend_pid()
 			and (query ~* ('listen ' || $1::text || '\M') or strpos(application_name, $2::text) > 0)
-	`, events.EventsChannel, store.RelayListenerApplicationName)
+	`, events.EventsChannel, "dispatch-event-relay")
 	if err != nil {
 		t.Fatalf("query the connections that listen on %s: %v", events.EventsChannel, err)
 	}

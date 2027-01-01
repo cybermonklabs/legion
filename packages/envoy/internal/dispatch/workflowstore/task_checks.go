@@ -708,8 +708,8 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 }
 
 // SettleProducerCI starts the one fix of source's work for each required check that failed at the
-// head of its reported open pull request (R7a), unless a merger or a checker holds that work
-// (mergerHolds). A released task keeps a pass as its result, and its team holds no attempt
+// head of its reported open pull request (R7a), unless a merger, checker or retrospective holds that
+// work. A released task keeps a pass as its result, and its team holds no attempt
 // (OpenTask): a check that failed at that result's head still starts the fix, and the release then
 // leaves the fix to the next take, as the open of a task whose team held the fix does.
 func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *TaskAttempt) error {
@@ -722,7 +722,7 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return nil
 	}
 	pull := w.ReportedPull(source)
-	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head {
+	if pull == nil || pull.State != "open" || source.Report.Commit != pull.Head || w.retroHolds(source, pull) {
 		return nil
 	}
 	kept := w.keptResult(slot, source)
@@ -752,6 +752,27 @@ func (w *TaskWorkflow) SettleProducerCI(ctx context.Context, tx pgx.Tx, source *
 		return w.releaseSlot(ctx, tx, slot, "")
 	}
 	return nil
+}
+
+// retroHolds keeps a CI failure from opening a fix while a retrospective runs on the same work and pull.
+func (w *TaskWorkflow) retroHolds(source *TaskAttempt, pull *TaskPull) bool {
+	for i := range w.Attempts {
+		retro := &w.Attempts[i]
+		if !w.HeldRetro(retro) || retro.Report != nil {
+			continue
+		}
+		duty, _ := generatedTaskOf(retro.TaskKey)
+		launch := retro.LatestLaunch()
+		if duty.serves != source.TaskKey || launch == nil || launch.Retired || launch.Session == "" || launch.Placement == nil {
+			continue
+		}
+		place := launch.Placement
+		if place.PullRequest == pull.Number && strings.EqualFold(place.Repository, pull.Repository) &&
+			place.Revision == pull.Head && slices.Contains(retro.Inputs, AttemptInput{Attempt: source.ID}) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *TaskWorkflow) keptResult(slot *TaskSlot, source *TaskAttempt) bool {

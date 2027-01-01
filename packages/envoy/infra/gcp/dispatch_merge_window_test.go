@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts/conflictstest"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 const dispatchMergeWindowImage = "example.invalid/envoy-merge-window@sha256:89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
@@ -460,6 +461,81 @@ func TestMergeBotStacksRender(t *testing.T) {
 			if row.wantError != "" {
 				require.ErrorContains(t, err, row.wantError)
 				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotStacks")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.wantValue == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+func TestMergeBotProfilesRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_PROFILES"
+	const prefixRule = `mergeBotProfiles["owner-a/repo-a"] must be capital letters and digits in words joined by single underscores, from a letter`
+	seed, _ := testnats.User(t)
+	long := strings.Repeat("LONG_", 20) + "PREFIX"
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		profiles  map[string]string
+		wantValue string
+		wantError string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "empty", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{}},
+		{
+			name: "one of two repositories", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, profiles: map[string]string{"owner-b/repo-b": "GITHUB_MERGE_BOT_SCRATCH"},
+			wantValue: "owner-b/repo-b=GITHUB_MERGE_BOT_SCRATCH",
+		},
+		{
+			name: "in the order of the names", repos: []string{"owner-a/repo-a", "owner-b/repo-b"}, profiles: map[string]string{"owner-b/repo-b": "B_BOT", "owner-a/repo-a": "A_BOT"},
+			wantValue: "owner-a/repo-a=A_BOT,owner-b/repo-b=B_BOT",
+		},
+		{name: "a repository named in another case", repos: []string{"Owner-A/Repo-A"}, profiles: map[string]string{"owner-a/repo-a": "A"}, wantValue: "owner-a/repo-a=A"},
+		{name: "a prefix of any length", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": long}, wantValue: "owner-a/repo-a=" + long},
+		{
+			name: "a repository the window does not serve", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-c/repo-c": "C_BOT"},
+			wantError: `mergeBotProfiles["owner-c/repo-c"]: owner-c/repo-c is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "a repository with no merge window", profiles: map[string]string{"owner-a/repo-a": "A_BOT"},
+			wantError: `mergeBotProfiles["owner-a/repo-a"]: owner-a/repo-a is not a repository mergeWindowRepos names`,
+		},
+		{
+			name: "one repository in two cases", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": "A_BOT", "Owner-A/Repo-A": "B_BOT"},
+			wantError: `mergeBotProfiles names owner-a/repo-a twice`,
+		},
+		{name: "two underscores in a row", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": "GITHUB__X"}, wantError: prefixRule},
+		{name: "a prefix ending in an underscore", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": "GITHUB_"}, wantError: prefixRule},
+		{name: "a lowercase prefix", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": "github_merge_bot"}, wantError: prefixRule},
+		{name: "a dotted name", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": "github.scratch"}, wantError: prefixRule},
+		{name: "a blank prefix", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": ""}, wantError: prefixRule},
+		{name: "a seed as a prefix", repos: []string{"owner-a/repo-a"}, profiles: map[string]string{"owner-a/repo-a": seed}, wantError: "mergeBotProfiles holds an nkey seed (not echoed)"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.profiles != nil {
+				profiles := map[string]property.Value{}
+				for repo, prefix := range row.profiles {
+					profiles[repo] = property.New(prefix)
+				}
+				inputs["mergeBotProfiles"] = property.New(property.NewMap(profiles))
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.NotContains(t, strings.ToUpper(err.Error()), seed)
+				require.Empty(t, m.Types(), "no resource registers with an invalid mergeBotProfiles")
 				return
 			}
 			require.NoError(t, err)
