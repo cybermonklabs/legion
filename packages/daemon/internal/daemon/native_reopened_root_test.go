@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -348,64 +349,113 @@ type ownReopenListing struct{}
 
 type heldReopenListing struct {
 	heldChildLog
-	requested chan<- struct{}
+	requested chan<- string
 	release   <-chan struct{}
 }
 
 func (d heldReopenListing) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
-	if ctx.Value(ownReopenListing{}) == true && key == writeRoot {
-		close(d.requested)
+	if ctx.Value(ownReopenListing{}) == key {
+		select {
+		case d.requested <- key:
+		case <-d.release:
+		case <-ctx.Done():
+			return dispatch.Issue{}, ctx.Err()
+		}
 		select {
 		case <-d.release:
 		case <-ctx.Done():
 			return dispatch.Issue{}, ctx.Err()
 		}
 	}
-	return d.issues[key], nil
+	row, found := d.issues[key]
+	if !found {
+		return dispatch.Issue{}, fmt.Errorf("the Dispatch fixture has no row for %s", key)
+	}
+	return row, nil
 }
 
 func TestC9KeyedChildListingReadmitsTheRootWhileItsOwnListingIsHeld(t *testing.T) {
 	t.Parallel()
+	checkKeyedReopenListing(t, []string{writeRoot}, writeChild)
+}
+
+func TestC10KeyedLeafListingReadmitsBothAncestorsWhileTheirOwnListingsAreHeld(t *testing.T) {
+	t.Parallel()
+	checkKeyedReopenListing(t, []string{writeRoot, writeChild}, writeTodo)
+}
+
+func checkKeyedReopenListing(t *testing.T, ancestors []string, leaf string) {
+	t.Helper()
+	const project = "CAPTURE"
+	root, parent := ancestors[0], ancestors[len(ancestors)-1]
 	person := map[string]any{"kind": "user", "id": "a-person"}
-	todo := reopenEvent(1003, writeChild, 3, "issue.updated", person, reopenIssuePayload(writeChild, "todo", writeRoot, true, 3))
-	w, board, logs := writeBoard(t, "todo", 3, []json.RawMessage{todo}, nil)
-	closedRoot := *readIssue(t, w.pool, writeRoot)
+	payload := reopenIssuePayload(leaf, "todo", parent, true, 3)
+	leafAncestors := slices.Clone(ancestors)
+	slices.Reverse(leafAncestors)
+	payload["ancestors"] = leafAncestors
+	todo := reopenEvent(1003, leaf, 3, "issue.updated", person, payload)
+	w, board, logs := writeBoard(t, "todo", 3, nil, nil)
+	closedRoot := *readIssue(t, w.pool, root)
 	closedRoot.Status, closedRoot.DispatchStatus, closedRoot.Phase = record.DoneStatus, record.DoneStatus, phase.Done
 	closedRoot.LastDispatchSeq, closedRoot.LingerUntil = 2, new(time.Now().Add(time.Hour))
 	putOutboxIssue(t, w.pool, w.records, closedRoot)
-	child := closedWriteChild()
-	child.Generation, child.LastDispatchSeq, child.DispatchStatus, child.HandedOver = 1, 2, record.DoneStatus, true
-	putOutboxIssue(t, w.pool, w.records, child)
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		return records.ReleaseSlot(ctx, tx, writeRoot)
+		return records.ReleaseSlot(ctx, tx, root)
 	})
 
-	rootRow := shownUnder(writeRoot, "in_progress", "", true)
-	childRow := shownUnder(writeChild, "todo", writeRoot, true)
-	rootRow.Project, rootRow.LastSeq = "CAPTURE", 5
-	childRow.Project, childRow.LastSeq = "CAPTURE", 3
-	board.issues = map[string]dispatch.Issue{writeRoot: rootRow, writeChild: childRow}
-	board.logs[writeRoot] = []json.RawMessage{
-		reopenEvent(1013, writeRoot, 3, "child.status", person, map[string]any{"child_key": writeChild, "from": record.DoneStatus, "to": "todo"}),
-		reopenEvent(1014, writeRoot, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(writeRoot, "in_progress", "", true, 4)),
-		reopenEvent(1015, writeRoot, 5, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
+	chain := append(slices.Clone(ancestors), leaf)
+	board.issues = make(map[string]dispatch.Issue, len(chain))
+	board.listed = nil
+	for i, key := range chain {
+		var under string
+		if i > 0 {
+			under = chain[i-1]
+			closed := closedWriteChild()
+			closed.Key, closed.Title, closed.Tree, closed.Parent = key, key, root, &under
+			closed.Generation, closed.LastDispatchSeq, closed.DispatchStatus, closed.HandedOver = 1, 2, record.DoneStatus, true
+			putOutboxIssue(t, w.pool, w.records, closed)
+		}
+		status, seq := "in_progress", int64(5)
+		if key == leaf {
+			status, seq = "todo", 3
+			board.logs[key] = []json.RawMessage{todo}
+		} else {
+			below := chain[i+1]
+			actor, childStatus := parentStatusRuleActor, "in_progress"
+			if below == leaf {
+				actor, childStatus = person, "todo"
+			}
+			firstID := 1013 + 10*int64(i)
+			board.logs[key] = []json.RawMessage{
+				reopenEvent(firstID, key, 3, "child.status", actor, map[string]any{"child_key": below, "from": record.DoneStatus, "to": childStatus}),
+				reopenEvent(firstID+1, key, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(key, "in_progress", under, true, 4)),
+				reopenEvent(firstID+2, key, 5, "comment.created", parentStatusRuleActor, map[string]any{"body": "The child reopened."}),
+			}
+		}
+		row := shownUnder(key, status, under, true)
+		row.Project, row.LastSeq, row.Labels = project, seq, []string{dispatch.LegionLabel}
+		board.issues[key] = row
+		board.listed = append(board.listed, summaryOf(row))
 	}
-	rootRequested, releaseRoot := make(chan struct{}), make(chan struct{})
-	w.dispatch = heldReopenListing{heldChildLog{board}, rootRequested, releaseRoot}
-	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Status: "todo", Open: true, Revision: 3, Labeled: true,
-		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+
+	ancestorRequested, releaseAncestors := make(chan string), make(chan struct{})
+	w.dispatch = heldReopenListing{heldChildLog{board}, ancestorRequested, releaseAncestors}
+	snapshot := dispatch.WorkflowSnapshot{Issue: leaf, Project: project, Status: "todo", Open: true, Revision: 3, Labeled: true,
+		Parent: &dispatch.WorkflowTaskReference{Issue: parent, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, &heldChildSnapshots{snapshot: snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
-	queue.life, queue.lifecycleHandlers = t.Context(), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	queue.life, queue.lifecycleHandlers = t.Context(), admit.Handlers(w.records, project, w.engine, w.admission)
 	w.bootStore = openOutboxStore(t, w.pool)
 	w.taskIssues, w.life = queue, t.Context()
 
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
 	eventRequested, releaseEvent := make(chan struct{}), make(chan struct{})
 	eventDone := make(chan error, 1)
 	go func() {
-		_, err := queue.applyLifecycle(t.Context(), snapshot, nativeLifecycleHint(writeChild, 3),
+		_, err := queue.applyLifecycle(ctx, snapshot, nativeLifecycleHint(leaf, 3),
 			func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 				close(eventRequested)
 				select {
@@ -419,235 +469,381 @@ func TestC9KeyedChildListingReadmitsTheRootWhileItsOwnListingIsHeld(t *testing.T
 	}()
 	select {
 	case <-eventRequested:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the child event did not reach its Dispatch read")
+	case <-ctx.Done():
+		t.Fatalf("the todo event of %s did not reach its Dispatch read", leaf)
 	}
-	rootDone := make(chan issueReconcileOwed, 1)
+
+	ancestorsDone := make(chan issueReconcileOwed, len(ancestors))
+	for _, ancestor := range ancestors {
+		go func() {
+			own := context.WithValue(ctx, ownReopenListing{}, ancestor)
+			ancestorsDone <- w.reconcileIssues(own, issueReconcileOnGiveUp, []string{ancestor})
+		}()
+	}
+	held := make(map[string]bool, len(ancestors))
+	for range ancestors {
+		select {
+		case key := <-ancestorRequested:
+			held[key] = true
+		case <-ctx.Done():
+			t.Fatalf("the ancestor listings did not reach their Dispatch reads: held %v, want %v", held, ancestors)
+		}
+	}
+	if len(held) != len(ancestors) {
+		t.Fatalf("the ancestor listings did not reach distinct Dispatch reads: held %v, want %v", held, ancestors)
+	}
+
+	leafDone := make(chan error, 1)
 	go func() {
-		ctx := context.WithValue(t.Context(), ownReopenListing{}, true)
-		rootDone <- w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{writeRoot})
+		if left := w.reconcileIssues(ctx, issueReconcileOnGiveUp, []string{leaf}); left.all || len(left.issues) != 0 {
+			leafDone <- fmt.Errorf("the listing of %s left work to retry: %+v", leaf, left)
+			return
+		}
+		_, err := w.applyOwedAdmissionPass(ctx, "keyed-reopen-leaf", intake.OwedPass{Since: time.Now()})
+		leafDone <- err
 	}()
-	select {
-	case <-rootRequested:
-	case <-testwait.Context(t).Done():
-		t.Fatal("the root's keyed listing did not reach its Dispatch read")
+	checkLeafTree := func() *record.Issue {
+		got := readIssue(t, w.pool, leaf)
+		if got.Tree == leaf {
+			t.Fatalf("%s became a separate tree while the ancestors' own listings were held\n%s", leaf, logs.String())
+		}
+		return got
 	}
-	type result struct {
-		issueReconcileOwed
-		err error
+	checkReopened := func(gotLeaf *record.Issue) {
+		if gotLeaf.LastDispatchSeq != 3 || gotLeaf.Generation != 2 || gotLeaf.Tree != root || gotLeaf.Phase != phase.Admitted || gotLeaf.Status != "todo" {
+			t.Fatalf("after the keyed listing of %s: leaf = %+v\n%s", leaf, gotLeaf, logs.String())
+		}
+		for _, key := range ancestors {
+			got := readIssue(t, w.pool, key)
+			if got.Generation != 2 || got.ReadmittedSeq != 4 || got.Tree != root || got.Phase == phase.Done || got.Status != "in_progress" {
+				t.Fatalf("after the keyed listing of %s: ancestor = %+v\n%s", leaf, got, logs.String())
+			}
+		}
 	}
-	childDone := make(chan result, 1)
-	go func() {
-		left := w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{writeChild})
-		_, err := w.applyOwedAdmissionPass(t.Context(), "C9-keyed-child", intake.OwedPass{Since: time.Now()})
-		childDone <- result{left, err}
-	}()
-	deadline := testwait.Context(t)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
+listing:
 	for {
-		if got := readIssue(t, w.pool, writeChild); got.Tree == writeChild {
-			t.Fatalf("child became a separate tree while the root's own listing was held\n%s", logs.String())
-		}
+		checkLeafTree()
 		select {
-		case left := <-childDone:
-			if got := readIssue(t, w.pool, writeChild); got.Tree == writeChild {
-				t.Fatalf("child became a separate tree while the root's own listing was held\n%s", logs.String())
+		case err := <-leafDone:
+			gotLeaf := checkLeafTree()
+			if err != nil {
+				t.Fatalf("the listing of %s did not commit: %v\n%s", leaf, err, logs.String())
 			}
-			if left.all || len(left.issues) != 0 || left.err != nil {
-				t.Fatalf("the child's listing did not commit: %+v\n%s", left, logs.String())
-			}
-			close(releaseEvent)
-			close(releaseRoot)
-			if left := <-rootDone; left.all || len(left.issues) != 0 {
-				t.Fatalf("the root's own listing did not commit: %+v\n%s", left, logs.String())
-			}
-			if err := <-eventDone; err != nil {
-				t.Fatal(err)
-			}
-			root, child := readIssue(t, w.pool, writeRoot), readIssue(t, w.pool, writeChild)
-			if root.Generation != 2 || root.ReadmittedSeq != 4 || child.Generation != 2 || child.Tree != writeRoot || child.Phase != phase.Admitted {
-				t.Fatalf("after the keyed child listing root = %+v, child = %+v\n%s", root, child, logs.String())
-			}
-			return
+			checkReopened(gotLeaf)
+			break listing
 		case <-tick.C:
-		case <-deadline.Done():
-			t.Fatalf("the child's keyed listing did not finish while the root's own listing was held\n%s", logs.String())
+		case <-ctx.Done():
+			t.Fatalf("the keyed listing of %s did not finish while the ancestors' own listings were held\n%s", leaf, logs.String())
 		}
 	}
+
+	close(releaseAncestors)
+	close(releaseEvent)
+	for range ancestors {
+		select {
+		case left := <-ancestorsDone:
+			if left.all || len(left.issues) != 0 {
+				t.Fatalf("an ancestor's own listing left work to retry: %+v\n%s", left, logs.String())
+			}
+		case <-ctx.Done():
+			t.Fatal("the ancestor listings did not return after release")
+		}
+	}
+	select {
+	case err := <-eventDone:
+		if err != nil {
+			t.Fatalf("apply the todo event of %s: %v", leaf, err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the todo event of %s did not return after release", leaf)
+	}
+	checkReopened(readIssue(t, w.pool, leaf))
 }
 
-// TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit: as in
-// TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChild, a person moves a done labelled child
-// back to todo, and in that write Dispatch's parent-status rule moves the closed root to in_progress (INFRA-3570 R41).
-// Then a person takes the root out of the daemon's admission: removes its legion label, or moves it under another
-// issue. The bus delivers the child's todo before any event of the root. On the rule's reopen the daemon re-admits only
-// a root Dispatch shows with the legion label and no parent, the roots it re-admits on a person's todo
-// (admit.NativeOrdinaryRootAdmission). So the child's todo waits for no root: as any handed-over child's todo under a
-// tree that is not live, it re-admits the child as a tree of its own (admit.Admission.orphan).
-//
-// In the "late" cases the person's edit lands just after the daemon's first read of the root's row, which still
-// shows the reopened root with the label and no parent. The child's todo then waits for the root, and the daemon's
-// next reads find the edit: the root is not re-admitted, so the child must not stay behind its todo.
+// TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit exercises a person's edit of
+// a root Dispatch reopens with its child (INFRA-3570 R41). An edit before the daemon reads
+// the root makes it ineligible and the child's todo alone admits the child as a separate tree.
+// If the edit commits after that read, the child re-enters the reopened root's tree. Delivering
+// the edit afterward must leave the same record as delivering the root's reopen, the child's
+// todo, and then the edit in order. Removing the legion label stops both issues (R36).
 func TestAChildsTodoWaitsForNoReopenedRootTheDaemonDoesNotReadmit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name     string
-		labelled bool
-		moved    bool
-		late     bool
+		name  string
+		moved bool
+		late  bool
 	}{
-		{name: "a person removed the root's legion label after the reopen"},
-		{name: "a person moved the root under another issue after the reopen", labelled: true, moved: true},
-		{name: "a person removed the root's legion label after the daemon read the reopened root", late: true},
-		{name: "a person moved the root under another issue after the daemon read the reopened root", labelled: true, moved: true, late: true},
+		{name: "C11_early_label"},
+		{name: "C12_early_parent", moved: true},
+		{name: "C13_late_label", late: true},
+		{name: "C14_late_parent", moved: true, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			r := newBusRig(t)
-			root, child, other := r.key(1), r.key(2), r.key(3)
-			lingers := time.Now().UTC().Add(24 * time.Hour)
-			closedRoot := r.rootAt(root, phase.Done)
-			closedRoot.Status, closedRoot.DispatchStatus, closedRoot.LastDispatchSeq, closedRoot.LingerUntil = record.DoneStatus, record.DoneStatus, 2, &lingers
-			r.seedRoot(closedRoot)
-			parent := root
-			closedChild := record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &parent,
-				Project: r.cfg.Project, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
-				Rank: "B1", LastDispatchSeq: 2, HandedOver: true}
-			r.seed("the done child", func(ctx context.Context, tx pgx.Tx) error {
-				_, err := seedIssueAt(ctx, tx, r.records, closedChild, phase.Done)
-				return err
-			})
-			r.board.place(child, record.DoneStatus, root, true)
-			r.board.place(other, "in_progress", "", false)
-			r.board.feed(root, 2)
-			r.board.feed(child, 2)
-			const completedKey = "8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e41"
-			const childTaskKey = "9d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f52"
-			const completedAttempt = "ae3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a63"
-			completed := dispatch.WorkflowTask{ID: "completed", BlockID: completedKey, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
-			delegated := dispatch.WorkflowTask{ID: "child", BlockID: childTaskKey, Role: "implementer", ChildIssue: child, Needs: []string{}}
-			plan := &dispatch.WorkflowPlan{ID: "bf4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b74", Source: "owner", Generation: 1,
-				ArtifactID: new(docID("ineligible-root-plan")), Version: new(1), Tasks: []dispatch.WorkflowTask{completed, delegated}}
-			var armed, edited atomic.Bool
-			var commitEdit func()
-			cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
-				if tc.late && armed.Load() && req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+root &&
-					req.URL.RawQuery == "exclude=artifacts" && edited.CompareAndSwap(false, true) {
-					// The daemon's first read of the root's row after the child's todo: it answers the row as it stands, and
-					// the person's edit commits before the daemon can read the root again.
-					r.board.ServeHTTP(w, req)
-					commitEdit()
-					return true
+			type issueOutcome struct {
+				Tree, Parent, Status, DispatchStatus, StoppedBy string
+				Phase                                           phase.Phase
+				Generation                                      uint64
+				LastSeq, ReadmittedSeq, StopSeq                 int64
+				HandedOver                                      bool
+			}
+			type outcome struct{ Root, Child issueOutcome }
+			readOutcome := func(issue *record.Issue) issueOutcome {
+				got := issueOutcome{Tree: issue.Tree, Phase: issue.Phase, Status: issue.Status, DispatchStatus: issue.DispatchStatus,
+					Generation: issue.Generation, LastSeq: issue.LastDispatchSeq, ReadmittedSeq: issue.ReadmittedSeq,
+					StoppedBy: issue.StoppedBy, StopSeq: issue.StopSeq, HandedOver: issue.HandedOver}
+				if issue.Parent != nil {
+					got.Parent = *issue.Parent
 				}
-				r.board.mu.Lock()
-				var snapshot dispatch.WorkflowSnapshot
-				switch {
-				case cutoverSnapshot(req, root):
-					status, childStatus := r.board.issues[root].status, r.board.issues[child].status
-					delegation := dispatch.WorkflowIssueState{Issue: child, Open: childStatus != record.DoneStatus, Status: childStatus}
-					open := status != record.DoneStatus
-					snapshot = dispatch.WorkflowSnapshot{Issue: root, Project: r.cfg.Project, Revision: r.board.lastSeq(root), Open: open, Status: status,
-						Labeled: r.board.issues[root].handed, Admission: dispatch.WorkflowAdmission{Eligible: open && r.board.issues[root].handed, Rank: new("A1"), BlockedBy: []string{}},
-						Plan: plan, Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: childTaskKey, Labeled: true}},
-						Tasks: []dispatch.WorkflowTaskSlot{
-							{ID: completed.ID, Key: completedKey, Role: completed.Role, Attempt: completedAttempt},
-							{ID: delegated.ID, Key: childTaskKey, Role: delegated.Role, Child: &delegation},
-						},
-						Attempts: []dispatch.WorkflowAttempt{{ID: completedAttempt, Task: completed.ID, TaskKey: completedKey,
-							PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
-				case cutoverSnapshot(req, child):
-					status := r.board.issues[child].status
-					open := status != record.DoneStatus
-					snapshot = dispatch.WorkflowSnapshot{Issue: child, Project: r.cfg.Project, Revision: r.board.lastSeq(child), Open: open, Status: status, Labeled: true,
-						Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: childTaskKey},
-						Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("B1"), BlockedBy: []string{}}}
-				default:
+				return got
+			}
+			run := func(t *testing.T, inOrder bool) outcome {
+				t.Helper()
+				r := newBusRig(t)
+				r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
+				root, child, other := r.key(1), r.key(2), r.key(3)
+				lingers := time.Now().UTC().Add(24 * time.Hour)
+				closedRoot := r.rootAt(root, phase.Done)
+				closedRoot.Status, closedRoot.DispatchStatus, closedRoot.LastDispatchSeq, closedRoot.LingerUntil = record.DoneStatus, record.DoneStatus, 2, &lingers
+				r.seedRoot(closedRoot)
+				closedChild := record.Issue{Key: child, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: root, Parent: &root,
+					Project: r.cfg.Project, Title: child, Phase: phase.Done, Generation: 1, Status: record.DoneStatus, DispatchStatus: record.DoneStatus,
+					Rank: "B1", LastDispatchSeq: 2, HandedOver: true}
+				r.seed("the done child", func(ctx context.Context, tx pgx.Tx) error {
+					_, err := seedIssueAt(ctx, tx, r.records, closedChild, phase.Done)
+					return err
+				})
+				r.board.place(child, record.DoneStatus, root, true)
+				r.board.place(other, "in_progress", "", false)
+				r.board.feed(root, 2)
+				r.board.feed(child, 2)
+
+				const completedKey = "8c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e41"
+				const childTaskKey = "9d2e3f4a-5b6c-4d7e-8f9a-0b1c2d3e4f52"
+				const completedAttempt = "ae3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a63"
+				completed := dispatch.WorkflowTask{ID: "completed", BlockID: completedKey, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
+				delegated := dispatch.WorkflowTask{ID: "child", BlockID: childTaskKey, Role: "implementer", ChildIssue: child, Needs: []string{}}
+				plan := &dispatch.WorkflowPlan{ID: "bf4a5b6c-7d8e-4f9a-8b1c-2d3e4f5a6b74", Source: "owner", Generation: 1,
+					ArtifactID: new(docID("ineligible-root-plan")), Version: new(1), Tasks: []dispatch.WorkflowTask{completed, delegated}}
+
+				type move struct {
+					key, kind string
+					id, seq   int64
+					raw       json.RawMessage
+				}
+				event := func(key string, seq int64, kind string, actor, payload map[string]any) move {
+					id := r.freshID()
+					return move{key, kind, id, seq, reopenEvent(id, key, seq, kind, actor, payload)}
+				}
+				storeMove := func(m move) {
+					r.board.putEvent(m.key, m.id, m.raw)
+					r.board.fed[m.key] = m.seq
+				}
+				publish := func(m move) uint64 {
+					subject := dispatchSubject(m.key, m.kind)
+					return r.publishEnvelope(subject, dispatchEnvelope(subject, m.id, m.raw))
+				}
+				person := map[string]any{"kind": "user", "id": "a-person"}
+				childTodo := event(child, 3, "issue.updated", person, reopenIssuePayload(child, "todo", root, true, 3))
+				rootReopen := []move{
+					event(root, 3, "child.status", person, map[string]any{"child_key": child, "from": record.DoneStatus, "to": "todo"}),
+					event(root, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(root, "in_progress", "", true, 4)),
+					event(root, 5, "comment.created", parentStatusRuleActor, map[string]any{
+						"body": "Dispatch moved this issue from `done` to `in_progress` in the write that reopened " + child + " below it.", "anchor": nil}),
+				}
+				under := ""
+				changed := []string{"labels"}
+				if tc.moved {
+					under, changed = other, []string{"parent"}
+				}
+				payload := reopenIssuePayload(root, "in_progress", under, tc.moved, 6)
+				payload["changed"] = changed
+				if !tc.moved {
+					payload["legion_label_change"] = "removed"
+				}
+				edit := event(root, 6, "issue.updated", person, payload)
+				childStop := event(child, 4, "issue.stopped", person, map[string]any{"by": root, "by_seq": 6, "cause": "label_removed"})
+				commitEdit := func() {
+					shown := r.board.issues[root]
+					shown.parent, shown.handed = under, tc.moved
+					r.board.issues[root] = shown
+					storeMove(edit)
+					// Dispatch commits the open descendant's own stop notice with the label edit.
+					if !tc.moved {
+						storeMove(childStop)
+					}
+				}
+
+				var childListingsHeld atomic.Bool
+				rootRowCaptured := make(chan struct{})
+				cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+					path, query := req.URL.Path, req.URL.Query()
+					row := func(key string) bool {
+						return path == "/api/v1/issues/"+key || path == "/api/v2/issues/"+key && !query.Has("include")
+					}
+					if req.Method == http.MethodGet && row(child) && childListingsHeld.Load() {
+						// The keyed admission listing reads IssueRow. The issue worker can still
+						// read /workflow and /events with the ID in the bus notification.
+						http.Error(w, "child admission listing held", http.StatusServiceUnavailable)
+						return true
+					}
+					r.board.mu.Lock()
+					var answer any
+					switch {
+					case tc.late && !inOrder && req.Method == http.MethodGet && row(root) && r.board.lastSeq(root) == 5:
+						// Freeze the row at the rule's reopen, then commit the person's edit before returning the row.
+						answer = r.board.issueBody(root)
+						commitEdit()
+						close(rootRowCaptured)
+					case req.Method == http.MethodGet && path == "/api/v1/issues" && query.Get("parent") == root:
+						// The R36 stop enumerates descendants through ListChildren, separately from admission.
+						answer = []any{r.board.issueBody(child)}
+					case cutoverSnapshot(req, root):
+						shown, childStatus := r.board.issues[root], r.board.issues[child].status
+						delegation := dispatch.WorkflowIssueState{Issue: child, Open: childStatus != record.DoneStatus, Status: childStatus}
+						open := shown.status != record.DoneStatus
+						answer = dispatch.WorkflowSnapshot{Issue: root, Project: r.cfg.Project, Revision: r.board.lastSeq(root), Open: open, Status: shown.status,
+							Labeled: shown.handed, Admission: dispatch.WorkflowAdmission{Eligible: open && shown.handed, Rank: new("A1"), BlockedBy: []string{}},
+							Plan: plan, Children: []dispatch.WorkflowChild{{WorkflowIssueState: delegation, TaskKey: childTaskKey, Labeled: true}},
+							Tasks: []dispatch.WorkflowTaskSlot{
+								{ID: completed.ID, Key: completedKey, Role: completed.Role, Attempt: completedAttempt},
+								{ID: delegated.ID, Key: childTaskKey, Role: delegated.Role, Child: &delegation},
+							},
+							Attempts: []dispatch.WorkflowAttempt{{ID: completedAttempt, Task: completed.ID, TaskKey: completedKey,
+								PlanID: plan.ID, PlanVersion: 1, Definition: completed, Current: true, PassStands: true, Decision: "pass"}}}
+					case cutoverSnapshot(req, child):
+						status := r.board.issues[child].status
+						open := status != record.DoneStatus
+						answer = dispatch.WorkflowSnapshot{Issue: child, Project: r.cfg.Project, Revision: r.board.lastSeq(child), Open: open, Status: status, Labeled: true,
+							Parent:    &dispatch.WorkflowTaskReference{Issue: root, TaskKey: childTaskKey},
+							Admission: dispatch.WorkflowAdmission{Eligible: open, Rank: new("B1"), BlockedBy: []string{}}}
+					default:
+						r.board.mu.Unlock()
+						return false
+					}
 					r.board.mu.Unlock()
-					return false
+					w.Header().Set("Content-Type", "application/json")
+					if err := json.NewEncoder(w).Encode(answer); err != nil && !clientGone(req, err) {
+						t.Errorf("encode Dispatch response for %s: %v", req.URL, err)
+					}
+					return true
+				})
+
+				r.boot()
+				testwait.Eventually(t, "the boot's first task roster pass", func() bool {
+					return strings.Contains(r.logs.String(), bootPassLine)
+				})
+				childListingsHeld.Store(true)
+				r.board.mu.Lock()
+				shownRoot, shownChild := r.board.issues[root], r.board.issues[child]
+				shownRoot.status, shownChild.status = "in_progress", "todo"
+				r.board.issues[root], r.board.issues[child] = shownRoot, shownChild
+				storeMove(childTodo)
+				for _, m := range rootReopen {
+					storeMove(m)
+				}
+				if !tc.late {
+					commitEdit()
 				}
 				r.board.mu.Unlock()
-				if err := json.NewEncoder(w).Encode(snapshot); err != nil && !clientGone(req, err) {
-					t.Errorf("encode workflow snapshot of %s: %v", snapshot.Issue, err)
-				}
-				return true
-			})
 
-			// The person's write as Dispatch commits it (the child's move at 3, then on the root the child's child.status
-			// at 3, the rule's issue.updated at 4 and its comment at 5), and the person's later edit of the root at 6.
-			actor := map[string]any{"kind": "user", "id": "a-person"}
-			under := ""
-			edit := reopenIssuePayload(root, "in_progress", "", false, 6)
-			edit["changed"] = []string{"labels"}
-			if tc.moved {
-				under = other
-				edit = reopenIssuePayload(root, "in_progress", other, true, 6)
-				edit["changed"] = []string{"parent"}
-			}
-			childMove := reopenEvent(r.freshID(), child, 3, "issue.updated", actor, reopenIssuePayload(child, "todo", root, true, 3))
-			stored := []struct {
-				key   string
-				event json.RawMessage
-			}{
-				{child, childMove},
-				{root, reopenEvent(r.freshID(), root, 3, "child.status", actor, map[string]any{"child_key": child, "from": record.DoneStatus, "to": "todo"})},
-				{root, reopenEvent(r.freshID(), root, 4, "issue.updated", parentStatusRuleActor, reopenIssuePayload(root, "in_progress", "", true, 4))},
-				{root, reopenEvent(r.freshID(), root, 5, "comment.created", parentStatusRuleActor, map[string]any{
-					"body": "Dispatch moved this issue from `done` to `in_progress` in the write that reopened " + child + " below it.", "anchor": nil})},
-				{root, reopenEvent(r.freshID(), root, 6, "issue.updated", actor, edit)},
-			}
-			r.boot()
-			testwait.Eventually(t, "the boot's first task roster pass", func() bool {
-				return strings.Contains(r.logs.String(), bootPassLine)
-			})
-			header := func(event json.RawMessage) (id, seq int64) {
-				var fields struct {
-					ID  int64 `json:"id"`
-					Seq int64 `json:"seq"`
+				read := func() outcome {
+					return outcome{readOutcome(readIssue(t, r.st.Pool(), root)), readOutcome(readIssue(t, r.st.Pool(), child))}
 				}
-				if err := json.Unmarshal(event, &fields); err != nil {
-					t.Fatal(err)
+				if inOrder {
+					for _, m := range rootReopen {
+						publish(m)
+					}
+					if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+						got := read().Root
+						return got.Generation == 2 && got.ReadmittedSeq == 4 && got.LastSeq == 5 && got.Status == "in_progress"
+					}) {
+						t.Fatalf("in-order premise: the root did not take the rule's reopen before the child's todo: %+v\nlog:\n%s", read(), r.logs.String())
+					}
 				}
-				return fields.ID, fields.Seq
-			}
-			r.board.place(child, "todo", root, true)
-			if tc.late {
-				// Dispatch shows the rule's reopen, and the person's edit waits for the daemon's first read of the root's row.
-				r.board.place(root, "in_progress", "", true)
-				last := stored[len(stored)-1]
-				stored = stored[:len(stored)-1]
-				lastID, lastSeq := header(last.event)
-				commitEdit = func() {
-					r.board.place(root, "in_progress", under, tc.labelled)
-					r.board.storeEvent(last.key, lastID, last.event)
-					r.board.feed(last.key, lastSeq)
+				publish(childTodo)
+				if !tc.late {
+					orphanedByEvent := func(logs string) bool {
+						return slices.ContainsFunc(loggedMessages(t, logs, "admission orphan"), func(line map[string]any) bool {
+							return line["msg"] == "admission orphan" && line["issue"] == child && line["via"] == nil
+						})
+					}
+					if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
+						got := read().Child
+						return got.Tree == child && got.Generation == 2 && orphanedByEvent(r.logs.String())
+					}) {
+						t.Fatalf("within 3s of the child's event, want generation 2 in its own tree through the event path with admission listings held: %+v\nlog:\n%s",
+							read(), r.logs.String())
+					}
+					got, logs := read(), r.logs.String()
+					if got.Root.Generation != 1 || got.Root.ReadmittedSeq != 0 || strings.Contains(logs, "a child's todo waits for the re-admission") {
+						t.Fatalf("the child must leave immediately and the ineligible root must stay at generation 1: %+v\nlog:\n%s", got, logs)
+					}
+					return got
 				}
-			} else {
-				r.board.place(root, "in_progress", under, tc.labelled)
-			}
-			for _, move := range stored {
-				id, seq := header(move.event)
-				r.board.storeEvent(move.key, id, move.event)
-				r.board.feed(move.key, seq)
-			}
-			childMoveID, _ := header(childMove)
-			armed.Store(true)
-			subject := dispatchSubject(child, "issue.updated")
-			r.publishEnvelope(subject, dispatchEnvelope(subject, childMoveID, childMove))
 
-			ownTree := func() bool {
-				got := readIssue(t, r.st.Pool(), child)
-				return got.Tree == child && got.Generation == closedChild.Generation+1
+				if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+					got := read()
+					return got.Root.Generation == 2 && got.Root.ReadmittedSeq == 4 &&
+						got.Child.Generation == 2 && got.Child.Tree == root && r.processed(childTodo.id)
+				}) {
+					t.Fatalf("before delivering the edit, want the root re-admitted on the rule's move at 4 and the child's event to re-enter that tree: %+v\nlog:\n%s",
+						read(), r.logs.String())
+				}
+				if inOrder {
+					r.board.mu.Lock()
+					commitEdit()
+					r.board.mu.Unlock()
+				} else {
+					select {
+					case <-rootRowCaptured:
+					default:
+						t.Fatal("the late edit was not committed after taking the root's reopened row snapshot")
+					}
+				}
+				echo := publish(edit)
+				if tc.moved {
+					// The native parent-only hint preserves a running root's Legion tree. It can
+					// wake queued roots under the edited issue without applying an issue lifecycle fact.
+					r.handled(echo)
+				} else if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+					got := read()
+					return !got.Root.HandedOver && got.Root.Phase == phase.Done && got.Child.Phase == phase.Done &&
+						got.Root.StoppedBy == root && got.Child.StoppedBy == root && got.Root.StopSeq == 6 && got.Child.StopSeq == 4
+				}) {
+					t.Fatalf("R36: removing the root's legion label must stop the root and its open child after re-entry: %+v\nlog:\n%s", read(), r.logs.String())
+				}
+				got := read()
+				if got.Root.Tree != root || got.Child.Tree != root || got.Child.Parent != root ||
+					got.Root.Generation != 2 || got.Root.ReadmittedSeq != 4 || got.Child.Generation != 2 {
+					t.Fatalf("after the edit, want one readmission and the child still in its root's tree: %+v\nlog:\n%s", got, r.logs.String())
+				}
+				if tc.moved && (!got.Root.HandedOver || got.Root.StoppedBy != "" || got.Child.StoppedBy != "" ||
+					got.Root.DispatchStatus != "in_progress" || got.Child.DispatchStatus != "todo") {
+					t.Fatalf("reparenting the admitted root must leave both issues open in the original tree: %+v\nlog:\n%s", got, r.logs.String())
+				}
+				for _, issue := range []*issueOutcome{&got.Root, &got.Child} {
+					prefix := r.cfg.Project + "-"
+					issue.Tree = strings.TrimPrefix(issue.Tree, prefix)
+					issue.Parent = strings.TrimPrefix(issue.Parent, prefix)
+					issue.StoppedBy = strings.TrimPrefix(issue.StoppedBy, prefix)
+				}
+				return got
 			}
-			if !testwait.Holds(30*time.Second, 100*time.Millisecond, ownTree) {
-				got := readIssue(t, r.st.Pool(), child)
-				t.Fatalf("after the child's todo: child %s/%s (Dispatch %s) generation %d at %d in tree %s; want it re-admitted at generation %d as a tree of its own, "+
-					"since the daemon re-admits no root Dispatch shows without the legion label or under a parent (edit after the daemon's read of the root: %t)\nlog:\n%s",
-					got.Phase, got.Status, got.DispatchStatus, got.Generation, got.LastDispatchSeq, got.Tree, closedChild.Generation+1, edited.Load(), r.logs.String())
+
+			if !tc.late {
+				run(t, false)
+				return
 			}
-			if tc.late {
-				t.Logf("the person's edit landed after the daemon's first read of the root's row: %t", edited.Load())
-			}
+			var inOrder outcome
+			inOrderPassed := t.Run("in_order", func(t *testing.T) { inOrder = run(t, true) })
+			t.Run("child_first", func(t *testing.T) {
+				if childFirst := run(t, false); inOrderPassed && childFirst != inOrder {
+					t.Fatalf("outcomes differ\nchild-first: %+v\nin-order:    %+v", childFirst, inOrder)
+				}
+			})
 		})
 	}
 }
