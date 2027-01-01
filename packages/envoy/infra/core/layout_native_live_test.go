@@ -47,6 +47,7 @@ func (u *rigStatic) connect(t *testing.T, url string) *rigClient {
 }
 
 type nativeStoreOnServer struct {
+	cluster         *rigCluster
 	account, sample string
 	stream          jetstream.Stream
 	admin, near     *rigClient
@@ -60,6 +61,7 @@ func (s nativeStoreOnServer) body(t *testing.T, operation, consumer, filter stri
 	if strings.HasPrefix(operation, "CONSUMER.") && operation != "CONSUMER.CREATE" {
 		_, err := s.stream.CreateOrUpdateConsumer(ctx, jetstream.ConsumerConfig{Name: consumer, AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true})
 		require.NoError(t, err)
+		s.cluster.awaitWhatIsDecided(t)
 	}
 	if operation == "CONSUMER.RESET" || operation == "CONSUMER.MSG.NEXT" {
 		testwait.Until(t, "the program's server knows the reader "+consumer, func() (error, bool) {
@@ -108,7 +110,7 @@ func namedStore(t *testing.T, subject string, m *natsgo.Msg) string {
 		} `json:"config"`
 	}
 	require.NoError(t, json.Unmarshal(m.Data, &answer), "%s was answered %q, with %v", subject, m.Data, m.Header)
-	require.Nil(t, answer.Error, "%s was answered with an error", subject)
+	require.Nil(t, answer.Error, "%s was answered %s", subject, m.Data)
 	for _, name := range []string{answer.Stream, answer.Of, answer.Config.Name} {
 		if name != "" {
 			return name
@@ -171,7 +173,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 				return static(t, c.servers[server].url, fmt.Sprintf("%s/%s/%d", admins[account.Name].name, store.Stream, server), admins[account.Name].seed)
 			}
 			admin := on(0)
-			stores[store.Stream] = nativeStoreOnServer{account.Name, instance(store.Subjects[0]), createIn(t, admin.Conn, store.Stream, store.Subjects...), admin, on(1)}
+			stores[store.Stream] = nativeStoreOnServer{c, account.Name, instance(store.Subjects[0]), createIn(t, admin.Conn, store.Stream, store.Subjects...), admin, on(1)}
 		}
 	}
 	require.Len(t, stores, 11)

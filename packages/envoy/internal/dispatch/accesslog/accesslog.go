@@ -815,8 +815,9 @@ func NoteToken(ctx context.Context, kind, id, tokenID string) {
 // for that one (ciphertoken.Caller.ActingSession, core.BrokerTokenActor). When session is non-empty,
 // the access line writes caller_kind=session caller=<session> credential=broker-token:<writer> and
 // Shares charges the session, while Caller keeps returning (KindBrokerToken, writer) until a later
-// Note replaces the caller (as core.Server.BearerSessionActor does on writes), so search_records keeps holding
-// a broker token's search to the person it acts for. When session is empty, the line keeps
+// Note replaces the caller (as core.Server.BearerSessionActor does on writes, and core.BrokerTokenActor
+// for a Legion daemon's own token), so search_records keeps holding a broker token's search to the
+// person it acts for, and a daemon's to its session. When session is empty, the line keeps
 // caller_kind=broker-token caller=<writer> and Shares charges the line's address.
 func NoteBrokerToken(ctx context.Context, writer, proved, session string) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
@@ -944,7 +945,8 @@ func WithCaller(ctx context.Context, kind, id string) context.Context {
 // session was noted through NoteBrokerToken still reports (KindBrokerToken, writer) here, and a
 // token whose acting session NoteActingSession noted still reports its own kind and id, until a
 // later Note replaces the caller, keeping search_records' person-visibility rule intact while the
-// access line and Shares name the session. A request nothing was noted on, a context no request
+// access line and Shares name the session. For a Legion daemon's own token such a Note follows at
+// once, so its search's record is its session's. A request nothing was noted on, a context no request
 // made and one Detached masks answer KindAnonymous and "", which is what the line of a request
 // nothing was noted on names.
 func Caller(ctx context.Context) (kind, id string) {
