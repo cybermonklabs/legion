@@ -113,7 +113,7 @@ func jetStreamLike(js nats.JetStreamContext, nc *nats.Conn) (servedJetStream, er
 	switch wrapped := js.(type) {
 	case namedRequests:
 		if wrapped.opts != nil {
-			return jetStreamOn(nc, 0, *wrapped.opts...)
+			return jetStreamOn(nc, 0, repeatOptions(*wrapped.opts)...)
 		}
 	case refusalReads:
 		return jetStreamLike(wrapped.servedJetStream, nc)
@@ -416,8 +416,10 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 // ("consumer already exists") where it has another. A second copy of the create thus changes
 // nothing (sendsSafelyTwice), so where a refusal of its subject while it is open leaves it
 // uncertain, the bus sends it once more as the one publish of a connection of its own for the
-// definite answer (requestedDefinitely): a refusal there is ErrPublishDenied. Its errors, a config
-// that names no consumer and a ctx with no deadline are as UpdateExistingConsumer's.
+// definite answer (requestedDefinitely): a refusal there is ErrPublishDenied. A server before 2.10
+// reads no action and would update the consumer, so where that connection's server is one, the
+// bus sends no second copy and the create stays uncertain. Its errors, a config that names no
+// consumer and a ctx with no deadline are as UpdateExistingConsumer's.
 func (c *Client) CreateConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {

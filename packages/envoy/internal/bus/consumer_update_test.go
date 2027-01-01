@@ -208,3 +208,45 @@ func requireConsumerActions(t *testing.T, client *Client) {
 		t.Fatalf("the test server reports version %q: this row needs one that reads a consumer request's action (2.10.0 or later)", version)
 	}
 }
+
+func TestACreateGoesOnceMoreOnlyToAServerThatReadsItsAction(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		version string
+		again   bool
+	}{{"2.9.25", false}, {"2.10.0", true}} {
+		t.Run(row.version, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.StartAnnouncing(t, row.version)
+			conn := testnats.Connect(t, uri)
+			js, err := conn.JetStream(testnats.MaxWait(t))
+			if err != nil {
+				t.Fatalf("open JetStream: %v", err)
+			}
+			const stream, durable = "ACTION_READ", "created-once"
+			if _, err := js.AddStream(&nats.StreamConfig{Name: stream, Subjects: []string{"action-read.>"}}); err != nil {
+				t.Fatalf("add the stream %s: %v", stream, err)
+			}
+			config := nats.ConsumerConfig{Durable: durable, AckPolicy: nats.AckExplicitPolicy}
+			data, err := consumerActionBody(stream, &config, "create")
+			if err != nil {
+				t.Fatalf("encode the create of %s: %v", durable, err)
+			}
+			create := &nats.Msg{Subject: consumerCreateSubject(conn.ConnectedServerVersion(), stream, &config), Data: data}
+			reply, err := askDefinitely(testnats.Context(t), conn, create, nil)
+			_, read := js.ConsumerInfo(stream, durable)
+			if row.again {
+				if err != nil || reply == nil || read != nil {
+					t.Fatalf("the create of %s sent again to a server that reports %s = %v, %v, and the read of the consumer %v; want the server's answer and the consumer", durable, row.version, reply, err, read)
+				}
+				return
+			}
+			if !errors.Is(err, errNoDefiniteAnswer) || !errors.Is(err, errCreateActionUnread) || reply != nil {
+				t.Fatalf("the create of %s sent again to a server that reports %s = %v, %v; want no definite answer, as a server before 2.10 reads no action and a second copy could update the consumer", durable, row.version, reply, err)
+			}
+			if !errors.Is(read, nats.ErrConsumerNotFound) {
+				t.Fatalf("consumer %s after the create that went no second time = %v, want nats.ErrConsumerNotFound", durable, read)
+			}
+		})
+	}
+}

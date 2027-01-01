@@ -709,7 +709,9 @@ func closeDefiniteWithin(ctx context.Context, owner *Client, nc *nats.Conn) {
 
 func endedUnanswered(err error) bool {
 	return sendUnanswered(err) || errors.Is(err, nats.ErrNoServers) || errors.Is(err, nats.ErrConnectionDraining) ||
-		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+		errors.Is(err, nats.ErrStaleConnection) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, nats.ErrMaxPayload) || errors.Is(err, nats.ErrHeadersNotSupported) || errors.Is(err, nats.ErrBadSubscription) ||
+		errors.Is(err, nats.ErrSlowConsumer) || errors.Is(err, nats.ErrMaxSubscriptionsExceeded) || errors.Is(err, nats.ErrInvalidConnection)
 }
 
 func refusalOn(ctx context.Context, owner *Client, nc *nats.Conn) error {
@@ -779,7 +781,12 @@ func askDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix rep
 	return askAdmitted(ctx, nc, msg, prefix, nil)
 }
 
+var errCreateActionUnread = errors.New("bus: a server before 2.10 reads no consumer create's action, so a second copy of the create could update the consumer")
+
 func askAdmitted(ctx context.Context, nc *nats.Conn, msg *nats.Msg, prefix replyPrefix, admit func() (written func(), err error)) (*nats.Msg, error) {
+	if version := nc.ConnectedServerVersion(); createByAction(msg) && !natsServerMinVersion(version, 2, 10, 0) {
+		return nil, fmt.Errorf("%w: %w, and the server is %q", errNoDefiniteAnswer, errCreateActionUnread, version)
+	}
 	reply := nc.NewInbox()
 	if prefix != nil {
 		reply = prefix(nc) + rand.Text()
@@ -850,6 +857,18 @@ func consumerCreateOnly(data []byte) bool {
 	return json.Unmarshal(data, &body) == nil && body.Action == "create"
 }
 
+func createByAction(msg *nats.Msg) bool {
+	rest, ok := strings.CutPrefix(msg.Subject, "$JS.API.")
+	if !ok || !consumerCreateOnly(msg.Data) {
+		return false
+	}
+	if strings.HasPrefix(rest, "CONSUMER.DURABLE.CREATE.") {
+		return true
+	}
+	named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
+	return ok && strings.Contains(named, ".")
+}
+
 func sendsSafelyTwice(msg *nats.Msg) bool {
 	if rest, ok := strings.CutPrefix(msg.Subject, "$JS.API."); ok {
 		if rest == "INFO" || rest == "STREAM.NAMES" || rest == "STREAM.LIST" {
@@ -860,11 +879,7 @@ func sendsSafelyTwice(msg *nats.Msg) bool {
 				return true
 			}
 		}
-		if strings.HasPrefix(rest, "CONSUMER.DURABLE.CREATE.") {
-			return consumerCreateOnly(msg.Data)
-		}
-		named, ok := strings.CutPrefix(rest, "CONSUMER.CREATE.")
-		return ok && strings.Contains(named, ".") && consumerCreateOnly(msg.Data)
+		return createByAction(msg)
 	}
 	if strings.HasPrefix(msg.Subject, "$") || msg.Header.Get(nats.MsgIdHdr) == "" {
 		return false

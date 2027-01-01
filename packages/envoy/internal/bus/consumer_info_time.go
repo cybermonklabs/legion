@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -78,12 +80,36 @@ type unreadFields struct {
 	Counting  bool      `json:"counting"`
 }
 
+type repeatTrace struct {
+	nats.ClientTrace
+	repeat nats.ClientTrace
+}
+
+func repeatOptions(opts []nats.JSOpt) []nats.JSOpt {
+	again := slices.Clone(opts)
+	for i, opt := range again {
+		if traced, ok := opt.(repeatTrace); ok {
+			again[i] = traced.repeat
+		}
+	}
+	return again
+}
+
 func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) (T, unreadFields, error) {
 	var none T
-	var answer []byte
+	var mu sync.Mutex
+	var answer, repeated []byte
+	kept := func(into *[]byte) func(string, []byte, nats.Header) {
+		return func(_ string, payload []byte, _ nats.Header) {
+			mu.Lock()
+			defer mu.Unlock()
+			*into = payload
+		}
+	}
 	conn := c.Connection()
-	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()), nats.ClientTrace{
-		ResponseReceived: func(_ string, payload []byte, _ nats.Header) { answer = payload },
+	js, err := jetStreamOn(conn, 0, nats.MaxWait(c.jetStreamWait()), repeatTrace{
+		ClientTrace: nats.ClientTrace{ResponseReceived: kept(&answer)},
+		repeat:      nats.ClientTrace{ResponseReceived: kept(&repeated)},
 	})
 	if err != nil {
 		return none, unreadFields{}, err
@@ -92,8 +118,14 @@ func stampedRead[T any](c *Client, read func(nats.JetStreamContext) (T, error)) 
 	if err != nil {
 		return none, unreadFields{}, err
 	}
+	mu.Lock()
+	payload := answer
+	if repeated != nil {
+		payload = repeated
+	}
+	mu.Unlock()
 	var extra unreadFields
-	if err := json.Unmarshal(answer, &extra); err != nil {
+	if err := json.Unmarshal(payload, &extra); err != nil {
 		return none, unreadFields{}, fmt.Errorf("bus: read the time the server wrote on its answer: %w", err)
 	}
 	return value, extra, nil

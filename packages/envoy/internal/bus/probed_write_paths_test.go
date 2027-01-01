@@ -356,8 +356,10 @@ func TestAnEpochTheRepeatOfARefusedReadAnswersIsAskedAtTheRepeat(t *testing.T) {
 		epoch, asked, err := StreamEpochFromLeader(ctx, r.client.Connection(), probedOther)
 		ended <- answer{epoch: epoch, asked: asked, err: err}
 	}()
+	var dialed time.Time
 	select {
 	case <-dialing:
+		dialed = time.Now()
 		s.regrant(t)
 		close(ready)
 	case got := <-ended:
@@ -382,7 +384,7 @@ func TestAnEpochTheRepeatOfARefusedReadAnswersIsAskedAtTheRepeat(t *testing.T) {
 	if len(asks) != 2 || asks[0].Conn == asks[1].Conn {
 		t.Fatalf("the epoch read sent %s %d times (%+v), want twice: refused on the client's connection, then again on a connection of its own", read, len(asks), asks)
 	}
-	if !got.asked.After(asks[0].At) || got.asked.After(asks[1].At) {
-		t.Fatalf("the epoch read says it asked at %s, want a time after the refused request at %s and not after the repeat that answered it at %s", got.asked, asks[0].At, asks[1].At)
+	if !got.asked.After(dialed) || got.asked.After(asks[1].At) {
+		t.Fatalf("the epoch read says it asked at %s, want a time after its repeat's connection was dialed at %s (after the refused request at %s) and not after the repeat that answered it at %s", got.asked, dialed, asks[0].At, asks[1].At)
 	}
 }

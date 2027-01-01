@@ -342,6 +342,14 @@ func TestALocalRefusalOfTheDefiniteRepeatLeavesTheSendUncertain(t *testing.T) {
 			reply, err := askAdmitted(ctx, nc, oversized(nc), nil, admitted)
 			return reply, err
 		}},
+		{"typed read", func(ctx context.Context, nc *nats.Conn) (any, error) {
+			js, err := jetStreamOn(nc, 0)
+			if err != nil {
+				return nil, err
+			}
+			info, err := js.StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: strings.Repeat("a", int(nc.MaxPayload())+1)}, nats.Context(ctx))
+			return info, err
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

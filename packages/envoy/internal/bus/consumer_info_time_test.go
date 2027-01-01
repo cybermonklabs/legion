@@ -198,3 +198,36 @@ func TestATimestampedDurableReadTheGrantRefusesEndsAtOnce(t *testing.T) {
 		t.Fatalf("ConsumerInfoWithTime without the consumer info grant = %v, want ErrPublishDenied", err)
 	}
 }
+
+func TestAStampedReadTakesItsTimeFromTheAnswerItReturns(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	client, err := ConnectOwningStream([]string{uri})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	own := testnats.Connect(t, uri)
+	var later time.Time
+	_, extra, err := stampedRead(client, func(js nats.JetStreamContext) (*nats.StreamInfo, error) {
+		again, err := jetStreamLike(js, own)
+		if err != nil {
+			return nil, err
+		}
+		info, err := again.StreamInfo(Stream)
+		if err != nil {
+			return nil, err
+		}
+		later = time.Now()
+		if _, err := js.StreamInfo(Stream); err != nil {
+			return nil, err
+		}
+		return info, nil
+	})
+	if err != nil {
+		t.Fatalf("the stamped read of %s: %v", Stream, err)
+	}
+	if extra.TimeStamp.IsZero() || !extra.TimeStamp.Before(later) {
+		t.Fatalf("the stamped read returned the info that its repeat read, with the time %s; want the time on the repeat's answer, before the read on the client's connection that answered after it at %s", extra.TimeStamp, later)
+	}
+}
