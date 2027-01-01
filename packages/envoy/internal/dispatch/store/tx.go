@@ -188,6 +188,7 @@ type classedTx struct {
 	savepoint string
 	wrote     bool
 	closed    bool
+	observer  txObserver
 }
 
 type transactionState struct {
@@ -208,6 +209,8 @@ type transactionState struct {
 	viewed        bool
 	role          *txRole
 	viewerContext context.Context
+	viewer        *PreparedViewer
+	observer      txObserver
 	oracle        oracleStatements
 	savepoints    int
 }
@@ -216,7 +219,7 @@ var _ pgx.Tx = (*classedTx)(nil)
 
 func newClassedTx(ctx context.Context, inner pgx.Tx, state *transactionState) *classedTx {
 	state.attempt = AttemptFrom(ctx)
-	state.root = classedTx{inner: inner, state: state}
+	state.root = classedTx{inner: inner, state: state, observer: state.observer}
 	state.active = &state.root
 	return &state.root
 }
@@ -238,6 +241,15 @@ func refuseBeginOptions(options pgx.TxOptions) error {
 		return nil
 	}
 	return &RefusedMethodError{Method: refused}
+}
+
+func (t *classedTx) isWithin(outer *classedTx) bool {
+	for level := t; level != nil; level = level.parent {
+		if level == outer {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *transactionState) holdsWrite() bool {
@@ -316,7 +328,7 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	if err := t.control(ctx, "savepoint "+name); err != nil {
 		return nil, err
 	}
-	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name}
+	savepoint := &classedTx{inner: t.inner, state: t.state, parent: t.state.active, savepoint: name, observer: t.observer}
 	t.state.active = savepoint
 	return savepoint, nil
 }
@@ -481,6 +493,7 @@ func (t *classedTx) record(ctx context.Context, sql string, args []any) (sentSQL
 		return "", nil, nil, err
 	}
 	t.state.record(sql, class)
+	t.observer.see(ctx, sql, args)
 	sentSQL, sentArgs = t.state.faulted(sql, args)
 	return sentSQL, sentArgs, t.state.send(), nil
 }
@@ -511,6 +524,7 @@ func (t *classedTx) recordBatch(ctx context.Context, batch *pgx.Batch, unnamed b
 		return nil, nil, err
 	}
 	t.state.recordBatch(batch, classes)
+	t.observer.seeBatch(ctx, batch)
 	return t.state.attempt.batch(t.state.faultedBatch(batch, classes)), t.state.send(), nil
 }
 

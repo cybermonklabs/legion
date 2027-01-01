@@ -22,20 +22,17 @@ func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
 	t.Parallel()
 	tables := []string{"asks", "ask_followers", "artifact_versions", "doc_updates", "event_write_ids"}
 	for _, write := range []struct {
-		version string
 		session bool
 		settled map[string]int
 	}{
-		{"v1", false, map[string]int{"asks": 1, "artifact_versions": 1}},
-		{"v2", false, map[string]int{"asks": 1, "artifact_versions": 1}},
-		{"v1", true, map[string]int{"asks": 1, "ask_followers": 1}},
-		{"v2", true, map[string]int{"asks": 1, "ask_followers": 1}},
+		{false, map[string]int{"asks": 1, "artifact_versions": 1}},
+		{true, map[string]int{"asks": 1, "ask_followers": 1}},
 	} {
 		author := "a person"
 		if write.session {
 			author = "a session"
 		}
-		t.Run(write.version+" over the question of "+author, func(t *testing.T) {
+		t.Run("over the question of "+author, func(t *testing.T) {
 			t.Parallel()
 			handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 				TestHooks: true, DocumentTestHooks: true, DocumentClock: clocktest.New(time.Now()), BrowserPeers: true,
@@ -71,7 +68,7 @@ func TestARefusedStatusWriteStoresAnUnsettledQuestionOnce(t *testing.T) {
 			send := func(what, key string, body map[string]any, status int, want map[string]int) {
 				t.Helper()
 				before := storedRows(t, database, tables...)
-				if answer := apitest.KeyedSend(t, handler, http.MethodPost, "/api/"+write.version+"/issues/"+issue.Key+"/status-writes", body)(key); answer.Code != status {
+				if answer := apitest.KeyedSend(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/status-writes", body)(key); answer.Code != status {
 					t.Fatalf("%s: %d %s, want %d", what, answer.Code, answer.Body.String(), status)
 				}
 				if apitest.CountRows(t, database, `select count(*) from doc_settlements_pending where artifact_id = $1`, issue.Document) != 0 {

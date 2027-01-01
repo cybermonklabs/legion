@@ -79,6 +79,7 @@ type settings struct {
 	ciLane        bool
 	brokerURL     string
 	messageIDKey  string
+	retryWindow   time.Duration
 	flags         []string
 
 	dispatchEndpoints bool
@@ -119,6 +120,12 @@ func WithBroker(url string) Option {
 // path.
 func WithMessageIDKeyFile(path string) Option {
 	return func(s *settings) { s.messageIDKey = path }
+}
+
+// WithRetryWindow has the listener wait this long, and not a minute, for a session that has no record
+// before it stores a wake for a message to it.
+func WithRetryWindow(window time.Duration) Option {
+	return func(s *settings) { s.retryWindow = window }
 }
 
 // WithLongWaits runs a build of the listener that waits for hours, not seconds, for NATS to confirm or
@@ -194,6 +201,9 @@ func Start(t *testing.T, options ...Option) *Server {
 	}
 	if set.messageIDKey != "" {
 		cmd.Env = append(cmd.Env, bus.MessageIDKeyFileEnvVar+"="+set.messageIDKey)
+	}
+	if set.retryWindow != 0 {
+		cmd.Env = append(cmd.Env, "ENVOY_UNPLACEABLE_RETRY_WINDOW="+set.retryWindow.String())
 	}
 	if set.brokerURL != "" {
 		account := filepath.Join(t.TempDir(), "listener-account-token")
