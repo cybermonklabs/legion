@@ -24,10 +24,12 @@ share the remaining tests as rules_go shards them, less every dedicated name and
 inner's own -test.skip in args, which the runner merges into one skip. Put each top-level test
 that does not call t.Parallel in a group: rules_go moves a pool test to another shard whenever a
 test is added before it, and a pool shard runs its sequential tests one after another, so two of
-them can push it past its deadline on one commit and not the next. A pool shard of parallel tests
-takes about as long as its longest test. A parallel test that needs a shard apart from the pool
-can join a light group: it starts once the group's sequential tests end, and runs alone when it
-is the group's only parallel test.
+them can push it past its deadline on one commit and not the next. The runner asks
+//tools/tagged-tests which of the tag's tests those are (--sequential), and runs no test while one
+of them is in neither a group nor the skip. A pool shard of parallel tests takes about as long as
+its longest test. A parallel test that needs a shard apart from the pool can join a light group:
+it starts once the group's sequential tests end, and runs alone when it is the group's only
+parallel test.
 
 No test depends on another having run, and no two write one directory.
 

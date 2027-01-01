@@ -24,9 +24,15 @@ for name in TestDedicated TestPartner TestOther; do
   [[ ! $name =~ $2 ]] || echo "$name"
 done
 EOF
-chmod +x "$work/wrapper" "$work/inner"
+cat > "$work/tagged-tests" <<'EOF'
+#!/usr/bin/env bash
+[[ $# == 4 && $1 == --tag && $2 == twobuild && $3 == --sequential && $4 == packages/envoy/cmd/dispatch ]] || exit 3
+[[ -z ${SEQUENTIAL_REFUSED-} ]] || exit 1
+printf '%s\n' ${SEQUENTIAL-}
+EOF
+chmod +x "$work/wrapper" "$work/inner" "$work/tagged-tests"
 
-tagged=(--tagged tagged-tests twobuild packages/envoy/cmd/dispatch)
+tagged=(--tagged "$work/tagged-tests" twobuild packages/envoy/cmd/dispatch)
 inner_args=()
 run() {
   local -a environment=()
@@ -168,6 +174,22 @@ sharded TestDedicated+TestMissing 0 4 || code=$?
 expect_refusal a-group-naming-a-test-the-inner-lacks-runs-nothing 1 \
   "declares no dedicated test named TestMissing" "$code"
 
+code=0
+sharded TestDedicated+TestPartner 1 3 SEQUENTIAL="TestDedicated TestPartner TestSkipped" || code=$?
+expect_run a-sequential-test-in-a-group-or-the-inners-skip-runs "total=2 index=0" \
+  "-test.skip ^(TestDedicated|TestPartner|TestSkipped)\$" "$code"
+
+for index in 0 2; do
+  code=0
+  sharded TestDedicated "$index" 3 SEQUENTIAL="TestDedicated TestLoneA TestLoneB" || code=$?
+  expect_refusal "a-sequential-test-in-no-group-runs-nothing-in-shard-$index" 1 \
+    "TestLoneA TestLoneB of packages/envoy/cmd/dispatch tagged twobuild do not call t.Parallel" "$code"
+done
+
+code=0
+sharded TestDedicated 2 3 SEQUENTIAL_REFUSED=1 || code=$?
+expect_refusal a-refusal-of-tagged-tests-runs-nothing 1 "tagged-tests could not name the tests" "$code"
+
 usage="usage: dispatch-build-test.sh"
 refuse() {
   local name=$1 code=0
@@ -187,6 +209,7 @@ refuse no-shard-left-for-the-other-tests "${shard[@]}" DISPATCH_TWOBUILD_DEDICAT
 refuse an-index-past-the-last-shard TEST_TOTAL_SHARDS=3 TEST_SHARD_INDEX=3 TEST_SHARD_STATUS_FILE="$work/status" \
   DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}"
 refuse a-sharded-run-of-one-named-test "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --check check --test TestOne
+refuse a-sharded-run-without-a-tag "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated --check check
 for skip in "-test.skip ^(TestOne)\$ -test.skip ^(TestTwo)\$" "-test.skip ^(TestOne)\$ --test.skip ^(TestTwo)\$" "-test.skip=^(TestOne)\$" "--test.skip=^(TestOne)\$" "-test.skip TestOne" "-test.skip ^(TestOne|)\$" "-test.skip"; do
   read -r -a inner_args <<< "$skip"
   refuse "a-sharded-run-refuses-the-inner-skip:$skip" "${shard[@]}" DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}"

@@ -15,3 +15,5 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
 - A deployment can run an older build than `main`, so a pull request whose behaviour needs a deployed server says so in its body.
+
+- A top-level two-build test that does not call `t.Parallel` goes in a dedicated shard group of both two-build suites, by the rule of `dispatch_build_test` in `packages/envoy/scripts/defs.bzl`; each shard of a suite runs no test while one such test is in no group.

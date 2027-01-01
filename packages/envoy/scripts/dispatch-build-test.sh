@@ -11,6 +11,9 @@ tools=()
 base_build=
 wrapper=
 wrapper_args=()
+tagged_tests=
+tag=
+package=
 test=
 while (($# > 0)); do
   case "$1" in
@@ -37,6 +40,7 @@ while (($# > 0)); do
   --tagged)
     (($# >= 4)) || usage
     wrapper_args+=(--tagged "$2" "$3" "$4")
+    tagged_tests=$2 tag=$3 package=$4
     shift 4
     ;;
   --check)
@@ -95,7 +99,7 @@ filter=()
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
-  [[ -z "$test" && $dedicated =~ ^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$ &&
+  [[ -z "$test" && -n "$tag" && $dedicated =~ ^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$ &&
     $TEST_TOTAL_SHARDS =~ ^[1-9][0-9]*$ && ${TEST_SHARD_INDEX:-} =~ ^(0|[1-9][0-9]*)$ ]] || usage
   skip_pattern='^\^[(](Test[A-Za-z0-9_]+([|]Test[A-Za-z0-9_]+)*)[)][$]$'
   skipped=
@@ -123,6 +127,18 @@ if [[ -n "$dedicated" && ${TEST_TOTAL_SHARDS:-0} != 0 ]]; then
     [[ ! -v seen[$name] && "|$skipped|" != *"|$name|"* ]] || usage
     seen[$name]=1
   done
+  sequential=$("$tagged_tests" --tag "$tag" --sequential "$package") || {
+    echo "dispatch-build-test.sh: tagged-tests could not name the tests of $package tagged $tag that do not call t.Parallel, so no test ran" >&2
+    exit 1
+  }
+  ungrouped=()
+  for name in $sequential; do
+    [[ -v seen[$name] || "|$skipped|" == *"|$name|"* ]] || ungrouped+=("$name")
+  done
+  if ((${#ungrouped[@]} > 0)); then
+    echo "dispatch-build-test.sh: ${ungrouped[*]} of $package tagged $tag do not call t.Parallel, and DISPATCH_TWOBUILD_DEDICATED_TESTS puts them in no group, so a pool shard would run them one after another: put each in a group, and no test ran" >&2
+    exit 1
+  fi
   : > "${TEST_SHARD_STATUS_FILE:?Bazel requires a shard status file}"
   if ((TEST_SHARD_INDEX < count)); then
     names=${groups[TEST_SHARD_INDEX]//+/|}
