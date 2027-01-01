@@ -207,6 +207,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that Dispatch stopped gets no step this way: the lift of the claim's stop gives its architect no leave to work.
   Nothing looks at an idle architect for a step that it may have lost: a start that waits outlives a failure, a death, the daemon's own end of the session, a pause and a restart, because its row stays in the outbox.
 
+- A person's stop also holds against the end of a wait that the architect declared on a person.
+  While it holds, the daemon queues no word of that end, and a word that meets the stop ends without a start.
+  The transaction that stores that end forgets that the word was queued.
+  After a retry or a newer start lifts the stop, the daemon reads the issue again, and that read queues the word once (`reconcilePersonWaits`).
+
 - A command of the role holds its generation before it makes its home, and no command starts for a generation that has ended, so a stop that reads no child and a next start cannot run beside the commands of the generation before them.
   Each command builds its home in a directory of its own, which goes when the command ends; the directory that holds those homes goes with the last command out.
   A command's process group is ended while the leader is not yet reaped, because a reaped leader's ID is free and the kill could otherwise reach another group.
