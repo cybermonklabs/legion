@@ -791,10 +791,7 @@ filegroup(
         "bin/dispatch.ts",
         "scripts/build-dispatch-cli.sh",
     ],
-    visibility = [
-        "//packages/dispatch-client:__pkg__",
-        "//scripts/owner-proxy:__pkg__",
-    ],
+    visibility = ["//packages/dispatch-client:__pkg__"],
 )
 
 exports_files(

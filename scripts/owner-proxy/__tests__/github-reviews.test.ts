@@ -175,7 +175,7 @@ function reviewWake(
 ) {
   const { source } = discovery(routes, prior);
   const records: WakeEntry[] = [
-    { type: "start", kind: "proxy", id: "start", at: "2026-01-04T10:00:00Z", session: "fixture" },
+    { type: "start", kind: "proxy", id: "start", at: requested },
     ...prior,
   ];
   const notices: string[] = [];

@@ -356,6 +356,11 @@ func TestEventLogMetadataAndScopedDetailPreserveAskRouting(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	live := apitest.CreateInteractionIssue(t, handler, "LIVE", "Ready for release", "A release spec")
 	request := apitest.RequestApproval(t, handler, live.PrimaryArtifactID)
+	tree := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+live.Key+"/asks",
+		map[string]any{"question": "Can the agent explain the release?", "under": "dispatch://" + live.Key}, "alice")
+	apitest.RequireTaken(t, "open a question for the agent", tree, http.StatusCreated)
+	treeAsk := apitest.DecodeBody[model.Ask](t, tree)
+	apitest.RequireTaken(t, "hand that question to the issue's assignee", apitest.HandAskTo(t, handler, treeAsk.ID, "alice", "alice"), http.StatusOK)
 	const asker = "session-0123456789abcdef"
 	question := testserver.OpenAskAs(t, handler, live.Key, asker, "The question with an answer")
 	graph := testserver.OpenAskAs(t, handler, live.Key, asker, "Owner proxy graph item: controller change")
@@ -410,6 +415,7 @@ func TestEventLogMetadataAndScopedDetailPreserveAskRouting(t *testing.T) {
 		{request.ID, "ask.answered", "approval", "approval", "Approve spec.md (version 1)?"},
 		{closed, "ask.resolved", "ask", "question", "Closed by the asker"},
 		{graph, "ask.opened", "ask", "question", "Owner proxy graph item: controller change"},
+		{treeAsk.ID, "ask.asked_of", "ask", "question", "Can the agent explain the release?"},
 	} {
 		position := slices.IndexFunc(events, func(event model.Event) bool {
 			payload, _ := event.Payload.(map[string]any)
@@ -464,6 +470,17 @@ func TestEventLogMetadataAndScopedDetailPreserveAskRouting(t *testing.T) {
 				path+filter+"&exclude_question_prefix=Owner+proxy+graph+item%3A+", nil, "alice"), http.StatusNotFound)
 		}
 	}
+
+	opening := slices.IndexFunc(events, func(event model.Event) bool {
+		payload, _ := event.Payload.(map[string]any)
+		return event.Type == "ask.opened" && payload["id"] == treeAsk.ID
+	})
+	if opening < 0 {
+		t.Fatal("the default log is missing the question placed in the conversation tree")
+	}
+	openingPath := "/api/v2/events/" + strconv.FormatInt(events[opening].ID, 10) + "?assignee=me&kind=ask"
+	apitest.RequireTaken(t, "keep the opening event on the agent's turn after hand-off",
+		apitest.DispatchRequest(t, handler, http.MethodGet, openingPath, nil, "alice"), http.StatusNotFound)
 
 	position := slices.IndexFunc(events, func(event model.Event) bool {
 		payload, _ := event.Payload.(map[string]any)

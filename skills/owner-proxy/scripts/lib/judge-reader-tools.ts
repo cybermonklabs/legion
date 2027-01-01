@@ -14,6 +14,7 @@ import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { readGitHubArchitecture } from "./judge-architecture-github.ts";
 import { gitObject } from "./judge-architecture-source.ts";
+import { projectLinkedDecisionRead } from "./judge-linked-reads.ts";
 import {
   JudgeReadHttpAnswer,
   JudgeReadHttpFailure,
@@ -444,6 +445,7 @@ export default function readerTools(host: ReaderHost): void {
       if (spec && field(answer, "number") === spec.number) evidence = spec;
       else if (specs.size) evidence = withoutSpecText(answer, specs);
       if (qualification) evidence = filterDecisionRead(evidence, qualification, cut);
+      evidence = projectLinkedDecisionRead(evidence, datedPath, owner);
       if (!askId) return evidence;
       const visible =
         resource === "search"

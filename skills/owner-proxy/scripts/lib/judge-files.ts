@@ -1,16 +1,13 @@
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isDispatchItem, judgeInstructionScope } from "./act-instruction-scope.ts";
 import type { ProxyConfig } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
-import { asObject, field, stringField } from "./json.ts";
+import { asObject, field } from "./json.ts";
 import { JUDGE_ACTIONS, type JudgeArgumentChoices } from "./judge-actions.ts";
 import { manualCoverStoppedAt } from "./judge-established-evidence.ts";
-import {
-  type InstructionScope,
-  readProjectRepository,
-  writeJudgeInstructions,
-} from "./judge-instructions.ts";
+import { writeJudgeInstructions } from "./judge-instructions.ts";
 import {
   DISPATCH_QUESTION_SUBJECT,
   type DispatchItem,
@@ -59,10 +56,6 @@ export type JudgedItem =
       observation_source?: string;
       evidence_at?: string;
     };
-
-function isDispatchItem(item: JudgedItem | undefined): item is DispatchItem {
-  return item?.kind === "approvals" || item?.kind === "questions";
-}
 
 interface FactsFile {
   item: JudgedItem;
@@ -290,59 +283,6 @@ export async function readJudgeFacts(job: JudgeJob, binding?: FactsBinding): Pro
     job.work,
     binding
   );
-}
-
-export function judgeInstructionScope(
-  config: ProxyConfig,
-  job: JudgeJob,
-  item: JudgedItem,
-  facts: FactsFile["facts"],
-  decisionAsOf: string,
-  trackRepositoryRead = true
-): InstructionScope {
-  const issueEvidence = facts.evidence.find(
-    ({ link, text }) =>
-      item.issue && link === `dispatch://${item.issue}` && text.trimStart().startsWith("{")
-  );
-  const issueFacts: unknown = issueEvidence ? JSON.parse(issueEvidence.text) : undefined;
-  const dispatch = isDispatchItem(item);
-  const repo = dispatch ? stringField(issueFacts, "resolved_repo") : item.repository;
-  function source(repo: string) {
-    return {
-      repo,
-      checkout: job.checkout,
-      cutoff: decisionAsOf,
-      ...(item.kind === "code_owner_reviews" && {
-        pullRequest: { item: item.item, revision: item.revision },
-      }),
-    };
-  }
-  const repository = repo
-    ? source(repo)
-    : dispatch && !item.issue && !job.replayGuidance
-      ? async () => {
-          const mapped = await readProjectRepository(
-            config,
-            item.project,
-            trackRepositoryRead ? job.work : undefined
-          );
-          return mapped ? source(mapped) : undefined;
-        }
-      : undefined;
-  const spec =
-    item.kind === "approvals" && item.issue
-      ? item.documents.find(
-          ({ artifact_id, name }) =>
-            artifact_id === field(issueFacts, "primary_artifact_id") || /^spec\.md$/i.test(name)
-        )
-      : undefined;
-  const issueSpec = spec
-    ? facts.evidence.find(
-        ({ link }) =>
-          link === `dispatch://${item.issue}/artifact/${spec.artifact_id}@v${spec.version}`
-      )
-    : undefined;
-  return { repository, issueSpec };
 }
 
 export async function prepareJudgeInputs(

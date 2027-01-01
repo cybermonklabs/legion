@@ -7,6 +7,10 @@ import type { JudgeVerdict } from "../../../skills/owner-proxy/scripts/lib/judge
 import type { JudgeJob } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
 import { requestBinding } from "../../../skills/owner-proxy/scripts/lib/request-binding.ts";
+import {
+  privateJudgeEnvironment,
+  runInPrivateJudgeWorker,
+} from "./fixtures/private-judge-environment.ts";
 
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
 const repository = "example/service";
@@ -76,6 +80,10 @@ test.each(["facts.json", "argument.json"] as const)(
         verdict_before: approval,
         verdict_before_hash: hash,
         verdict_before_at: started,
+        initial_reads: JSON.stringify({
+          name: "owner_proxy_facts",
+          value: { evidence: approval.evidence },
+        }),
       });
       const binding = requestBinding(work);
       const facts = JSON.stringify({
@@ -220,3 +228,125 @@ try {
     }
   }
 );
+
+test("a GitHub resume seals only a replacement packet for the claimed repository", async () => {
+  async function resume(packetRepository: string) {
+    const directory = await mkdtemp(join(tmpdir(), "github-resume-repository-"));
+    try {
+      const session = crypto.randomUUID();
+      const judgeDir = join(directory, "state", "legion", "owner-proxy", "judges", session);
+      const packetDir = join(directory, "replacement");
+      const configPath = join(directory, "config.json");
+      const ledger = join(directory, "ledger.md");
+      const started = new Date().toISOString();
+      const work: JudgeJob["work"] = {
+        kind: "code_owner_reviews",
+        item: `https://github.com/${repository}/pull/24`,
+        project: "EXAMPLE",
+        revision: "a".repeat(40),
+        arrived: started,
+        mode: "shadow",
+        entry_id: null,
+        free_at: null,
+      };
+      const binding = requestBinding(work);
+      const facts = JSON.stringify({
+        item: { ...binding, repository: packetRepository },
+        facts: { subject: "Replacement facts", evidence: [] },
+        withheld: [],
+      });
+      const argument = JSON.stringify({ binding, argument: "", entries: [] });
+      await Promise.all([mkdir(judgeDir, { recursive: true }), mkdir(packetDir)]);
+      await Promise.all([
+        Bun.write(
+          configPath,
+          JSON.stringify({
+            ledger,
+            owner: { email: "owner@example.test", github: "fixture" },
+            report_to: "file:./notices.jsonl",
+            model: "fixture",
+            github: { orgs: ["example"] },
+            kinds: {
+              approvals: "off",
+              questions: "off",
+              code_owner_reviews: "shadow",
+              deployments: "off",
+            },
+          })
+        ),
+        writeFile(
+          join(directory, "dispatch"),
+          `#!/bin/sh
+[ "$*" = 'api --path /api/v1/projects' ] || exit 77
+printf '%s\\n' '${JSON.stringify([{ key: work.project, default_repo: repository }])}'
+`,
+          { mode: 0o700 }
+        ),
+        writeFile(join(directory, "gh"), "#!/bin/sh\nexit 77\n", { mode: 0o700 }),
+        Bun.write(
+          join(judgeDir, "job.json"),
+          JSON.stringify({
+            work,
+            session,
+            ledger,
+            configPath,
+            checkout: directory,
+            started,
+            standalone: false,
+          } satisfies JudgeJob)
+        ),
+        Bun.write(join(packetDir, "facts.json"), facts),
+        Bun.write(join(packetDir, "argument.json"), argument),
+        openLedger(ledger).append(
+          newEntry({
+            ...work,
+            type: "judging",
+            state: "judging",
+            judge_session: session,
+            session,
+            actor: session,
+            started,
+            at: started,
+          })
+        ),
+      ]);
+
+      const result = await runInPrivateJudgeWorker<{ session?: string; error?: string }>(
+        `import { loadConfig } from ${JSON.stringify(join(lib, "config.ts"))};
+import { judgeCodeOwnerReview } from ${JSON.stringify(join(lib, "../kinds/github/register.ts"))};
+// The resume handler seals the packet before launching the judge.
+const spawn = Bun.spawn;
+Bun.spawn = (command, options) =>
+  Array.isArray(command) && command[1] === ${JSON.stringify(join(lib, "judge-run.ts"))}
+    ? spawn(["/bin/true"], options)
+    : Reflect.apply(spawn, Bun, [command, options]);
+try {
+  const { session } = await judgeCodeOwnerReview(workerData.work, loadConfig(workerData.configPath));
+  parentPort.postMessage({ session });
+} catch (error) {
+  parentPort.postMessage({ error: error.message });
+}`,
+        privateJudgeEnvironment(directory),
+        { configPath, work: { ...work, reason: "resume", packetDir } }
+      );
+      const sealedFacts = Bun.file(join(judgeDir, "packet", "facts.json"));
+      const sealedArgument = Bun.file(join(judgeDir, "packet", "argument.json"));
+      if (packetRepository === repository) {
+        expect(result).toEqual({ session });
+        expect(await sealedFacts.text()).toBe(facts);
+        expect(await sealedArgument.text()).toBe(argument);
+      } else {
+        expect({
+          session: result.session,
+          sealedFacts: await sealedFacts.exists(),
+          sealedArgument: await sealedArgument.exists(),
+        }).toEqual({ session: undefined, sealedFacts: false, sealedArgument: false });
+        expect(result.error).toContain("does not bind");
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+
+  await Promise.all([resume("example/other"), resume(repository)]);
+});

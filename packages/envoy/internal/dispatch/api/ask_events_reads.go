@@ -5,8 +5,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -18,50 +16,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-type eventIDRead struct {
-	ID      int64  `json:"id"`
-	Type    string `json:"type"`
-	Kind    string `json:"kind,omitempty" enum:"approval,question"`
-	Project string `json:"project,omitempty"`
-}
-
 var askStateEventList = "('" + strings.Join(asof.AskStateTypes(), "', '") + "')"
 
 const eventVisibilityArgument = `(select arg from record_visibility)`
 
 var eventOwnerVisible = access.OwnedRowClause(eventProject, "ar.session_id", eventVisibilityArgument)
-
-var eventIDsStatement = workflowRecordVisibilitySQL("$4") + `
-	select e.id, e.type,
-	       case when e.type in ` + askStateEventList + ` and e.payload->>'kind' in ('approval', 'question')
-	            then e.payload->>'kind' else '' end,
-	       case when e.type in ` + askStateEventList + ` and e.payload->>'kind' in ('approval', 'question')
-	            then coalesce(` + eventProject + `, '') else '' end
-	` + eventFrom + `
-	where e.id > $1 and e.id <= $2
-	  and ((` + eventProject + ` is null and ar.session_id is null) or ` + eventOwnerVisible + `)
-	  and ` + workflowRecordVisibleSQL
-
-func (s *server) readEventIDs(r *http.Request, who model.Actor, after, through int64, limit int) ([]eventIDRead, error) {
-	credential, err := s.RequestCredentialArgument(r)
-	if err != nil {
-		return nil, err
-	}
-	args := []any{after, through, limit, string(credential)}
-	statement := eventIDsStatement
-	if visible, judged := directConversationEventVisibleSQL(who, &args); judged {
-		statement += " and " + visible
-	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement+` order by e.id limit $3`, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (eventIDRead, error) {
-		var event eventIDRead
-		err := row.Scan(&event.ID, &event.Type, &event.Kind, &event.Project)
-		return event, err
-	})
-}
 
 type askEventDetailQuery struct {
 	askProjectScope
@@ -172,7 +131,7 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	through, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
+	through, _, err := s.SinceHorizon(r.Context(), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

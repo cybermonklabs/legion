@@ -140,6 +140,7 @@ export async function decisionContext(
         OWNER_PROXY_READER_ARCHITECTURE_CUT: options.architectureCutoff,
         OWNER_PROXY_READER_OWNER: owner,
         OWNER_PROXY_READER_ASK: dispatchItem?.id ?? "",
+        OWNER_PROXY_READER_LINKED_DECISIONS: JSON.stringify(field(facts, "linkedDecisions") ?? []),
         OWNER_PROXY_READER_JOB_SESSION: options.jobSession ?? "",
         OWNER_PROXY_READER_REQUIRED: JSON.stringify([...required]),
         OWNER_PROXY_READER_INSTRUCTIONS: instructionPath,

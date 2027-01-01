@@ -21,10 +21,15 @@ type ApprovalCorrectionFixture struct {
 func ClosedApprovalForCorrection(t *testing.T, handler http.Handler, both bool) ApprovalCorrectionFixture {
 	t.Helper()
 	issue := apitest.CreateInteractionIssue(t, handler, "VER", "Correct a closed approval", "A spec\n")
+	return closedApprovalForIssue(t, handler, issue.Key, issue.PrimaryArtifactID, both)
+}
+
+func closedApprovalForIssue(t *testing.T, handler http.Handler, issueKey, artifactID string, both bool) ApprovalCorrectionFixture {
+	t.Helper()
 	if both {
-		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issueKey, "verification.md", "# Verification\n\nOne.\n")
 	}
-	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests",
+	requested := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests",
 		map[string]any{"actor": apitest.SessionActor(), "include_verification": both})
 	apitest.RequireTaken(t, "open approval request", requested, http.StatusCreated)
 	request := apitest.DecodeBody[apitest.ApprovalRequestAsk](t, requested)
@@ -50,7 +55,7 @@ func ClosedApprovalForCorrection(t *testing.T, handler http.Handler, both bool) 
 		})
 	}
 	return ApprovalCorrectionFixture{
-		Handler: handler, Issue: issue.Key, Ask: ask, Path: "/api/v2/asks/" + ask.ID + "/approval-review-corrections",
+		Handler: handler, Issue: issueKey, Ask: ask, Path: "/api/v2/asks/" + ask.ID + "/approval-review-corrections",
 		Body: map[string]any{
 			"expected_answer_at": ask.Answer.At, "expected_edited_at": ask.EditedAt, "documents": documents,
 			"state": "changes_requested", "reason": "Please clarify the condition.", "actor": apitest.SessionActor(),

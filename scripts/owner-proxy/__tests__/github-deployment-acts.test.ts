@@ -709,7 +709,8 @@ test("changed deployment instructions apply only to forward sends", async () => 
     const cancelled = (await forward.ledger.readDays()).findLast(
       (row) => row.intent_id === forward.source.intent_id
     );
-    expect(refused).toEqual({ status: "cancelled", entry: cancelled?.id });
+    expect(refused.status).toBe("cancelled");
+    expect("entry" in refused && refused.entry).toBe(cancelled?.id);
     expect(cancelled).toMatchObject({
       type: "cancelled",
       state: "retry",
