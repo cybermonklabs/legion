@@ -144,3 +144,37 @@ func TestFollows_FO37_NewRightsGoOnWithThePausesOfThePassiveList(t *testing.T) {
 		t.Fatalf("under the new rights the list goes after %v, want it at once or after the running pause, and then with pauses that grow on", goes)
 	}
 }
+
+func TestFollows_LO6_EveryNameIsNamedAgainOnceTheRecordsAreRestored(t *testing.T) {
+	t.Parallel()
+	later, held := ReplacedSession{Session: sessionA, Answer: ReplacedLater}, ReplacedSession{Session: sessionD, Answer: ReplacedHeld, By: sessionE}
+	r := replaces(t, isTaken(sessionB), later, held)
+	r.brings("list start, on l1:10")
+	r.hears(storedList("l1", 11, topicC))
+	r.brings("save l1:11 [c]")
+	r.saves()
+	r.now = r.now.Add(5 * 24 * time.Hour)
+	before := r.f.answers
+	r.beats("l1", 11, wantsNames)
+	r.brings("list start, on l1:11, replaces B A D")
+	again := map[string]native.SessionReplaced{sessionB: wordAgain, sessionA: wordAgain, sessionD: wordAgain}
+	for seq := uint64(12); seq < 15; seq++ {
+		r.hears(says(storedList("l1", seq, topicC), again))
+		r.brings("save l1:" + fmt.Sprint(seq) + " [c]")
+		r.saves()
+		r.beats("l1", seq)
+		r.brings()
+		r.now = r.now.Add(7 * time.Second)
+		r.brings("list on l1:" + fmt.Sprint(seq) + ", replaces B A D")
+	}
+	r.hears(says(storedList("l1", 15, topicC), map[string]native.SessionReplaced{sessionB: wordTaken, sessionA: wordLater, sessionD: wordHeld}))
+	r.brings("save l1:15 [c]")
+	r.saves()
+	r.beats("l1", 15, wantsNames, func(h *followBeat) { h.answers = before })
+	r.brings()
+	for range 20 {
+		r.now = r.now.Add(90 * time.Second)
+		r.beats("l1", 15)
+		r.brings()
+	}
+}
