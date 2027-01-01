@@ -30,6 +30,18 @@ const (
 
 var causes = []string{native.FanoutStopSignNote, native.FanoutStopLossLook, native.FanoutStopHubRefused, native.FanoutStopSettings}
 
+const (
+	formRefused    = "form_refused"
+	olderRow       = "older_row"
+	placeLost      = "place_lost"
+	damagedCopy    = "damaged_copy"
+	copyNotFound   = "copy_not_found"
+	copyImpossible = "copy_impossible"
+	noBorder       = "no_border"
+)
+
+var faults = []string{formRefused, olderRow, placeLost, damagedCopy, copyNotFound, copyImpossible, noBorder}
+
 // Log is the log as its leader answers; *look.StreamLeader is one.
 type Log interface {
 	Info(ctx context.Context) (logread.Info, error)
@@ -49,7 +61,7 @@ type Values struct {
 	clock   clock.Clock
 	stopped *metrics.FixedGauge
 
-	stored, again, refused, ended *metrics.FixedCounter
+	stored, again, refused, ended, faults *metrics.FixedCounter
 
 	mu   sync.Mutex
 	ages map[int]ages
@@ -72,6 +84,8 @@ func New(registry *metrics.Registry, c clock.Clock) *Values {
 		refused: registry.NewFixedCounter("envoy_fanout_partition_copies_refused_total", "Copies that the mailboxes refused, each try.", partition),
 		ended: registry.NewFixedCounter("envoy_fanout_partition_mail_ended_total",
 			"Log messages that ended by their age before they were read, once for the slice or for each session behind.", partition),
+		faults: registry.NewFixedCounter("envoy_fanout_partition_faults_total",
+			"Things that the slice met and that never happen in good order, by what it met.", partition, metrics.Label{Name: "fault", Values: faults}),
 	}
 	registry.NewGaugeSetFunc("envoy_fanout_partition_late_seconds",
 		"Age of the oldest log message of which a required copy is missing, 0 for none. A slice that cannot know it has no series.",
@@ -122,7 +136,18 @@ func (s *Slice) Waits(owing slice.Owing) {
 	s.showCause()
 }
 
-// Runs says that run has the slice from now on. passLate is Late of its old-log pass's Values: only the pass
+// Finds is for slice.Takeover: it counts a fault that no Runner counts.
+func (s *Slice) Finds(fault slice.Fault) {
+	switch fault {
+	case slice.FormRefused:
+		s.v.faults.Inc(s.partition, formRefused)
+	case slice.PlaceLost:
+		s.v.faults.Inc(s.partition, placeLost)
+	}
+}
+
+// Runs says that run has the slice from now on, and with a nil run that the last one has ended and a takeover
+// begins. passLate is Late of its old-log pass's Values: only the pass
 // knows of a session that had waited for another reason and now waits for rights that cannot be read.
 func (s *Slice) Runs(run Runner, passLate func() time.Duration) {
 	s.mu.Lock()
@@ -161,6 +186,12 @@ func (s *Slice) count() {
 	s.v.again.Add(now.Covered-before.Covered, s.partition)
 	s.v.refused.Add(now.Refused-before.Refused, s.partition)
 	s.v.ended.Add(now.Ended-before.Ended, s.partition)
+	s.v.faults.Add(now.FormsRefused-before.FormsRefused, s.partition, formRefused)
+	s.v.faults.Add(now.OlderRows-before.OlderRows+now.PassedNewer-before.PassedNewer, s.partition, olderRow)
+	s.v.faults.Add(now.MissingCopies-before.MissingCopies, s.partition, damagedCopy)
+	s.v.faults.Add(now.CopiesMissing-before.CopiesMissing, s.partition, copyNotFound)
+	s.v.faults.Add(now.CopiesImpossible-before.CopiesImpossible, s.partition, copyImpossible)
+	s.v.faults.Add(now.NoBorder-before.NoBorder, s.partition, noBorder)
 	s.counted = now
 }
 
