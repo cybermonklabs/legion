@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 
 import {
   buildIssuePath,
-  dashboardForBareIssue,
   issueTabForRoute,
+  openedOnNewPage,
   parseIssuePath,
 } from "../refs/page-routes";
 import {
@@ -35,7 +35,7 @@ test("the new page opens the bare issue address on Dashboard, and an address tha
     const { hash, pathname, search } = new URL(address, "https://dispatch.test");
     const route = parseIssuePath(pathname, search);
     if (route === undefined) throw new Error(`${address} names no route`);
-    return dashboardForBareIssue(route, { hash, search }).kind;
+    return openedOnNewPage(route, { hash, search }).kind;
   };
   for (const query of ["", "?issue_page=new", "?conversation=tree&issue_page=new", "?q="]) {
     expect(opened(`/issues/ACME-1${query}`), query).toBe("dashboard");
@@ -50,6 +50,7 @@ test("the new page opens the bare issue address on Dashboard, and an address tha
     expect(opened(`/issues/ACME-1${part}`), part).toBe("issue");
   }
   expect(opened("/issues/ACME-1/spec")).toBe("spec");
+  expect(opened("/issues/ACME-1/children")).toBe("conversation");
 });
 
 test("dispatch://<KEY>/dashboard and the tab's page read in text as no reference", () => {

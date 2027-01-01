@@ -5,13 +5,7 @@ import { flushSync } from "react-dom";
 import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { approvalPillClassName } from "../../components/Pill";
-import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
-import {
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  pageSegmentDoneBg,
-} from "../../theme/shell-classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -21,6 +15,7 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { childrenCounts, Segments } from "./sidebar/children-progress";
 import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 export function IssuePropertiesRow({
@@ -96,28 +91,13 @@ export function IssuePropertiesRow({
   );
 }
 
-const MOST_SEGMENTS = 12;
-
 function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
   if (childIssues.length === 0) return null;
-  const done = childIssues.filter((child) => child.status === "done").length;
-  const subtree = childIssues.reduce(
-    (sum, child) => ({
-      done: sum.done + child.subtree_done,
-      total: sum.total + child.subtree_total,
-    }),
-    { done: 0, total: 0 }
-  );
-  const moving = childIssues.filter(
-    (child) =>
-      child.status === "in_progress" ||
-      child.status === "testing" ||
-      child.status === "needs_review"
-  ).length;
+  const { done, moving, subtree, total } = childrenCounts(childIssues);
   const childrenName = [
     done,
     CONTROL_LABELS.count_of,
-    childIssues.length,
+    total,
     CONTROL_LABELS.children.toLowerCase(),
     CONTROL_LABELS.count_done,
   ].join(" ");
@@ -141,33 +121,9 @@ function ChildrenProgress({ childIssues }: { childIssues: readonly IssueChild[] 
       >
         <span>
           {CONTROL_LABELS.children} <span {...authorText}>{done}</span> {CONTROL_LABELS.count_of}{" "}
-          <span {...authorText}>{childIssues.length}</span>
+          <span {...authorText}>{total}</span>
         </span>
-        <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-px min-[761px]:w-16">
-          {childIssues.length > MOST_SEGMENTS ? (
-            <span
-              className={`relative block h-2 flex-1 overflow-hidden rounded-full ${pageSegmentBg}`}
-            >
-              <span
-                className={`absolute inset-y-0 left-0 block ${pageSegmentDoneBg}`}
-                style={{ width: `${(100 * done) / childIssues.length}%` }}
-              />
-            </span>
-          ) : (
-            childIssues.map((child, index) => (
-              <span
-                className={`block h-2 flex-1 rounded-full ${
-                  index < done
-                    ? pageSegmentDoneBg
-                    : index < done + moving
-                      ? pageSegmentProgressBg
-                      : pageSegmentBg
-                }`}
-                key={child.key}
-              />
-            ))
-          )}
-        </span>
+        <Segments className="w-12 min-[761px]:w-16" done={done} moving={moving} total={total} />
       </span>
       <span
         aria-label={subtreeName}

@@ -27,7 +27,7 @@ import { PriorityChip } from "../priorities/PriorityChip";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { type IssueStatus, issueStatuses, statusLabel } from "./board-model";
+import { type IssueStatus, statusLabel, statusRank } from "./board-model";
 import type { IssueListing } from "./issues-table-data";
 import {
   COLUMN_MIN,
@@ -199,9 +199,7 @@ const renderings = (
   status: {
     header: "Status",
     accessorFn: (item) => item.issue.status,
-    sortingFn: (a, b) =>
-      issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
-      issueStatuses.indexOf(b.original.issue.status as IssueStatus),
+    sortingFn: (a, b) => statusRank(a.original.issue.status) - statusRank(b.original.issue.status),
     cell: ({ getValue }) => {
       const status = getValue<IssueStatus>();
       const label = statusLabel(status);

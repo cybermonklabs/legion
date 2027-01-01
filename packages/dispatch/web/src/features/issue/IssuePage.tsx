@@ -291,6 +291,7 @@ function documentAddressesOf(issue: IssueDetails): IssueDocumentAddress[] {
 
 function IssueDetail({
   Frame,
+  OverPanels,
   TabRow,
   dashboard,
   inset,
@@ -571,6 +572,7 @@ function IssueDetail({
         onSelect={showTab}
         threads={conversationPage.threads === true}
       />
+      {OverPanels === undefined ? null : <OverPanels activeTab={activeTab} issue={issue.data} />}
       <KeptPanel
         aria-labelledby="issue-dashboard-tab"
         id="issue-dashboard-panel"

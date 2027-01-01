@@ -60,9 +60,9 @@ const EIGHT = [
   "Threads",
   "Artifacts 2",
 ];
-const KEPT = ["Children", "Activity", "Collaborators"];
+const KEPT = ["Activity", "Collaborators"];
 
-test("above 1024 px the row's eight tabs stand in their order, and the menu keeps the three that leave the page", async () => {
+test("above 1024 px the row's eight tabs stand in their order, and the menu keeps the two that leave the page", async () => {
   const user = userEvent.setup();
   const chosen: IssueTab[] = [];
   drawRow(1025, (tab) => chosen.push(tab));

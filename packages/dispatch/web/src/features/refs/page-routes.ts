@@ -131,11 +131,15 @@ export function issueTabForRoute(
   return route.kind === "issue" || route.kind === "spec" ? "spec" : "conversation";
 }
 
-/** The new page opens an address that names no part of its issue on Dashboard. */
-export function dashboardForBareIssue(
+/**
+ * What the new page opens for an address of an issue. One that names no part of the issue opens
+ * Dashboard. The children have no tab there: they stand over the conversation.
+ */
+export function openedOnNewPage(
   route: IssueRoute,
   { hash, search }: { readonly hash: string; readonly search: string }
 ): IssueRoute {
+  if (route.kind === "children") return { key: route.key, kind: "conversation" };
   const namesPart =
     hash !== "" ||
     itemFromSearch(search) !== undefined ||

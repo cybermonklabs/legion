@@ -3,7 +3,7 @@ import { lazy, type ReactNode, useDeferredValue } from "react";
 import { IssuePage as OneIssuePage } from "../issue/IssuePage";
 import type { IssuePageFrame } from "../issue/issue-frame";
 import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
-import { dashboardForBareIssue } from "../refs/page-routes";
+import { openedOnNewPage } from "../refs/page-routes";
 import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { IssuePageChoice } from "./stored-choice";
@@ -14,9 +14,10 @@ const FRAMES: Readonly<Record<IssuePageChoice, IssuePageFrame>> = {
   outline: {
     Frame: lazy(importNewFrame),
     TabRow: lazy(() => importNewFrame().then((frame) => ({ default: frame.NewIssueTabs }))),
+    OverPanels: lazy(() => importNewFrame().then((frame) => ({ default: frame.ChildrenSection }))),
     dashboard: "new",
     inset: "px-3 pt-2 min-[761px]:px-6",
-    opened: dashboardForBareIssue,
+    opened: openedOnNewPage,
     root: { "data-issue-page": "" },
   },
   tabs: TODAYS_FRAME,

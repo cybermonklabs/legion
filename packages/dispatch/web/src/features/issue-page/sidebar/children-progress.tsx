@@ -10,17 +10,50 @@ import { rowMarks } from "./group-parts";
 
 const MOST_SEGMENTS = 12;
 
-function Segments({
+export interface ChildrenCounts {
+  readonly done: number;
+  readonly moving: number;
+  readonly subtree: { readonly done: number; readonly total: number };
+  readonly total: number;
+}
+
+export function childrenCounts(childIssues: readonly IssueChild[]): ChildrenCounts {
+  return {
+    done: childIssues.filter((child) => child.status === "done").length,
+    moving: childIssues.filter(
+      (child) =>
+        child.status === "in_progress" ||
+        child.status === "testing" ||
+        child.status === "needs_review"
+    ).length,
+    subtree: childIssues.reduce(
+      (sum, child) => ({
+        done: sum.done + child.subtree_done,
+        total: sum.total + child.subtree_total,
+      }),
+      { done: 0, total: 0 }
+    ),
+    total: childIssues.length,
+  };
+}
+
+export function Segments({
+  className = "w-12",
   done,
   moving,
   total,
 }: {
+  className?: string;
   done: number;
   moving: number;
   total: number;
 }): ReactNode {
   return (
-    <span aria-hidden="true" className="inline-flex w-12 shrink-0 gap-px">
+    <span
+      aria-hidden="true"
+      className={`inline-flex shrink-0 gap-px ${className}`}
+      data-children-bar=""
+    >
       {total > MOST_SEGMENTS ? (
         <span className={`relative block h-2 flex-1 overflow-hidden rounded-full ${pageSegmentBg}`}>
           <span
@@ -79,20 +112,7 @@ function Count({
 
 export function ChildrenRows({ childIssues }: { childIssues: readonly IssueChild[] }): ReactNode {
   if (childIssues.length === 0) return null;
-  const done = childIssues.filter((child) => child.status === "done").length;
-  const moving = childIssues.filter(
-    (child) =>
-      child.status === "in_progress" ||
-      child.status === "testing" ||
-      child.status === "needs_review"
-  ).length;
-  const subtree = childIssues.reduce(
-    (sum, child) => ({
-      done: sum.done + child.subtree_done,
-      total: sum.total + child.subtree_total,
-    }),
-    { done: 0, total: 0 }
-  );
+  const { done, moving, subtree, total } = childrenCounts(childIssues);
   return (
     <>
       <Property label={CONTROL_LABELS.children} marks={rowMarks(CONTROL_LABELS.children)}>
@@ -101,14 +121,14 @@ export function ChildrenRows({ childIssues }: { childIssues: readonly IssueChild
           name={[
             done,
             CONTROL_LABELS.count_of,
-            childIssues.length,
+            total,
             CONTROL_LABELS.children.toLowerCase(),
             CONTROL_LABELS.count_done,
           ].join(" ")}
           testId="issue-progress-children"
-          total={childIssues.length}
+          total={total}
         >
-          <Segments done={done} moving={moving} total={childIssues.length} />
+          <Segments done={done} moving={moving} total={total} />
         </Count>
       </Property>
       <Property label={CONTROL_LABELS.whole_tree} marks={rowMarks(CONTROL_LABELS.whole_tree)}>

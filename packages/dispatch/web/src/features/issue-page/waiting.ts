@@ -2,7 +2,7 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { dashboardForBareIssue, parseIssuePath } from "../refs/page-routes";
+import { openedOnNewPage, parseIssuePath } from "../refs/page-routes";
 import { bringOnScreen } from "./identity-block";
 import { presetPath } from "./issue-address";
 
@@ -135,7 +135,7 @@ export function useWaitingWalk({
 function useOnDashboard(): boolean {
   const location = useLocation();
   const route = parseIssuePath(location.pathname, location.search);
-  return route !== undefined && dashboardForBareIssue(route, location).kind === "dashboard";
+  return route !== undefined && openedOnNewPage(route, location).kind === "dashboard";
 }
 
 export function WaitingPressHold(): null {

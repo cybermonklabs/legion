@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { FittingTabs } from "../../components/FittingTabs";
 import { type IssueTabRowProps, useIssueTabs } from "../issue/issue-tab-list";
@@ -7,11 +7,14 @@ import { useMediaQuery } from "../shell/useDialog";
 
 const ONE_CONTROL_QUERY = "(width <= 1024px)";
 
-// The row has eight tabs. These three leave the page when Details and the head of the body hold
-// all that their panels show; until then the menu keeps them in reach.
-const IN_MENU: ReadonlySet<IssueTab> = new Set(["children", "activity", "collaborators"]);
+// The row has eight tabs. These two leave the page when Details holds all that their panels show;
+// until then the menu keeps them in reach.
+const IN_MENU: ReadonlySet<IssueTab> = new Set(["activity", "collaborators"]);
 
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
+  const every = useIssueTabs(row);
+  // The children stand over the panels, in `ChildrenSection`.
+  const tabs = useMemo(() => every.filter((tab) => tab.id !== "children"), [every]);
   return (
     <div data-testid="issue-tabs">
       <FittingTabs
@@ -23,7 +26,7 @@ export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
         inMenu={IN_MENU}
         onBeforeTabChange={row.onBeforeTabChange}
         onSelect={row.onSelect}
-        tabs={useIssueTabs(row)}
+        tabs={tabs}
       />
     </div>
   );

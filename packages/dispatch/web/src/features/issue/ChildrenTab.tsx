@@ -2,21 +2,14 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueDetails } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
-import {
-  card,
-  linkHoverText,
-  linkText,
-  pressClearanceMore,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { card, linkHoverText, linkText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
-import { GitHubLink } from "./GitHubLink";
+import { ChildLinks } from "./ChildLinks";
 
 export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
   if ((issue.children ?? []).length === 0) {
@@ -55,19 +48,7 @@ export function ChildrenTab({ issue }: { issue: IssueDetails }): ReactNode {
             className={`mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm xl:any-pointer-coarse:has-[[data-layout-more]]:mt-3 ${textSecondaryOnSurface}`}
           >
             <Timestamp at={child.active_at} />
-            {(child.external_links ?? []).length === 0 ? null : (
-              <CappedGroup
-                className={`flex min-w-0 max-w-full flex-wrap items-center gap-x-3 gap-y-1 ${pressClearanceMore}`}
-                label="links"
-                name="child-links"
-              >
-                {(child.external_links ?? []).map((link) => (
-                  <span className="flex min-w-0 max-w-full items-center" key={link.url}>
-                    <GitHubLink link={link} />
-                  </span>
-                ))}
-              </CappedGroup>
-            )}
+            <ChildLinks links={child.external_links ?? []} />
           </div>
         </li>
       ))}

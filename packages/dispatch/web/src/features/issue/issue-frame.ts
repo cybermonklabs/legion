@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 
 import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import type { DashboardPage } from "../dashboard/WaitingList";
-import type { IssueRoute } from "../refs/page-routes";
+import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { IssueTabRowProps } from "./issue-tab-list";
 
 export interface IssueHead {
@@ -10,6 +10,11 @@ export interface IssueHead {
   readonly spec: Artifact;
   readonly specVersion: number | undefined;
   readonly state: UserIssueState;
+}
+
+export interface IssueOverPanelsProps {
+  readonly activeTab: IssueTab;
+  readonly issue: IssueDetails;
 }
 
 export interface IssueFrameProps {
@@ -28,6 +33,8 @@ export interface IssueFrameProps {
  */
 export interface IssuePageFrame {
   readonly Frame: ComponentType<IssueFrameProps>;
+  /** What stands between the tabs and the panels. */
+  readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly dashboard: DashboardPage;
   readonly inset: string;

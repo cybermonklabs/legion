@@ -10,6 +10,8 @@ export type UserPreference =
   | "inbox.list-width"
   | "inbox.thread-order"
   | "inbox.view"
+  | "issue.children"
+  | "issue.children.done"
   | "issue.details"
   | "issue.drawer"
   | "issue.page"

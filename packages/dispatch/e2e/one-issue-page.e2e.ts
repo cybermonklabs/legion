@@ -25,6 +25,8 @@ const TABS = [
   "Collaborators",
 ];
 
+const ON_THE_NEW_PAGE = TABS.filter((tab) => tab !== "Children");
+
 const LINES = 40;
 
 async function seedTree(title: string): Promise<string> {
@@ -126,7 +128,7 @@ for (const width of [1440, 800, 390]) {
     );
     expect(await treeWords(page)).toBe(plainWords);
     const tabs = await rowAndMenu(page);
-    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(ON_THE_NEW_PAGE);
     expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
     await expect(page.getByTestId("issue-presets")).toHaveCount(0);
 
@@ -168,7 +170,7 @@ for (const width of [1023, 1024, 1025]) {
     await expect(row(page, LINES)).toHaveCount(1);
     const tabs = await rowAndMenu(page);
     expect(tabs).toMatchObject({ beyond: 0, lines: 1 });
-    expect(words([...tabs.row, ...tabs.menu])).toEqual(TABS);
+    expect(words([...tabs.row, ...tabs.menu])).toEqual(ON_THE_NEW_PAGE);
     expect(
       [...tabs.row, ...tabs.menu].filter((name) => /^Artifacts\s*\d+$/.test(name))
     ).toHaveLength(1);

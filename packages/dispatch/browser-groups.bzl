@@ -14,22 +14,24 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 95,
         "specs": [
             "e2e/address-links.e2e.ts",
             "e2e/list-item-heading.e2e.ts",
             "e2e/load-settled.e2e.ts",
             "e2e/margin-card-stack.e2e.ts",
+            "e2e/one-issue-page.e2e.ts",
             "e2e/poll-cut-role-states.e2e.ts",
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 65,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
             "e2e/inbox-card-measures.e2e.ts",
             "e2e/install.e2e.ts",
             "e2e/issue-map.e2e.ts",
+            "e2e/issue-page-children.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
         ],
     },
