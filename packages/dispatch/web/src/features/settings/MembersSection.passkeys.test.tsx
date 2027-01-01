@@ -8,7 +8,7 @@ import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
 import { PasskeyLinkForm } from "./PasskeyLinkForm";
 
-const path = "/api/v2/members/:email/passkey-links";
+const path = "/api/v2/people/:email";
 const link = "https://dispatch.example/enroll#once-only-secret";
 const expires = "2026-12-18T12:00:00Z";
 
@@ -39,14 +39,21 @@ async function fillEmail() {
 }
 
 function mintAnswer() {
-  return Response.json({ link, expires_at: expires }, { status: 201 });
+  return Response.json(
+    {
+      email: "new@other.example",
+      logins_ended: false,
+      passkey_link: { link, expires_at: expires },
+    },
+    { status: 200 }
+  );
 }
 
-test("posts the invited address once, then shows the link and discards it on close", async () => {
+test("sends the invited address once, then shows the link and discards it on close", async () => {
   const answer = Promise.withResolvers<Response>();
   const requests: { address: unknown; key: string | null }[] = [];
   answerRequests(
-    http.post(path, ({ params, request }) => {
+    http.patch(path, ({ params, request }) => {
       requests.push({ address: params.email, key: request.headers.get("Idempotency-Key") });
       return answer.promise;
     })
@@ -81,7 +88,7 @@ test("posts the invited address once, then shows the link and discards it on clo
 
 test("a held mint shows its refusal and no link", async () => {
   answerRequests(
-    http.post(path, () =>
+    http.patch(path, () =>
       Response.json(
         {
           code: "RESTRICTED_MEMBER_UNAVAILABLE",
@@ -109,7 +116,7 @@ test("leaving while a mint is pending discards its later credential answer", asy
   const started = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<Response>();
   answerRequests(
-    http.post(path, () => {
+    http.patch(path, () => {
       started.resolve();
       return answer.promise;
     })

@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -25,7 +26,7 @@ func refuseListingFilterAtCut(w http.ResponseWriter, r *http.Request) bool {
 		apiform.RefuseAtCut(r, "pinned", "the pins of a person keeps no history, so a listing at a past time cannot filter by pinned"))
 }
 
-func (s *Server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, trees bool) error {
+func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees bool) error {
 	asof.LeaveOut(ctx, "/design_gates", "/"+model.ReferencedByCountKey, "/conversation_nodes")
 	asof.LeaveOut(ctx, "/pull_request")
 	asof.LeaveOut(ctx, "/plan_needs", "/plan_needed_by")
@@ -54,34 +55,33 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *core.IssueDetail, tree
 	artifact := asof.ElementsOf("/artifacts")
 	for index := range read.Artifacts {
 		if approval := read.Artifacts[index].Approval; approval != nil {
-			core.ApprovalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
+			documentkit.ApprovalAtTheCut(ctx, &approval.ArtifactApproval, artifact(index))
 		}
 	}
-	core.ApprovalGateAtTheCut(ctx, read.ApprovalGate, "")
+	documentkit.ApprovalGateAtTheCut(ctx, read.ApprovalGate, "")
 	return s.AskReads().LeaveOut(ctx, asks, asof.ElementsOf("/open_asks"), trees)
 }
 
-func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []displaymodel.IssueSummary, prefix string) error {
+func (s *Server) issueSummariesAtTheCut(ctx context.Context, issues []*displaymodel.IssueSummary, at func(index int) string) error {
 	keys := make([]string, len(issues))
-	for index := range issues {
-		keys[index] = issues[index].Key
+	for index, issue := range issues {
+		keys[index] = issue.Key
 	}
 	tasks, err := s.tasksAtTheCut(ctx, keys)
 	if err != nil {
 		return err
 	}
-	place := asof.ElementsOf(prefix)
-	for index := range issues {
-		at := place(index)
-		if counted, ok := tasks[issues[index].Key]; ok {
-			issues[index].Progress.Tasks = counted
+	for index, issue := range issues {
+		place := at(index)
+		if counted, ok := tasks[issue.Key]; ok {
+			issue.Progress.Tasks = counted
 		}
-		asof.LeaveOutReach(ctx, issues[index].Route, at)
-		if IssueClaimSession(issues[index].Claim) != "" {
-			asof.LeaveOut(ctx, at+"/claim_liveness")
+		asof.LeaveOutReach(ctx, issue.Route, place)
+		if IssueClaimSession(issue.Claim) != "" {
+			asof.LeaveOut(ctx, place+"/claim_liveness")
 		}
-		if issues[index].Components.Mode == "explicit" {
-			asof.LeaveOut(ctx, at+"/components/ids", at+"/components/unknown")
+		if issue.Components.Mode == "explicit" {
+			asof.LeaveOut(ctx, place+"/components/ids", place+"/components/unknown")
 		}
 	}
 	return nil

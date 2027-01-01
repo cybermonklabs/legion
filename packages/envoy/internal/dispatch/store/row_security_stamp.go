@@ -154,13 +154,24 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 			fmt.Fprintf(&retained, "t.%s := old.%[1]s;\n", field)
 		}
 	}
-	if kept := "select * into k from (" + keys + ") expected;\n"; fresh == kept && retained.Len() == 0 {
+	kept := "select * into k from (" + keys + ") expected;\n"
+	plainKeys := fresh == kept && retained.Len() == 0
+	assignment := ""
+	if table.primaryKeyRead && plainKeys {
+		assignment = cache.projectAssignment(guardParent)
+	}
+	switch {
+	case assignment != "":
+		body.WriteString(assignment)
+	case plainKeys:
 		body.WriteString(fresh)
-	} else {
+	default:
 		fmt.Fprintf(&body, "if tg_op = 'INSERT' or was_unfilled or replacing then\n%selse\n%s%send if;\n", fresh, retained.String(), kept)
 	}
-	for _, column := range l.KeyColumns(name) {
-		fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+	if assignment == "" {
+		for _, column := range l.KeyColumns(name) {
+			fmt.Fprintf(&body, "new.%s := k.key_%s;\n", column, column)
+		}
 	}
 	if table.Writer && !table.TargetOnly {
 		body.WriteString("new.writer_decides := k.key_writer_decides;\nnew.writer_origin := k.key_writer_origin;\n" + l.awaitedSessionStep(name, owner))

@@ -3,6 +3,7 @@ package duty_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -414,16 +415,32 @@ func TestTheEndOfAPersonsHoldNamesNoPerson(t *testing.T) {
 	if _, err := listener.Exec(ctx, `listen `+duty.HoldReleasedChannel); err != nil {
 		t.Fatalf("listen: %v", err)
 	}
+	take := func(ctx context.Context, db duty.Holds) (*duty.Hold, error) {
+		return duty.TryHold(ctx, db, "short-card:thistledown", uuid.New(),
+			duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second})
+	}
+	ended := func(end func(*duty.Hold, context.Context) error) func() error {
+		return func() error {
+			hold, err := take(ctx, database.Pool)
+			if err != nil || hold == nil {
+				return fmt.Errorf("take the hold: %v, %w", hold, err)
+			}
+			return end(hold, ctx)
+		}
+	}
+	unanswered := func() error {
+		stopped, stop := context.WithCancel(ctx)
+		defer stop()
+		if hold, err := take(stopped, unansweredTake(t, database, stop)); err == nil {
+			return fmt.Errorf("control: the take without an answer returned %v and no error", hold)
+		}
+		return nil
+	}
 	for _, end := range []struct {
 		how string
-		end func(*duty.Hold, context.Context) error
-	}{{"release", (*duty.Hold).Release}, {"lapse", (*duty.Hold).Lapse}} {
-		hold, err := duty.TryHold(ctx, database.Pool, "short-card:thistledown", uuid.New(),
-			duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second})
-		if err != nil || hold == nil {
-			t.Fatalf("take the hold before its %s: %v, %v", end.how, hold, err)
-		}
-		if err := end.end(hold, ctx); err != nil {
+		end func() error
+	}{{"release", ended((*duty.Hold).Release)}, {"lapse", ended((*duty.Hold).Lapse)}, {"unanswered take", unanswered}} {
+		if err := end.end(); err != nil {
 			t.Fatalf("%s: %v", end.how, err)
 		}
 		notice, err := listener.WaitForNotification(ctx)

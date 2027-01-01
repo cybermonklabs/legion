@@ -1,7 +1,7 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
-import type { SessionRequest } from "../../../src/native/session";
 import { SESSION } from "../session-judge/context";
 import { gapName } from "../session-judge/host";
+import type { SessionRequest } from "../session-judge/types";
 import type {
   Delivery,
   Entry as ServiceEntry,
@@ -144,6 +144,7 @@ function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boo
     return [
       connection === state.version,
       list.answeredCall === state.follows.answeredCall,
+      list.changedCall === state.follows.changedCall,
       toldSince(state.follows, list.savedNews),
       receipts === state.receipts,
       isAfterWaits(state, pages, world.now),

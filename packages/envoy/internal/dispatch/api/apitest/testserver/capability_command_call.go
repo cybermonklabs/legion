@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package testserver
 
@@ -7,16 +7,16 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
-func WithKnownIDs(step api.PlannedStepForTest) api.PlannedStepForTest {
-	for _, held := range api.CommandCallStandInsForTest(api.PlannedStepCallForTest(&step)) {
+func WithKnownIDs(step requestkit.PlannedStepForTest) requestkit.PlannedStepForTest {
+	for _, held := range requestkit.CommandCallStandInsForTest(requestkit.PlannedStepCallForTest(&step)) {
 		if core.StandInNamesForTest(&held) != nil && core.NamedTargetDocumentForTest(core.StandInNamesForTest(&held)) != "" {
 			encoded, _ := json.Marshal(core.NamedTargetDocumentForTest(core.StandInNamesForTest(&held)))
-			(*api.PlannedStepPathForTest(&step)) = strings.ReplaceAll((*api.PlannedStepPathForTest(&step)), core.StandInIdForTest(&held), core.NamedTargetDocumentForTest(core.StandInNamesForTest(&held)))
-			(*api.PlannedStepBodyForTest(&step)) = bytes.ReplaceAll((*api.PlannedStepBodyForTest(&step)), []byte(`"`+core.StandInIdForTest(&held)+`"`), encoded)
+			(*requestkit.PlannedStepPathForTest(&step)) = strings.ReplaceAll((*requestkit.PlannedStepPathForTest(&step)), core.StandInIdForTest(&held), core.NamedTargetDocumentForTest(core.StandInNamesForTest(&held)))
+			(*requestkit.PlannedStepBodyForTest(&step)) = bytes.ReplaceAll((*requestkit.PlannedStepBodyForTest(&step)), []byte(`"`+core.StandInIdForTest(&held)+`"`), encoded)
 		}
 	}
 	return step

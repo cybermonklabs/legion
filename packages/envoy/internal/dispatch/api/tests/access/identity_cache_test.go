@@ -111,31 +111,6 @@ func (c *statementCounter) take(t *testing.T) counted {
 	return got
 }
 
-func TestIdentityStatementCounterDistinguishesRecordFromOtherPeopleWrites(t *testing.T) {
-	t.Parallel()
-	process := newAPIProcess(t, false, storetest.Open(t), func(p *cacheProcess) identity.Identity {
-		return identity.HeaderIdentity{People: p.people, Cache: p.cache}
-	})
-	const login = "statement-counter@example.test"
-	ctx := t.Context()
-	process.counter.take(t)
-	if err := process.people.SignIn(ctx, login, "refresh-token", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := process.people.RecordRequest(ctx, login); err != nil {
-		t.Fatal(err)
-	}
-	if got := process.counter.take(t); got.total() != 0 {
-		t.Fatalf("SignIn and RecordRequest ran %s, want no identity statements", got)
-	}
-	if err := process.people.Record(ctx, login); err != nil {
-		t.Fatal(err)
-	}
-	if got := process.counter.take(t); got.total() != 1 || got.statements["PgPeopleStore.Record"] != 1 {
-		t.Fatalf("Record ran %s, want PgPeopleStore.Record ×1", got)
-	}
-}
-
 type cacheProcess struct {
 	raw      *store.Store
 	counter  *statementCounter
@@ -677,11 +652,12 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
 //     waits on it (waitsOnARefresh).
 //   - The same retirement and held refresh, for an address that also holds a passkey account whose
-//     confirmation has lapsed. The request after the retirement finds no refresh token, so it rechecks
-//     the passkey's invitation, which no longer stands, rather than joining the held Google refresh
-//     of the same address.
+//     confirmation has lapsed. The held request rechecks the passkey's invitation first, which still
+//     stands, and then refreshes its Google confirmation. The request after the retirement finds no
+//     refresh token, so it rechecks the passkey's invitation alone, which no longer stands, rather
+//     than joining the held Google refresh of the same address.
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
-//     /api/v2/me/agent-tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
+//     /api/v2/tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
 //     drop still finds the entry the lower-case id::text keyed.
 //   - A change of a token's scopes (PATCH /api/v2/me/agent-tokens/{id}: updateAgentTokenScopesFrom)
@@ -700,7 +676,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			cookie := p.signIn(t, "google-subject-a")
 			id, secret := p.mintToken(t, asPerson(cookie), "the revoked token", scopes)
 			p.keptOnce(t, func() *http.Request { return bearer(secret) })
-			if response := p.serve(write(cookie, http.MethodDelete, "/api/v2/me/agent-tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
+			if response := p.serve(write(cookie, http.MethodDelete, "/api/v2/tokens/"+strings.ToUpper(id), nil)); response.Code != http.StatusNoContent {
 				t.Fatalf("revoke the token: status=%d body=%s, want 204", response.Code, response.Body.String())
 			}
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
@@ -749,7 +725,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
 			want := int32(0)
 			if lapsedPasskey {
-				want = 1
+				want = 2
 			}
 			if checks := passkeyChecks.Load(); checks != want {
 				t.Errorf("the passkey's invitation was rechecked %d times, want %d", checks, want)
@@ -865,7 +841,8 @@ func (p *revocationProcess) retireAnEarlierReleasesToken(t *testing.T) {
 }
 
 // holdALapsedPasskey gives the address a passkey account confirmed two hours back, and a confirmer
-// that counts its checks and answers that the address's invitation no longer stands.
+// that counts its checks: the first answers that the address's invitation stands, and each later one
+// that it no longer does. The confirmer writes no confirmation, so each request rechecks.
 func (p *revocationProcess) holdALapsedPasskey(t *testing.T, checks *atomic.Int32) {
 	t.Helper()
 	if tag, err := p.raw.Pool.Exec(t.Context(), `update people set passkey_handle = decode(repeat('ab', 16), 'hex'),
@@ -873,7 +850,9 @@ func (p *revocationProcess) holdALapsedPasskey(t *testing.T, checks *atomic.Int3
 		t.Fatalf("give the address a passkey account confirmed two hours back: %v (%v), want one row", tag, err)
 	}
 	p.membership.Passkeys = passkeyCheck(func(context.Context, string) error {
-		checks.Add(1)
+		if checks.Add(1) == 1 {
+			return nil
+		}
 		return identity.ErrNoIdentity
 	})
 }

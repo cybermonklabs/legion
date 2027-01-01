@@ -106,8 +106,9 @@ func importedPlan(t *testing.T, g *guarding) callerSend {
 }
 
 type guardedPlanRead struct {
-	Generation int64 `json:"generation"`
-	Version    *int  `json:"version"`
+	Generation int64  `json:"generation"`
+	Document   string `json:"artifact_id"`
+	Version    *int   `json:"version"`
 }
 
 func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
@@ -119,6 +120,17 @@ func readsPlan(t *testing.T, g *guarding) guardedPlanRead {
 		t.Fatalf("the issue %s has no plan selected: %+v", g.record, plan)
 	}
 	return *plan
+}
+
+func planVersionRead(member string) func(t *testing.T, g *guarding) map[string]any {
+	return func(t *testing.T, g *guarding) map[string]any {
+		t.Helper()
+		selected := readsPlan(t, g).Version
+		if selected == nil {
+			t.Fatalf("the plan selected on %s names no version of its document", g.record)
+		}
+		return map[string]any{member: *selected}
+	}
 }
 
 func planGenerationRead(t *testing.T, g *guarding) map[string]any {
@@ -174,7 +186,7 @@ func boundPull(t *testing.T, g *guarding) apitest.OriginalPullSnapshot {
 
 func deploysAt(t *testing.T, g *guarding, generation int64) {
 	t.Helper()
-	g.alice(t, http.MethodPost, "/api/v1/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
+	g.alice(t, http.MethodPost, "/api/v2/deploys", apitest.WithFields(g.members(t), map[string]any{"generation": generation}))
 }
 
 func deployedAt(t *testing.T, g *guarding) int64 {

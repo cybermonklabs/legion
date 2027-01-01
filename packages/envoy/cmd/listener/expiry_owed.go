@@ -104,8 +104,9 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	passes := func(recipient expiryRecipient) bool {
 		return m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence
 	}
+	moved := func(recipient expiryRecipient) bool { return m.delivery.hasMoved(recipient.record.SessionID) }
 	reaches := func(recipient expiryRecipient) bool {
-		return expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
+		return !moved(recipient) && expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
 	}
 	var beaten []error
 	owe := func(owed []expiryRecipient) (bool, error) {
@@ -143,7 +144,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		for _, recipient := range window {
 			if passes(recipient) {
 				passed = append(passed, recipient)
-			} else {
+			} else if !moved(recipient) {
 				owed = append(owed, recipient)
 			}
 		}
@@ -173,8 +174,8 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 }
 
 func (m *sessionRelays) expiryStartFloor(sessionID, streamID string) (floor uint64, starting bool) {
-	if creating := m.delivery.inFlight(sessionID); creating != nil {
-		return creating.start.AckFloor, true
+	if start, creating := m.expiryCreating(sessionID); creating {
+		return start.AckFloor, true
 	}
 	if started, relayed := m.expiryStarted(sessionID); started || !relayed {
 		return 0, false
@@ -584,6 +585,15 @@ type answerWrite struct {
 	answers []owedAnswer
 	ended   chan struct{}
 	err     error
+}
+
+func (w *answerWrite) over() bool {
+	select {
+	case <-w.ended:
+		return true
+	default:
+		return false
+	}
 }
 
 // owedAnswer is the session's answer to the message under key. Where withheld names a delivery, it is the word that the

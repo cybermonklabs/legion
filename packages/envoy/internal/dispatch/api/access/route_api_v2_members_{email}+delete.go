@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"MEMBER_OWNS, and changes nothing. An email with no registration is 404 MEMBER_NOT_FOUND, and an email that " +
 			"names nobody 400 MEMBER_INPUT. Answers the person as the removal left them.",
 		Handler:     (&Server{Server: s}).deleteMember,
-		GoingExempt: core.GoingWriteProjectAccess,
+		GoingExempt: GoingWriteProjectAccess,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: memberRemoval{}},
 		Scope:       core.ScopeDeploymentForAPI,
 		OwnerRules:  []store.OwnerRule{store.OwnerEndsARegistrationsLogins},

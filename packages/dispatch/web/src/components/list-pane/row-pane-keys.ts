@@ -3,6 +3,17 @@ import { loadWholePage } from "../../lib/page-address";
 
 export const ROW_OWNER_SELECTOR = "[data-inbox-owner]";
 
+const IN_DOCUMENT = { inDocument: true } as const;
+
+export function asksForDocument(state: unknown): boolean {
+  return (
+    typeof state === "object" &&
+    state !== null &&
+    "inDocument" in state &&
+    state.inDocument === true
+  );
+}
+
 type Act = Required<Pick<KeyBinding, "run" | "when">>;
 
 export interface RowsBesidePane {
@@ -16,12 +27,13 @@ export interface RowsBesidePane {
   readonly backFromText: boolean;
   readonly copyControl: string;
   readonly copyOpensRow: () => boolean;
+  readonly documentAddress: () => string | undefined;
   readonly focusInList: () => boolean;
   readonly focusedRow: () => HTMLElement | null;
   readonly hand: () => HTMLElement | null;
   readonly hasRows: () => boolean;
+  readonly navigate: (address: string, state: unknown) => void;
   readonly noteScroll: (scroller: HTMLElement) => void;
-  readonly openHere?: () => void;
   readonly openRow: (event: KeyboardEvent, target?: "copy-ref" | "reply") => void;
   readonly opensRow: () => boolean;
   readonly ownPage?: () => string | undefined;
@@ -169,22 +181,23 @@ export function rowPaneKeys(page: RowsBesidePane): RowPaneKeys {
       id: "open",
       keys: "o",
       label:
-        page.openHere === undefined
-          ? "Open the row's ask or thread on its own page"
-          : "Open the focused row",
+        page.ownPage === undefined
+          ? "Open its document at this item"
+          : "Open its document at this item, or its issue",
       run: () => {
-        if (page.openHere !== undefined) {
-          page.openHere();
+        const address = page.documentAddress();
+        if (address !== undefined) {
+          page.navigate(address, IN_DOCUMENT);
           return;
         }
-        const address = page.ownPage?.();
-        if (address === undefined) inHand(ROW_OWNER_SELECTOR)?.click();
-        else loadWholePage(address);
+        const own = page.ownPage?.();
+        if (own === undefined) inHand(ROW_OWNER_SELECTOR)?.click();
+        else loadWholePage(own);
       },
       when: () =>
-        page.openHere === undefined
-          ? inHand(ROW_OWNER_SELECTOR) !== null || page.ownPage?.() !== undefined
-          : page.opensRow(),
+        page.documentAddress() !== undefined ||
+        (page.ownPage !== undefined &&
+          (inHand(ROW_OWNER_SELECTOR) !== null || page.ownPage() !== undefined)),
     },
     copyRef: {
       get effect(): ShortcutEffect {

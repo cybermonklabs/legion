@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "email": {
+      "description": "The person's canonical email.",
+      "type": "string"
+    },
+    "logins_ended": {
+      "description": "Whether the change ended every browser session of the person.",
+      "type": "boolean"
+    },
+    "passkey_link": {
+      "$ref": "#/components/schemas/PasskeyLinkAnswer",
+      "description": "The link that passkey_link made, shown in this answer alone."
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "email",
+    "logins_ended"
+  ],
+  "type": "object"
+}

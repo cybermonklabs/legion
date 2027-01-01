@@ -6,18 +6,20 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/results", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Record one result of one check, a bearer naming its session in actor. " +
 			"{key} is the issue the result is recorded on; check names a check block of its Verification document or " +
 			"of one of its ancestors', by block id or, where a block id is not unique in that set, by its canonical " +
 			"reference (409 CHECK_AMBIGUOUS); any other is 400 UNKNOWN_CHECK. " +
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
-			core.WholeCIJobAbsentText +
+			checkkit.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
 			"role is optional and never stored: the stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
@@ -27,6 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
 			"If the pin matches but the block index still holds different words after one retry, the request " +
 			"returns 409 BLOCK_INDEX_OWED and records nothing. " +
+			"A check named without a version gets the same answer while the index does not hold its words in the newest " +
+			"version. Send it again as a new request. While this server cannot read the newest version of a document in scope, " +
+			"a check named by its block id alone gets that answer too: name it with its document. " +
 			"A role the request names is at most 32 characters of a-z, 0-9 and -, " +
 			"verdict pass or fail, commit " + commitid.Words + ", request_id, where named, step/<Legion step record id> " +
 			"or delivery/<delivery id> with an id of 1 to 128 characters of A-Z, a-z, 0-9, ., _, : and - " +
@@ -64,11 +69,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"role_not_taken is the named role where it is not the role stored. " +
 			resultLineMarksText + " 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).recordIssueResultV2,
-		Resource: "results", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
+		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
-		RefusalForm: core.RefusalProblem,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		Refusals:    checkResultRefusals(core.OwnerBusyRefusal, core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		RefusalForm: routing.RefusalProblem,
 	}
 })

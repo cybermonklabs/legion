@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -25,13 +24,12 @@ type hubInbox struct {
 	mu       sync.Mutex
 	heard    hubHeard
 	filled   chan struct{}
-	retrying map[string]struct{}
+	retrying map[*bool]struct{}
 }
 
 type hubHeard struct {
-	connected, events, changes, freshnessRow bool
-	errorFreeRow                             *deliveryFreshnessRow
-	states, runs                             map[string]struct{}
+	connected, events, changes bool
+	states, runs               map[string]struct{}
 }
 
 func (b *hubInbox) put(add func(*hubHeard)) {
@@ -41,29 +39,29 @@ func (b *hubInbox) put(add func(*hubHeard)) {
 	Signal(b.filled)
 }
 
-func (b *hubInbox) retry(clock HubClock, source string, add func(*hubHeard)) bool {
-	if !b.firstToRetry(source) {
+func (b *hubInbox) retry(clock HubClock, read *bool) bool {
+	if !b.firstToRetry(read) {
 		return false
 	}
 	clock.At(clock.Now().Add(hubReadRetry), func() {
-		b.put(func(heard *hubHeard) {
-			delete(b.retrying, source)
-			add(heard)
+		b.put(func(*hubHeard) {
+			delete(b.retrying, read)
+			*read = true
 		})
 	})
 	return true
 }
 
-func (b *hubInbox) firstToRetry(source string) bool {
+func (b *hubInbox) firstToRetry(read *bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, waits := b.retrying[source]; waits {
+	if _, waits := b.retrying[read]; waits {
 		return false
 	}
 	if b.retrying == nil {
-		b.retrying = map[string]struct{}{}
+		b.retrying = map[*bool]struct{}{}
 	}
-	b.retrying[source] = struct{}{}
+	b.retrying[read] = struct{}{}
 	return true
 }
 
@@ -89,24 +87,17 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 	}
 	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
 	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
-	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.hearFreshness(row) }) })
 	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload) }) })
 	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.runs, payload) }) })
 	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
 }
 
 func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
-	if len(heard.states)+len(heard.runs) > 0 && h.showsLegion(g) {
+	if len(heard.states)+len(heard.runs) > 0 && h.showsView(g) {
 		h.markLegion(g, slices.Collect(maps.Keys(heard.states)), slices.Collect(maps.Keys(heard.runs)))
 	}
 	if heard.connected {
-		h.dirtyLegionViews(g, deliveryMarkConnected)
-	}
-	if heard.errorFreeRow != nil {
-		h.applyFreshness(g, *heard.errorFreeRow)
-	}
-	if heard.freshnessRow || heard.connected {
-		h.readFreshness(g)
+		h.dirtyAll(g, deliveryMarkConnected)
 	}
 	if heard.events || heard.connected {
 		h.readEvents(g)
@@ -119,15 +110,10 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 	}
 }
 
-func (h *DeliveryHub) showsLegion(g *hubGeneration) bool {
+func (h *DeliveryHub) showsView(g *hubGeneration) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, view := range g.views {
-		if LegionLiveView(view.spec.kind) {
-			return true
-		}
-	}
-	return false
+	return len(g.views) > 0
 }
 
 func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
@@ -142,16 +128,13 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	if err != nil {
 		if g.ctx.Err() == nil {
 			slog.Warn("dispatch: delivery live hub could not read whose Legion state changed; rereading every open Legion view", "error", err)
-			h.dirtyLegionViews(g, deliveryMarkRetry)
+			h.dirtyAll(g, deliveryMarkRetry)
 		}
 		return
 	}
 	now := h.Clock.Now()
 	h.mu.Lock()
 	for _, view := range g.views {
-		if !LegionLiveView(view.spec.kind) {
-			continue
-		}
 		if everyProject || slices.Contains(projects, view.spec.project) {
 			h.markDirtyLocked(g, view, now, deliveryMarkLegionState)
 		}
@@ -171,8 +154,8 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	}
 }
 
-func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, again func(*hubHeard)) {
-	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, failed, again) {
+func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, read *bool) {
+	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, read) {
 		slog.Warn(failed, "error", err)
 	}
 }
@@ -222,7 +205,7 @@ func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
 
 func (h *DeliveryHub) catchUp(g *hubGeneration) {
 	if err := h.catchUpChanges(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, func(heard *hubHeard) { heard.changes = true })
+		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, &g.inbox.heard.changes)
 	}
 }
 
@@ -286,7 +269,7 @@ func (h *DeliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark strin
 func (h *DeliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
 	for _, change := range changes {
 		for _, view := range g.views {
-			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change, now) {
+			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change) {
 				h.markDirtyLocked(g, view, now, change.Kind)
 			}
 		}
@@ -304,7 +287,7 @@ func (h *DeliveryHub) markWaiting(g *hubGeneration, waiting []delivery.WaitingCh
 			continue
 		}
 		for _, view := range g.views {
-			if view.touchedBy(change.Change, now) {
+			if view.touchedBy(change.Change) {
 				h.markDirtyLocked(g, view, now, change.Kind)
 			}
 		}
@@ -335,73 +318,6 @@ func (view *deliveryView) countMark(mark string) {
 	view.marks[mark]++
 }
 
-func (view *deliveryView) touchedBy(change delivery.Change, now time.Time) bool {
-	switch change.Kind {
-	case delivery.ChangeKindIssueFacts:
-		return view.spec.kind == LegionBoardView && view.spec.project == change.Repo
-	case delivery.ChangeKindIssueFilings:
-		return false
-	default:
-		return view.spec.classes().reads == viewReadsDelivery && view.touchedByDeliveryRow(change, now)
-	}
-}
-
-func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.Time) bool {
-	var times []time.Time
-	for _, t := range []*time.Time{change.TOld, change.TNew} {
-		if t != nil {
-			times = append(times, *t)
-		}
-	}
-	from, to := view.window(now)
-	some := func(in func(time.Time) bool) bool { return slices.ContainsFunc(times, in) }
-	atOrAfterFrom := func(t time.Time) bool { return !t.Before(from) }
-	switch change.Kind {
-	case delivery.ChangeKindSessionGroup, delivery.ChangeKindSettings:
-		return true
-	case delivery.ChangeKindPullRequest:
-		switch view.spec.kind {
-		case deliveryLiveTimeline, deliveryLiveMeasures:
-			return len(times) == 0 || some(func(t time.Time) bool { return t.Before(to) })
-		default:
-			return some(atOrAfterFrom)
-		}
-	case delivery.ChangeKindRun, delivery.ChangeKindRunJob:
-		switch change.RunKind {
-		case string(delivery.DeliveryRunKindPRChecks):
-			return view.spec.kind == deliveryLivePipeline && (len(times) == 0 || some(atOrAfterFrom))
-		case string(delivery.DeliveryRunKindDeploy):
-			switch view.spec.kind {
-			case deliveryLiveTimeline, deliveryLiveMeasures:
-				return true
-			default:
-				return len(times) == 0 || some(atOrAfterFrom)
-			}
-		}
-	}
-	return true
-}
-
-func (view *deliveryView) window(now time.Time) (from, to time.Time) {
-	switch {
-	case view.spec.kind == deliveryLivePipeline:
-		at := now
-		if view.spec.at != nil {
-			at = *view.spec.at
-		} else if !view.at.IsZero() {
-			at = view.at
-		}
-		return measures.WindowStart(at), time.Time{}
-	case view.spec.preset > 0:
-		if view.from.IsZero() {
-			return now.Add(-view.spec.days()), now
-		}
-		return view.from, now
-	default:
-		return view.spec.from, view.spec.to
-	}
-}
-
-func (spec deliveryLiveSpec) days() time.Duration {
-	return time.Duration(spec.preset) * 24 * time.Hour
+func (view *deliveryView) touchedBy(change delivery.Change) bool {
+	return change.Kind == delivery.ChangeKindIssueFacts && view.spec.kind == LegionBoardView && view.spec.project == change.Repo
 }

@@ -1,0 +1,24 @@
+# nats-account-gate-asks-for-a-login-service: a server to which no client is connected is not compared, so a hub's first deploy needs a login service, which can come only after it.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareLetsTheFirstDeployOfANewHubThrough/with_the_ConfigMap_of_the_proof
+--- a/packages/envoy/natscensus/accounts_monitor.go
++++ b/packages/envoy/natscensus/accounts_monitor.go
+@@ -88,6 +88,8 @@
+ 	Version  string            `json:"version"`
+ 	Metadata map[string]string `json:"metadata"`
+ 	Loaded   string            `json:"config_load_time"`
++
++	Connections int `json:"connections"`
+ }
+ 
+ func (m monitor) read(ctx context.Context) (read ServerAccounts, peers []peer, err error) {
+@@ -145,6 +147,9 @@
+ 	}
+ 	if err := json.Unmarshal(raw, &v); err != nil {
+ 		return v, fmt.Errorf("natscensus: %q's /varz: %w", m.Name, err)
++	}
++	if v.Connections == 0 {
++		return v, fmt.Errorf("natscensus: no login service is connected to %q", m.Name)
+ 	}
+ 	if v.Name != m.Name {
+ 		return v, fmt.Errorf("%w: %q answered at the address of %q", ErrPartial, v.Name, m.Name)

@@ -44,6 +44,9 @@ type TaskGitHubReadinessWake struct {
 
 const CheckoutMismatch = "checkout_mismatch"
 
+// RepositoryCorrected records the end of a launch's authority when its issue changes repository.
+const RepositoryCorrected = "repository_corrected"
+
 type Facts struct {
 	Summary      string             `json:"summary" required:"true"`
 	Verdict      string             `json:"verdict,omitempty"`
@@ -110,10 +113,17 @@ type SavedTaskText struct {
 	ReadAt  *time.Time `json:"read_at,omitempty" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
-// TaskTextRead is the answer to the worker that a launch is bound to.
-type TaskTextRead struct {
-	Text   string    `json:"text"`
-	ReadAt time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
+// AgentTask is the task that a session's worker is to do now, with the identity that its report and its
+// wait name. ReadAt is the time of the first read.
+type AgentTask struct {
+	Issue     string    `json:"issue"`
+	TaskKey   string    `json:"task_key"`
+	Attempt   string    `json:"attempt" description:"The run of the task, a UUID. It is the run in the path of the report."`
+	Launch    uint64    `json:"launch" minimum:"1" description:"The number of this start of the worker in the attempt."`
+	BindingID string    `json:"binding_id"`
+	TeamRun   string    `json:"team_run,omitempty"`
+	Text      string    `json:"text"`
+	ReadAt    time.Time `json:"read_at" description:"When the worker first asked for the text. It proves neither that the text arrived nor that the worker started or still works."`
 }
 
 type Placement struct {
@@ -240,7 +250,7 @@ func (r Receipt) ForLaunch(issue, run string, launch uint64, session string) boo
 
 type Retirement struct {
 	Receipt *Receipt `json:"receipt,omitempty"`
-	Result  string   `json:"result,omitempty" enum:"checkout_mismatch"`
+	Result  string   `json:"result,omitempty" enum:"checkout_mismatch,repository_corrected"`
 	Retired bool     `json:"retired,omitempty"`
 }
 
