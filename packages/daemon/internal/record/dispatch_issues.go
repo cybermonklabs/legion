@@ -219,6 +219,22 @@ const putDispatchClaimSQL = `insert into dispatch_claims (key, claimed_by, claim
 		on conflict (key) do update set claimed_by = excluded.claimed_by, claim_seq = excluded.claim_seq
 		where dispatch_claims.claim_seq < excluded.claim_seq`
 
+// NoteDispatchApplied raises the sequence up to which the daemon has applied the facts of an issue
+// that it has no record of, for a stop: a stop carries none of the values that the copy holds. An
+// older listing or event then starts nothing, whichever transaction commits first.
+func (s *Postgres) NoteDispatchApplied(ctx context.Context, tx pgx.Tx, key, project string, seq int64) error {
+	tag, err := tx.Exec(ctx, `insert into dispatch_issues as held (key, project, status, dispatch_seq, applied_seq)
+		values ($1, $2, '', $3, $3)
+		on conflict (key) do update set applied_seq = excluded.applied_seq,
+			dispatch_seq = greatest(held.dispatch_seq, excluded.dispatch_seq)
+		where held.applied_seq < excluded.applied_seq`, key, project, seq)
+	if err != nil {
+		return fmt.Errorf("note the sequence of the newest issue fact of %s the daemon applied: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
 	var seq int64
 	err := tx.QueryRow(ctx, `select applied_seq from dispatch_issues where key = $1`, key).Scan(&seq)

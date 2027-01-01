@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -265,5 +267,131 @@ func TestAStatusRowWritesNothingOverTheCloseOfAnIssueClosedOnItsChecks(t *testin
 					tc.at, tc.status, tc.closedOnChecks, client.statuses, tc.writes)
 			}
 		})
+	}
+}
+
+type sendingBoard struct {
+	*historyBoard
+	wrote  []string
+	unread error
+	meets  func()
+}
+
+func (b *sendingBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	if b.unread != nil {
+		return dispatch.EventPage{}, b.unread
+	}
+	return b.historyBoard.EventsPage(ctx, key, after)
+}
+
+func (b *sendingBoard) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	if meets := b.meets; meets != nil {
+		b.meets = nil
+		meets()
+		return dispatch.Issue{}, &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "the issue changed after its read"}
+	}
+	b.wrote = append(b.wrote, status)
+	return issue, nil
+}
+
+func (h *historyRig) sendsStatusRows() []string {
+	h.t.Helper()
+	wrote, err := h.sendStatusRows(nil, nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return wrote
+}
+
+func (h *historyRig) sendStatusRows(unread error, meets func()) ([]string, error) {
+	h.t.Helper()
+	rows, err := h.pool.Query(h.t.Context(), `select id from outbox where issue = $1 and kind = $2 order by id`, xpRoot, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	board := &sendingBoard{historyBoard: h.served, unread: unread, meets: meets}
+	runner := &outbox{pool: h.pool, records: record.NewStore(), dispatch: board, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	for _, id := range ids {
+		var row record.OutboxRow
+		if err := store.Transact(h.t.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			row, _, err = record.NewStore().ClaimRow(ctx, tx, id, time.Now().Add(time.Hour), outboxLease)
+			return err
+		}); err != nil {
+			h.t.Fatal(err)
+		}
+		if err := runner.execute(h.t.Context(), row); err != nil {
+			return board.wrote, fmt.Errorf("status row %d: %w", id, err)
+		}
+	}
+	return board.wrote, nil
+}
+
+func TestAStatusRowWaitsForTheLogOfItsRoot(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	for _, step := range []rootStep{parkRoot, todoRoot} {
+		h.deliver(h.store(step))
+		h.admit()
+	}
+	h.store(editRoot)
+	unavailable := &dispatch.TransientError{Err: errors.New("Dispatch does not answer")}
+	if wrote, err := h.sendStatusRows(unavailable, nil); !errors.Is(err, unavailable) || len(wrote) != 0 {
+		t.Fatalf("with an event log that cannot be read the daemon writes %v and answers %v, want no write and the read's failure, so the row is tried again", wrote, err)
+	}
+}
+
+func TestAStatusRowWritesNothingOverAStopThatItsWriteMeets(t *testing.T) {
+	t.Parallel()
+	h := newHistoryRig(t, renameOfAFreeRoot)
+	for _, step := range []rootStep{parkRoot, todoRoot} {
+		h.deliver(h.store(step))
+		h.admit()
+	}
+	if wrote, err := h.sendStatusRows(nil, func() { h.storeAll([]rootStep{parkRoot, sessionTodo}) }); err != nil || len(wrote) != 0 {
+		t.Fatalf("after a write that Dispatch refuses, since a person parked the issue first, the daemon writes %v and answers %v, want no write", wrote, err)
+	}
+}
+
+func TestAStatusRowWritesNothingOverAStopOfItsRoot(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		later  []rootStep
+		writes bool
+	}{
+		{"nothing later", nil, true},
+		{"an edit", []rootStep{editRoot}, true},
+		{"a session's in_progress and todo", []rootStep{begunBySome, sessionTodo}, true},
+		{"a session's in_progress and a person's todo", []rootStep{begunBySome, todoRoot}, true},
+		{"the label removed", []rootStep{unlabelled}, false},
+		{"the label removed and set again", []rootStep{unlabelled, relabelled}, false},
+		{"a stop notice", []rootStep{stopFromAbove}, false},
+		{"a park and a session's todo", []rootStep{parkRoot, sessionTodo}, false},
+	} {
+		for _, taken := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, taken by the daemon: %t", tc.name, taken), func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, renameOfAFreeRoot)
+				for _, step := range []rootStep{parkRoot, todoRoot} {
+					h.deliver(h.store(step))
+					h.admit()
+				}
+				if got := h.end(); got.Ends != "runs" || got.Status != "in_progress" {
+					t.Fatalf("premise: the todo starts no run: %+v", got)
+				}
+				later := h.storeAll(tc.later)
+				if taken {
+					h.deliver(later...)
+				}
+				if got := h.sendsStatusRows(); (len(got) > 0) != tc.writes {
+					t.Errorf("the daemon writes %v, want a write: %t; root %+v", got, tc.writes, h.end())
+				}
+			})
+		}
 	}
 }
