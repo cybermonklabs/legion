@@ -364,7 +364,7 @@ and **Copy reference**. The whole title follows. The next line holds the status 
 priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
 Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
 above the title. When you scroll past the title, the first line shows the key and the title in
-place of the path. From 1280 px wide, the **Details** panel opens below the first line, so its
+place of the path. Except on a phone, the **Details** panel opens below the first line, so its
 controls stay in reach.
 
 **Details** opens the issue's other properties, each a name and a value with the control that

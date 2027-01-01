@@ -234,7 +234,7 @@ export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
 // biome-ignore lint/plugin/literal-style: this layer is the page's own, below every design layer: the Details panel lies over the page and under menus and notices
 const OVER_THE_PAGE =
-  "fixed inset-y-0 right-0 z-40 shadow-[-12px_0_30px_var(--color-margin-shadow)]";
+  "fixed inset-y-0 right-0 z-40 min-[768px]:top-[var(--issue-identity-height,0px)] shadow-[-12px_0_30px_var(--color-margin-shadow)]";
 
 function DetailsDrawer({
   drawer,

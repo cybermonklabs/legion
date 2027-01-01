@@ -20,16 +20,16 @@ import type { IssueHeaderWrites } from "./useIssueHeaderWrites";
 
 export function IssuePropertiesRow({
   documentArtifact,
+  children: lead,
   isClosed,
   issue,
-  lead,
   onOpenLabels,
   writes,
 }: {
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
-  lead: ReactNode;
+  children: ReactNode;
   onOpenLabels: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
