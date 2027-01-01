@@ -20,11 +20,9 @@ export function registeredCodexSession(
 }
 
 export function sessionStateRoot(env: Readonly<Record<string, string | undefined>>): string {
-  // biome-ignore-start lint/complexity/useLiteralKeys: claude-envoy's tsconfig refuses dot access
   const stateDir = env["DISPATCH_STATE_DIR"];
   if (stateDir) return stateDir;
   return join(env["XDG_STATE_HOME"] || join(homedir(), ".local", "state"), "dispatch");
-  // biome-ignore-end lint/complexity/useLiteralKeys: see above
 }
 
 export function sessionDirectory(

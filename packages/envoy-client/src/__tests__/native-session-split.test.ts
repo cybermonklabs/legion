@@ -229,7 +229,7 @@ test.each([
       const request: Record<string, unknown> = {
         ...rig.calls("mail")[reads + at]?.request.request,
       };
-      return { mailbox_id: request.mailbox_id, reach: request.reach };
+      return { mailbox_id: request["mailbox_id"], reach: request["reach"] };
     };
     expect(rig.calls("mail")).toHaveLength(reads + 1);
     expect(named(0)).toEqual({ mailbox_id: undefined, reach: undefined });
