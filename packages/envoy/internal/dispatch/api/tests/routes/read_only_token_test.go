@@ -206,6 +206,28 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	return testserver.RegisterRefusalOf(t, testserver.WithRouteRegistry(planted))
 }
 
+func changedRowRefusal(t *testing.T, row string, change func(*core.RouteRow)) string {
+	t.Helper()
+	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	rows := core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))
+	planted := slices.Clone(*rows)
+	index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRow) bool {
+		declared := build(&core.Server{})
+		return declared.Method+" "+declared.Pattern == row
+	})
+	if index < 0 {
+		t.Fatalf("no row file declares %s", row)
+	}
+	build := planted[index]
+	planted[index] = func(s *core.Server) core.RouteRow {
+		declared := build(s)
+		change(&declared)
+		return declared
+	}
+	*rows = planted
+	return testserver.RegisterRefusalOf(t, registries)
+}
+
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	t.Parallel()
 	if refusal := registerRefusal(t); refusal != "" {

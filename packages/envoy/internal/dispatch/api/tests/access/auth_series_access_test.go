@@ -533,7 +533,7 @@ func TestABrokerWritersFreshAuthorityIsInItsRequestsObservedAuthTime(t *testing.
 	}
 	handler := api.ServerTimeAuthForTest(rig.Served, func(w http.ResponseWriter, r *http.Request) {
 		core.AuthTimeNameForTest(core.AuthTimeOfForTest(r.Context()), core.CredentialBrokerTokenForTest, nil, r)
-		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, rig.Database.Pool, prior); err != nil {
+		if err := api.ServerRecheckBrokerWriterForTest(rig.Served, r, prior); err != nil {
 			api.ServerWriteHandlerErrorForTest(rig.Served, w, r, err)
 			return
 		}

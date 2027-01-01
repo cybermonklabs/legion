@@ -153,6 +153,34 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 	}
 }
 
+// TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError: a message's attempt that failed before error_author has its twin on
+// the comment, and both take the author from the receipt that names the message and no target. The comment's attempt at
+// another target has the same number, and that receipt is not its own.
+func TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	fillClock(t, database)
+	for _, statement := range []string{
+		`insert into messages (id, issue_key, author, body, target) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?', 'session:the addressee')`,
+		`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+		`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
+		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error)
+			select $1, target, 1, 'steer', 'the addressee', 'failed', 'No active model' from unnest(array['session:the addressee', 'role:tester']) target`,
+		`insert into events (type, issue_key, seq, actor, payload, notify) values ('message.delivery', 'KEYCASE-1', 1000, '{"kind":"session","id":"the writer","project":"SEEDB"}',
+			jsonb_build_object('message_id', $1::text, 'attempt', 1, 'state', 'failed', 'error', 'No active model'), false)`,
+	} {
+		changeRow(t, database, statement, "9f000000-0000-4000-8000-000000000001")
+	}
+	changeRow(t, database, `delete from key_fills`)
+	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		t.Fatal(err)
+	}
+	contentWant(t, database, `select concat_ws(' ', error_author ->> 'id', target_project_keys) from message_deliveries`, "the writer {SEEDB}")
+	contentWant(t, database, `select string_agg(concat_ws(' ', target, error_author ->> 'id', target_project_keys), ', ' order by target) from comment_deliveries`,
+		"role:tester {*}, session:the addressee the writer {SEEDB}")
+}
+
 // TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor: a server from before error_author writes the delivery and its
 // receipt while the triggers are there, so both have whole keys that leave out the project of the agent that wrote the text.
 // The last delivery also has the mark of a message whose source is missing. Its receipt waits for that source, so the step

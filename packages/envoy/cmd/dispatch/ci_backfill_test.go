@@ -65,22 +65,24 @@ func (r *backfillRig) heldStatus(sha, name string) heldStatus {
 	return status
 }
 
-func (r *backfillRig) whole(sha string) bool {
+func (r *backfillRig) record(sha string) cievents.Head {
 	r.t.Helper()
 	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
 	if err != nil {
 		r.t.Fatalf("read the record of %s: %v", sha, err)
 	}
+	return head
+}
+
+func (r *backfillRig) whole(sha string) bool {
+	r.t.Helper()
+	head := r.record(sha)
 	return head.Known && head.Whole()
 }
 
 func (r *backfillRig) known(sha string) bool {
 	r.t.Helper()
-	head, err := cievents.Read(context.Background(), r.db.Pool, backfillRepo, sha)
-	if err != nil {
-		r.t.Fatalf("read the record of %s: %v", sha, err)
-	}
-	return head.Known
+	return r.record(sha).Known
 }
 
 func (r *backfillRig) recordSnapshot() string {
@@ -369,7 +371,7 @@ func TestTheBackfillPublishesEachContextsNewestStatusAlone(t *testing.T) {
 	rig.github.head(stopped, &fakeHead{statuses: list()})
 	rig.github.head(whole, &fakeHead{statuses: list()})
 	rig.recordGap()
-	code, out := rig.run()
+	code, out := rig.run("--statuses-only")
 	if code != 0 {
 		t.Fatalf("the backfill exited %d:\n%s", code, out)
 	}
@@ -474,8 +476,8 @@ func TestTheStatusListIsPagedToTheEndOrEveryHeldContext(t *testing.T) {
 }
 
 // A cold-start head, whose record holds no row and so no context, has its status list read to the
-// end: three pages, with contexts found only on pages 2 and 3 published too. A list of 12 pages
-// is read to its 10th and counted in <p>.
+// end: three pages, with contexts found only on pages 2 and 3 published too, and then the cover.
+// A list of 12 pages is read to its 10th and counted in <p>, and gets no cover.
 func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -484,7 +486,7 @@ func TestAnEmptyWantPagesTheStatusListToTheEnd(t *testing.T) {
 		pages             string
 		published, capped int
 	}{
-		{"three pages", 250, "[1 2 3]", 3, 0},
+		{"three pages", 250, "[1 2 3]", 4, 0},
 		{"twelve pages", 1150, "[1 2 3 4 5 6 7 8 9 10]", 10, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

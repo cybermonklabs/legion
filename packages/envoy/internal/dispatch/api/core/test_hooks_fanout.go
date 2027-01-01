@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -276,6 +277,7 @@ func (f *TestHookFanout) call(ctx context.Context, call TestHookCall) (int, []by
 				"the process answering the forget hook is absent from the serving registry")
 		}
 	}
+	store.AttemptFrom(ctx).RecordDurable("a test hook was sent to the other processes")
 	if err := pgx.BeginFunc(ctx, f.Server.Deps.Store.Pool, func(tx pgx.Tx) error {
 		for _, part := range parts {
 			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, TestHooksChannel, part); err != nil {

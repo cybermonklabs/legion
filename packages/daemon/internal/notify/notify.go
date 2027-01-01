@@ -333,6 +333,7 @@ type SessionDeleted struct {
 
 type SessionRegistration struct {
 	Registered       bool
+	Gone             bool
 	ClientInstanceID string
 	LastSeen         int64
 }
@@ -363,7 +364,7 @@ func (p *HTTPPublisher) ReadSessionRegistration(ctx context.Context, session str
 		if err := json.Unmarshal(body, &entry); err != nil {
 			return SessionRegistration{}, fmt.Errorf("read the registration of session %s: %w", session, err)
 		}
-		return SessionRegistration{Registered: true, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
+		return SessionRegistration{Registered: true, Gone: entry.State == listenerwire.SessionGone, ClientInstanceID: entry.ClientInstanceID, LastSeen: entry.LastSeen}, nil
 	}
 	if failure.Class == fault.Gone {
 		return SessionRegistration{}, nil
@@ -516,6 +517,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -526,7 +528,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target,
+		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.Payload != "" {
 		send.Payload = &m.Payload
@@ -537,11 +539,11 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if m.LiveOnly {
 		send.Handoff = new(false)
 	}
+	route := p.baseURL + "/v1/messages/send"
 	body, err := json.Marshal(send)
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
 	}
-	route := p.baseURL + "/v1/messages/send"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))
@@ -557,8 +559,19 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	defer response.Body.Close()
 	answer, failure := fault.EnvoyStatus(fault.EnvoyMessageSend, response.StatusCode)
 	if answer != fault.EnvoyWithBody {
-		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
+		refusal, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
+		if m.ConnectedOnly {
+			if readErr == nil && cut {
+				_, readErr = io.Copy(io.Discard, response.Body)
+			}
+			if readErr != nil {
+				return unreadAnswer("send the message to "+m.Target, response.Status, readErr)
+			}
+		}
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
+			return fmt.Errorf("%w: %w", ErrNoHolder, err)
+		}
 		if failure.Class == fault.Permanent {
 			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
 				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)
@@ -567,7 +580,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		}
 		return err
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit))
+	if _, err := io.Copy(io.Discard, io.LimitReader(response.Body, answerBodyLimit)); err != nil && m.ConnectedOnly {
+		return unreadAnswer("send the message to "+m.Target, response.Status, err)
+	}
 	return nil
 }
 

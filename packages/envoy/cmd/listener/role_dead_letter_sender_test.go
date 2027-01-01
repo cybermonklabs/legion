@@ -18,9 +18,9 @@ import (
 // The listener's dead letter to a sender of the longest session id it delivers to
 // (native.LegacySessionIDMaxBytes) is stored on the sender's whole agent subject, with that subject
 // as its topic, and the listener's durable decides it as a message to that session
-// (agentSubjectDelivery), which records its attempt. A topic other than the subject the letter is
-// stored on, such as a cut sender, makes it a stored forward (storedForwardDelivery), which records
-// none.
+// (agentSubjectDelivery), which records the letter delivered to that session in the delivery ledger
+// once its wake is stored. A letter stored on a cut sender's subject is decided for the cut session,
+// and the ledger then holds nothing of the letter for the whole one.
 func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
@@ -62,7 +62,7 @@ func TestTheDeadLetterOfALongSenderGoesToItsWholeSubject(t *testing.T) {
 		}
 		return info, info.Delivered.Stream >= storedLetter.Sequence && info.AckFloor.Stream >= info.Delivered.Stream && info.NumAckPending == 0
 	})
-	if !harness.config.attemptCache.Seen(bus.MsgIDKey(letter), sender) {
-		t.Fatalf("the durable recorded no attempt to %s, so it decided the letter as a stored forward, not as a message to that session:\n%s", sender, harness.logs.String())
+	if !ledgerDelivered(t, harness.config, bus.MsgIDKey(letter).String(), sender) {
+		t.Fatalf("the delivery ledger holds no delivery of the letter to %s, so the durable did not decide it as a message to that session:\n%s", sender, harness.logs.String())
 	}
 }

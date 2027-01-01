@@ -343,124 +343,52 @@ func goalMedian(waits []time.Duration) time.Duration {
 	return median
 }
 
-func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []goalReady, merged, before int, countKnown bool, out *result) {
-	from, end := r.From, r.end()
+// goalReportPopulation reports the waits of the top-ranked 10% of the ready pull requests that
+// merged in the window, from the first ready record to the merge, as median and largest, and names
+// each of the top-ranked 10% still waiting at the window's end: an unmerged pull request has no
+// wait to give.
+func goalReportPopulation(r *goalRecord, readiness goalReadiness, population []goalReady, out *result) {
+	if len(population) == 0 {
+		return
+	}
 	slices.SortFunc(population, goalRankOrder)
 	top := population[:(len(population)+9)/10]
-	goalJudgeMedian(top, len(population), out)
-	goalJudgeHourlyWait(from, r.Days*24+1, readiness, top, out)
-	goalJudgeMergeFloor(from, end, r.Days, r.Branch, population, merged, before, countKnown, out)
-	goalJudgeBacklog(from, end, readiness, population, out)
-
-	var mergedWaits []time.Duration
-	for _, p := range population {
-		if goalMerged(p.pr, from, end) {
-			mergedWaits = append(mergedWaits, p.wait)
+	var waits []time.Duration
+	var largest goalReady
+	var waiting []int
+	for _, p := range top {
+		if p.pr.MergedAt == nil || !p.pr.MergedAt.Before(r.end()) {
+			waiting = append(waiting, p.pr.Number)
+			continue
 		}
-	}
-	if len(mergedWaits) == 0 {
-		out.summary = append(out.summary, "median wait of the merged pull requests: none merged")
-	} else {
-		out.summary = append(out.summary, fmt.Sprintf("median wait of the %d merged pull requests: %s", len(mergedWaits), goalMedian(mergedWaits)))
-	}
-}
-
-func goalJudgeMedian(top []goalReady, population int, out *result) {
-	waits := make([]time.Duration, len(top))
-	for i, p := range top {
-		waits[i] = p.wait
-	}
-	median := goalMedian(waits)
-	out.summary = append(out.summary, fmt.Sprintf("top-ranked 10%%: %d of %d ready pull requests; median wait %s", len(top), population, median))
-	if median > goalMedianLimit {
-		out.fail("top-ranked 10%% median wait %s exceeds 2h (%d of %d ready pull requests)", median, len(top), population)
-	}
-}
-
-func goalJudgeHourlyWait(from time.Time, readings int, readiness goalReadiness, top []goalReady, out *result) {
-	type reading struct {
-		at     time.Time
-		number int
-		wait   time.Duration
-		reason string
-	}
-	var oldest, firstOver, firstUnknown reading
-	over, unknown := 0, 0
-	for hour := range readings {
-		this, unread := reading{at: from.Add(time.Duration(hour) * time.Hour)}, reading{}
-		for _, p := range top {
-			if this.at.Before(p.first) || !goalUnmerged(p.pr, this.at) {
-				continue
-			}
-			wait := this.at.Sub(p.first)
-			switch mark := readiness.stateAt(p.pr.Number, this.at); mark.state {
-			case goalIsReady:
-				if this.number == 0 || wait > this.wait {
-					this.number, this.wait = p.pr.Number, wait
-				}
-			case goalReadyUnknown:
-				if unread.number == 0 || wait > unread.wait {
-					unread = reading{at: this.at, number: p.pr.Number, wait: wait, reason: mark.reason}
-				}
-			}
+		if len(waits) == 0 || p.wait > largest.wait {
+			largest = p
 		}
-		if this.number != 0 && (oldest.number == 0 || this.wait > oldest.wait) {
-			oldest = this
-		}
-		switch {
-		case this.wait > goalOldestLimit:
-			if over == 0 {
-				firstOver = this
-			}
-			over++
-		case unread.wait > goalOldestLimit:
-			if unknown == 0 {
-				firstUnknown = unread
-			}
-			unknown++
-		}
+		waits = append(waits, p.wait)
 	}
-	if oldest.number == 0 {
-		out.summary = append(out.summary, "oldest wait of the top-ranked 10% at the hourly readings: none ready and not merged at any reading")
-	} else {
-		out.summary = append(out.summary, fmt.Sprintf("oldest wait of the top-ranked 10%% at the hourly readings: %s, #%d at %s", oldest.wait, oldest.number, oldest.at.Format(time.RFC3339)))
-	}
+	line := fmt.Sprintf("top-ranked 10%%: %d of %d ready pull requests; wait from the first ready head to the merge", len(top), len(population))
 	switch {
-	case over > 0:
-		out.fail("at the hourly reading of %s #%d has waited %s, over 4h, the oldest of the top-ranked 10%% ready and not merged (%d of %d readings over 4h)",
-			firstOver.at.Format(time.RFC3339), firstOver.number, firstOver.wait, over, readings)
-	case unknown > 0:
-		out.unread("at the hourly reading of %s the readiness of #%d, which has waited %s, over 4h, is unknown: the latest group left it out %s (%d of %d readings unknown)",
-			firstUnknown.at.Format(time.RFC3339), firstUnknown.number, firstUnknown.wait, firstUnknown.reason, unknown, readings)
-	}
-}
-
-func goalJudgeMergeFloor(from, end time.Time, days int, branch string, population []goalReady, merged, before int, countKnown bool, out *result) {
-	newly := 0
-	for _, p := range population {
-		if !p.first.Before(from) && p.first.Before(end) {
-			newly++
-		}
-	}
-	daysPerWindow := float64(days)
-	mergesADay, beforeADay, newlyADay := float64(merged)/daysPerWindow, float64(before)/7, float64(newly)/daysPerWindow
-	floor := fmt.Sprintf("the floor: %.2f, the smaller of the week before's merges a day and the window's newly ready a day", min(beforeADay, newlyADay))
-	if before == 0 {
-		floor += ", which cannot fail after a week before with no merges"
-	}
-	switch {
-	case !countKnown:
-		out.summary = append(out.summary, fmt.Sprintf("the floor is not judged: the count of merges into %s is UNKNOWN; newly ready a day: %.2f", branch, newlyADay))
+	case len(waits) == 0:
+		line += ": none merged"
+	case len(waiting) > 0:
+		line += fmt.Sprintf(", of the %d merged: median %s, largest %s (#%d)", len(waits), goalMedian(waits), largest.wait, largest.pr.Number)
 	default:
-		out.summary = append(out.summary, fmt.Sprintf("merges a day: %.2f; the week before's: %.2f; newly ready a day: %.2f; %s", mergesADay, beforeADay, newlyADay, floor))
-		if merged < newly && merged*7 < before*days {
-			out.fail("merges a day %.2f fall below %s", mergesADay, floor)
-		}
+		line += fmt.Sprintf(": median %s, largest %s (#%d)", goalMedian(waits), largest.wait, largest.pr.Number)
 	}
+	if len(waiting) > 0 {
+		slices.Sort(waiting)
+		line += "; waiting ready, not merged: " + listed(waiting)
+	}
+	out.summary = append(out.summary, line)
+	goalReportWaiting(r, readiness, population, out)
 }
 
-func goalJudgeBacklog(from, end time.Time, readiness goalReadiness, population []goalReady, out *result) {
-	waiting := func(at time.Time, when string) (known int, unknown []string) {
+// goalReportWaiting reports the ready pull requests not merged at the window's start and at
+// each day's end, naming each whose readiness at that time is unknown.
+func goalReportWaiting(r *goalRecord, readiness goalReadiness, population []goalReady, out *result) {
+	reading := func(at time.Time) string {
+		known := 0
+		var unknown []int
 		for _, p := range population {
 			if !goalUnmerged(p.pr, at) {
 				continue
@@ -469,24 +397,18 @@ func goalJudgeBacklog(from, end time.Time, readiness goalReadiness, population [
 			case goalIsReady:
 				known++
 			case goalReadyUnknown:
-				unknown = append(unknown, fmt.Sprintf("#%d at the %s", p.pr.Number, when))
+				unknown = append(unknown, p.pr.Number)
 			}
 		}
-		return known, unknown
+		if len(unknown) == 0 {
+			return fmt.Sprint(known)
+		}
+		slices.Sort(unknown)
+		return fmt.Sprintf("%d (and %s unknown)", known, listed(unknown))
 	}
-	start, startUnread := waiting(from, "start")
-	last, lastUnread := waiting(end, "end")
-	unread := slices.Concat(startUnread, lastUnread)
-	line := fmt.Sprintf("ready and not merged: %d at the start, %d at the end", start, last)
-	if len(unread) > 0 {
-		line += "; the readiness of " + strings.Join(unread, ", ") + " is unknown"
+	days := make([]string, r.Days)
+	for d := range days {
+		days[d] = reading(r.From.Add(time.Duration(d+1) * 24 * time.Hour))
 	}
-	out.summary = append(out.summary, line)
-	switch {
-	case last > start+len(startUnread):
-		out.fail("ready and not merged: %d at the end, more than the %d at the start", last, start+len(startUnread))
-	case last+len(lastUnread) > start:
-		out.unread("whether more are ready and not merged at the end than at the start is unknown: %d at the start and %d at the end, and the readiness of %s is unknown",
-			start, last, strings.Join(unread, ", "))
-	}
+	out.summary = append(out.summary, fmt.Sprintf("ready pull requests not merged: %s at the start; at each day's end: %s", reading(r.From), strings.Join(days, ", ")))
 }

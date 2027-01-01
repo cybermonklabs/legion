@@ -247,7 +247,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		t.Parallel()
 		rig := newClientCloseRig(t, testserver.TestServerOptions{})
 		apitest.SearchCoverageResponse(t, rig.handler)
-		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v1/search/coverage"
+		const lock, route = "lock table search_coverage_counts in access exclusive mode", "/api/v2/search-coverage"
 		coverage := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodGet, route, nil, "alice").WithContext(ctx)
 		}
@@ -685,7 +685,10 @@ func TestASocketsEndKeepsTheConnectionOfItsWaitingRead(t *testing.T) {
 					got.Kept = got.Kept || int64(conn.Conn().PgConn().PID()) == waiting[0]
 					conn.Release()
 				}
-				got.Closed = len(backendsOf(t, opened.database, `pid = $1`, waiting[0])) == 0
+				if err := opened.database.Pool.QueryRow(context.Background(), `select not exists (
+					select from pg_stat_activity where datname = current_database() and pid = $1)`, waiting[0]).Scan(&got.Closed); err != nil {
+					t.Fatalf("look for the backend of the waiting read: %v", err)
+				}
 				return got, got.Kept || got.Closed
 			})
 			if !ended.Kept {

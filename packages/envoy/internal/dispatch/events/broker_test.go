@@ -1444,6 +1444,45 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 	}
 }
 
+func TestAnEventStoresWhoCausedItBesideItsAuthor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	service := model.Actor{Kind: "system", ID: "service"}
+	carrier := issueUpdated("PP-1")
+	events := []model.Event{
+		model.IssueDeployed.New(carrier, service, model.IssueDeployedEventPayload{Repo: "first"}),
+		model.IssueDeployed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssueDeployedEventPayload{Repo: "second"}),
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends, ignore := NewBroker().OwnerAppends(batch), func(model.Event) {}
+			for _, event := range events {
+				if err := appends.Queue(event, ignore); err != nil {
+					return err
+				}
+			}
+			return appends.QueueRun(events, ignore)
+		})
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select concat_ws(' ', payload->>'repo', actor, coalesce(caused_by::text, 'nobody')) from events where issue_key = 'PP-1' order by id`)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	each := []string{`first {"id": "service", "kind": "system"} nobody`, `second {"id": "service", "kind": "system"} {alice,bob}`}
+	if want := slices.Concat(each, each); !slices.Equal(stored, want) {
+		t.Errorf("the events are stored as %q, want %q", stored, want)
+	}
+}
+
 func TestOwnerAppendsReuseOnlyTheirOwnBatchLocksAndProjects(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

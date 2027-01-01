@@ -1,6 +1,6 @@
 import { spyOn } from "bun:test";
 import { plainTimers } from "../src/session-timers";
-import { rowCheck } from "./listener-stand-in";
+import { rowCheck } from "./row-scope";
 
 interface HeldPlainTimer {
   readonly run: () => void;

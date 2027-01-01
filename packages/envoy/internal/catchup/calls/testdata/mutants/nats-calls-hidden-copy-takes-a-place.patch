@@ -4,10 +4,10 @@
 --- a/packages/envoy/internal/catchup/calls/again.go
 +++ b/packages/envoy/internal/catchup/calls/again.go
 @@ -117,6 +117,7 @@
- 				room -= text
- 			case word != "later":
- 				each.skips, each.entry.Body = true, nil
+ 		}
+ 		shown = append(shown, box.shownAgain(i, runs[i])...)
+ 	}
 +				given++
- 				hidden -= text
- 			case each.late != nil:
- 				silent++
+ 	return slices.Concat(late[from:], shown, late[:from])
+ }
+ 
