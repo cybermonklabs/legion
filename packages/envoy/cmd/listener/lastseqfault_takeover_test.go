@@ -83,7 +83,7 @@ func inFlightNoControl(fault lastseqfault.Fault) string {
 	return why + ", so the planted reader held nothing; and the second copy is a fresh " +
 		"record like the first, no pass having run between them, so a pass of either starts at the previous session's " +
 		"floor or first message (runTakeoverPass, takeoverStart) with bases seconds apart, inside every role " +
-		"message's keep window (runTakeoverPass's keptCopyWindow): no plausible change reading two fresh records reaches a skip"
+		"message's keep window (takenMessage's bus.KeptCopyWindow): no plausible change reading two fresh records reaches a skip"
 }
 
 // errLastSeqCopyFailed is the failure of the copy that ends the record's first pass (the
