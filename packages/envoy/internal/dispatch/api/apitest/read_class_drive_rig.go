@@ -205,6 +205,8 @@ func DriveWritesOf(statement string) ([]string, bool) {
 
 var continuedIssueLists = []string{"GET /api/v2/issues", "GET /api/v2/projects/{key}/issues"}
 
+var gitHubSnippetReads = []string{"GET /api/v1/repositories/{owner}/{repo}/snippet", "GET /api/v2/repositories/{owner}/{repo}/snippet"}
+
 func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
@@ -219,7 +221,7 @@ func readMayWrite(row, verb, table, statement string) bool {
 		"github_snippet_files", "github_snippet_refs":
 		return true
 	case "duty_holds":
-		return row == "GET /api/v2/repositories/{owner}/{repo}/snippet"
+		return slices.Contains(gitHubSnippetReads, row)
 	case "doc_updates":
 		return verb == "update" || verb == "delete"
 	case "doc_compaction_owed":
