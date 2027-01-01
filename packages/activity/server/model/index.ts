@@ -651,13 +651,64 @@ function withPublishCache<T>(db: Database, publish: () => T): T {
   }
 }
 
-export function openModel(path: string, migrations: readonly Migration[] = []): Model {
+const connectionPragmas = `PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`;
+
+/** Opens the database at `path` with the model's connection settings and runs its migrations. */
+function openMigrated(path: string, migrations: readonly Migration[]): Database {
   const db = new Database(path, { create: true, strict: true });
   try {
-    db.exec(
-      `PRAGMA busy_timeout = ${busyTimeoutMs}; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;`
-    );
+    db.exec(connectionPragmas);
     migrate(db, migrations);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
+const migratedImages = new Map<string, Uint8Array>();
+
+/**
+ * The main database of a new model just after `migrations`, in the bytes `Database.serialize`
+ * gives. A model that starts empty gets the same database from the same migrations every time, so
+ * a process runs each list of migrations once: every in-memory model starts from a copy, and a
+ * test that opens a model at a path can write these bytes there first. Each call returns its own
+ * copy.
+ */
+export function migratedModelImage(migrations: readonly Migration[] = []): Uint8Array {
+  return new Uint8Array(migratedImage(migrations));
+}
+
+function migratedImage(migrations: readonly Migration[]): Uint8Array {
+  const key = JSON.stringify(migrations.map(({ id, sql, presentWhen }) => [id, sql, presentWhen]));
+  let image = migratedImages.get(key);
+  if (image === undefined) {
+    const db = openMigrated(":memory:", migrations);
+    try {
+      image = db.serialize();
+    } finally {
+      db.close();
+    }
+    migratedImages.set(key, image);
+  }
+  return image;
+}
+
+function openDatabase(path: string, migrations: readonly Migration[]): Database {
+  if (path !== ":memory:") return openMigrated(path, migrations);
+  const db = Database.deserialize(migratedImage(migrations), { strict: true });
+  try {
+    db.exec(connectionPragmas);
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+  return db;
+}
+
+export function openModel(path: string, migrations: readonly Migration[] = []): Model {
+  const db = openDatabase(path, migrations);
+  try {
     for (const [table, columns] of Object.entries(tables)) {
       const prefix =
         table === "interval_revisions"
