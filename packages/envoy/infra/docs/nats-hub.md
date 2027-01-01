@@ -3113,7 +3113,7 @@ How the watch reads a key, and when its list is complete, is in [the auth servic
 The report durable's level, level 8, is the first whose record denies `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-<project>-reports`.
 It is level 7 with the calls of each project's `legion-go-<project>-reports` on ENVOY_NOTIFICATIONS added: its create, pull and acknowledgements are exempt for the daemon's grants alone,
 and its delete, pause and reset for no grant.
-A daemon opens that durable whatever the hub's level, once the auth service that signs it in runs the release that grants it.
+A daemon opens that durable whatever the hub's level: on the all-project daemon grant (`natsgrant.Daemon`) with any release of the auth service, and on a project-scoped grant once the auth service that signs it in runs the release that lists the durable.
 Raise the hub to level 8 once every auth service that answers it offers that level.
 
 **Before you raise the level,** check these:
