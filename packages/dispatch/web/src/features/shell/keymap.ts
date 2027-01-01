@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 
@@ -652,12 +652,17 @@ export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true })
 
 export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): void {
   const latest = useRef(bindings);
-  latest.current = bindings;
+  useInsertionEffect(() => {
+    latest.current = bindings;
+  });
   const signature = bindings.map((binding) => `${binding.id}=${keysOf(binding).join(",")}`).join();
+  const [registered, setRegistered] = useState({ bindings, scope, signature });
+  if (registered.scope !== scope || registered.signature !== signature) {
+    setRegistered({ bindings, scope, signature });
+  }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `signature` stands in for `bindings`, whose closures, effect and label are read through `latest`
   useLayoutEffect(() => {
-    const proxies = latest.current.map((binding, index) => ({
+    const proxies = registered.bindings.map((binding, index) => ({
       ...binding,
       get effect() {
         return latest.current[index]?.effect ?? binding.effect;
@@ -668,8 +673,8 @@ export function useKeymap(scope: KeymapScope, bindings: readonly KeyBinding[]): 
       run: (event: KeyboardEvent) => latest.current[index]?.run(event),
       when: () => latest.current[index]?.when?.() !== false,
     }));
-    return appKeymap.register(scope, proxies);
-  }, [scope, signature]);
+    return appKeymap.register(registered.scope, proxies);
+  }, [registered]);
 }
 
 export function useKeymapScope(scope: KeymapScope | null): void {
