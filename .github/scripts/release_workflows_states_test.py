@@ -105,7 +105,8 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                     self.assertIn("sjawhar-legion-cli-darwin-arm64-88.9.10.tgz", built)
                 self.assertCountEqual(run.ledger("cli-carry"),
                                       [("cli-carry", plugin, "88.9.10", built) for plugin in plugins or ()])
-                self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", "88.9.10")] if plugins else [])
+                # Each plugin's pack check runs the real check-packed on its tarball.
+                self.assertCountEqual(run.ledger("cli-check"), [("cli-check", plugin, "88.9.10") for plugin in plugins or ()])
                 self.assertEqual(run.ledger("cli-sums"), [])
                 self.assertCountEqual([row[2:] for row in run.ledger("cli-ship")],
                                       [(target, "88.9.10") for target in CLI_TARGETS] if plugins is not None else [])
@@ -149,7 +150,8 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                     ("cli-carry", plugin, resolved, CLI_PUBLISHED_SUMS.rstrip("\n").replace("\n", " "))
                     for plugin in ENVOY_PLUGINS
                 ] if carried else [])
-                self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", resolved)] if carried else [])
+                self.assertCountEqual(run.ledger("cli-check"), [("cli-check", plugin, resolved) for plugin in ENVOY_PLUGINS]
+                                      if carried else [])
                 images = run.ledger("cli-image")
                 self.assertEqual(set(images), {("cli-image", "legion-cli-v" + resolved)} if resolved else set())
                 self.assertCountEqual(run.ledger("cli-attest"), [
