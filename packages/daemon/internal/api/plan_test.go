@@ -660,7 +660,7 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 
 	refused(t, registerPlan(h, worker, typedPlanIssue, planDoc, 1), http.StatusForbidden, "ARCHITECT_REQUIRED")
 	refusedSaying(t, registerPlan(h, architect, typedPlanIssue, planDoc, 10), http.StatusConflict, "VERSION_NOT_IN_DISPATCH",
-		"Dispatch shows "+planDoc+" at version 9, not 10; give register_plan a version that Dispatch has")
+		"Dispatch shows "+planDoc+" at version 9, not 10; register a version that Dispatch has")
 	assertPlanRefused(t, registerPlan(h, architect, typedPlanIssue, planDoc, 2),
 		PlanReason{Task: "b", Reason: "a task names a prerequisite or parent outside its selected plan"})
 	if len(d.requests) != 0 || d.snapshots[typedPlanIssue] != nil {
@@ -964,7 +964,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	statuses.planErr = err
 	refusedSaying(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 1), http.StatusConflict, "PLAN_VERSION_STORED_FILE",
 		"Dispatch serves version 1 of "+planDoc+" as a stored file's bytes, not as Markdown, so Legion cannot read a plan from it. "+
-			"Nothing was recorded; give register_plan a version of the plan written as Markdown")
+			"Nothing was recorded; register a version of the plan that is written as Markdown")
 	if got := facts.recorded(); len(got) != 0 {
 		t.Fatalf("the stored file recorded %#v, want nothing", got)
 	}
