@@ -4,7 +4,7 @@
 # turn, and must not call the model for it again.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "call-1" executor
+reply 3 1 1 2 more none "call-1" executor
 tool_planned 4 "call-1"
 tool_started 5 "call-1"
 tool_result 6 "call-1" ok

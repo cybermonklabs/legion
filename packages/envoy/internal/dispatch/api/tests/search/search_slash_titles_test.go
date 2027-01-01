@@ -56,7 +56,7 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
+	read, err := testserver.ReadBM25ForTest(ctx, tx, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimit, Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), time.Minute)
 	_ = tx.Rollback(ctx)
 	if err != nil {
 		t.Fatalf("read %q: %v", q, err)
@@ -84,14 +84,14 @@ func TestASearchFindsATitleWordWrittenBetweenSlashes(t *testing.T) {
 
 func slashTitleLists(t *testing.T, database *store.Store, q string, builtin bool) (titled, keyword []string) {
 	t.Helper()
-	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
+	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
 	titled, keyword, _ = titleListsOf(t, database, parameters)
 	return titled, keyword
 }
 
-func titleListsOf(t *testing.T, database *store.Store, parameters searchkit.SearchParametersForTest) (titled, keyword []string, path string) {
+func titleListsOf(t *testing.T, database *store.Store, parameters searchkit.SearchParameters) (titled, keyword []string, path string) {
 	t.Helper()
 	ctx := t.Context()
 	tx, err := database.Pool.Begin(ctx)
@@ -213,7 +213,7 @@ func TestAWordBetweenSlashesFindsNoTitleItsReaderMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimitForTest,
+			parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: q, Limit: searchkit.SearchDefaultLimit,
 				Who: model.Actor{Kind: "user", ID: reader.login}, Viewer: viewer})
 			(*searchkit.SearchParametersBuiltinForTest(&parameters)) = builtin
 			read, err := testserver.ReadBM25ForTest(t.Context(), tx, parameters, time.Minute)
@@ -407,7 +407,7 @@ func TestAnAuthorsSearchFindsHisTitlesOfAWordBetweenSlashes(t *testing.T) {
 		unindexed, builtin := parameters, parameters
 		(*searchkit.SearchParametersMissingIndexesForTest(&unindexed)) = authorIndexMissing(t)
 		(*searchkit.SearchParametersBuiltinForTest(&builtin)) = true
-		for path, parameters := range map[string]searchkit.SearchParametersForTest{
+		for path, parameters := range map[string]searchkit.SearchParameters{
 			searchkit.SearchBM25AuthorForTest.String(): parameters, searchkit.SearchBM25NarrowForTest.String(): unindexed, searchkit.SearchBuiltinPathForTest: builtin,
 		} {
 			titled, _, read := titleListsOf(t, database, parameters)
