@@ -350,6 +350,14 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 }
 
 func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session, e *entry) {
+	c.mu.Lock()
+	if c.entry(e.ID) != e {
+		c.mu.Unlock()
+		return
+	}
+	at := c.at
+	e.state, e.stops, e.dropped = sending, at.stops, false
+	c.mu.Unlock()
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
@@ -361,10 +369,6 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
-	c.mu.Lock()
-	at := c.at
-	e.state, e.stops, e.dropped = sending, at.stops, false
-	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
 		err = c.prompt(ctx, session, e, blocks, meta, at)

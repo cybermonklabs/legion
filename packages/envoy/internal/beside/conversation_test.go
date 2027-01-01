@@ -916,6 +916,16 @@ func TestARefusedMessageComesAgainLaterAndHoldsUpNoOther(t *testing.T) {
 	r.wantSettled("m1")
 }
 
+func TestAMessageThatIsForgottenJustBeforeItIsSent(t *testing.T) {
+	t.Parallel()
+	c := NewConversation(nil, nil)
+	c.Put(Message{ID: "loss"}, func(string) {})
+	e, _, _ := c.next()
+	require.True(t, c.Forget("loss"))
+	c.send(t.Context(), nil, nil, e)
+	require.Equal(t, toSend, e.state)
+}
+
 func TestAForgottenMessageIsNotOfferedAgain(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
