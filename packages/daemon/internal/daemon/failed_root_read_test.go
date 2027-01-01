@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -18,10 +19,14 @@ import (
 type readFailingOnce struct {
 	*historyBoard
 	reads, fails atomic.Int64
+	failure      error
 }
 
 func (b *readFailingOnce) unanswered(key string) error {
 	if key == xpRoot && b.reads.Add(1) == b.fails.Load() {
+		if b.failure != nil {
+			return b.failure
+		}
 		return &dispatch.TransientError{Err: errors.New("Dispatch does not answer this read")}
 	}
 	return nil
@@ -301,5 +306,39 @@ func TestACloseAndALaterTodoThatListingsShowAreTakenWhereTheLogCannotBeUsed(t *t
 				})
 			}
 		}
+	}
+}
+
+func TestAClosedRootKeepsTheReadErrorClassificationAfterFindingItsVerifiedClose(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		failure error
+		refused bool
+	}{
+		{name: "refused", failure: errors.New("the log cannot be read"), refused: true},
+		{name: "unanswered", failure: &dispatch.TransientError{Err: errors.New("Dispatch did not answer")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.store(editRoot)
+			h.store(provenClose)
+			h.store(unlabelled)
+			snapshot, err := h.served.WorkflowSnapshot(t.Context(), xpRoot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			board := &readFailingOnce{historyBoard: h.served, failure: tc.failure}
+			board.fails.Store(2)
+			h.w.dispatch = board
+			_, err = h.queue.recoverVerifiedCloseBeforeTaskStop(t.Context(), snapshot, snapshot.Revision)
+			if got := board.reads.Load(); got != 2 || !errors.Is(err, tc.failure) {
+				t.Fatalf("want the read after finding the verified close to fail, got %d reads and error %v", got, err)
+			}
+			if got := errors.Is(err, intake.ErrTaskLogUnusable); got != tc.refused {
+				t.Fatalf("listing fallback sees unusable history %t, want %t: %v", got, tc.refused, err)
+			}
+		})
 	}
 }
