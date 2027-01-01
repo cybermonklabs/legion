@@ -724,7 +724,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The edit loads and renders the stored document, or copies the open one, and reads its tree.
   An edit waits in the one queue of its issue or document from its arrival, and loads once it may go.
   Two edits of one document never load at one time in a process: the later one waits until the earlier one's turn has ended.
-  While an edit loads, neither it nor a write that waits for its document holds up any other write of the issue, so a message can pass them; after the load the edit goes on in its old place.
+  While an edit loads, neither it nor a write that waits for its document holds up a later write of the issue that needs none of their documents, so a message can pass them; after the load the edit goes on in its old place.
+  A write that waits for one document and needs another keeps its place at both, so a later edit of either waits behind it.
   Each other write that changes the document waits for the load too, such as an upload, a removal, a comment that quotes the document or a reply in its thread.
   A load is no wait, so no limit ends it, and the wait's measure leaves it out.
   A load error ends the turn and is the edit's answer; an open document that cannot be copied yet is copied under the lock.
@@ -2020,15 +2021,28 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Postgres cannot see a cycle that is half in memory, so a writer in memory holds no lock, and the writers at a lock in Postgres take their locks in one order.
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
-  A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  When it gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
+
+- A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
+  Five steps have no such limit: `check-states`, `delivery-sweep`, `issue-ask-repair`, `edit-notices` and `tester-wait-notices`.
+  A stopped step saves nothing and its next try does the same work again, so with a limit an issue with much to write would never be done.
+  Their work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when they have kept their locks for more than 5 s.
+  A pass that runs one step after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
+  The settle of an issue's check states gives way once, before its first part, and takes its place at once for each later part and round, since the issues behind it wait for its end.
+  A sweep of deliveries still ends at its cutoff after one minute, a pass of tester notices after one minute, and a pass of the repair of asks after five.
+  A step holds back in the same way for a lock that another process holds: until its time to give way is over it stands in no line for that lock, and tries again every 10 to 30 ms.
+  That is the usual case in production, where these steps run in the `worker` process and people's writes in the `api` process.
+  When the step gives its locks back, each other turn that waits for one of them, and that only this step holds up, goes before it takes them again.
   A write that finds a row busy lets those turns go first too if they had their place before it, since it cannot stand in line for a row and tries again from time to time.
   A turn that takes its place behind such a write waits for as long as the row is busy.
   The queue keeps no note of who waits for what: each change of a turn reads it anew for all turns (`turnOrder`), since a note goes stale when a third turn comes or goes.
-  After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
+  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
+
+- After an edit and its events are out, Dispatch reads the document again to answer whether the edit's text is still there, and another read of that document can make this take seconds.
   The write has given its issue back by then, and keeps only its claim on the document (`store.ClaimDocument`, `store.LeaveOwners`), so the next write of the issue does not wait for a check.
   The claim is in the process's memory alone, and each write that changes a document takes it in its opening: the next one of the same document waits for the check without a connection, and cannot change what the check finds.
-  `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
+  A write of several documents claims them in one call, so that it has its place at each from its first try on.
+
+- `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
