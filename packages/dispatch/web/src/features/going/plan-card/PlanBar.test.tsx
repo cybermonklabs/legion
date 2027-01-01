@@ -35,7 +35,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, newIssueCall, planRow } from "./plan-fixture";
+import { callRow, changePlan, newIssueCall, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -331,8 +331,15 @@ test("a new issue's title box stays inside the card", async () => {
           after: { title: "Parse footnotes" },
           before: null,
           class: "create_plain",
-          fields: ["title"],
-          tool: "dispatch_create_issue",
+          arguments: {
+            body: { project: "DEMO", title: "Parse footnotes" },
+            method: "POST",
+            path: "/api/v2/issues",
+          },
+          editable: ["title"],
+          fields: ["issue"],
+          issue: undefined,
+          item: "DEMO",
         }),
       ])
     );
@@ -1281,40 +1288,6 @@ test("a row that names where its value came from shows the record and the words 
   }
 });
 
-test("a comment's and a message's words are edited in the plan and go with the approval, and the message says it cannot be undone", async () => {
-  const bar = openBar();
-  bar.answers.set("PUT /api/v2/going-runs/run-1/plan-review", () =>
-    changePlan([comment, message], { state: "approved" })
-  );
-  try {
-    await planSeen(bar, changePlan([comment, message]));
-    expect(planRowElement(0).textContent).toContain("Comment on “Export the board as CSV” DEMO-15");
-    expect(
-      within(planRowElement(0)).getByRole<HTMLTextAreaElement>("textbox", { name: "The comment" })
-        .value
-    ).toBe("Keep the handle in view.");
-    expect(planRowElement(0).textContent).not.toContain("Cannot be undone");
-    expect(planRowElement(1).querySelector("[data-plan-chips]")?.textContent).toBe(
-      "Cannot be undone once sentDelivery: Aside"
-    );
-    const words = within(planRowElement(1)).getByRole("textbox", { name: "The message" });
-    await bar.user.clear(words);
-    await bar.user.type(words, "Put it first.");
-    await bar.user.click(screen.getByRole("button", { name: "Approve 2 changes" }));
-    await flush();
-    expect(writes(bar, "PUT", "/api/v2/going-runs/run-1/plan-review")).toEqual([
-      expect.objectContaining({
-        rows: [
-          { row: 0, tick: true },
-          { row: 1, tick: true, values: { body: "Put it first." } },
-        ],
-      }),
-    ]);
-  } finally {
-    bar.restore();
-  }
-});
-
 test("after the run a write whose route has no Undo says it was sent and not undone", async () => {
   const bar = openBar();
   const done = [
@@ -1378,24 +1351,35 @@ test("rows Undo reversed wear the undo mark, a sent message says it stays sent, 
 
 test("a document change gives its summary, and its lines out and in under Show the change", async () => {
   const bar = openBar();
-  const edited = planRow(0, {
-    after: {
-      diff: "@@ -1 +1 @@\n-Old line.\n+New line.",
-      summary: "Puts the new line in.",
-      title: "Suggest an edit of spec.md",
+  const edited = callRow(0, "POST", "/api/v2/artifacts/artifact-1/edits", [
+    {
+      editable: false,
+      in: "path",
+      label: "document",
+      name: "id",
+      shown: "spec.md",
+      type: "string",
+      value: "artifact-1",
     },
-    before: { version: 2 },
-    class: "document",
-    fields: ["document"],
-    item: "artifact-1",
-    tool: "dispatch_suggest",
-  });
+    {
+      editable: false,
+      in: "body",
+      label: "change",
+      name: "ops",
+      value: [{ find: "Old line.", with: "New line." }],
+    },
+    {
+      editable: false,
+      in: "body",
+      label: "summary",
+      name: "summary",
+      value: "Puts the new line in.",
+    },
+  ]);
   try {
     await planSeen(bar, changePlan([edited]));
     const row = planRowElement(0);
-    expect(row.textContent).toContain(
-      "Suggest an edit of spec.md on “Export the board as CSV” DEMO-15"
-    );
+    expect(row.textContent).toContain("spec.md");
     expect(row.textContent).toContain("Puts the new line in.");
     const shown = row.querySelector("details");
     expect(shown?.open).toBe(false);
@@ -1655,6 +1639,17 @@ test("a new issue's title box keeps its measure, and its line of fields stands u
   const bar = openBar();
   const filed = planRow(0, {
     after: { assignee: "bo@example.com", parent: "DEMO-1", priority: 1, title: "Parse footnotes" },
+    arguments: {
+      body: {
+        assignee: "bo@example.com",
+        parent: "DEMO-1",
+        priority: 1,
+        project: "DEMO",
+        title: "Parse footnotes",
+      },
+      method: "POST",
+      path: "/api/v2/issues",
+    },
     before: null,
     class: "create_plain",
     fields: ["issue"],

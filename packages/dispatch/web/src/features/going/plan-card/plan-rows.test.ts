@@ -6,6 +6,7 @@ import {
   changePlan,
   commentCall,
   documentEditCall,
+  fieldRow,
   issueCall,
   newIssueCall,
   planRow,
@@ -261,7 +262,7 @@ test("an issue the person may not see is named by its key alone", () => {
 
 test("no row shows a tool name or JSON", () => {
   const rows = [
-    planRow(0, { after: { following: true }, before: { following: false }, class: "link" }),
+    commentCall,
     planRow(1, { after: { route: "session:x" }, before: { route: null }, fields: ["route"] }),
   ];
   for (const row of rows) {
@@ -354,18 +355,6 @@ test("a row that closes, deletes or removes something ends something, and others
     )
   ).toBe(false);
   expect(ends(callRow(0, "DELETE", "/api/v2/issues/DEMO-1/comments/c-1", []))).toBe(true);
-  expect(
-    ends(
-      planRow(0, {
-        ...BOARD,
-        after: { state: "closed" },
-        before: { state: "open" },
-        class: "text",
-        fields: ["state"],
-        tool: "dispatch_ask",
-      })
-    )
-  ).toBe(true);
   expect(ends(commentCall)).toBe(false);
 });
 
@@ -378,167 +367,19 @@ test("parts keep the key apart so it can be linked", () => {
   });
 });
 
-const BOARD = { issue: "DEMO-1", item: "DEMO-1" };
-
-test("words to post read as a sentence, with the words in full and a question answered quoted", () => {
-  const comment = planRow(0, {
-    ...BOARD,
-    after: { body: "The drag handle should stay visible." },
-    before: {},
-    class: "text",
-    fields: ["comment"],
-    tool: "dispatch_comment",
-  });
-  expect(shown(comment)).toMatchObject({
-    changes: [],
-    sentence: "Comment on “Footnotes in documents” DEMO-1",
-  });
-  expect(shown(comment).view.body).toEqual({
-    label: "The comment",
-    text: "The drag handle should stay visible.",
-  });
-  expect(shown(comment, [comment], { 0: { body: "Keep the handle." } }).view.body?.text).toBe(
-    "Keep the handle."
-  );
-  const reply = planRow(0, {
-    ...BOARD,
-    after: { body: "Yes, split it." },
-    before: {},
-    class: "text",
-    fields: ["reply"],
-    item: "c01",
-    tool: "dispatch_comment",
-  });
-  expect(shown(reply).sentence).toBe("Reply to a comment on “Footnotes in documents” DEMO-1");
-  const answer = planRow(0, {
-    ...BOARD,
+const linked = fieldRow(
+  0,
+  { external_links: ["https://example.test/new"] },
+  {
     after: {
-      body: "Each person keeps their own order.",
-      options: ["For each person"],
-      state: "answered",
-    },
-    before: { question: "Is the order saved for each person?", state: "open" },
-    class: "text",
-    fields: ["answer"],
-    item: "a02",
-    tool: "dispatch_answer",
-  });
-  expect(shown(answer)).toMatchObject({
-    chips: ["Chose: For each person"],
-    sentence: "Answer the ask on “Footnotes in documents” DEMO-1",
-  });
-  expect(shown(answer).view.quote).toBe("Is the order saved for each person?");
-  expect(shown(answer).view.body?.label).toBe("The answer");
-  const ask = planRow(0, {
-    ...BOARD,
-    after: { body: "Can you review the handle?", to: "ben@example.com" },
-    before: {},
-    class: "text",
-    fields: ["ask"],
-    tool: "dispatch_ask",
-  });
-  expect(shown(ask).sentence).toBe("Ask ben@example.com on “Footnotes in documents” DEMO-1");
-  expect(shown(ask).view.body?.label).toBe("The question");
-  const resolve = planRow(0, {
-    ...BOARD,
-    after: { state: "resolved" },
-    before: { state: "open" },
-    class: "text",
-    fields: ["state"],
-    item: "c02",
-    tool: "dispatch_resolve_comment",
-  });
-  expect(shown(resolve)).toMatchObject({
-    changes: ["State: Open → Resolved"],
-    sentence: "Resolve a comment on “Footnotes in documents” DEMO-1",
-  });
-  expect(shown(resolve).view.body).toBeUndefined();
-});
-
-test("a message to an agent names who gets it and how, gives its words, and cannot be undone", () => {
-  const send = planRow(0, {
-    ...BOARD,
-    after: {
-      body: "Put the back-link first.",
-      delivery: "aside",
-      session: "session-architect-01",
-      to: "Architect of DEMO-1",
-    },
-    before: {},
-    class: "send",
-    fields: ["message"],
-    tool: "dispatch_send_to_agent",
-    undoable: false,
-  });
-  expect(shown(send)).toMatchObject({
-    chips: ["Delivery: Aside"],
-    sentence: "Send a message to Architect of DEMO-1 on “Footnotes in documents” DEMO-1",
-  });
-  expect(shown(send).view.body).toEqual({ label: "The message", text: "Put the back-link first." });
-  expect(shown(send).view.kept).toBe(true);
-  expect(shown(planRow(0)).view.kept).toBe(false);
-});
-
-test("a document change gives its summary and the lines it takes out and puts in", () => {
-  const edited = planRow(0, {
-    ...BOARD,
-    after: {
-      diff: "--- before\n+++ after\n@@ -1,2 +1,2 @@\n The list.\n-Old line.\n+New line.\n@@ -9 +9 @@\n-Gone.",
-      summary: "Puts the back-link first.",
-      title: "Suggest an edit of spec.md",
-    },
-    before: { version: 3 },
-    class: "document",
-    fields: ["document"],
-    item: "artifact-1",
-    tool: "dispatch_suggest",
-  });
-  const view = shown(edited).view;
-  expect(shown(edited).sentence).toBe(
-    "Suggest an edit of spec.md on “Footnotes in documents” DEMO-1"
-  );
-  expect(view.summary).toBe("Puts the back-link first.");
-  expect(view.diff).toEqual([
-    { kind: "same", text: "The list." },
-    { kind: "removed", text: "Old line." },
-    { kind: "added", text: "New line." },
-    { kind: "same", text: "…" },
-    { kind: "removed", text: "Gone." },
-  ]);
-  const blocks = planRow(0, {
-    ...BOARD,
-    after: {
-      edits: [
-        { after: "New first.", before: "Old first.", block: "b1" },
-        { after: "New second.", before: "", block: "b2" },
+      external_links: [
+        { kind: "pull_request", url: "https://example.test/held" },
+        { url: "https://example.test/new" },
       ],
-      summary: "Two paragraphs.",
     },
-    before: {},
-    class: "document",
-    item: "artifact-1",
-  });
-  expect(shown(blocks).sentence).toBe("Edit a document of “Footnotes in documents” DEMO-1");
-  expect(shown(blocks).view.diff).toEqual([
-    { kind: "removed", text: "Old first." },
-    { kind: "added", text: "New first." },
-    { kind: "same", text: "…" },
-    { kind: "added", text: "New second." },
-  ]);
-});
-
-const linked = planRow(0, {
-  after: {
-    external_links: [
-      { kind: "pull_request", url: "https://example.test/held" },
-      { url: "https://example.test/new" },
-    ],
-  },
-  arguments: { external_links: ["https://example.test/new"], issue: "DEMO-15" },
-  before: { external_links: [{ kind: "pull_request", url: "https://example.test/held" }] },
-  fields: ["external_links"],
-  tool: "dispatch_issue_update",
-});
+    before: { external_links: [{ kind: "pull_request", url: "https://example.test/held" }] },
+  }
+);
 
 test("a links row shows the links before and after, and an edited link takes its place on the row", () => {
   expect(shown(linked)).toMatchObject({
@@ -558,61 +399,30 @@ test("a links row shows the links before and after, and an edited link takes its
   });
 });
 
-test("an order row says above or below which issue, and an edited place shows on the row", () => {
-  const moved = planRow(0, {
-    after: { rank: { before: "DEMO-7" } },
-    arguments: { before: "DEMO-7", issue: "DEMO-15" },
-    before: { rank: "h0" },
-    fields: ["rank"],
-    tool: "dispatch_issue_update",
-  });
-  expect(shown(moved)).toMatchObject({
+test("an order row says above, below or between which issues, as proposed and once carried out", () => {
+  const order = (rank: Record<string, string>) =>
+    fieldRow(0, { rank }, { after: { rank }, before: { rank: "h0" }, editable: [] });
+  expect(shown(order({ before: "DEMO-7" }))).toMatchObject({
     changes: ["Order:  → Above DEMO-7"],
     sentence: "Reorder “Export the board as CSV” DEMO-15",
   });
-  expect(shown(moved, [moved], { 0: { before: "DEMO-9" } }).changes).toEqual([
-    "Order:  → Above DEMO-9",
-  ]);
-  const below = planRow(0, {
-    after: { rank: { after: "DEMO-7" } },
-    arguments: { after: "DEMO-7", issue: "DEMO-15" },
-    before: { rank: "h0" },
-    fields: ["rank"],
-    tool: "dispatch_issue_update",
-  });
-  expect(shown(below, [below], { 0: { after: "DEMO-2" } }).changes).toEqual([
-    "Order:  → Below DEMO-2",
-  ]);
-});
-
-test("an order row between two issues names both, as proposed, with one side edited, and once carried out", () => {
-  const between = planRow(0, {
-    after: { rank: { after: "DEMO-8", before: "DEMO-7" } },
-    arguments: { after: "DEMO-8", before: "DEMO-7", issue: "DEMO-15" },
-    before: { rank: "h0" },
-    fields: ["rank"],
-    tool: "dispatch_issue_update",
-  });
+  expect(shown(order({ after: "DEMO-7" })).changes).toEqual(["Order:  → Below DEMO-7"]);
+  const between = order({ after: "DEMO-8", before: "DEMO-7" });
   expect(shown(between).changes).toEqual(["Order:  → Above DEMO-7 and below DEMO-8"]);
-  expect(shown(between, [between], { 0: { after: "DEMO-10" } }).changes).toEqual([
-    "Order:  → Above DEMO-7 and below DEMO-10",
-  ]);
-  expect(shown(between, [between], { 0: { after: "DEMO-10", before: "DEMO-9" } }).changes).toEqual([
-    "Order:  → Above DEMO-9 and below DEMO-10",
-  ]);
   expect(shown({ ...between, after: { rank: "g0" }, state: "done" }).changes).toEqual([
     "Order:  → Above DEMO-7 and below DEMO-8",
   ]);
 });
 
 test("a components row shows where the components come from once that changes, and the reason for none", () => {
-  const listed = planRow(0, {
-    after: { components: { ids: ["web"], mode: "explicit" } },
-    arguments: { components: { ids: ["web"], mode: "explicit" }, issue: "DEMO-15" },
-    before: { components: { ids: ["old"], mode: "explicit" } },
-    fields: ["components"],
-    tool: "dispatch_issue_update",
-  });
+  const listed = fieldRow(
+    0,
+    { components: { ids: ["web"], mode: "explicit" } },
+    {
+      after: { components: { ids: ["web"], mode: "explicit" } },
+      before: { components: { ids: ["old"], mode: "explicit" } },
+    }
+  );
   expect(shown(listed).changes).toEqual(["Components: old → web"]);
   expect(shown(listed, [listed], { 0: { components_mode: "inherit" } }).changes).toEqual([
     "Components: old → Inherited",
@@ -623,7 +433,7 @@ test("a components row shows where the components come from once that changes, a
   ).toEqual(["Components: old → None — Process work"]);
   const inherited = { components: { mode: "inherit" } };
   expect(
-    shown({ ...listed, after: inherited, arguments: { ...inherited, issue: "DEMO-15" } }).changes
+    shown(fieldRow(0, inherited, { after: inherited, before: listed.before })).changes
   ).toEqual(["Components: old → Inherited"]);
 });
 

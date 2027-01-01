@@ -772,7 +772,7 @@ export function restingModel(
     enterApproves:
       live.readable &&
       local.busy === undefined &&
-      approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
+      approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values) === undefined,
     failure:
       live.failure === undefined
         ? undefined
@@ -1110,7 +1110,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     busy: local.busy !== undefined,
     drawn: shownKey !== undefined && drawnKey === shownKey,
     gone,
-    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits),
+    held: approveHeld(plan?.rows ?? [], live.ticks, live.edits, live.values),
     lost: live.lost !== undefined,
     read: now,
     readable: live.readable,
