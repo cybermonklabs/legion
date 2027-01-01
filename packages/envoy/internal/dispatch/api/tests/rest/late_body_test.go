@@ -184,6 +184,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
 		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
+		{name: "an upload whose bytes after its form are late", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, trailer: "\r\nafter", tail: 5, written: files, code: "TOKEN_REVOKED"},
 		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {

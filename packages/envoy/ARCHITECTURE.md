@@ -748,17 +748,24 @@ The four share one module, which pins their dependency versions, and one image; 
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
 
-- A process's open documents are held to a quarter of its memory limit, or to 1 GiB where it has none (`internal/dispatch/docs/roomlimit.go`), because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
+- A process's open documents are held to `DISPATCH_OPEN_DOCUMENTS_LIMIT` (`internal/dispatch/docs/roomlimit.go`).
+  Without that setting, the limit is a quarter of the process's memory limit, or 1 GiB where it has none, because the Go heap grows to about twice what is live before a collection and the caches need room beside it.
   A document that does not fit closes others that nothing uses to make room.
-  If it still does not fit, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
+  If it still does not fit while another document loads, its page waits at most 20 seconds for that load (`loadWait`), because a loaded document is charged much less than one that is about to load.
+  If there is no space then, its page's socket closes with 4503 `DOC_BUSY`: a document page connects again by itself, and an Inbox pane that has not drawn its document shows the question without it.
   A document is charged before it loads, when only the size of its stored rows is known, because pages that connect together after a restart would all pass a check made later.
-  The price is 512 KiB and 96 bytes for each stored byte, which covers the densest document that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads: many writers typed it and half of it is deleted.
+  Until it is loaded, its price is 512 KiB and 96 bytes for each stored byte, more than the heap of each history that `TestTheChargeOfAnOpenDocumentCoversItsHeap` loads.
+  Once it is loaded, it is charged for what it holds (`stateContent.charge`): a price for each piece, writer, nested type and key of its history, one for each byte of text, and still 96 bytes for each byte of the values in attributes and formats, which can take almost that much.
+  A history of 13.6 MB that is mostly deleted text takes about 13 bytes of heap for each stored byte, so the price before a load alone would hold a server to a few such documents.
+  The same test holds the prices after a load to the heap of the shapes that cost the most.
+  An edit is charged at the price before a load until the next fold, and each range that it deletes at the price of two pieces or more, because a deletion inside a piece leaves three.
+  An update that the count cannot read (`updateContentOf`) is charged at the price before a load for good, and a warning in the log names its document.
   A document is also charged 40 bytes for each client id that it refuses: the writers of a history that a rebuild replaced, and those of whom the page check refused a parked part.
   Those ids live as long as the open document and the room's instance only points weakly at them (`roomClients`): an idle database connection keeps the context of its last query, and through it the instance of a closed document.
   So a write empties what its context carries once it has ended: what stays there is in memory for as long as the connection is idle, and the limit does not count it.
   A page writes only under the document's text (`prosemirror`) and its marks (`marks`): a room applies nothing of a page's update that writes under another root, and answers it as not applied (`installPageUpdateCheck`).
   The part of an update that waits for a missing edit shows its root only once that edit arrives, and is refused then.
-  A fold shortens the stored rows and leaves the open document as it is, with its items apart, so it lowers the charge no further than to 512 KiB plus 512 bytes for each item.
+  A fold shortens the stored rows and leaves the open document as it is, with its items apart, so the charge after a fold counts the items that the open document has.
   Deleted text needs no price of its own: what a cut leaves of a text holds at most twice its own length (`ContentString.Splice` in the ygo fork).
   A process's first document also sets up what the process holds once, less than 1 MiB, and no document is charged for that.
   An agent's write, a save, an edit and a page that joins an open document are never refused for that limit, since each would lose work or split a document's readers, so they can pass it.
@@ -801,6 +808,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - An issue's reference summary and the pages of its mentions (`refs.ClosureSummary`, `refs.ClosureMentions`) decide which nodes the reader sees before they load one, and load only the rows they answer.
   Finding the links and deciding on their nodes still grows with the issue's mentions; loading does not.
+  The summary without its mentions (`mentions=false`, `refs.ClosureDeliberate`) is the exception: three partial indexes hold only the links set on purpose, so that read does not grow with the mentions that comments make.
   They decide it from the loaders' own statements: each loader says which node a row of its statement is (`nodeLoad.identity`), and the summary selects that alone from the statement.
   So a kind's access rule stands in one place, and a new loader states its identity or the summary refuses its kind.
   A row that does not load fails the answers that hold it, and every other answer still counts it.
@@ -901,8 +909,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Readers keep the stored-history bounds check beside the generation and read the history when the recorded head differs from it (`docs.ReadRoomHead` does so in a build with the tag `testhooks`).
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
-- A person's rebuild compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
-  It keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
+- A person's rebuild keeps the text that the stored updates give as one encoded update, and reads the text's comments from that update again where it needs them, so that the document of the old history does not stay in memory while the new one is written.
   It holds the lock of its issue, or of the document where that has none, while it reads the stored updates, so other writes there wait for that read.
 
 - `docs.LoadBeforeLock` names what an edit prepares before its transaction, and `store.Pool.BeginInTurnLoading` runs that as a step of the edit's turn, with no connection held by the turn and no lock.
@@ -1023,7 +1030,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document has at most one owner, the process that may compact, prune or rebuild its stored history: the `doc_room_state` row names it beside a fence, which rises each time a process takes the document.
   Each of those writes checks the owner and the fence in its own transaction, so a process that has lost the document replaces nothing.
   A rebuild refuses a document whose owner changed after the rebuild read it, except where this same process took the free document or gave it up.
-  Another process can have that document open for a moment even so, because a process opens a document before it takes it; the store then refuses an append from its room, which holds the replaced history.
+  Another process can have that document open for a moment even so, because a process opens a document before it takes it; the store then takes an edit from its room, which holds the replaced history, only where the edit fits the new one, and the room closes.
   An append and a history delete need no ownership, only the document's room lock.
   A process takes a document from another owner only when that owner has no responder on the bus; a timeout, or a lost connection of its own, does not show that the owner is gone.
   Shutdown reserves time within its caller's deadline for ownership release and the final bus flush, and stops new ownership takes before releasing held claims.
@@ -1032,10 +1039,12 @@ The four share one module, which pins their dependency versions, and one image; 
   A server that runs without NATS has no other process, so it rebuilds a document that it owns.
   A document without an owner may be rebuilt.
   The rebuild that a person starts is refused beside a process of another build, whoever owns the document, because that process can take no notice of the replaced history.
+  It compares the builds of the live processes two times, before it reads the stored history and before it writes the new one, since a deploy can start between them.
 
 - A question about what other processes hold of a document waits for the document's owner alone, and a process that is the owner asks nobody.
   The owner also reports a browser that it hears, through awareness, on another process, and a rebuild is refused while one is there.
   A rebuild also refuses a browser heard by the process making the request, even when that process does not own the document.
+  It looks for such a browser again once it has taken the document, since one can come while the rebuild reads the stored history or waits for its own process to give the document up.
   An outage mark counts as such a browser in the document that it names alone, so one process's outage does not hold off the rebuild of every document.
   A holds question carries the ownership fence its asker read, so a late question releases no later claim.
   The owner remembers each judged or refused holds question for two minutes; a repeated question or a full history releases nothing.
@@ -1400,6 +1409,23 @@ The four share one module, which pins their dependency versions, and one image; 
   A stream's other work runs beside its questions where it can wait for a lock (`streamDefinition`).
   A new event stream, and a route outside the table that reads a body, has to ask for itself (`CallerStillResolves`, `routes/rum.go`).
   What was admitted whole and in time runs on: a download, a listing from one snapshot, a run already started.
+
+- The bytes of each body longer than 64 KiB that a route table's write brings count toward 256 MiB in each process, from their arrival until its handler returns or the body is refused (`core.LargeBodies`, `internal/dispatch/api/core/requestkit/body_drain.go`), which bounds the memory of request bodies.
+  A write whose next bytes would pass that limit is refused without a wait for room.
+  The count is of bytes, not of memory: an upload in JSON can be held up to three times while it is decoded.
+  Each part of a counted body has one minute to arrive, or a client that stops sending would keep what it sent counted.
+  What the server reads only to throw it away does not count: the rest of a body whose answer is ready or that was refused, and the repeat of a keyed write that still runs, where its route reads nothing from it.
+  Neither do the frames of the document socket and of a session's listener, which have limits of their own.
+  Such a repeat of an agent's upload counts, since the server reads the upload's actor from it, and so does a JSON body that an `/api/v2` route decodes before it looks up the key.
+  A decoded body takes more memory than its bytes, so at its end such a body waits for room beside the other large bodies whose handlers run.
+  The room is 8 MiB of bodies in each process, in which a form counts as at most 1 MiB, since its files are not decoded.
+  The wait comes before the request takes its key, a database connection or a lock, so a body that waits holds up none that has room.
+  A change that a person approved in the command bar holds a connection and a lock before its body is read, so it takes no room and never waits.
+  After ten seconds the wait ends in a refusal.
+  Each of these refusals is 503 `REQUEST_BODIES_BUSY`, and the same request can be sent again.
+  A request whose body is refused while it is read stores nothing: the refusal ends its context, which each of its writes uses.
+  A client that does not read its answer keeps the room until the write deadline of every answer ends it (`httpanswer.WholeBound`).
+  So a handler reads its body to the end before it decodes any of it (`ReadWholeJSON`, `ReadPastForm`, `readUpload`, `ReadBounded`).
 
 - The source issue owns task custody, confirmation, release, reports and failure rounds.
   A write that needs current authority from a different executing issue locks both owners in key order.
@@ -1979,14 +2005,22 @@ The four share one module, which pins their dependency versions, and one image; 
   A write that changes anything else a check state is computed from calls `check_states_owe`: under a CI mark, the published state could stay as it was.
 
 - The check states settler commits a settle in transactions of at most 50 events, since the live stream and the other readers that read up to the safe horizon wait for the oldest open event write.
-  The settle of an issue with a task workflow is one transaction, whatever its size.
   Each transaction begins under the fence of the settler's lease and then takes the issue's owner lock, so a settler that takes the lease later waits at the lease's row for that commit before it reads what is published.
-  A transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
+  Without a task workflow, a transaction ends only where another event follows, so a head's set commits with the head's last event, and a settle that starts again publishes nothing more for that head.
   After each transaction the stored rows say what readers were last told, since a settle publishes only what differs from them, whatever changed after an earlier one stopped.
   So a transaction that ends inside a head whose list of checks changed, or was in no event yet, also stores the list that its events named, and storing a head's list deletes the rows of the checks that it does not name.
   Every transaction but the last leaves the issue's Verification stamp different from its serial, so a settle that stopped is owed whatever had owed it.
-  Only the last transaction deletes the rows of heads that left the issue.
-  Only it deletes the issue's marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
+  Only the last transaction deletes the issue's `check_states_owed` marks and clears the issue's own owed stamps, since a settle that starts again reads from those what is still to do.
+  Without a task workflow, only it deletes the rows of heads that left the issue.
+
+- On an issue with a task workflow, only the last transaction of a settle decides tasks and reviews, since a decision can rest on every head of the issue.
+  It decides what rests on the heads that the settle told, or on every head where the issue's stamp was behind its serial, as after a settle that stopped.
+  The changed states of one head commit together, so no task reads a head that is told in part.
+  So a transaction holds more than 50 events only where one head has more, or where the notices, the decisions or the GitHub readiness wakes need more room than was kept for them.
+  Each earlier transaction sends the notices that its own states cause, against the tasks as they stood when it began, so a settle that stops loses none.
+  A protected delivery's tests stand on the rows of their merged head only while a scope mark does, and after that on the evidence that was saved.
+  So the first transaction deletes the scope marks, saves that evidence and deletes the rows of heads that left, all together.
+  With the marks gone, a head that is still to be told under the new scope is one whose set has no Verification stamp, so a settle that starts again tells those heads and no other.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
   The listener client asks each relay whether its send limit has passed after authorization before every HTTP try; the relay judges the limit on the clock that set it.
@@ -2330,7 +2364,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`bus.AnsweredByLeader`).
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
-  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, the stored header of the private projects' completion marker and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
+  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
   A watcher's catch-up read, the identity of the CI copies stream, that of the known-session stream in a registration's answer, each question that the stores of the role service put to a leader (`bus.AskLeader`) and each question of `presence.ReadSession`, for a page of its key list or for a presence, follow the same rule.
   Once one read of a caller has used up its second, the caller's later reads take the first answer (`bus.LeaderAsks`).
   That reaches the leader from a client whose server is not nearer to the broken one than to the leader; from there, and from the broken server itself, the broken one answers first each time.
@@ -2984,8 +3018,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
   A key that only another copy of the stream gave is whole, and the pass writes it again over its own revision: a deletion as a deletion where the database says that the project is public, and a key that no switch changes with the bytes that it holds, whether a switch explains it or not.
   Otherwise each reader that asks the leader would go on failing there.
-  These writes come last, because all writes of a pass share one limit and none of them may keep a private project off the list.
+  Any other deletion that is not shown to be Dispatch's own is written again too, since a reader that checks it refuses the whole list.
+  These writes come last, the deletions that are not Dispatch's own before the entries that only a copy gave, because all writes of a pass share one limit and none of them may keep a private project off the list.
   The other writes of keys that only a copy gave come just before them, after those of the keys that the leader gave.
+  A key that another writer moved during the pass confirms no wait for its project, and a write that only stores an entry again and gets no answer holds up no wait for another.
   A leader that cannot open the block of a deletion does not answer the first write of a private project over it, and stores nothing more.
   The other copies store that write, and the next pass finds it at a new leader.
   A leader that cannot open the block of a key finds no revision for it and refuses each write over the revision that it has, so the key stays as it is and the pass logs it.
@@ -3502,6 +3538,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Dispatch and the listener beside it sign in for one machine id under an entry of its own kind each, `dispatch` and `dispatch-listener`, so that a fault in one cannot use the rights of the other.
   With a listener's rights, Dispatch could take a role from an agent at work; with Dispatch's, the listener could speak as Dispatch, open a private project or write Dispatch's events.
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
+  Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
+  A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
+  A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
 - `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
@@ -4147,8 +4186,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `natsgrant.HeldAPI` does not take the rule: it keeps the denies of the grant it is given and adds none of the keys', so its held grant refuses a key only where that grant does.
   The hub's render refuses no static user over them; `envoy-infra barrier-read --role-lease-keys` refuses one that admits a key.
 
-- No message reaches two service imports of one account, but those of a listed disjoint pair.
-  A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
+- No message reaches two service imports of one account.
+  The server gives an account with JetStream its own import of `$JS.API.>`, so such an account imports no `$JS.API.` call but a direct get and a pull's next, which that import does not take.
+  An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
 - The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
   Where the stores stand on two sets of NATS servers, `catchup-store` signs in on both and `catchup-answer` only on the mail's.
@@ -4168,7 +4208,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The stream's publish acknowledgement returns through that service response to `_INBOX_envoy._broker_wake`, the prefix `bus.BrokerWakeInbox` shares with the sender.
   It has no stream or consumer API right and subscribes to no notification.
 
-- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it and its flow-control replies at the containment cut.
+- Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as Dispatch's two reads of the control store, the listeners' and Dispatch's two of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
 
@@ -4176,7 +4216,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The role service answers a listener under the same prefix, and a listener whose own projects differ from its entry has to be refused those answers.
   `natslayout` imports `natsgrant`, so each caller of these builders passes them the words.
 
-- No account relays a service: the verifier refuses an account that exports a service subject which overlaps the local name of one of its own service imports, except under `$JS.FC.`.
+- At the containment cut an account answers the flow control of a stream's consumers only where it may create each consumer of that stream.
+  A flow-control reply can move the floors of a consumer that acknowledges by flow control, and an account that may create each consumer can already change each one.
+  So `CLIENTS` imports `$JS.FC.<stream>.>` beside `$JS.API.CONSUMER.CREATE.<stream>.>` and never without it (`clientsStreamCalls`), and the verifier's rule `flow-control-export` refuses every other export of a `$JS.FC.` subject, whatever store it names.
+
+- No account relays a service: the verifier refuses an account that exports a service subject which overlaps one of its own service imports.
   The declaration has no account mappings, and a change that adds them extends that rule, since a mapping from an exported subject onto an imported one relays too.
 
 - At the first hold and at the containment cut no client of `CLIENTS`, a session included, publishes on catch-up's session subjects, `envoy.catchup.v1.*.session.>`.
@@ -4192,7 +4236,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach it, as they reach every store there.
   No allow of Dispatch's grant reaches a direct get of it, and from the containment cut no import into an account that holds Dispatch, fan-out or `catchup-store` does: the verifier's rule `control-direct-get` refuses each.
 
-- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`, and its flow-control replies.
+- The presence bucket `envoy_presence` sits in `JETSTREAM` at the first hold and in `PRESENCE` at the containment cut, where `CLIENTS` imports of it only its key writes, the two leader reads, `$JS.API.STREAM.INFO.KV_envoy_presence` and `$JS.API.STREAM.MSG.GET.KV_envoy_presence`, and the batched direct get `$JS.API.DIRECT.GET.KV_envoy_presence`.
   No consumer call on it crosses there, since the create of a consumer under a free name could change another reader of the bucket, so `presence` lists the sessions with no consumer.
   `CATCHUP_STORE` imports its key writes, the same two leader reads, and the direct get of the read service's own record.
 
@@ -4520,9 +4564,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A service's sign-in asks whether the operator has ended its pod or its account, and is refused where that cannot be read.
   The operator and `connection-cut` are let in then: an end that cannot be read would otherwise keep the connections of the ended ones.
+  Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   Sign-ins that ask at the same moment share one read (`logindb.Together`), and so do those that read the writer hold, since each of these reads has few connections and a crowd of services would run out of its time in the wait for one.
   None takes the answer of a read that began before it asked: the pod can have ended since.
-  Such a login lasts one minute at most, so that the next sign-in asks again: the row that ended the pod can be finished by then, and finds no connection that came later.
   The HTTP routes of the operator and of the move tool ask the same, and answer 503 where it cannot be read.
   A broker pod that is known to have ended gets no login by `connection-cut` either, and another process cuts the one that it has.
   A pod ends for ever, since Kubernetes goes on giving it new tokens, and a Google account up to a time; a Kubernetes account does not end, since its good pods would stay out with the bad one.
