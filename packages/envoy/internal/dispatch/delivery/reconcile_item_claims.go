@@ -79,7 +79,7 @@ const storedSpelling = `
 const lockItemHeads = `
 	select from pull_request_heads h
 	where regexp_replace(lower(h.repo), '\.git$', '') = $1 and h.number = $2
-	order by h.repo for no key update`
+	order by h.repo collate "C" for no key update`
 
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
 	if !budget.reserve(observedItemReadCalls) {

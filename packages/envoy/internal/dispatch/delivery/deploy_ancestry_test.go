@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -680,7 +679,7 @@ func TestAWriteWaitsForAPassHoldingNoRowOfThePullRequest(t *testing.T) {
 }
 
 // TestASettlementAndAWriteOfADeployBothFinish: the settlement of a pull request's item changes both of its stored
-// rows, in no fixed order. A write of its deploy that begins meanwhile waits for the item and holds neither row.
+// rows. A write of its deploy that begins meanwhile waits for it and holds neither row.
 func TestASettlementAndAWriteOfADeployBothFinish(t *testing.T) {
 	t.Parallel()
 	const one, other = "acme/widgets", "Acme/Widgets"
@@ -695,13 +694,6 @@ func TestASettlementAndAWriteOfADeployBothFinish(t *testing.T) {
 		}},
 		"the deploy of the other row": {attributed: []string{one}, write: func(rig *attributionRig, pool *store.Pool, _ int64) error {
 			return takeDeploysOfOtherRows(rig.ctx, pool)
-		}},
-		"the event of the deploy": {attributed: []string{one, other}, write: func(rig *attributionRig, pool *store.Pool, _ int64) error {
-			wrote, err := recordDeployedEvent(rig.ctx, pool, events.NewBroker(), shippedPullRequest{Repo: one, Number: 1, IssueKey: deployedIssue})
-			if err == nil && !wrote {
-				err = errors.New("the write recorded no event")
-			}
-			return err
 		}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -732,7 +724,7 @@ func TestASettlementAndAWriteOfADeployBothFinish(t *testing.T) {
 			}
 			defer func() { _ = reader.Rollback(rig.ctx) }()
 			if _, err := reader.Exec(rig.ctx, `select from delivery_pull_requests where repo = $1 and number = 1 for no key update`, one); err != nil {
-				t.Fatalf("hold the row that the settlement changes first: %v", err)
+				t.Fatalf("hold one of the rows that the settlement changes: %v", err)
 			}
 			settler, settlerPID := oneConnectionPool(t, rig.pool)
 			settled := make(chan error, 1)

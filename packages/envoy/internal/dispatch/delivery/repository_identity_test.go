@@ -38,6 +38,25 @@ func identitiesAskedThrough(t *testing.T, ctx context.Context, pool *store.Pool)
 	return name, at
 }
 
+// TestASaveOfTheSettingsKeepsThePlaceInTheRepositoryNames: a save of the delivery settings starts every step of the
+// reconcile again that reads by them. The pass over the repository names reads none and goes on where it was.
+func TestASaveOfTheSettingsKeepsThePlaceInTheRepositoryNames(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	for step, scope := range map[string]string{repositoryIdentitiesStep: "identity/r07", checksRunsStep: "acme/widgets"} {
+		if err := RecordReconcileProgress(ctx, pool, step, scope, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seedDeliverySettings(t, ctx, pool)
+	for step, want := range map[string]string{repositoryIdentitiesStep: "identity/r07", checksRunsStep: ""} {
+		if scope, err := ReconcileProgressScope(ctx, pool, step); err != nil || scope != want {
+			t.Errorf("after the save the step %s stands at %q, %v, want %q", step, scope, err, want)
+		}
+	}
+}
+
 func TestAReconcilePassResolvesOnlyItsStoredRepositoryNamePage(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

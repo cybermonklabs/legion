@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-  Dispatch now keeps with each pull request which issues claim it: those that link it, those that link an address which it cites, those whose plans bind it to a task, and those that its own words name. Nothing answers from these rows yet, and no answer changes.
+  Dispatch now keeps with each pull request which issues claim it: those that link it, those that link an address which it cites, those whose plans bind it to a task, and those that its own words name. Nothing answers from these rows yet.
   Direct links to every positive GitHub pull request number take part, including ten-digit numbers. An address whose number does not fit is stored but claims no pull request.
   A pull request that was stored before gets its row from its next write.
   If its issue owners change while it waits, an observed pull-request write starts again before it holds the pull request's rows. After three attempts it writes nothing.
+  If a pull request that a plan names merges or moves to another issue while that plan is saved, the save answers `409 RUN_REPORT_CONFLICT`. The same save sent again works.
   The new worker job `pull request claim marks` settles the claims after a link or an issue changes.
   A new issue or link that the open write of a pull request names waits for that write, for at most 2 seconds.
   After that it answers `503 TRANSACTION_TIMEOUT`: nothing was written, no issue number is used, and sending it again is safe.

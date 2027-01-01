@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const SettingsColumns = `deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name, pr_checks_workflow_path, population_authors, excluded_repos, staging_e2e_job_name, staging_apply_job_name, pr_checks_rollup_job_name, last_event_at, last_reconcile_at, last_error, updated_by, updated_at`
@@ -67,7 +66,7 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 	var stored DeliverySettings
 	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) (err error) {
 		stored, err = ScanSettings(tx.QueryRow(ctx, `
-			with cleared as (delete from delivery_reconcile_progress)
+			with cleared as (delete from delivery_reconcile_progress where step <> $12)
 			insert into delivery_settings (
 				singleton, deploy_repo, deploy_workflow_path, production_job_names, production_apply_step_name,
 				pr_checks_workflow_path, population_authors, excluded_repos,
@@ -93,7 +92,7 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 			returning `+SettingsColumns,
 			settings.DeployRepo, settings.DeployWorkflowPath, settings.ProductionJobNames, settings.ProductionApplyStepName,
 			settings.PRChecksWorkflowPath, populationAuthors, excludedRepos,
-			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON,
+			settings.StagingE2EJobName, settings.StagingApplyJobName, settings.PRChecksRollupJobName, actorJSON, repositoryIdentitiesStep,
 		))
 		return err
 	})
@@ -133,6 +132,17 @@ func ReconcileProgressThrough(ctx context.Context, pool *store.Pool, step, scope
 	return through, nil
 }
 
+// ReconcileProgressScope is the scope that step last recorded, for a step that keeps its place there, or "" where it
+// recorded none.
+func ReconcileProgressScope(ctx context.Context, pool *store.Pool, step string) (string, error) {
+	var scope string
+	err := pool.QueryRow(ctx, `select scope from delivery_reconcile_progress where step = $1`, step).Scan(&scope)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return scope, err
+}
+
 const previousRunsProgressMargin = reconcileOverlap
 
 func previousRunsProgress(ctx context.Context, pool *store.Pool, kind DeliveryRunKind, repo, scope string, now time.Time) (time.Time, error) {
@@ -167,7 +177,7 @@ func previousRunsProgress(ctx context.Context, pool *store.Pool, kind DeliveryRu
 	}
 	return through, nil
 }
-func RecordReconcileProgress(ctx context.Context, db advisorystore.Execer, step, scope string, through time.Time) error {
+func RecordReconcileProgress(ctx context.Context, db dbWriter, step, scope string, through time.Time) error {
 	_, err := db.Exec(ctx, `
 		insert into delivery_reconcile_progress (step, scope, through)
 		values ($1, $2, $3)
@@ -268,12 +278,12 @@ const rowsAheadOfDeliveries = `, heads as materialized (
 		select h.number from pull_request_heads h
 		join moved on regexp_replace(lower(h.repo), '\.git$', '') = regexp_replace(lower(moved.repo), '\.git$', '') and h.number = moved.number
 			and (lower(h.repo) = lower(moved.repo) or lower(moved.repo) = regexp_replace(lower(moved.repo), '\.git$', ''))
-		order by h.repo, h.number for update of h
+		order by h.repo collate "C", h.number for no key update of h
 	), items as materialized (
 		select i.number from pull_request_items i
 		join moved on i.repo = regexp_replace(lower(moved.repo), '\.git$', '') and i.number = moved.number
 		where (select count(*) from heads) is not null
-		order by i.repo, i.number for update of i
+		order by i.repo collate "C", i.number for no key update of i
 	), runs as materialized (
 		select r.run_id from delivery_runs r
 		where (select count(*) from items) is not null and (r.repo, r.run_id) in (
@@ -284,7 +294,7 @@ const rowsAheadOfDeliveries = `, heads as materialized (
 			join pull_request_item_heads head on head.repo = regexp_replace(lower(moved.repo), '\.git$', '') and head.number = moved.number
 			join delivery_runs built on built.head_sha = head.head_sha and built.pr_number is null and lower(built.repo) in (head.repo, head.read_via)
 		)
-		order by r.repo, r.run_id for update of r
+		order by r.repo collate "C", r.run_id for no key update of r
 	)`
 
 func lockPullRequestRows(ctx context.Context, tx pgx.Tx, pulls ...PullRequestKey) error {

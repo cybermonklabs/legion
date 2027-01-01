@@ -101,9 +101,6 @@ func writeStoredPullRequests(ctx context.Context, tx pgx.Tx, broker *events.Brok
 	var moved []model.Event
 	if broker != nil {
 		moved = moveEventsOf(judged)
-		if err := requireFinalizationOwners(owners, moved); err != nil {
-			return 0, nil, err
-		}
 	}
 	writes := storedWrites(judged)
 	if err := writeStoredAttribution(ctx, tx, broker, judged, moved, writes); err != nil {
@@ -642,7 +639,7 @@ func (a *Attributor) storeCompletedPullRequest(ctx context.Context, pool *store.
 		}
 		verdict, _ := attributedTo(pr.Repo, headRepo, picked)
 		// The row carries no pull request ids of its own, so a binding's credit, which a write gave
-		// the head by its ids, stands as the pass over stored rows keeps it (lockStoredPullRequests).
+		// the head by its ids, stands as the pass over stored rows keeps it (readLockedPullRequests).
 		if headSource != nil && *headSource == string(sourceTaskBinding) && headIssue != nil {
 			verdict = headIssue
 		}

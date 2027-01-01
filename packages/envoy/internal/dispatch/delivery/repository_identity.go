@@ -27,9 +27,9 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 	if r.github == nil {
 		return nil
 	}
-	after, err := repositoryIdentitiesAfter(ctx, r.pool)
+	after, err := ReconcileProgressScope(ctx, r.pool, repositoryIdentitiesStep)
 	if err != nil {
-		return err
+		return fmt.Errorf("read the last repository name asked for: %w", err)
 	}
 	names, err := refs.RepositoryNames(ctx, r.pool, after, repositoryIdentityBatch)
 	if err != nil {
@@ -108,15 +108,6 @@ func (r *Reconcile) reconcileRepositoryIdentities(ctx context.Context) error {
 		through = ""
 	}
 	return errors.Join(append(failures, r.storeRepositoryIdentities(ctx, through, observations))...)
-}
-
-func repositoryIdentitiesAfter(ctx context.Context, pool *store.Pool) (string, error) {
-	var after string
-	err := pool.QueryRow(ctx, `select scope from delivery_reconcile_progress where step = $1`, repositoryIdentitiesStep).Scan(&after)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return "", fmt.Errorf("read the last repository name asked for: %w", err)
-	}
-	return after, nil
 }
 
 func (r *Reconcile) storeRepositoryIdentities(ctx context.Context, through string, observations []store.GitHubRepositoryObservation) error {

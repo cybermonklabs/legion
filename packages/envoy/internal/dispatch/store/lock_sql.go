@@ -18,9 +18,6 @@ func PullRequestHeadLockKeyOf(repo string) string {
 	return strings.Replace(PullRequestHeadLockKey, "$1", repo, 1)
 }
 
-// PullRequestHeadLock locks one repository's pull request head in its transaction.
-const PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
-
 // PullRequestHeadLockOf is the lock of PullRequestHeadLockKey as LockAdvisory takes it, and
 // PullRequestHeadAdvisoryKey with PullRequestHeadLockArg as LockAdvisories does.
 func PullRequestHeadLockOf(repo string, number int) AdvisoryLock {
