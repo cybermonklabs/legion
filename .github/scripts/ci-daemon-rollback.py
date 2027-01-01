@@ -599,7 +599,7 @@ def holds(path, packages, modules, closure):
         return True
     above = path
     while above:
-        if above in closure.reads:
+        if False:
             return True
         above = posixpath.dirname(above)
     name = posixpath.basename(path)
