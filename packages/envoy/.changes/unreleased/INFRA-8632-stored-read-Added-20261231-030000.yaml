@@ -7,9 +7,9 @@ body: |-
   The first page keeps only the number and subject of passed messages, not their hidden texts.
   At most twelve searches run at once over all replicas, with the readers `catchup-topic-1` to
   `catchup-topic-12` of `ENVOY_NOTIFICATIONS`. The login `catchup-store` may create, pull from and delete
-  these twelve, and may read `ENVOY_CI_COPIES` by number. Every other login is denied the twelve names, and
-  login level 8 lets this one login through to them. So the auth service takes this release before the read
-  service does, and the hub stands at that level before a session sends the call. Where the copy that names a
+  these twelve, and may read `ENVOY_CI_COPIES` by number. Every other login is denied the twelve names
+  from login level 4 on. So each auth service of the hub takes this release before the read service does, and
+  the hub stands at login level 4 or higher before a session sends the call. Where the copy that names a
   CI event is old mail, only the replica that reads old mail can answer. Every other one answers
   `unavailable`, and the session asks again. A replica that renews its logins now answers what the old ones
   took within 23 seconds, before 10. `ENVOY_GITHUB_REPOSITORY_RENAMES` takes the same list as the listeners' setting.

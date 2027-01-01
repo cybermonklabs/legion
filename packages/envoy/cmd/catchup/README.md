@@ -682,11 +682,11 @@ A stop that comes while new logins have just subscribed, at the start or in a re
 
 ## Order of the rollout
 
-`mail` and `read` ask for the build of the NATS server, [as every call does](#what-a-session-follows). While `natsversion` has no rule for this service, that check passes every build ([the hub's nats-server build](../../README.md#the-hubs-nats-server-build)).
+`mail` and `read` ask for the build of the NATS server, [as every call does](#what-a-session-follows). `natsversion` lists the hub's patched builds and holds no service to them yet, so that check passes every build ([the hub's nats-server build](../../README.md#the-hubs-nats-server-build)).
 On a build without the hub's patches a long search can stop the writes to the log for many seconds.
 So the order is:
 
-1. Every NATS server of the hub runs the patched build.
-2. Each auth service of the hub runs a release that has the rights of this call, and the hub stands at login level 8 ([how to raise it](../../infra/docs/nats-hub.md#the-login-level)). With [two sets of NATS servers](#two-sets-of-nats-servers), these are the log's servers. Only then is every login of `catchup-store` one that may make the readers `catchup-topic-1` to `catchup-topic-12`, and may no other login touch them. Before that no search can begin with a login that lacks the right, and each page of `read` is `unavailable`.
-3. A release of this service lists that build in the rule, with a hold that names `catch-up` and `fan-out` together. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
+1. Every NATS server of the hub runs one of those builds. With two sets of NATS servers, these are the servers of both sets.
+2. Each auth service of the hub runs a release that has the rights of this call, and the hub stands at [login level](../../infra/docs/nats-hub.md#the-login-level) 4 or higher. With [two sets of NATS servers](#two-sets-of-nats-servers), these are the log's servers. The release gives `catchup-store` the right to make the readers `catchup-topic-1` to `catchup-topic-12`, and from level 4 on no other login may touch them. Where an auth service of an earlier release still answers, a login of `catchup-store` can lack that right. Then no search can begin with it, and each page of `read` is `unavailable`.
+3. A release of this service holds `catch-up` and `fan-out` together to those builds. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
 4. Only then is a library released that sends `mail` or `read`.
