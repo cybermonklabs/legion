@@ -36,6 +36,9 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 		return nil
 	}
 	if state.Verification == nil {
+		if trigger.OnlyWithResult {
+			return nil
+		}
 		return wait.Errorf("Dispatch has not yet supplied the verification deliveries of %s", issue)
 	}
 	matched := false
@@ -57,7 +60,7 @@ func (r *outbox) readOutstandingDeliveryChecks(ctx context.Context, issue string
 			return err
 		}
 	}
-	if trigger.Result == "" && !matched {
+	if trigger.Result == "" && !matched && !trigger.OnlyWithResult {
 		return wait.Errorf("Dispatch has not yet supplied delivery %s#%d at %s for %s", trigger.Repository, trigger.PullRequest, trigger.MergeCommit, issue)
 	}
 	return nil

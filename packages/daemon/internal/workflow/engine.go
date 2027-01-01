@@ -258,6 +258,9 @@ func (e *Engine) readDeliveryChecks(ctx context.Context, tx pgx.Tx, key string, 
 	if err != nil || issue == nil || issue.Project != e.cfg.Project || record.OutOfWorkflow(issue.Status) {
 		return err
 	}
+	if request.OnlyWithResult {
+		return record.EnqueueFinalizedDeliveryCheckRead(ctx, tx, e.store, key, request, e.now())
+	}
 	return e.enqueue(ctx, tx, key, request)
 }
 

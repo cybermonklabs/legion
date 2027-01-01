@@ -540,6 +540,62 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	await("replayed-newer-merge")
 	applyResult(recordResult(first, "pass", fourthMerge))
 	await("later-result-with-the-same-list")
+	recordResult(second, "fail", fourthMerge)
+	pendingFinalizations := func(pull int) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2
+			and payload->>'pullRequest' = $3::text and payload->>'onlyWithResult' = 'true'`,
+			issue, record.OutboxKindOutstandingDeliveryCheckRead, fmt.Sprint(pull)).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	withdrawFinalized := func(label string, pull int, merge string, otherDeliveries bool) {
+		t.Helper()
+		hint := finalized(pull, merge)
+		applyFinalized(hint)
+		applyFinalized(hint)
+		if count := pendingFinalizations(pull); count != 1 {
+			t.Errorf("%s: replayed event left %d pending reads, want 1", label, count)
+		} else {
+			t.Logf("%s: replayed event left one pending read", label)
+		}
+		if otherDeliveries {
+			applyFinalized(finalized(pull, merge))
+			if count := pendingFinalizations(pull); count != 1 {
+				t.Errorf("%s: another event for the same merge left %d pending reads, want 1", label, count)
+			} else {
+				t.Logf("%s: another event for the same merge left one pending read", label)
+			}
+		}
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = null where issue_key = $1 and number = $2`, issue, pull)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("withdraw %s#%d's attribution: %v, %v", repo, pull, tag, err)
+		}
+		state, err := client.ReadVerificationCloseState(ctx, issue, "")
+		if err != nil || state.State != "open" || (state.Verification != nil) != otherDeliveries {
+			t.Fatalf("%s: expected open issue with other deliveries = %t, got %+v, %v", label, otherDeliveries, state, err)
+		}
+		if state.Verification != nil && (len(state.Verification.Deliveries) == 0 || slices.ContainsFunc(state.Verification.Deliveries,
+			func(delivery dispatch.CloseVerificationDelivery) bool { return delivery.PullRequest == pull })) {
+			t.Fatalf("%s: expected only other deliveries, got %+v", label, state.Verification.Deliveries)
+		}
+		await(label)
+		if count := pendingFinalizations(pull); count != 0 {
+			t.Errorf("%s: %d reads still waiting after Dispatch withdrew attribution, want 0", label, count)
+		} else {
+			t.Logf("%s: zero reads waiting after Dispatch withdrew attribution", label)
+		}
+	}
+	withdrawFinalized("attribution-withdrawn-with-other-deliveries", 45, fourthMerge, true)
+	setMergeVisible(false, 42, 43)
+	withdrawFinalized("attribution-withdrawn-with-no-other-deliveries", 44, thirdMerge, false)
 	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
 		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
 	}

@@ -156,3 +156,23 @@ type OutstandingDeliveryCheckRead struct {
 func (OutstandingDeliveryCheckRead) OutboxKind() OutboxKind {
 	return OutboxKindOutstandingDeliveryCheckRead
 }
+
+func EnqueueFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, records Store, issue string, request OutstandingDeliveryCheckRead, at time.Time) error {
+	row, err := NewOutboxRow(issue, request, at)
+	if err != nil {
+		return err
+	}
+	var waiting bool
+	if err := tx.QueryRow(ctx, `select exists(select from outbox where kind = $1 and issue = $2
+		and lower(payload->>'repository') = lower($3)
+		and payload->>'pullRequest' = $4::int::text and payload->>'mergeCommit' = $5
+		and payload->>'onlyWithResult' = 'true' and (lease_until is null or lease_until <= $6))`,
+		string(row.Kind), issue, request.Repository, request.PullRequest, request.MergeCommit, at).Scan(&waiting); err != nil {
+		return fmt.Errorf("read whether verification of %s#%d at %s is already queued for %s: %w",
+			request.Repository, request.PullRequest, request.MergeCommit, issue, err)
+	}
+	if waiting {
+		return nil
+	}
+	return records.Enqueue(ctx, tx, row)
+}
