@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { realpathSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 
 const root = realpathSync(join(import.meta.dir, ".."));
@@ -33,21 +33,22 @@ test("every entry of the tsconfig.json include list matches a TypeScript file", 
   expect(empty).toEqual([]);
 });
 
-test("tsgo checks every file that the tsconfig.json include list matches", () => {
+// tsgo checks each root file of the tsconfig.json it reads, and `--showConfig` lists those roots
+// from the same parse without building the program. The native binary is the one the package's
+// `tsgo` command runs; calling it directly skips the `bun x` and Node.js launchers.
+test("tsgo takes every TypeScript file that the tsconfig.json include list matches as a file to check", async () => {
   expect(typeScriptMatches.length).toBeGreaterThan(0);
-  const listing = Bun.spawnSync(
-    [process.execPath, "x", "--no-install", "tsgo", "--noEmit", "--listFilesOnly"],
-    { cwd: root }
+  const preview = dirname(Bun.resolveSync("@typescript/native-preview/package.json", root));
+  // The package exports no path to its binary; its own launcher finds the binary with this file.
+  const { default: tsgoPath }: { default: () => string } = await import(
+    join(preview, "lib", "getExePath.js")
   );
-  expect(listing.stderr.toString()).toBe("");
-  expect(listing.exitCode).toBe(0);
-  const checked = new Set(
-    listing.stdout
-      .toString()
-      .split("\n")
-      .filter((file) => file.startsWith("/"))
-      .map((file) => realpathSync(file))
-  );
+  const shown = Bun.spawnSync([tsgoPath(), "--showConfig"], { cwd: root });
+  expect(shown.stderr.toString()).toBe("");
+  expect(shown.exitCode).toBe(0);
+  const { files } = JSON.parse(shown.stdout.toString()) as { files?: string[] };
+  expect(files?.length).toBeGreaterThan(0);
+  const checked = new Set(files?.map((file) => realpathSync(join(root, file))));
   const unchecked = typeScriptMatches
     .map((file) => realpathSync(file))
     .filter((file) => !checked.has(file))
