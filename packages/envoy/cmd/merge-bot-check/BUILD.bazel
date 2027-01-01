@@ -128,6 +128,7 @@ go_test(
         "required_set_profile_test.go",
         "required_set_test.go",
         "scratch_repository_test.go",
+        "staging_config_test.go",
         "staging_test.go",
         "staging_window_test.go",
         "strict_test.go",
