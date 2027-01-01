@@ -122,8 +122,23 @@ func TestARefusalWritesNothing(t *testing.T) {
 		{"a later version wrote a change of another form, to be written anew", func(w *world) {
 			bare(w)
 			w.damage(fmt.Sprintf(`{"v": %d, "change": [4], "state": 7}`, native.TransferVersion+1))
-		}, rewrite, unread("later_version: a later version of this command wrote the record. Use that version")},
-		{"a later version wrote the record, to be written anew", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferVersion+1)) }, rewrite, unread("later_version: a later version of this command wrote the record. Use that version")},
+		}, rewrite, unread(laterVersion)},
+		{"a later version wrote the record, to be written anew", func(w *world) { bare(w); w.damage(fmt.Sprintf(`{"v": %d}`, native.TransferVersion+1)) }, rewrite, unread(laterVersion)},
+		{"its way back is open", goingBack, sessionmove.Command{}, unread(laterVersion)},
+		{"its way back is open, to be written anew", goingBack, rewrite, unread(laterVersion)},
+		{"its way back is open under an escaped name of the version, to be written anew", func(w *world) {
+			bare(w)
+			goingBack(w)
+			w.damage(strings.Replace(string(w.raw), `"v"`, `"\u0076"`, 1))
+		}, rewrite, unread(laterVersion)},
+		{"it has gone back from native", func(w *world) {
+			w.movedBefore(morning.Add(-oldLogins))
+			w.store(backFromNative(w))
+		}, sessionmove.Command{}, unread(laterVersion)},
+		{"it has gone back from native, to be written anew", func(w *world) {
+			w.movedBefore(morning.Add(-oldLogins))
+			w.store(backFromNative(w))
+		}, rewrite, unread(laterVersion)},
 		{"the record of a change that the sign-in does not know, to be written anew", func(w *world) {
 			bare(w)
 			w.movedBefore(morning.Add(-oldLogins))
@@ -165,6 +180,23 @@ func TestARefusalWritesNothing(t *testing.T) {
 			}
 		}
 	}
+}
+
+const laterVersion = "later_version: a later version of this command wrote the record. Use that version"
+
+func goingBack(w *world) {
+	w.store(native.Transfer{
+		State: native.TransferOpen, SessionID: session, TransferID: otherMove, To: native.SideLegacy, OpenedAt: morning,
+		Run: otherMove, Log: w.log, Step: native.TransferStepAsk, StepSince: morning, PathLink: w.Link,
+		Request: &native.TransferRequest{To: native.SideLegacy, After: w.Link},
+	})
+}
+
+func backFromNative(w *world) native.Transfer {
+	record := w.record()
+	record.To, record.Kept = native.SideLegacy, false
+	record.Change.Start = &native.TransferStart{Seq: 41, Source: native.StartSourceNewSide, Log: record.Log, Topics: []string{"notifications.example.a"}}
+	return record
 }
 
 func unknown() native.Transfer {

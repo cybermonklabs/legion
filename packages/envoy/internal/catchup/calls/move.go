@@ -68,6 +68,9 @@ func endedMove(opened time.Time, change *native.TransferChange) moveRecord {
 		if opened.Before(record.began) {
 			record.began = opened
 		}
+		if !start.At.IsZero() {
+			record.began = start.At
+		}
 	}
 	return record
 }
