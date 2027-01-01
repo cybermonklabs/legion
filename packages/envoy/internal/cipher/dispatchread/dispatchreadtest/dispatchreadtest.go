@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// callers names the reader that presents a credential of each scheme: the judge trades for a
-// proof-bound token, and the broker's project reads present the broker's own account token.
 var callers = map[string]string{"DPoP": "judge", "Bearer": "project-access"}
 
 // Recorded serves the answers in testdata/file of the calling test's package, and gives the

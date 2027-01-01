@@ -13,12 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread/dispatchreadtest"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
-// permittingModel grants where the spec it is shown holds permission, or where the ask it is shown
-// names SHARED_KEY and is answered Yes, and denies everything else. shown gives the data of the calls
-// so far.
-func permittingModel(t *testing.T, permission string) (model Model, shown func() []Data) {
+func permittingModel(t *testing.T, permission, secret string) (model Model, shown func() []Data) {
 	t.Helper()
 	var mu sync.Mutex
 	var calls []Data
@@ -30,7 +30,7 @@ func permittingModel(t *testing.T, permission string) (model Model, shown func()
 		}
 		verdict := Deny
 		if data.Issue != nil && strings.Contains(data.Issue.Spec, permission) ||
-			data.Ask != nil && strings.Contains(data.Ask.Question, "SHARED_KEY") && slices.Equal(data.Ask.Selected, []string{"Yes"}) {
+			data.Ask != nil && strings.Contains(data.Ask.Question, secret) && slices.Equal(data.Ask.Selected, []string{"Yes"}) {
 			verdict = Grant
 		}
 		mu.Lock()
@@ -53,7 +53,8 @@ func permittingModel(t *testing.T, permission string) (model Model, shown func()
 func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *testing.T) {
 	t.Parallel()
 	const (
-		permission = "The release job may read SHARED_KEY."
+		secret     = "SHARED_KEY"
+		permission = "The release job may read " + secret + "."
 		allowed    = "00000000-0000-4000-8000-000000000001"
 		other      = "00000000-0000-4000-8000-000000000002"
 	)
@@ -77,13 +78,15 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 		{"an issue with an empty spec", "Release for BRK-3", bare, nil, false},
 		{"an issue with no spec document", "Release for BRK-4", issue("BRK-4", "No documents", "", false), nil, false},
 		{"a document named spec under another slug", "Release for BRK-5", issue("BRK-5", "Another document named spec", "", true), nil, false},
-		{"an answered ask that permits it", "Approved at dispatch://BRK-3/ask/" + allowed, bare, answered(allowed, "May the release job read SHARED_KEY?"), true},
+		{"an answered ask that permits it", "Approved at dispatch://BRK-3/ask/" + allowed, bare, answered(allowed, "May the release job read "+secret+"?"), true},
 		{"an answered ask on something else", "Approved at dispatch://BRK-3/ask/" + other, bare, answered(other, "May the release job ship?"), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			model, shown := permittingModel(t, permission)
+			model, shown := permittingModel(t, permission, secret)
 			machine, request := newRequests(), pending()
-			machine.policy, request.Reason = testPolicy(t), tc.reason
+			machine.policy = policytest.Current(t, memory.New(
+				policytest.Judged(policytest.Secret(secret, testApprover, policy.TierHuman, "v"), 900, testGuidance)))
+			request.Secrets, request.Decided, request.Reason = []string{secret}, []string{secret}, tc.reason
 			New(t.Context(), Options{Policy: machine.policy, Dispatch: dispatch, Model: model, Requests: machine}).consider(t.Context(), request)
 
 			if tc.granted {
@@ -93,6 +96,9 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 				}
 			} else if row, _ := theOneRefusal(t, machine); row["asked"] != true {
 				t.Fatalf("the refusal %v does not rest on the model's verdict", row)
+			}
+			if decided := machine.recordsDecided(); !slices.Equal(decided, []string{request.RecordID}) {
+				t.Fatalf("the judge decided the records %q, want %q alone", decided, request.RecordID)
 			}
 			calls := shown()
 			if len(calls) != 1 {
