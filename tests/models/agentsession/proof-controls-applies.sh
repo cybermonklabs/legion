@@ -33,6 +33,13 @@ done
 scratch_root=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/proof-controls.XXXXXXXX")
 trap 'rm -rf -- "$scratch_root"' EXIT
 export GIT_CEILING_DIRECTORIES=$scratch_root
+# in_scope PATCH LOG checks each hunk of PATCH against the tree in $scratch, given LOG, the output of
+# `git apply --check -v` there. A hunk must match exactly one place, the place git applied it. All its
+# edits must lie in one module, the one its header names if it has a header. A hunk in a file of
+# several modules, or one that git moved off its stated line, must have a header. git takes a hunk's
+# stated line whenever the hunk matches there, so a hunk whose text repeats elsewhere can land in the
+# wrong module with no offset at all. For each hunk it prints `<file> <hunk> <module>`, so the caller
+# can tell when a control moves a fault's edit.
 in_scope() {
   LC_ALL=C awk -v root="$scratch" -v name="${1##*/}" '
     function refuse(why) {
@@ -40,10 +47,16 @@ in_scope() {
       bad = 1
     }
     function load(file,   line, n, got) {
+      if (file in loaded) {
+        return
+      }
       loaded[file] = 1
       while ((got = (getline line < (root "/" file))) > 0) {
         text[file, ++n] = line
         where[file, line] = where[file, line] " " n
+        if (line ~ /^module /) {
+          modules[file]++
+        }
       }
       size[file] = n
       close(root "/" file)
@@ -51,11 +64,9 @@ in_scope() {
         refuse("names " file ", which this check cannot read")
       }
     }
-    # The scope of line at: the nearest line above it that starts a top-level definition.
+    # The module of line at: the nearest unindented line above it.
     function scope_at(file, at,   i, scope) {
-      if (!(file in loaded)) {
-        load(file)
-      }
+      load(file)
       scope = ""
       for (i = at - 1; i >= 1; i--) {
         if (text[file, i] ~ /^[A-Za-z_$]/) {
@@ -66,119 +77,170 @@ in_scope() {
       sub(/[ \t\r]+$/, "", scope)
       return scope
     }
+    # 1 when the pre-change lines of hunk k are the lines of file from line at on.
+    function matches_at(file, k, at, n,   j) {
+      if (at < 1 || at + n - 1 > size[file]) {
+        return 0
+      }
+      for (j = 1; j <= n; j++) {
+        if (text[file, at + j - 1] != pre[k, j]) {
+          return 0
+        }
+      }
+      return 1
+    }
     FNR == NR {
       if (old > 0 || new > 0) {
         c = substr($0, 1, 1)
-        if (c == "-") {
-          old--
-          pre[file, hunks, ++lines[file, hunks]] = substr($0, 2)
-        } else if (c == "+") {
+        if (c == "\\") {
+          next
+        }
+        if (c != " " && c != "-" && c != "+" && c != "") {
+          refuse("has a hunk line this check cannot read: " $0)
+        }
+        if (c != "-") {
           new--
-        } else if (c != "\\") {
+        }
+        # scope_at searches above the line it is given: a removed line is in the module that
+        # starts at or above it, an added line in the module above the gap it fills.
+        if (c == "+" || c == "-") {
+          edit[k, ++edits[k]] = line + (c == "-")
+        }
+        if (c != "+") {
           old--
-          new--
-          pre[file, hunks, ++lines[file, hunks]] = substr($0, 2)
+          pre[k, ++lines[k]] = substr($0, 2)
+          line++
         }
         next
       }
-      if (substr($0, 1, 4) == "+++ ") {
-        file = substr($0, 5)
-        sub(/\t.*/, "", file)
-        sub(/^b\//, "", file)
-        hunks = 0
+      if (substr($0, 1, 4) == "--- ") {
+        from_file = substr($0, 5)
+        sub(/\t.*/, "", from_file)
+        sub(/^a\//, "", from_file)
+      } else if (substr($0, 1, 4) == "+++ ") {
+        sections++
+        path[sections] = from_file == "/dev/null" ? "" : from_file
+        hunks[sections] = 0
       } else if (match($0, /^@@ -[0-9]+(,[0-9]+)? \+[0-9]+(,[0-9]+)? @@/)) {
         split(substr($0, 4, RLENGTH - 6), ranges, " ")
         o = split(substr(ranges[1], 2), from, ",")
         w = split(substr(ranges[2], 2), to, ",")
-        hunks++
-        start[file, hunks] = from[1] + 0
-        header[file, hunks] = substr($0, RLENGTH + 2)
+        hunks[sections]++
+        k = sections SUBSEP hunks[sections]
         old = o > 1 ? from[2] + 0 : 1
         new = w > 1 ? to[2] + 0 : 1
+        # A hunk that removes no line names the line it follows.
+        start[k] = from[1] + (old == 0)
+        header[k] = substr($0, RLENGTH + 2)
+        sub(/[ \t\r]+$/, "", header[k])
+        line = 0
+        total++
       }
       next
     }
     /^Checking patch .*\.\.\.$/ {
-      file = substr($0, 16, length($0) - 18)
+      section++
       next
     }
     /^Hunk #[0-9]+ succeeded at [0-9]+ \(offset -?[0-9]+ lines?\)\.$/ {
       split($0, word, " ")
-      hunk = substr(word[2], 2) + 0
-      offset = word[7] + 0
-      if (!((file, hunk) in start)) {
-        refuse("has git place hunk #" hunk " of " file ", which this check cannot find")
+      key = section SUBSEP (substr(word[2], 2) + 0)
+      if (!(key in start)) {
+        refuse("has git place " $0 ", which this check cannot find")
         next
       }
-      at = start[file, hunk] + offset
-      placed[file, hunk] = 1
-      if (header[file, hunk] == "") {
-        refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, and has no header to name its scope", hunk, file, at, offset))
-      } else if (index(scope_at(file, at), header[file, hunk]) != 1) {
-        refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, in `%s`, outside `%s`, the scope its header names", hunk, file, at, offset, scope_at(file, at), header[file, hunk]))
-      }
+      offset[key] = word[7] + 0
       next
     }
     /offset|succeeded/ {
       refuse("has a git line this check cannot read: " $0)
     }
     END {
-      # git prints no line for a hunk it places at its stated line, so the header of such a hunk
-      # is checked here. Each hunk must also match one place only: git takes the stated line when
-      # the hunk matches there, so a hunk whose text repeats can land in the wrong module with no
-      # offset at all.
-      for (key in start) {
-        split(key, part, SUBSEP)
-        file = part[1]
-        hunk = part[2] + 0
-        if (!(file in loaded)) {
-          load(file)
-        }
-        if (!((file, hunk) in placed) && header[file, hunk] != "" && index(scope_at(file, start[file, hunk]), header[file, hunk]) != 1) {
-          refuse(sprintf("hunk #%d of %s lands at its stated line %d, in `%s`, outside `%s`, the scope its header names", hunk, file, start[file, hunk], scope_at(file, start[file, hunk]), header[file, hunk]))
-        }
-        n = lines[file, hunk]
-        if (n == 0) {
-          continue
-        }
-        matches = 0
-        m = split(where[file, pre[file, hunk, 1]], candidate, " ")
-        for (c = 1; c <= m; c++) {
-          i = candidate[c] + 0
-          if (i + n - 1 > size[file]) {
+      if (total == 0) {
+        refuse("changes no line")
+      }
+      for (s = 1; s <= sections; s++) {
+        file = path[s]
+        for (h = 1; h <= hunks[s]; h++) {
+          k = s SUBSEP h
+          if (file == "") {
+            skipped++
             continue
           }
-          for (j = 2; j <= n && text[file, i + j - 1] == pre[file, hunk, j]; j++) {
+          at = start[k] + offset[k]
+          load(file)
+          matches = 0
+          m = split(where[file, pre[k, 1]], candidate, " ")
+          for (c = 1; c <= m; c++) {
+            matches += matches_at(file, k, candidate[c] + 0, lines[k])
           }
-          if (j > n) {
-            matches++
+          if (lines[k] == 0) {
+            refuse(sprintf("hunk #%d of %s has no context or removed line, so this check cannot place it", h, file))
+          } else if (matches != 1 || !matches_at(file, k, at, lines[k])) {
+            refuse(sprintf("hunk #%d of %s matches %d places in the file it patches, not exactly the one at line %d where git applies it", h, file, matches, at))
           }
+          scope = scope_at(file, at + edit[k, 1])
+          for (e = 2; e <= edits[k]; e++) {
+            if (scope_at(file, at + edit[k, e]) != scope) {
+              refuse(sprintf("hunk #%d of %s edits both `%s` and `%s`", h, file, scope, scope_at(file, at + edit[k, e])))
+              break
+            }
+          }
+          if (header[k] == "" && modules[file] > 1) {
+            refuse(sprintf("hunk #%d of %s has no header, and %s holds %d modules, so the hunk must name one", h, file, file, modules[file]))
+          } else if (header[k] == "" && offset[k] != 0) {
+            refuse(sprintf("hunk #%d of %s lands at line %d, %d lines from its stated line, and has no header to name its scope", h, file, at, offset[k]))
+          } else if (header[k] != "" && header[k] != scope) {
+            refuse(sprintf("hunk #%d of %s edits `%s` at line %d, %d lines from its stated line, outside `%s`, the scope its header names", h, file, scope, at, offset[k], header[k]))
+          }
+          printf "%s %d %s\n", file, h, scope
+          checked++
         }
-        if (matches != 1) {
-          refuse(sprintf("hunk #%d of %s matches %d places in the file it patches, not exactly one", hunk, file, matches))
-        }
+      }
+      if (checked != total - skipped) {
+        refuse(sprintf("checked %d of its %d hunks", checked, total - skipped))
       }
       exit bad
     }
   ' "$repo/$1" - <<<"$2"
 }
+check() {
+  git -C "$scratch" -c apply.ignoreWhitespace=no apply --check -v -- "$repo/$1" 2>&1
+}
+# The module each fault edits in the unpatched model, which no control may change.
+declare -A fault_scope
+scratch=$scratch_root/unpatched
+mkdir -p -- "$scratch/$model"
+cp -- "$model"/*.qnt "$scratch/$model/"
+for fault in "${faults[@]}"; do
+  if ! log=$(check "$fault"); then
+    printf 'proof-controls: registered fault %s does not apply to the unpatched model\n' "$fault" >&2
+    exit 1
+  fi
+  fault_scope[$fault]=$(in_scope "$fault" "$log") || exit 1
+done
 for patch in "${patches[@]}"; do
   name=${patch##*/}
   scratch=$scratch_root/${name%.patch}
   mkdir -p -- "$scratch/$model"
   cp -- "$model"/*.qnt "$scratch/$model/"
-  if ! log=$(git -C "$scratch" apply --check -v -- "$repo/$patch" 2>&1); then
+  if ! log=$(check "$patch"); then
     printf 'proof-controls: %s does not apply\n' "$name" >&2
     exit 1
   fi
-  in_scope "$patch" "$log" || exit 1
-  git -C "$scratch" apply -- "$repo/$patch"
+  in_scope "$patch" "$log" >/dev/null || exit 1
+  git -C "$scratch" -c apply.ignoreWhitespace=no apply -- "$repo/$patch"
   for fault in "${faults[@]}"; do
-    if ! log=$(git -C "$scratch" apply --check -v -- "$repo/$fault" 2>&1); then
+    if ! log=$(check "$fault"); then
       printf 'proof-controls: %s invalidates registered fault %s\n' "$name" "$fault" >&2
       exit 1
     fi
-    in_scope "$fault" "$log" || exit 1
+    scopes=$(in_scope "$fault" "$log") || exit 1
+    if [[ $scopes != "${fault_scope[$fault]}" ]]; then
+      printf 'proof-controls: %s moves an edit of registered fault %s to another module:\n%s\n' "$name" "$fault" \
+        "$(diff <(printf '%s\n' "${fault_scope[$fault]}") <(printf '%s\n' "$scopes"))" >&2
+      exit 1
+    fi
   done
-  printf 'proof-controls: %s applies and preserves all %s registered fault patches, each at one place and in the scope its hunk headers name\n' "$name" "${#faults[@]}"
+  printf 'proof-controls: %s applies and keeps all %s registered fault patches, each at one place and in its own module\n' "$name" "${#faults[@]}"
 done
