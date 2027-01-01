@@ -10,3 +10,5 @@ var LockInboxAgentRootsForTest = lockInboxAgentRoots
 var LockInboxAgentThreadsForTest = lockInboxAgentThreads
 
 var LockInboxThreadsForTest = lockInboxThreads
+
+var MarkedAgentStatesForTest = markedAgentStates

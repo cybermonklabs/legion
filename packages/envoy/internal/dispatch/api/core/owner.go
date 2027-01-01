@@ -87,18 +87,18 @@ const (
 	RefusesDeleted DeletedDocument = true
 )
 
-func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
+func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (Owner, error) {
 	artifact, err := LoadArtifactRowByID(ctx, q, id)
 	if err == nil && deleted == RefusesDeleted {
 		err = ArtifactDeletedError(artifact)
 	}
 	if err != nil {
-		return model.Artifact{}, Owner{}, err
+		return Owner{}, err
 	}
 	if err := RefuseNoProjectDocument(version, artifact); err != nil {
-		return model.Artifact{}, Owner{}, err
+		return Owner{}, err
 	}
-	return artifact, DocumentOwner(artifact.ID), nil
+	return DocumentOwner(artifact.ID), nil
 }
 
 // refuseNoProjectDocument answers the refusal of an artifact that is no project document, and nil
@@ -299,6 +299,6 @@ func IssueNotFoundOf(err error, key string) error {
 	return err
 }
 
-func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (Owner, error) {
 	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

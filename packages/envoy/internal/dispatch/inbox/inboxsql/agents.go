@@ -22,16 +22,16 @@ import "github.com/sjawhar/envoy/internal/dispatch/access"
 // (user_agent_comment_thread_dismissed's primary key, or its login/dismissed_at index when the
 // marks are what is read), the session's marks and the replies read by id.
 //
-// The definition of "a reply this login has not read in this session" is unread_replies.go's
-// (UnreadDirectRepliesCTE), which the Agents page's New replies badge and the conversation window
+// The definition of "a reply this login has not read in this session" is the one that the Agents
+// page's New replies badge (agentStatesQuery, api/inbox/agent_states.go) and the conversation window
 // read: a session's own reply under a root this person wrote to that session, newer than the
 // later of their read mark (user_agent_read, keyed on the canonical login $1) and their Clear
-// (user_agent_state, keyed on the raw actor id $2 - the asymmetry that file records), and not one
-// they have read by its id (user_agent_reply_read). The reads here ask that question of one root
-// at a time rather than of every root at once, and myAgentUnreadReplyTest is the one place this
+// (user_agent_state, keyed on the raw actor id $2 - the asymmetry that statement records), and not
+// one they have read by its id (user_agent_reply_read). The reads here ask that question of one root
+// at a time rather than of every agent at once, and myAgentUnreadReplyTest is the one place this
 // file spells it, so the two can differ in what they cost and not in what they mean.
 //
-// Parameters are UnreadDirectRepliesCTE's own (UnreadDirectRepliesArgs), so the first free one is
+// Parameters are core.UnreadDirectRepliesArgs, so the first free one is
 // $4, the number of rows a page read takes (null for every row), and a Dismissed page resumes from
 // $5 and $6; a count read binds neither.
 
@@ -49,9 +49,9 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// MyAgentMarks is every session this person has a read mark or a Clear for, which is
-// UnreadDirectRepliesCTE's own direct_marks: the canonical login keys the read mark and the raw
-// actor id the Clear, the asymmetry that file records. It is materialized and read once per
+// MyAgentMarks is every session this person has a read mark or a Clear for: the canonical login
+// keys the read mark and the raw actor id the Clear, the asymmetry that agentStatesQuery
+// (api/inbox/agent_states.go) records. It is materialized and read once per
 // statement rather than per root - a person has a row here per session they have ever read or
 // cleared, a handful, where the roots are every direct post they ever sent.
 const MyAgentMarks = `
