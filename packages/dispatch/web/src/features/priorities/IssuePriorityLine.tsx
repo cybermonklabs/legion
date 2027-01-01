@@ -47,6 +47,8 @@ export function savingPriorityTriggerName(
 
 const AFTER_CHIP =
   "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3";
+const SIGN_AFTER_CHIP =
+  "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+*_&]:w-5";
 
 interface Draft {
   readonly ids: string[];
@@ -176,7 +178,7 @@ export function IssuePriorityLine({
         triggerLook="plain"
       >
         {page === null ? (
-          <span>+</span>
+          <span className={SIGN_AFTER_CHIP}>+</span>
         ) : (
           <span className={pageMutedText} {...page.pageChrome}>
             {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}
