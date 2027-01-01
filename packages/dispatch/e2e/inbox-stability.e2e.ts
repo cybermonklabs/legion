@@ -148,7 +148,7 @@ test("a row being typed into keeps its draft when an agent's progress note flips
     const row = inboxRow(page, target.ask.id);
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await centreRow(row);
-    const field = (await askCard(page, target.ask.id)).getByLabel("Ask a question back");
+    const field = (await askCard(page, target.ask.id)).getByLabel("Reply or answer");
     await field.click();
     await field.fill("Ship it once the audit lands");
     const scrolled = await listScrollTop(page);
@@ -171,7 +171,7 @@ test("a row being typed into keeps its draft when an agent's progress note flips
   }
 });
 
-test("the reader's own Ask back leaves the view still and holds the row only where their hand is", async ({
+test("the reader's own Reply leaves the view still and holds the row only where their hand is", async ({
   browser,
 }) => {
   const target = await seedBothSections();
@@ -184,16 +184,16 @@ test("the reader's own Ask back leaves the view still and holds the row only whe
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await centreRow(row);
     const card = await askCard(page, target.ask.id);
-    const field = card.getByLabel("Ask a question back");
+    const field = card.getByLabel("Reply or answer");
     await field.click();
     await field.fill("Ship what, exactly?");
-    const askBack = card.locator("[data-ask-action]");
-    await expect(askBack).toHaveText("Ask back");
-    await askBack.hover();
+    const reply = card.locator("[data-ask-reply]");
+    await expect(reply).toHaveText("Reply");
+    await reply.hover();
     const scrolled = await listScrollTop(page);
     expect(scrolled).toBeGreaterThan(0);
 
-    await askBack.click();
+    await reply.click();
     await expect(
       card.getByTestId(`thread-${target.ask.id}`).getByText("Ship what, exactly?")
     ).toBeVisible();

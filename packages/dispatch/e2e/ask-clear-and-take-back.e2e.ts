@@ -1,8 +1,9 @@
-/** @stack real A picked option clears before sending, so words alone go as a reply and record no
- *  answer; and the person who answered takes the answer back, which opens the ask again and marks
- *  the answer taken back in the history, the answer ledger and the issue's History and Activity,
- *  and an answer given again stands beside it. What the asking session receives is read off the
- *  bus in e2e/ask-take-back.bus.e2e.ts. */
+/** @stack real Typed words become an ask's answer only when the person presses Answer: with Other
+ *  picked, or on a free-text ask, Reply and Ctrl/Cmd+Enter post them as a reply and record no
+ *  answer, and a picked option clears so that Reply sends words alone; and the person who answered
+ *  takes the answer back, which opens the ask again and marks the answer taken back in the history,
+ *  the answer ledger and the issue's History and Activity, and an answer given again stands beside
+ *  it. What the asking session receives is read off the bus in e2e/ask-take-back.bus.e2e.ts. */
 
 import { baseUrl, createIssue, e2eAgentToken, getAsk, listMyAnswers, userHeaders } from "./api";
 import {
@@ -30,6 +31,61 @@ const WORDS = "Audit first; the mirror is stale.";
 const WORDS_AGAIN = "Move first; the audit runs after.";
 
 const TOOK_BACK = "took back the answer to";
+
+const NO_PICK = "Pick an option first.";
+
+const QUOTED_WORDS = [
+  "> Then the provider has a request that is not in the log.",
+  "",
+  "yeah, but so what? Nobody receives the reply.",
+  "",
+  "> - An attacker can use this only if he can stop the gateway immediately after his request.",
+  "",
+  "Explain",
+].join("\n");
+
+const FREE_REPLY = "After the freeze.";
+
+const FREE_ANSWER = "Ship it after the freeze.";
+
+async function writesOn(askId: string) {
+  const read = await getAsk(askId);
+  return {
+    answer: read.ask.answer ?? null,
+    answers: (read.answers ?? []).length,
+    replies: (read.replies ?? []).map((reply) => reply.body),
+    state: read.ask.state,
+  };
+}
+
+async function expectReplyOnly(askId: string, words: string, how: string): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const written = await writesOn(askId);
+        return written.answers + written.replies.length;
+      },
+      { message: `${how} sends a write` }
+    )
+    .toBeGreaterThan(0);
+  const written = await writesOn(askId);
+  expect(
+    { answer: written.answer, answers: written.answers, state: written.state },
+    `${how} records no answer and leaves the ask open`
+  ).toEqual({ answer: null, answers: 0, state: "open" });
+  expect(written.replies, `${how} posts the words as the ask's reply`).toEqual([words]);
+}
+
+async function expectAnswered(askId: string, words: string, how: string): Promise<void> {
+  await expect
+    .poll(async () => (await getAsk(askId)).ask.state, { message: `${how} records an answer` })
+    .toBe("answered");
+  const read = await getAsk(askId);
+  expect(
+    { selected: read.ask.answer?.selected ?? [], text: read.ask.answer?.text },
+    `${how} records the words as the answer with no option`
+  ).toEqual({ selected: [], text: words });
+}
 
 async function openCard(
   page: Page,
@@ -181,13 +237,15 @@ for (const width of WIDTHS) {
         await expect(option).not.toBeChecked();
         await expect(option).toBeFocused();
         await expect(card.getByRole("button", { name: "Clear selection" })).toHaveCount(0);
-        await expect(action).toHaveText("Ask back");
+        await expect(action).toHaveText("Answer");
+        await expect(action).toHaveAccessibleDescription(NO_PICK);
+        await expect(card.locator("[data-ask-reply]")).toHaveText("Reply");
         await testInfo.attach(`cleared-${surface}-${width}`, {
           body: await page.screenshot(),
           contentType: "image/png",
         });
 
-        await action.click();
+        await card.locator("[data-ask-reply]").click();
         await expect
           .poll(async () => {
             const read = await getAsk(seeded.askId);
@@ -313,13 +371,15 @@ for (const width of WIDTHS) {
       await expect(option).not.toBeChecked();
       await expect(option).toBeFocused();
       await expect(question.getByRole("button", { name: "Clear selection" })).toHaveCount(0);
-      await expect(action).toHaveText("Ask back");
+      await expect(action).toHaveText("Answer");
+      await expect(action).toHaveAccessibleDescription(NO_PICK);
+      await expect(question.locator("[data-ask-reply]")).toHaveText("Reply");
       await testInfo.attach(`cleared-the-tree-${width}`, {
         body: await page.screenshot(),
         contentType: "image/png",
       });
 
-      await action.click();
+      await question.locator("[data-ask-reply]").click();
       await expect
         .poll(async () => {
           const read = await getAsk(seeded.askId);
@@ -337,6 +397,119 @@ for (const width of WIDTHS) {
           state: "open",
         });
       await testInfo.attach(`replied-the-tree-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Ctrl+Enter (Cmd+Enter on macOS) posts words that open with a quoted line as a reply, records no answer, and keeps Other picked`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openCard(page, "reading pane", seeded, width);
+      const other = card.getByRole("radio", { exact: true, name: "Other" });
+      await other.check();
+      const box = card.locator("textarea[data-ask-answer]");
+      await box.fill(QUOTED_WORDS);
+      await box.press("ControlOrMeta+Enter");
+      await expectReplyOnly(seeded.askId, QUOTED_WORDS, "Ctrl+Enter with Other picked");
+
+      await expect(card).toContainText("Nobody receives the reply.");
+      await expect(other).toBeChecked();
+      await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
+      await testInfo.attach(`other-key-reply-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Reply posts the typed words as a reply and records no answer`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openCard(page, "reading pane", seeded, width);
+      const other = card.getByRole("radio", { exact: true, name: "Other" });
+      await other.check();
+      await card.locator("textarea[data-ask-answer]").fill(QUOTED_WORDS);
+      const reply = card.locator("[data-ask-reply]");
+      await expect(reply).toHaveText("Reply");
+      await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
+      await testInfo.attach(`other-reply-button-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await reply.click();
+      await expectReplyOnly(seeded.askId, QUOTED_WORDS, "Reply with Other picked");
+      await expect(other).toBeChecked();
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`at ${width} px in the Inbox, with Other picked on a one-choice ask, Answer records the typed words as the answer with no option picked`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openCard(page, "reading pane", seeded, width);
+      await card.getByRole("radio", { exact: true, name: "Other" }).check();
+      await card.locator("textarea[data-ask-answer]").fill(QUOTED_WORDS);
+      await card.locator("[data-ask-action]").click();
+      await expectAnswered(seeded.askId, QUOTED_WORDS, "Answer with Other picked");
+      expect((await writesOn(seeded.askId)).replies, "Answer posts no reply").toEqual([]);
+      await testInfo.attach(`other-answered-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+    } finally {
+      await alice.close();
+    }
+  });
+
+  test(`at ${width} px in the Inbox, on a free-text ask, Ctrl+Enter (Cmd+Enter on macOS) posts the typed words as a reply with no answer, and Answer then records the answer`, async ({
+    browser,
+  }, testInfo) => {
+    await seedProject();
+    const seeded = await seedSurface("reading pane", { options: [] });
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const card = await openCard(page, "reading pane", seeded, width);
+      const box = card.locator("textarea[data-ask-answer]");
+      await box.fill(FREE_REPLY);
+      await box.press("ControlOrMeta+Enter");
+      await expectReplyOnly(seeded.askId, FREE_REPLY, "Ctrl+Enter on a free-text ask");
+      await expect(card.locator("[data-ask-reply]")).toHaveText("Reply");
+      await testInfo.attach(`free-text-replied-${width}`, {
+        body: await page.screenshot(),
+        contentType: "image/png",
+      });
+
+      await box.fill(FREE_ANSWER);
+      await card.locator("[data-ask-action]").click();
+      await expectAnswered(seeded.askId, FREE_ANSWER, "Answer on a free-text ask");
+      expect((await writesOn(seeded.askId)).replies, "Answer posts no second reply").toEqual([
+        FREE_REPLY,
+      ]);
+      await testInfo.attach(`free-text-answered-${width}`, {
         body: await page.screenshot(),
         contentType: "image/png",
       });

@@ -9,32 +9,32 @@ import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import {
   answerDraft,
   answerDraftsSignedIn,
-  markAnswerQuestionBack,
+  markAnswerReply,
   resetAnswerDrafts,
   setAnswerDraft,
-  useAnswerQuestionBack,
+  useAnswerReply,
 } from "./answer-drafts";
 
 const ASK = "ask-with-no-form";
 const WORDS = "Which region?";
 
-function questionBack(): string | undefined {
-  const { result, unmount } = renderHook(() => useAnswerQuestionBack(ASK));
+function draftReply(): string | undefined {
+  const { result, unmount } = renderHook(() => useAnswerReply(ASK));
   unmount();
   return result.current;
 }
 
-async function askedBack(answer: () => Promise<unknown>): Promise<Writes> {
+async function replied(answer: () => Promise<unknown>): Promise<Writes> {
   const writes = writesOf(signedInClient());
   resetAnswerDrafts();
   answerDraftsSignedIn("alice");
   setAnswerDraft(ASK, WORDS);
-  markAnswerQuestionBack(ASK, WORDS);
+  markAnswerReply(ASK, WORDS);
   await writes
     .run({
       detail: null,
       kind: plainWrite,
-      label: "Question back",
+      label: "Reply",
       made: "sent",
       method: "POST",
       presentation: "indicator",
@@ -52,11 +52,11 @@ async function askedBack(answer: () => Promise<unknown>): Promise<Writes> {
   return writes;
 }
 
-test("a question back that lands while no form of its ask is drawn leaves no words in the answer box", async () => {
-  const writes = await askedBack(() => Promise.resolve({}));
+test("an ask reply that lands while no form of its ask is drawn leaves no words in the answer box", async () => {
+  const writes = await replied(() => Promise.resolve({}));
   try {
-    expect({ questionBack: questionBack(), text: answerDraft(ASK) }).toEqual({
-      questionBack: undefined,
+    expect({ reply: draftReply(), text: answerDraft(ASK) }).toEqual({
+      reply: undefined,
       text: "",
     });
   } finally {
@@ -64,17 +64,17 @@ test("a question back that lands while no form of its ask is drawn leaves no wor
   }
 });
 
-test("Discard on a refused question back leaves its words in the answer box as an answer", async () => {
-  const writes = await askedBack(() =>
+test("Discard on a refused ask reply leaves its words in the answer box as an answer", async () => {
+  const writes = await replied(() =>
     Promise.reject(new ApiError(422, { code: "COMMENT_INVALID", error: "no" }))
   );
   try {
     const refused = writes.rows().find((write) => write.status === "refused");
-    if (refused === undefined) throw new Error("no refused question back");
-    expect(questionBack()).toBe(WORDS);
+    if (refused === undefined) throw new Error("no refused ask reply");
+    expect(draftReply()).toBe(WORDS);
     expect(discardWrite(writes, refused)).toBe(true);
-    expect({ questionBack: questionBack(), text: answerDraft(ASK) }).toEqual({
-      questionBack: "",
+    expect({ reply: draftReply(), text: answerDraft(ASK) }).toEqual({
+      reply: "",
       text: WORDS,
     });
   } finally {

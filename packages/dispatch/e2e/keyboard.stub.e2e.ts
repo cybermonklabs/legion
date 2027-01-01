@@ -136,7 +136,7 @@ inboxTest(
     await expect(pane.getByRole("radio", { name: "Ship" })).not.toBeChecked();
 
     await page.keyboard.press("Enter");
-    const answer = pane.getByRole("textbox", { name: "Your answer" });
+    const answer = pane.getByRole("textbox", { name: "Reply or answer" });
     await expect(answer).toBeFocused();
     await page.keyboard.type("j?");
     await expect(answer).toHaveValue("j?");

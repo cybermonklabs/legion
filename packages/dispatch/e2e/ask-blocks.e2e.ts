@@ -95,8 +95,9 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     await expect(hosted.getByRole("radio")).toHaveCount(3);
     const answer = hosted.locator("[data-ask-answer]");
     const submit = hosted.locator("[data-ask-action]");
-    await expect(submit).toHaveText("Ask back");
+    await expect(submit).toHaveText("Answer");
     await expect(submit).toBeDisabled();
+    await expect(submit).toHaveAccessibleDescription("Pick an option first.");
     await pickOption(hosted, "Ship Release it");
     await expect(submit).toHaveText("Answer");
     await answer.fill("Yes.");
@@ -104,7 +105,7 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
     await expect(answer).toHaveValue("Yes.\n");
     await expect(ask).not.toContainText("Answered by");
     await expect(submit).toBeEnabled();
-    await answer.press("Control+Enter");
+    await answer.press("Control+Shift+Enter");
     await expect(ask).toContainText("Answered by alice");
     await expect(ask.locator('ul[aria-label="Options"] li[data-selected="true"]')).toContainText(
       "Ship"
@@ -116,14 +117,14 @@ test("agentWrittenAskBlockAppearsAndAnswersInPlace", async ({ browser }, testInf
   }
 });
 
-test("a reader asks back from a decision block: the question threads under the block, the decision stays open, and the Inbox row shows the reply", async ({
+test("a reader replies from a decision block: the reply threads under the block, the decision stays open, and the Inbox row shows the reply", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
     spec: "## Specification\n\nContext before the decision.\n",
-    title: "Ask back in a spec",
+    title: "Reply in a spec",
   });
   await editArtifact(
     issue.primary_artifact_id,
@@ -151,18 +152,18 @@ test("a reader asks back from a decision block: the question threads under the b
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = await expectHosted(block);
     await expect(block.getByRole("button", { name: /repl/ })).toHaveCount(0);
-    const askBack = hosted.locator("[data-ask-action]");
-    await expect(askBack).toHaveText("Ask back");
-    await expect(askBack).toBeDisabled();
-    await hosted.getByLabel("Ask a question back").fill(question);
-    await expect(askBack).toBeEnabled();
+    const reply = hosted.locator("[data-ask-reply]");
+    await expect(reply).toHaveText("Reply");
+    await expect(reply).toBeDisabled();
+    await hosted.getByLabel("Reply or answer").fill(question);
+    await expect(reply).toBeEnabled();
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
-      path: testInfo.outputPath(`askback-composer-${testInfo.project.name}.png`),
+      path: testInfo.outputPath(`reply-composer-${testInfo.project.name}.png`),
     });
-    await askBack.click();
+    await reply.click();
 
-    await expect(hosted.getByLabel("Ask a question back")).toHaveValue("");
+    await expect(hosted.getByLabel("Reply or answer")).toHaveValue("");
     const thread = block.getByTestId(`thread-${blockAsk.id}`);
     await expect(thread).toContainText(questionLead);
     await expect(thread.locator(".dispatch-markdown ul")).toHaveCSS("list-style-type", "disc");
@@ -170,7 +171,7 @@ test("a reader asks back from a decision block: the question threads under the b
     const code = thread.locator(".dispatch-markdown pre code");
     await expect(code).toHaveCSS("font-size", "12px");
     await expect(code).toHaveCSS("line-height", "20px");
-    await expect(hosted.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
+    await expect(reply).toBeVisible();
     await expect(block).not.toContainText("Answered by");
     await expect(block.getByTestId(`turn-${blockAsk.id}`)).toHaveText(
       "Waiting on session:e2e-seed…"
@@ -183,7 +184,7 @@ test("a reader asks back from a decision block: the question threads under the b
       });
     await block.scrollIntoViewIfNeeded();
     await block.screenshot({
-      path: testInfo.outputPath(`askback-reply-${testInfo.project.name}.png`),
+      path: testInfo.outputPath(`reply-thread-${testInfo.project.name}.png`),
     });
 
     await navigateInApp(page, "/");
@@ -332,7 +333,7 @@ test("a failed in-document decision answer reports inside the failed block and c
     const errors = await alertsIn(page);
     await expect(errors).toHaveCount(0);
     await pickOption(hosted, "Other");
-    await hosted.getByLabel("Your answer").fill("Ship after review.");
+    await hosted.getByLabel("Reply or answer").fill("Ship after review.");
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     const error = hosted.getByRole("alert");
     await expect(error).toContainText("Dispatch refused the answer");
@@ -501,8 +502,9 @@ test("decision blocks read as urgency-accented cards in the document and its ver
     await expect(storageCard.getByRole("radio")).toHaveCount(3);
     await expect(storageCard.getByText("Reuse the existing cluster")).toBeVisible();
     const storageAction = storageCard.locator("[data-ask-action]");
-    await expect(storageAction).toHaveText("Ask back");
+    await expect(storageAction).toHaveText("Answer");
     await expect(storageAction).toBeDisabled();
+    await expect(storageAction).toHaveAccessibleDescription("Pick an option first.");
     await pickOption(storageCard, "Postgres Reuse the existing cluster");
     await expect(storageAction).toHaveText("Answer");
     await expect(storageCard.getByRole("button", { exact: true, name: "Answer" })).toBeEnabled();

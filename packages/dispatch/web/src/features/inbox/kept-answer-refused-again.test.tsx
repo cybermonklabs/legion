@@ -170,13 +170,13 @@ test.each([...KEPT_ORDERS])(
 );
 
 test.each([...KEPT_ORDERS])(
-  "a question back kept over a reload says on a card of its own what its row in Pending changes says, sent again by $order",
+  "an ask reply kept over a reload says on a card of its own what its row in Pending changes says, sent again by $order",
   async ({ steps }) => {
     const comments = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
     await withKeptWrite(
       "a card of its own",
       {
-        label: "Question back on “Which approach?”",
+        label: "Reply on “Which approach?”",
         request: askCommentRequest(asked, "Ship what, exactly?"),
         subject: "clarification:ask-a",
       },
@@ -185,7 +185,7 @@ test.each([...KEPT_ORDERS])(
         await onFakeClock(() =>
           walkKeptRefusals({
             client,
-            doubt: "Dispatch has not confirmed your clarification: it may have been sent.",
+            doubt: "Dispatch has not confirmed your reply: it may have been sent.",
             place: () => place,
             sent: comments,
             steps,
@@ -360,7 +360,7 @@ test("Answer pressed anew takes the place of a kept answer that Dispatch refused
     expect(writesOf(client).rows()).toMatchObject([{ status: "refused" }]);
 
     answers.mockImplementation(() => new Promise<never>(() => {}));
-    await user.type(within(place).getByLabelText("Your answer"), " Then tell me.");
+    await user.type(within(place).getByLabelText("Reply or answer"), " Then tell me.");
     await user.click(within(place).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(writesOf(client).rows()).toMatchObject([{ status: "sending" }]));
     expect(within(place).queryByRole("alert")).toBeNull();
@@ -399,7 +399,7 @@ async function expectOwnAnswer(note: string, pick: "Approve" | "Request changes"
   await waitFor(() => expect(pane().textContent).toContain(specFormRefusalBody.refusal));
   expect(pane().textContent?.includes(NEXT_STEP)).toBe(pick === "Request changes");
   expect(within(pane()).getByRole("radio", { name: pick })).toBeChecked();
-  const label = pick === "Approve" ? "Note (optional)" : "Reason (required)";
+  const label = pick === "Approve" ? "Reply or answer" : "Reason (required)";
   expect(within(pane()).getByLabelText(label)).toHaveValue(note);
 }
 
@@ -652,7 +652,7 @@ test("findings about an older version, asked again from Pending changes, put not
       await waitFor(() => expect(listed().textContent).toContain(specFormRefusalBody.refusal));
       expect(place.textContent).not.toContain(specFormRefusalBody.refusal);
       expect(within(place).getByRole("radio", { name: "Approve" })).toBeChecked();
-      expect(within(place).getByLabelText("Note (optional)")).toHaveValue("");
+      expect(within(place).getByLabelText("Reply or answer")).toHaveValue("");
     },
     approval
   );

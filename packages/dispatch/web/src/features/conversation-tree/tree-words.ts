@@ -81,7 +81,7 @@ export const TREE_WORDS = {
   takenBack: "Taken back by its writer.",
   by: "by",
   treeLabel: "Conversation tree",
-  askedBack: "asked back",
+  replied: "replied",
   waits: "waits for you",
   writeLabel: {
     accept: "Accept the proposal",

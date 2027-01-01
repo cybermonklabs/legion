@@ -697,7 +697,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
-    expect(within(needsYou).getByLabelText("Ask a question back")).toBeInTheDocument();
+    expect(within(needsYou).getByLabelText("Reply or answer")).toBeInTheDocument();
     expect(
       within(needsYou).queryByText("Add a note or answer in your own words", { exact: true })
     ).not.toBeInTheDocument();

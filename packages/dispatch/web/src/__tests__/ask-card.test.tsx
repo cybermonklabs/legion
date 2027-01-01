@@ -1,13 +1,12 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { RenderResult } from "@testing-library/react";
 import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./press-places";
 
 pressEachControlAtItsOwnPlace();
 
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
@@ -172,11 +171,6 @@ function reviewedDocument(document: {
     slug,
     versions: [],
   };
-}
-
-async function chooseAskBack(user: UserEvent, view: RenderResult): Promise<void> {
-  await user.click(view.getByRole("button", { name: "More actions" }));
-  await user.click(await view.findByRole("menuitem", { name: "Ask back" }));
 }
 
 function nextTabStop(from: Element): HTMLElement | undefined {
@@ -625,7 +619,7 @@ test("two AskCard instances for the same ask keep independently labeled answer f
   try {
     const fields = [...view.container.querySelectorAll("[data-ask-answer]")];
     expect(fields).toHaveLength(2);
-    for (const field of fields) expect(field).toHaveAccessibleName("Your answer");
+    for (const field of fields) expect(field).toHaveAccessibleName("Reply or answer");
   } finally {
     view.unmount();
   }
@@ -657,7 +651,7 @@ test("AskCard keeps the backlink control its count earned after an answer", asyn
 
   try {
     expect(view.getByRole("button", { name: "Referenced by (2)" })).toBeTruthy();
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Ship it.");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(view.getByText("Ship it.")).toBeTruthy());
@@ -712,14 +706,14 @@ test("AskCard submits the selected single option with the revision the human rev
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const answer = view.getByLabelText("Ask a question back");
-    expect(answer).toHaveAttribute("placeholder", "Ask a question back");
-    const askBack = view.getByRole("button", { name: "Ask back" });
-    expect(askBack.getAttribute("aria-disabled")).toBe("true");
-    expect(askBack.getAttribute("title")).toBe("Write something first.");
+    const answer = view.getByLabelText("Reply or answer");
+    expect(answer).toHaveAttribute("placeholder", "Write a reply or an answer");
+    const reply = view.getByRole("button", { name: "Reply" });
+    expect(reply.getAttribute("aria-disabled")).toBe("true");
+    expect(reply.getAttribute("title")).toBe("Write something first.");
 
     await user.click(await view.findByRole("radio", { name: "Ship" }));
-    expect(answer).toHaveAttribute("placeholder", "Add a note (optional)");
+    expect(answer).toHaveAttribute("placeholder", "Write a reply or an answer");
     const submit = view.getByRole("button", { name: "Answer" });
     expect(submit).not.toHaveAttribute("aria-disabled");
     await user.click(submit);
@@ -760,7 +754,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
 
   try {
     await waitFor(() => expect(queryClient.getQueryState(["whoami"])?.status).toBe("error"));
-    const answer = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    const answer = view.getByLabelText("Reply or answer") as HTMLTextAreaElement;
     await user.click(answer);
     await user.paste("This one");
     // user-event's paste carries text, never the file this row uploads.
@@ -773,7 +767,7 @@ test("AskCard writes a picture pasted into its answer as an inline picture, and 
     await user.click(held);
     expect(held).toHaveFocus();
     await user.click(answer);
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await tick(20);
     expect(submitted).toEqual([]);
     expect(uploadArtifact.mock.calls[0]?.[0]).toEqual({ issue: "CORE-1" });
@@ -864,7 +858,7 @@ test("AskCard submits free-text without inventing a selected option", async () =
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Take the third path");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -878,7 +872,7 @@ test("AskCard submits free-text without inventing a selected option", async () =
   }
 });
 
-test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
+test("AskCard sends the answer on Ctrl+Shift+Enter but not on plain Enter", async () => {
   const user = userEvent.setup();
   const submitted: AnswerAskInput[] = [];
   const input = ask();
@@ -889,12 +883,12 @@ test("AskCard submits on Ctrl+Enter but not on plain Enter", async () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const field = view.getByLabelText("Your answer");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Take the third path");
     await user.keyboard("{Enter}");
     expect(submitted).toEqual([]);
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
 
     await waitFor(() =>
       expect(submitted).toEqual([
@@ -921,7 +915,7 @@ test("AskCard submits a selected Other option with free text", async () => {
     await user.click(other);
     const submit = view.getByRole("button", { name: "Answer" });
     expect(submit).toHaveAttribute("aria-disabled", "true");
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Try a hybrid");
     expect(submit).not.toHaveAttribute("aria-disabled");
     await user.click(submit);
@@ -934,7 +928,7 @@ test("AskCard submits a selected Other option with free text", async () => {
   }
 });
 
-test("AskCard asks back in one press on an ask with options, without closing the ask", async () => {
+test("AskCard replies in one press on an ask with options, without closing the ask", async () => {
   const user = userEvent.setup();
   const answerCalls: AnswerAskInput[] = [];
   const replyCalls: Array<{ issueKey: string; input: CreateCommentInput }> = [];
@@ -951,10 +945,12 @@ test("AskCard asks back in one press on an ask with options, without closing the
 
   try {
     await view.findByRole("radio", { name: "Ship" });
-    await user.click(view.getByLabelText("Ask a question back"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("How does this fit our release plan?");
-    expect(view.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    expect(view.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
+      "Pick an option first."
+    );
+    await user.click(view.getByRole("button", { name: "Reply" }));
 
     await waitFor(() =>
       expect(replyCalls).toEqual([
@@ -975,7 +971,7 @@ test("AskCard asks back in one press on an ask with options, without closing the
   }
 });
 
-test("AskCard's modified Enter sends a question back with no option picked, and the answer once one is", async () => {
+test("AskCard's Ctrl+Enter sends a reply whether or not an option is picked, and Ctrl+Shift+Enter sends the answer", async () => {
   const user = userEvent.setup();
   const answerCalls: AnswerAskInput[] = [];
   const replyCalls: CreateCommentInput[] = [];
@@ -992,7 +988,7 @@ test("AskCard's modified Enter sends a question back with no option picked, and 
 
   try {
     await view.findByRole("radio", { name: "Ship" });
-    const field = view.getByLabelText("Ask a question back");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Why wait?");
     await user.keyboard("{Control>}{Enter}{/Control}");
@@ -1003,20 +999,29 @@ test("AskCard's modified Enter sends a question back with no option picked, and 
     await user.click(view.getByRole("radio", { name: "Ship" }));
     expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
     await user.click(field);
-    await user.paste("After the freeze.");
+    await user.paste("Is QA done?");
     await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(replyCalls).toHaveLength(2));
+    expect(replyCalls[1]).toEqual({ ask_id: "ask-1", body: "Is QA done?" });
+    await waitFor(() => expect(field).toHaveProperty("value", ""));
+    expect(view.getByRole("radio", { name: "Ship" })).toBeChecked();
+    expect(answerCalls).toEqual([]);
+
+    await user.click(field);
+    await user.paste("After the freeze.");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() =>
       expect(answerCalls).toEqual([
         { selected: ["Ship"], text: "After the freeze.", expected_edited_at: null },
       ])
     );
-    expect(replyCalls).toHaveLength(1);
+    expect(replyCalls).toHaveLength(2);
   } finally {
     view.unmount();
   }
 });
 
-test("AskCard asks back on an approval request until Approve or Request changes is picked", async () => {
+test("AskCard replies on an approval request before and after Approve is picked", async () => {
   const user = userEvent.setup();
   const replyCalls: CreateCommentInput[] = [];
   const input = ask({
@@ -1032,22 +1037,22 @@ test("AskCard asks back on an approval request until Approve or Request changes 
 
   try {
     await view.findByRole("radio", { name: "Approve" });
-    await user.click(view.getByLabelText("Ask a question back"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Which version should I read?");
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "Reply" }));
     await waitFor(() =>
       expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which version should I read?" }])
     );
 
     await user.click(view.getByRole("radio", { name: "Approve" }));
     expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+    expect(view.getByRole("button", { name: "Reply" })).toBeTruthy();
   } finally {
     view.unmount();
   }
 });
 
-test("AskCard gives Ask back instead the focus once, and a later render leaves the focus where the reader moved it", async () => {
+test("AskCard gives Reply instead the focus once, and a later render leaves the focus where the reader moved it", async () => {
   const user = userEvent.setup();
   const input = ask();
   const getAskThread = emptyThread(input);
@@ -1055,10 +1060,10 @@ test("AskCard gives Ask back instead the focus once, and a later render leaves t
   const { queryClient, view } = renderCard(card());
 
   try {
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Why wait?");
     await user.click(view.getByRole("button", { name: "Answer" }));
-    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    const instead = await view.findByRole("button", { name: "Reply instead" });
     expect(instead).toHaveFocus();
     await user.tab();
     const anyway = view.getByRole("button", { name: "Answer with it anyway" });
@@ -1069,7 +1074,7 @@ test("AskCard gives Ask back instead the focus once, and a later render leaves t
         <QueryClientProvider client={queryClient}>{card()}</QueryClientProvider>
       </MemoryRouter>
     );
-    expect(view.getByRole("button", { name: "Ask back instead" })).toBe(instead);
+    expect(view.getByRole("button", { name: "Reply instead" })).toBe(instead);
     expect(anyway).toHaveFocus();
   } finally {
     view.unmount();
@@ -1087,7 +1092,7 @@ test("AskCard lets a human explicitly answer with a question-shaped response", a
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Why wait?");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await user.click(await view.findByRole("button", { name: "Answer with it anyway" }));
@@ -1106,16 +1111,16 @@ test("AskCard dismisses the question-shaped guard when the response becomes an a
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const field = view.getByLabelText("Your answer");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Why wait?");
     await user.click(view.getByRole("button", { name: "Answer" }));
-    await view.findByRole("button", { name: "Ask back instead" });
+    await view.findByRole("button", { name: "Reply instead" });
 
     await user.click(field);
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Ship it.");
-    expect(view.queryByRole("button", { name: "Ask back instead" })).not.toBeInTheDocument();
+    expect(view.queryByRole("button", { name: "Reply instead" })).not.toBeInTheDocument();
     expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -1143,7 +1148,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    const field = view.getByLabelText("Reply or answer") as HTMLTextAreaElement;
     await user.click(field);
     await user.paste("How does this fit the release?");
     await user.click(view.getByRole("button", { name: "Answer" }));
@@ -1154,14 +1159,14 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     fireEvent.paste(field, { clipboardData: { files: [png("shot.png")] } });
     await view.findByText("Uploading file…");
     const anyway = within(choice).getByRole("button", { name: "Answer with it anyway" });
-    const askBack = within(choice).getByRole("button", { name: "Ask back instead" });
+    const replyInstead = within(choice).getByRole("button", { name: "Reply instead" });
     expect(anyway.getAttribute("aria-disabled")).toBe("true");
     expect(anyway.hasAttribute("disabled")).toBe(false);
-    expect(askBack.hasAttribute("disabled")).toBe(true);
+    expect(replyInstead.hasAttribute("disabled")).toBe(true);
     act(() => anyway.focus());
     await user.click(anyway);
     expect(anyway).toHaveFocus();
-    await user.click(askBack);
+    await user.click(replyInstead);
     await Bun.sleep(20);
     expect(submitted).toEqual([]);
     expect(replyCalls).toEqual([]);
@@ -1176,7 +1181,7 @@ test("the question-shaped pair waits for a picture still uploading", async () =>
     const anywayAgain = within(choiceAgain).getByRole("button", { name: "Answer with it anyway" });
     expect(anywayAgain).not.toHaveAttribute("aria-disabled");
     expect(
-      within(choiceAgain).getByRole("button", { name: "Ask back instead" }).hasAttribute("disabled")
+      within(choiceAgain).getByRole("button", { name: "Reply instead" }).hasAttribute("disabled")
     ).toBe(false);
     await user.click(anywayAgain);
     await waitFor(() =>
@@ -1202,9 +1207,9 @@ test("an approval-kind ask carries no label saying it is one, and has one reason
     await view.findByRole("radio", { name: "Approve" });
     expect(within(card).getByRole("radio", { name: "Request changes" })).toBeTruthy();
     expect(within(card).queryByRole("radio", { name: "Other" })).not.toBeInTheDocument();
-    expect(view.getByLabelText("Ask a question back")).toHaveAttribute(
+    expect(view.getByLabelText("Reply or answer")).toHaveAttribute(
       "placeholder",
-      "Ask a question back"
+      "Write a reply or an answer"
     );
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
   } finally {
@@ -1227,10 +1232,9 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
 
   try {
     await user.click(await view.findByRole("radio", { name: "Approve" }));
-    const note = view.getByLabelText("Note (optional)");
-    expect(note).toHaveAttribute("placeholder", "Note (optional)");
+    const note = view.getByLabelText("Reply or answer");
+    expect(note).toHaveAttribute("placeholder", "Write a reply or an answer");
     expect(view.queryByLabelText(/^Reason/)).not.toBeInTheDocument();
-    expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
     await user.click(note);
     await user.paste("Ready to ship.");
     await user.click(view.getByRole("button", { name: "Answer" }));
@@ -1245,19 +1249,18 @@ test("an approval-kind ask submits Approve with an optional note", async () => {
   }
 });
 
-test("a question that offers options names its box for the question back until an option is picked, and for the answer after", async () => {
+test("a question that offers options names its box Reply or answer, before an option is picked and after", async () => {
   const user = userEvent.setup();
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
-    const box = view.getByLabelText("Ask a question back");
-    expect(box).toHaveAttribute("placeholder", "Ask a question back");
-    expect(view.queryByLabelText("Your answer")).not.toBeInTheDocument();
+    const box = view.getByLabelText("Reply or answer");
+    expect(box).toHaveAttribute("placeholder", "Write a reply or an answer");
     await user.click(ship);
-    expect(view.getByLabelText("Your answer")).toBe(box);
-    expect(view.queryByLabelText("Ask a question back")).not.toBeInTheDocument();
+    expect(view.getByLabelText("Reply or answer")).toBe(box);
+    expect(box).toHaveAttribute("placeholder", "Write a reply or an answer");
   } finally {
     view.unmount();
   }
@@ -1349,7 +1352,7 @@ test("a refused answer says Dispatch's own reason, with Retry, and keeps the pic
 
   try {
     await user.click(await view.findByRole("radio", { name: "Ship" }));
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("After the audit.");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -1357,7 +1360,7 @@ test("a refused answer says Dispatch's own reason, with Retry, and keeps the pic
     expect(alert).toHaveTextContent(PROJECT_CLOSED);
     expect(alert).not.toHaveTextContent("Could not save your answer.");
     expect(view.getByRole("radio", { name: "Ship" })).toBeChecked();
-    expect(view.getByLabelText("Your answer")).toHaveValue("After the audit.");
+    expect(view.getByLabelText("Reply or answer")).toHaveValue("After the audit.");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
     expect(answerAsk.mock.calls[1]?.slice(0, 2)).toEqual(answerAsk.mock.calls[0]?.slice(0, 2));
@@ -1366,7 +1369,7 @@ test("a refused answer says Dispatch's own reason, with Retry, and keeps the pic
   }
 });
 
-test("a refused question back says Dispatch's own reason, with Retry, and keeps its words", async () => {
+test("a refused reply on an open question says Dispatch's own reason, with Retry, and keeps its words", async () => {
   const user = userEvent.setup();
   const createComment = answerIssueComments().mockRejectedValue(
     new ApiError(403, { code: "FORBIDDEN", error: PROJECT_CLOSED })
@@ -1375,14 +1378,14 @@ test("a refused question back says Dispatch's own reason, with Retry, and keeps 
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(await view.findByLabelText("Ask a question back"));
+    await user.click(await view.findByLabelText("Reply or answer"));
     await user.paste("Which region?");
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "Reply" }));
 
     const alert = await view.findByRole("alert");
     expect(alert).toHaveTextContent(PROJECT_CLOSED);
-    expect(alert).not.toHaveTextContent("Could not send your clarification.");
-    expect(view.getByLabelText("Ask a question back")).toHaveValue("Which region?");
+    expect(alert).not.toHaveTextContent("Could not send your reply.");
+    expect(view.getByLabelText("Reply or answer")).toHaveValue("Which region?");
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
   } finally {
@@ -1449,6 +1452,55 @@ test("an approval-kind ask names the reason Request changes needs, focuses its f
         { selected: ["Request changes"], text: "Needs another pass", expected_edited_at: null },
       ])
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on an approval card outside the Inbox's approval foot, Ctrl+Enter in the reason posts it as a reply and Ctrl+Shift+Enter sends Request changes", async () => {
+  const user = userEvent.setup();
+  const answerCalls: AnswerAskInput[] = [];
+  const replyCalls: CreateCommentInput[] = [];
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  answerAskAnswers().mockImplementation(async (_id, submission) => {
+    answerCalls.push(submission);
+    return answered(input, submission.selected, submission.text ?? null);
+  });
+  answerIssueComments().mockImplementation(async (_issueKey, replyInput) => {
+    replyCalls.push(replyInput);
+    return reply({ ask_id: replyInput.ask_id, body: replyInput.body });
+  });
+  const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
+
+  try {
+    await user.click(await view.findByRole("radio", { name: "Request changes" }));
+    const reasonField = view.getByLabelText("Reason (required)");
+    await user.click(reasonField);
+    await user.paste("Which build did you read?");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() =>
+      expect(replyCalls).toEqual([{ ask_id: "ask-1", body: "Which build did you read?" }])
+    );
+    await waitFor(() => expect(reasonField).toHaveProperty("value", ""));
+    expect(answerCalls).toEqual([]);
+    expect(view.getByRole("radio", { name: "Request changes" })).toBeChecked();
+
+    await user.click(reasonField);
+    await user.paste("Step 4 needs the staging number.");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    await waitFor(() =>
+      expect(answerCalls).toEqual([
+        {
+          selected: ["Request changes"],
+          text: "Step 4 needs the staging number.",
+          expected_edited_at: null,
+        },
+      ])
+    );
+    expect(replyCalls).toHaveLength(1);
   } finally {
     view.unmount();
   }
@@ -1635,7 +1687,7 @@ test("a form refusal keeps focus on the answer box when the reader moves there w
     const card = within(view.getByTestId("ask-ask-1"));
     await user.click(await card.findByRole("radio", { name: "Approve" }));
     const submit = card.getByRole("button", { name: "Answer" });
-    const reason = card.getByRole("textbox", { name: "Note (optional)" });
+    const reason = card.getByRole("textbox", { name: "Reply or answer" });
     await user.click(submit);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(submit).toHaveAttribute("aria-disabled", "true");
@@ -2003,7 +2055,7 @@ test("a form refusal of Approve puts Dispatch's reason before the note that the 
     const first = within(view.getByTestId("first")).getByTestId("ask-ask-1");
     const second = within(view.getByTestId("second")).getByTestId("ask-ask-1");
     await user.click(await within(first).findByRole("radio", { name: "Approve" }));
-    await user.click(within(first).getByLabelText("Note (optional)"));
+    await user.click(within(first).getByLabelText("Reply or answer"));
     await user.paste(note);
     await user.click(within(second).getByRole("radio", { name: "Approve" }));
     await user.click(within(second).getByRole("button", { name: "Answer" }));
@@ -2144,7 +2196,7 @@ test("the compact card focuses the reason field when Request changes is picked, 
   try {
     const card = view.getByTestId("ask-ask-1");
     await user.click(await within(card).findByRole("radio", { name: "Approve" }));
-    expect(within(card).getByLabelText("Note (optional)")).not.toHaveFocus();
+    expect(within(card).getByLabelText("Reply or answer")).not.toHaveFocus();
     const sendable = within(card).getByRole("button", { name: "Answer" });
     expect(sendable).not.toHaveAttribute("aria-disabled");
     expect(sendable).not.toHaveAttribute("disabled");
@@ -2181,7 +2233,7 @@ test("AskCard submits selected options alongside a typed note", async () => {
 
   try {
     await user.click(await view.findByRole("checkbox", { name: "Docs" }));
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Also update the wiki");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -2210,7 +2262,7 @@ test("AskCard requires text when Other is selected with real multiple options", 
     await user.click(view.getByRole("checkbox", { name: "Other" }));
     const answer = view.getByRole("button", { name: "Answer" });
     expect(answer).toHaveAttribute("aria-disabled", "true");
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Also update the guide.");
     expect(answer).not.toHaveAttribute("aria-disabled");
     await user.click(answer);
@@ -2241,7 +2293,7 @@ test("AskCard submits a selected single option with added context", async () => 
 
   try {
     await user.click(await view.findByRole("radio", { name: "Ship" }));
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("After review.");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -2342,7 +2394,8 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     await view.findByText(/This question changed while you were answering/);
     expect(view.getByText("Should we hold this release?")).toBeTruthy();
     expect(view.getByRole("radio", { name: "Hold" })).not.toHaveAttribute("checked");
-    expect(view.getByRole("button", { name: "Ask back" })).toHaveAttribute("aria-disabled", "true");
+    expect(view.getByRole("button", { name: "Answer" })).toHaveAttribute("aria-disabled", "true");
+    expect(view.getByRole("button", { name: "Reply" })).toBeTruthy();
     expect(
       within(view.getByRole("alert")).queryByRole("button", { name: "Retry" })
     ).not.toBeInTheDocument();
@@ -2397,7 +2450,7 @@ test("AskCard shows submitted free text in its answered card", async () => {
 
   try {
     await user.click(await view.findByRole("radio", { name: /^Ship/ }));
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Proceed.");
     await user.click(view.getByRole("button", { name: "Answer" }));
 
@@ -2560,7 +2613,7 @@ test("the thread composer appears only once an ask is no longer open", async () 
     const openScope = within(openView.container);
     const answeredScope = within(answeredView.container);
     const resolvedScope = within(resolvedView.container);
-    expect(await openScope.findByLabelText("Your answer")).toBeTruthy();
+    expect(await openScope.findByLabelText("Reply or answer")).toBeTruthy();
     expect(openScope.queryByLabelText("Reply")).not.toBeInTheDocument();
 
     expect(await answeredScope.findByLabelText("Reply")).toBeTruthy();
@@ -2578,7 +2631,7 @@ test("the thread composer appears only once an ask is no longer open", async () 
   }
 });
 
-test("AskCard asks back from its answer field and clears the text without clearing the selection", async () => {
+test("AskCard's b key replies from its answer field and clears the text without clearing the selection", async () => {
   const user = userEvent.setup();
   const input = ask({ options: [{ label: "Ship" }, { label: "Hold" }] });
   const posted: Array<{
@@ -2599,7 +2652,7 @@ test("AskCard asks back from its answer field and clears the text without cleari
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
     await user.click(ship);
-    const field = view.getByLabelText("Your answer");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Any update on this?");
     expect(view.getByRole("button", { name: "Answer" })).toBeTruthy();
@@ -2616,7 +2669,7 @@ test("AskCard asks back from its answer field and clears the text without cleari
   }
 });
 
-test("AskCard surfaces a retryable error when asking back fails", async () => {
+test("AskCard surfaces a retryable error when a reply fails", async () => {
   const user = userEvent.setup();
   let attempts = 0;
   const input = ask();
@@ -2630,11 +2683,11 @@ test("AskCard surfaces a retryable error when asking back fails", async () => {
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    await user.click(view.getByLabelText("Your answer"));
+    await user.click(view.getByLabelText("Reply or answer"));
     await user.paste("Retry me");
-    await chooseAskBack(user, view);
+    await user.click(view.getByRole("button", { name: "Reply" }));
     const alert = await view.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not send your clarification.");
+    expect(alert).toHaveTextContent("Could not send your reply.");
     await user.click(view.getByRole("button", { name: "Retry" }));
 
     await waitFor(() => expect(attempts).toBe(2));
@@ -3279,7 +3332,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
   }
 });
 
-test("the ask's @ picker says an answer and Ask back wait for a Not running role", async () => {
+test("the ask's @ picker says an answer and a reply wait for a Not running role", async () => {
   const user = userEvent.setup();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
@@ -3308,7 +3361,7 @@ test("the ask's @ picker says an answer and Ask back wait for a Not running role
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const field = await view.findByLabelText("Your answer");
+    const field = await view.findByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("@");
     const listbox = await screen.findByRole("listbox", { name: "References" });
@@ -3317,7 +3370,7 @@ test("the ask's @ picker says an answer and Ask back wait for a Not running role
     });
     expect(collaborators).toHaveBeenCalledWith("CORE-1");
     expect(within(reviewer).getByLabelText("Not running")).toBeDefined();
-    expect(reviewer.textContent).toMatch(/answer and Ask back wait for it/);
+    expect(reviewer.textContent).toMatch(/answer and a reply wait for it/);
     expect(reviewer.textContent).not.toContain("not told");
   } finally {
     view.unmount();
@@ -3359,7 +3412,7 @@ test("answering a document ask invalidates the document and projects, not an iss
   }
 });
 
-test("asking back from a document ask posts an artifact comment and keeps the selection", async () => {
+test("the b key replies from a document ask with an artifact comment and keeps the selection", async () => {
   const user = userEvent.setup();
   const input = ask({
     artifact_id: "artifact-1",
@@ -3377,7 +3430,7 @@ test("asking back from a document ask posts an artifact comment and keeps the se
   try {
     const ship = await view.findByRole("radio", { name: "Ship" });
     await user.click(ship);
-    const field = view.getByLabelText("Your answer");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Does this include the rollback?");
     act(() => ship.focus());
@@ -3416,7 +3469,7 @@ test("AskCard compact variant keeps its answer box in place after selecting an o
     expect((within(card).getByRole("radio", { name: "Hold" }) as HTMLInputElement).checked).toBe(
       false
     );
-    expect(within(card).getByLabelText("Your answer")).toBeTruthy();
+    expect(within(card).getByLabelText("Reply or answer")).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -3431,12 +3484,12 @@ test("the compact card's answer box stands in place, and picking an option leave
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    const answer = await within(card).findByLabelText("Ask a question back");
+    const answer = await within(card).findByLabelText("Reply or answer");
     expect(answer).not.toHaveFocus();
 
     const ship = await within(card).findByRole("radio", { name: "Ship" });
     await user.click(ship);
-    expect(within(card).getByLabelText("Your answer")).toBeInTheDocument();
+    expect(within(card).getByLabelText("Reply or answer")).toBeInTheDocument();
     expect(ship).toHaveFocus();
   } finally {
     view.unmount();
@@ -3471,7 +3524,7 @@ test("AskCard compact variant renders long options as the same wrapping choice r
     expect(
       options.querySelectorAll('[class*="whitespace-nowrap"], [class*="rounded-full"]:not(input)')
     ).toHaveLength(0);
-    const refused = within(card).getByRole("button", { name: "Ask back" });
+    const refused = within(card).getByRole("button", { name: "Reply" });
     expect(refused).toHaveAttribute("aria-disabled", "true");
     expect(refused).not.toHaveAttribute("disabled");
     expect(refused).toHaveAccessibleDescription("Write something first.");
@@ -3482,10 +3535,10 @@ test("AskCard compact variant renders long options as the same wrapping choice r
       "aria-disabled"
     );
     expect(within(card).getByRole("button", { name: "Answer" })).not.toHaveAttribute("disabled");
-    expect(within(card).getByLabelText("Your answer")).toBeInTheDocument();
+    expect(within(card).getByLabelText("Reply or answer")).toBeInTheDocument();
 
     await user.click(within(options).getByRole("radio", { name: "Other" }));
-    expect(await within(card).findByLabelText("Your answer")).toBeTruthy();
+    expect(await within(card).findByLabelText("Reply or answer")).toBeTruthy();
     expect(within(card).getByRole("button", { name: "Answer" }).getAttribute("aria-disabled")).toBe(
       "true"
     );
@@ -3509,12 +3562,12 @@ test("AskCard compact variant keeps an open note visible when a real option is p
   try {
     const card = view.getByTestId("ask-ask-1");
     await user.click(await within(card).findByRole("radio", { name: "Other" }));
-    const field = await within(card).findByLabelText("Your answer");
+    const field = await within(card).findByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Ship, but only after the freeze.");
 
     await user.click(within(card).getByRole("radio", { name: "Ship" }));
-    const note = within(card).getByLabelText("Your answer");
+    const note = within(card).getByLabelText("Reply or answer");
     expect((note as HTMLTextAreaElement).value).toBe("Ship, but only after the freeze.");
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -3583,10 +3636,10 @@ test("while one of the card's writes is out, its other sends are held and send n
   const { view } = renderCard(<AskCard ask={input} getAskThread={emptyThread(input)} />);
 
   try {
-    const field = view.getByLabelText("Your answer");
+    const field = view.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Which release?");
-    await chooseAskBack(user, view);
+    await user.click(view.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(questions).toEqual(["Which release?"]));
     const answer = view.getByRole("button", { name: "Answer" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
@@ -3600,11 +3653,9 @@ test("while one of the card's writes is out, its other sends are held and send n
     await user.paste("Ship it on Friday.");
     await user.click(view.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answers).toHaveLength(1));
-    await user.click(view.getByRole("button", { name: "More actions" }));
-    const askBack = await view.findByRole("menuitem", { name: "Ask back" });
-    expect(askBack.getAttribute("aria-disabled")).toBe("true");
-    await user.click(askBack);
-    await user.keyboard("{Escape}");
+    const replyButton = view.getByRole("button", { name: "Reply" });
+    expect(replyButton.getAttribute("aria-disabled")).toBe("true");
+    await user.click(replyButton);
     expect(questions).toEqual(["Which release?"]);
     answerOut.resolve(answered(input, [], "Ship it on Friday."));
     await view.findByText(/Answered by/);
@@ -3632,13 +3683,13 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
 
   try {
     const card = view.getByTestId("ask-ask-1");
-    const note = await within(card).findByLabelText("Ask a question back");
+    const note = await within(card).findByLabelText("Reply or answer");
     // user-event's paste carries text, never the file this row uploads.
     fireEvent.paste(note, { clipboardData: { files: [png("shot.png")] } });
     await within(card).findByText("Uploading file…");
 
     await user.click(within(card).getByRole("radio", { name: "Ship" }));
-    expect(within(card).getByLabelText("Your answer")).toBe(note);
+    expect(within(card).getByLabelText("Reply or answer")).toBe(note);
     expect(within(card).getAllByRole("button", { name: "Answer" })).toHaveLength(1);
     const answer = within(card).getByRole("button", { name: "Answer" });
     expect(answer.getAttribute("aria-disabled")).toBe("true");
@@ -3648,7 +3699,7 @@ test("the compact card's Answer waits for a picture its box is still taking, wit
     expect(submitted).toEqual([]);
 
     land();
-    const shown = (await within(card).findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const shown = (await within(card).findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     expect(shown.value).toBe("![shot.png](dispatch://CORE-1/artifact/shot-png@v1)");
     const send = within(card).getByRole("button", { name: "Answer" });
     await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));

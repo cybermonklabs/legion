@@ -2,6 +2,7 @@ import { type ComponentProps, type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { type DraftUpload, DraftUploadStatus } from "../artifacts/ArtifactUpload";
@@ -90,6 +91,7 @@ function HeldBelow({ words }: { readonly words: string | null }): ReactNode {
 }
 
 export function AskAnswerArea<Name extends string, UploadDraft>({
+  answerKey,
   children,
   draft,
   heldPress = null,
@@ -103,6 +105,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   uploadDraft,
   uploadOwner,
 }: {
+  readonly answerKey?: { readonly name: Name; readonly send: () => void };
   readonly children: (answer: AskAnswerParts<Name>) => ReactNode;
   readonly draft: string;
   readonly heldPress?: string | null;
@@ -168,6 +171,19 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
                   if (!readOnly) upload.drop(event, uploadOwner, uploadDraft);
                 },
           onKeyDown: (event) => {
+            if (
+              answerKey !== undefined &&
+              event.key === "Enter" &&
+              event.shiftKey &&
+              (event.ctrlKey || event.metaKey) &&
+              !inputMethodKey(event)
+            ) {
+              event.preventDefault();
+              if (uploading || readOnly) return;
+              press(answerKey.name);
+              answerKey.send();
+              return;
+            }
             const sent = submitOnModifiedEnter(event, { disabled: uploading || readOnly });
             if (sent && keySends !== undefined) press(keySends);
           },

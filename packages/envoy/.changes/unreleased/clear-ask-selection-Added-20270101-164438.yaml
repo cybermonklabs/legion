@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Dispatch's ask card has Clear selection under the options of a single-choice ask, so words sent
-  with no option picked go as a reply in the ask's thread and record no answer. The person who
+  Dispatch's ask card has Clear selection under the options of a single-choice ask, so a pick made
+  by mistake can be undone before the answer is sent. The person who
   answered a question has Take back answer beside Change answer; the ask opens again with the
   answer's words in the box, and the history, Activity and Done mark the answer taken back.
 time: 2027-01-01T16:44:38Z

@@ -272,7 +272,7 @@ test("the thread order switch reorders the open thread with no reload", async ({
       [
         seeded.askId,
         {
-          box: paneCard.getByRole("textbox", { name: "Ask a question back" }),
+          box: paneCard.getByRole("textbox", { name: "Reply or answer" }),
           choices: ["Ship", "Hold"],
           folded: 1,
           name: "the open ask's thread",

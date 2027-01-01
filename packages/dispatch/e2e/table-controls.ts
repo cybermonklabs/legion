@@ -500,7 +500,7 @@ export async function expectPhoneInboxOneRow(
   await more.click();
   await expect(itemMenu).toBeHidden();
 
-  const answer = view.getByRole("textbox", { name: "Your answer" });
+  const answer = view.getByRole("textbox", { name: "Reply or answer" });
   await answer.click();
   await expect(answer).toBeFocused();
   await expect(selection).toContainText("1 selected");

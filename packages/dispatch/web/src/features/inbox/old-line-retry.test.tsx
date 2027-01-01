@@ -576,7 +576,7 @@ const NEXT_STEP = "To send these findings to the author, choose Answer.";
 
 test.each([
   { end: "SPEC_FORM", label: "Reason (required)", pick: "Request changes" },
-  { end: "SPEC_FORM", label: "Note (optional)", pick: "Approve" },
+  { end: "SPEC_FORM", label: "Reply or answer", pick: "Approve" },
   { end: "ASK_EDITED", label: "Reason (required)", pick: "Request changes" },
 ] as const)(
   "a line about the version on the card, refused with $end, is said there and leaves the reader's note and $pick",

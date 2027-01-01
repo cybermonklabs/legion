@@ -411,7 +411,7 @@ function replyOf(scope: Locator, decision: InboxDecision): Locator {
     .locator(
       `xpath=.//textarea[ancestor::*[starts-with(@data-testid, "ask-")][1][@data-testid="ask-${decision.id}"]]`
     )
-    .and(scope.getByRole("textbox", { name: "Ask a question back" }));
+    .and(scope.getByRole("textbox", { name: "Reply or answer" }));
 }
 async function expectWordsKept(
   scope: Locator,
@@ -422,16 +422,14 @@ async function expectWordsKept(
     replyOf(scope, decision),
     `for ${reader}, the words typed before o stayed in ${decision.name}'s box`
   ).toHaveValue(DRAFT);
-  const boxes = await scope
-    .getByRole("textbox", { name: "Ask a question back" })
-    .evaluateAll((drawn) =>
-      drawn.map((box) => ({
-        value: (box as HTMLTextAreaElement).value,
-        within: box.closest("[data-testid^='ask-']")?.getAttribute("data-testid") ?? "none",
-      }))
-    );
+  const boxes = await scope.getByRole("textbox", { name: "Reply or answer" }).evaluateAll((drawn) =>
+    drawn.map((box) => ({
+      value: (box as HTMLTextAreaElement).value,
+      within: box.closest("[data-testid^='ask-']")?.getAttribute("data-testid") ?? "none",
+    }))
+  );
   console.log(
-    `for ${reader}, after Back the boxes labelled Ask a question back are ${JSON.stringify(boxes)}; ${decision.name} is ask-${decision.id}`
+    `for ${reader}, after Back the boxes labelled Reply or answer are ${JSON.stringify(boxes)}; ${decision.name} is ask-${decision.id}`
   );
 }
 async function rowAfter(page: Page, list: string, rowId: string): Promise<string> {

@@ -2327,7 +2327,7 @@ for (const [shape, ask, reads] of [
   });
 }
 
-const QUESTION_BACK = "Which section changed?";
+const REPLY_WORDS = "Which section changed?";
 const REPLY_REFUSED = "Dispatch refused this reply.";
 
 const footButton = (name: string) => within(heldFoot()).getByRole("button", { name });
@@ -2366,7 +2366,7 @@ async function approvalFootOnTheClock({
   const away = issueAsk({ id: "ask-z" });
   const reads = [ask, away];
   const getAsk = mockAskReads(reads);
-  setAnswerDraft(ask.id, QUESTION_BACK);
+  setAnswerDraft(ask.id, REPLY_WORDS);
   const pane = renderPane({
     ask: opened ? away : ask,
     seed: read === "seeded" ? (client) => seedPhoneSpec(client, "awaiting") : undefined,
@@ -2400,7 +2400,7 @@ async function approvalFootOnTheClock({
   };
 }
 
-test("a click on Approve like the click on Reply that asked back does not approve the request as its document lands within the second", async () => {
+test("a click on Approve like the click on Reply that sent a reply does not approve the request as its document lands within the second", async () => {
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   const posted = answerIssueComments().mockResolvedValue({} as Comment);
   const { close, lands } = await approvalFootOnTheClock({ read: "held" });
@@ -2427,11 +2427,11 @@ test.each([
   ["click", "[MouseLeft]", 312],
   ["tap", "[TouchA]", 380],
 ] as const)(
-  "a %s on Approve like the one on Reply that asked back does not approve the request as the question back lands",
+  "a %s on Approve like the one on Reply that sent a reply does not approve the request as the reply lands",
   async (_, keys, approveAt) => {
     const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
-    const questionBack = Promise.withResolvers<Comment>();
-    const posted = answerIssueComments().mockReturnValue(questionBack.promise);
+    const reply = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(reply.promise);
     const { close } = await approvalFootOnTheClock({ read: "seeded" });
     try {
       expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
@@ -2439,7 +2439,7 @@ test.each([
       expect(posted).toHaveBeenCalledTimes(1);
       expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
       await tick(300);
-      await act(async () => questionBack.resolve({} as Comment));
+      await act(async () => reply.resolve({} as Comment));
       await tick(FRAME_WAIT_MS);
       expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
       await pressAt(footButton("Approve"), approveAt, keys);
@@ -2456,7 +2456,7 @@ test.each([
   }
 );
 
-test("the Retry of a question back that Dispatch refused works at once at the spot of Reply, and so does Reply after the request left and came back", async () => {
+test("the Retry of a reply that Dispatch refused works at once at the spot of Reply, and so does Reply after the request left and came back", async () => {
   const posted = answerIssueComments().mockRejectedValue(
     new ApiError(409, { error: REPLY_REFUSED })
   );
@@ -2494,7 +2494,7 @@ test("Approve pressed again at once after Dispatch refused it sends again, also 
   }
 });
 
-test("the Retry of a question back that Dispatch refused while the document was read works at once as the document lands", async () => {
+test("the Retry of a reply that Dispatch refused while the document was read works at once as the document lands", async () => {
   const posted = answerIssueComments().mockRejectedValue(
     new ApiError(409, { error: REPLY_REFUSED })
   );
@@ -2694,7 +2694,7 @@ for (const control of ["Approve", "Send request for changes"] as const) {
           expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
             expected_edited_at: MOVED_AT,
             selected: [control === "Approve" ? "Approve" : "Request changes"],
-            text: control === "Approve" ? QUESTION_BACK : CHANGES_REASON,
+            text: control === "Approve" ? REPLY_WORDS : CHANGES_REASON,
           });
         } finally {
           close();
@@ -3019,8 +3019,9 @@ test("an approval whose document could not be read keeps both of its decisions, 
     const pane = within(await screen.findByTestId("inbox-pane"));
     expect(await pane.findByRole("radio", { name: /Approve/ })).toBeDefined();
     expect(pane.getByRole("radio", { name: /Request changes/ })).toBeDefined();
-    expect(pane.getByRole("textbox", { name: "Ask a question back" })).toBeDefined();
-    expect(pane.getByRole("button", { name: "Ask back" })).toBeDefined();
+    expect(pane.getByRole("textbox", { name: "Reply or answer" })).toBeDefined();
+    expect(pane.getByRole("button", { name: "Reply" })).toBeDefined();
+    expect(pane.getByRole("button", { name: "Answer" })).toBeDefined();
     expect(pane.getByRole("link", { name: "spec.md, version 4" })).toBeDefined();
   } finally {
     view.unmount();
@@ -4512,7 +4513,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
   );
   try {
     const card = await screen.findByTestId("ask-ask-x");
-    await user.click(within(card).getByLabelText("Your answer"));
+    await user.click(within(card).getByLabelText("Reply or answer"));
     await user.paste("JSON");
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     expect((await within(card).findByRole("alert")).textContent).toContain(
@@ -4535,7 +4536,7 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
       {
         coords: { clientX: 300, clientY: 200 },
         keys: "[MouseLeft]",
-        target: within(nextCard).getByLabelText("Your answer"),
+        target: within(nextCard).getByLabelText("Reply or answer"),
       },
     ]);
     await user.paste("YAML");

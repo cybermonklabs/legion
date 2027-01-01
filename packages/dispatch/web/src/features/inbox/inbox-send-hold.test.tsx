@@ -183,7 +183,7 @@ async function answerWithEnter(
   const { view } = rendered;
   try {
     if ((open.options ?? []).length === 0) {
-      await user.click(await view.findByLabelText("Your answer"));
+      await user.click(await view.findByLabelText("Reply or answer"));
       await user.paste("Ship it.");
     } else {
       await user.click(await view.findByRole("radio", { name: "Ship" }));
@@ -319,13 +319,13 @@ test("words typed after a bodyless answer lands survive leaving and returning to
     await waitFor(() => expect(reads).toBe(2));
     await act(async () => nextRead.resolve([]));
     await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
-    const box = view.getByLabelText("Your answer");
+    const box = view.getByLabelText("Reply or answer");
     await user.click(box);
     await user.type(box, "Words typed after landing");
     expect(box).toHaveValue("Words typed after landing");
     act(() => setAnswerVisible(false));
     act(() => setAnswerVisible(true));
-    expect(view.getByLabelText("Your answer")).toHaveValue("Words typed after landing");
+    expect(view.getByLabelText("Reply or answer")).toHaveValue("Words typed after landing");
   } finally {
     view.unmount();
   }
@@ -349,7 +349,6 @@ test("an Inbox Answer drawn again after its write landed and before the Inbox's 
     act(() => setAnswerVisible(true));
     const again = view.getByRole("button", { name: "Answer" });
     expect(again).not.toBe(send);
-    expect(view.queryByRole("button", { name: "Ask back" })).toBeNull();
     await act(async () => nextRead.resolve([]));
   } finally {
     view.unmount();
@@ -513,7 +512,7 @@ test("an Inbox Answer remounted during its POST says Answering until the write s
       expect(originalSend).not.toBeInTheDocument();
       setAnswerVisible(true);
       const send = view.getByRole("button", { name: "Answering…" }) as HTMLButtonElement;
-      const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+      const field = view.getByLabelText("Reply or answer") as HTMLTextAreaElement;
       button = send;
       expect(send).not.toBe(originalSend);
       expect(heldNotDisabled(send, "Answering…")).toBe(true);

@@ -234,7 +234,7 @@ test("tree-scene: a person and a session write a spec in the Conversation outlin
     await page.keyboard.press("Enter");
     await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
     await field.fill(WORDS.answer);
-    await field.press("Control+Enter");
+    await field.press("Control+Shift+Enter");
     const answered = await storedNode(
       key,
       (node) => node.kind === "ask" && node.id === firstAsk && node.answer != null,

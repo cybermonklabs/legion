@@ -82,7 +82,7 @@ function drawPage(ask: Ask, form: ThreadForm): Page {
 }
 
 function answerField(): HTMLTextAreaElement {
-  return screen.getByLabelText<HTMLTextAreaElement>("Ask a question back");
+  return screen.getByLabelText<HTMLTextAreaElement>("Reply or answer");
 }
 
 function replyField(): HTMLTextAreaElement {
@@ -130,9 +130,7 @@ test(`${ANSWER} · the page reloaded, then back · typed`, async () => {
   try {
     await type(page.user, answerField());
     page.reload(openAsk);
-    expect((await screen.findByLabelText<HTMLTextAreaElement>("Ask a question back")).value).toBe(
-      BODY
-    );
+    expect((await screen.findByLabelText<HTMLTextAreaElement>("Reply or answer")).value).toBe(BODY);
   } finally {
     page.unmount();
   }

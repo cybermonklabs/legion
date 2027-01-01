@@ -496,28 +496,20 @@ export function editsOf(events: readonly unknown[], askId: string): RewriteEdit[
   return events.filter(isRewriteEdit).filter((event) => event.payload.id === askId);
 }
 
-export type MenuItemId =
-  | "ask-back"
-  | "decline"
-  | "define"
-  | "hand-on"
-  | "rewrite"
-  | "rewrite-with-instructions";
+export type MenuItemId = "decline" | "define" | "hand-on" | "rewrite" | "rewrite-with-instructions";
 
 export async function pressMenuItem(card: Locator, item: MenuItemId): Promise<void> {
   await card.locator("[data-ask-menu-button]").click();
   await card.page().locator(`[data-ask-menu] [data-ask-menu-item="${item}"]`).click();
 }
 
-export async function sendAskBack(card: Locator): Promise<void> {
-  const action = card.locator("[data-ask-action]");
-  if ((await action.textContent())?.trim() === "Ask back") await action.click();
-  else await pressMenuItem(card, "ask-back");
+export async function sendAskReply(card: Locator): Promise<void> {
+  await card.locator("[data-ask-reply]").click();
 }
 
-export async function askBack(card: Locator, text: string): Promise<void> {
+export async function replyToAsk(card: Locator, text: string): Promise<void> {
   await card.locator("[data-ask-answer]").fill(text);
-  await sendAskBack(card);
+  await sendAskReply(card);
 }
 
 export async function openAskRecipients(card: Locator): Promise<Locator> {

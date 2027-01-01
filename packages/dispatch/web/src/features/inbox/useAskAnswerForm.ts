@@ -96,15 +96,15 @@ import {
   type AnswerWords,
   answerDraft,
   clearAnswerDraft,
-  clearAnswerQuestionBack,
+  clearAnswerReply,
   dropAnswerDraft,
-  markAnswerQuestionBack,
+  markAnswerReply,
   NO_PICK,
   setAnswerDraft,
   setAnswerPick,
   useAnswerDraft,
   useAnswerPick,
-  useAnswerQuestionBack,
+  useAnswerReply,
 } from "./answer-drafts";
 import {
   answerFailure,
@@ -193,6 +193,7 @@ interface ClarificationPress extends AskPress {
 export interface AskAnswerForm {
   readonly answerFailure: WriteFailure | null;
   readonly answerFieldRef: RefObject<MentionFieldHandle | null>;
+  readonly answerNow: (press?: Event) => void;
   readonly answerPlaceholder: string;
   readonly answers: AskAnswerWithTrees[];
   readonly askChanged: boolean;
@@ -206,7 +207,7 @@ export interface AskAnswerForm {
   readonly clarification: OutstandingAnswerWrite<ClarificationPress>;
   readonly clarificationRefusal: string | null;
   readonly discardClarification: () => void;
-  readonly askedBack: { readonly current: boolean };
+  readonly replied: { readonly current: boolean };
   readonly closedByReader: { readonly current: boolean };
   readonly completed: AskWithTrees | null;
   readonly displayedAsk: AskWithTrees;
@@ -219,7 +220,7 @@ export interface AskAnswerForm {
   readonly otherSelected: boolean;
   readonly pickHeld: boolean;
   readonly approveRefusal: string | null;
-  readonly questionBackOut: boolean;
+  readonly askReplyOut: boolean;
   readonly questionLabel: () => string;
   readonly questionReads: PlainHeadlineReads;
   readonly reasonFieldShownBefore: { current: boolean };
@@ -364,7 +365,7 @@ export function useAskAnswerForm({
   }, []);
   const choiceFocus = useFocusGrant();
   const draftWords = useAnswerDraft(ask.id);
-  const draftQuestionBack = useAnswerQuestionBack(ask.id);
+  const draftAskReply = useAnswerReply(ask.id);
   const [changeWords] = useState(changeAnswerWords);
   const words = changing ? changeWords : draftWords;
   const setAnswerText = words.set;
@@ -620,12 +621,12 @@ export function useAskAnswerForm({
   });
   const clarification = useOutstandingAnswerWrite(AskClarificationWritesContext, ask.id, {
     drawnFor: clarificationSubject(ask.id),
-    label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    label: (press: ClarificationPress) => `Reply on “${press.questionWords}”`,
     made: ASK_FORM_WORDS.stopped.clarification_done,
     onKeptSuccess: (comment, _write, { body }) => {
       const sentText = comment?.body ?? keptClarificationText(body);
       if (sentText !== undefined) {
-        clearAnswerQuestionBack(ask.id, sentText);
+        clearAnswerReply(ask.id, sentText);
         if (clearAnswerDraft(ask.id, sentText)) {
           resetTextareaHistory(sharedDraftKey({ askId: ask.id, store: "answer" }), "");
         }
@@ -871,8 +872,8 @@ export function useAskAnswerForm({
   const keptRetryPress = useRef<WritePress>(null);
   useHeldThroughAnswer(mutation.keptPending, keptRetryPress.current);
   const answerOut = answerWriting || mutation.keptPending;
-  const questionBackOut = clarification.isPending || clarification.keptPending;
-  const isSubmitting = answerPending || mutation.keptPending || questionBackOut || takingBack;
+  const askReplyOut = clarification.isPending || clarification.keptPending;
+  const isSubmitting = answerPending || mutation.keptPending || askReplyOut || takingBack;
   const requiresReason = (label: string): boolean => isApproval && label === "Request changes";
   const reasonRequiredFor = selected.find(requiresReason);
   const reasonRequired = reasonRequiredFor !== undefined;
@@ -893,43 +894,45 @@ export function useAskAnswerForm({
     reasonRequired && !boxHoldsWords
       ? `${ASK_FORM_WORDS.reason_hint} ${reasonRequiredFor}`
       : undefined;
-  const failedQuestionBack =
+  const failedAskReply =
     clarification.kept !== undefined
       ? keptClarificationText(clarification.kept.body)
       : clarification.error !== null && clarification.variables?.ask.id === ask.id
         ? clarification.variables.text
         : undefined;
-  const holdsFailedQuestionBack = useWordsFact(
+  const holdsFailedAskReply = useWordsFact(
     words,
     (text) =>
-      draftQuestionBack !== "" &&
-      failedQuestionBack !== undefined &&
-      failedQuestionBack.trim() !== "" &&
-      text.trim() === failedQuestionBack.trim()
+      draftAskReply !== "" &&
+      failedAskReply !== undefined &&
+      failedAskReply.trim() !== "" &&
+      text.trim() === failedAskReply.trim()
   );
-  const holdsDraftQuestionBack = useWordsFact(
+  const holdsDraftAskReply = useWordsFact(
     words,
     (text) =>
-      draftQuestionBack !== undefined &&
-      draftQuestionBack !== "" &&
-      text.trim() === draftQuestionBack.trim()
+      draftAskReply !== undefined && draftAskReply !== "" && text.trim() === draftAskReply.trim()
   );
   const refused = isApproval ? ASK_APPROVAL_WORDS.refused : ASK_FORM_WORDS.refused;
-  const questionBackRefusal = holdsFailedQuestionBack
-    ? refused.question_back
-    : holdsDraftQuestionBack
-      ? refused.question_back_no_retry
+  const askReplyRefusal = holdsFailedAskReply
+    ? refused.reply
+    : holdsDraftAskReply
+      ? refused.reply_no_retry
       : null;
   const answerRefusal =
     versionHold ??
-    questionBackRefusal ??
+    askReplyRefusal ??
     submitHint ??
-    (canAnswer ? null : ASK_FORM_WORDS.refused.answer) ??
+    (canAnswer
+      ? null
+      : hasOptions && !otherSelected && selected.length === 0
+        ? ASK_FORM_WORDS.answer_refused.no_pick
+        : ASK_FORM_WORDS.answer_refused.no_words) ??
     readWait;
   const answerPlaceholder = reasonRequired
     ? ASK_FORM_WORDS.placeholder.why
-    : isApproval && selected.includes("Approve")
-      ? ASK_FORM_WORDS.placeholder.note
+    : !changing
+      ? ASK_FORM_WORDS.placeholder.reply_or_answer
       : selected.length > 0
         ? ASK_FORM_WORDS.placeholder.add_note
         : ASK_FORM_WORDS.placeholder.own_words;
@@ -986,8 +989,7 @@ export function useAskAnswerForm({
     setOtherSelected(true);
   };
 
-  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
-    event.preventDefault();
+  const answerNow = (press?: Event) => {
     if (answerRefusal !== null) return;
     const text = words.read();
     if (!isApproval && !hasOptions && isQuestionShapedAnswer(ownWords(text).trim())) {
@@ -997,11 +999,15 @@ export function useAskAnswerForm({
     }
     sendAnswer(text, press);
   };
+  const submit = (event: FormEvent<HTMLFormElement>, press?: Event) => {
+    event.preventDefault();
+    answerNow(press);
+  };
   const sendClarification = () => {
     if (clarificationRefusal !== null) return;
     const text = words.read();
-    submitGuard.guard("ask back", () => {
-      markAnswerQuestionBack(ask.id, text);
+    submitGuard.guard("ask reply", () => {
+      markAnswerReply(ask.id, text);
       clarification.mutate({ ask, questionWords: question.line(), text });
     });
   };
@@ -1009,7 +1015,7 @@ export function useAskAnswerForm({
     const kept = clarification.kept;
     if (kept === undefined) return;
     const text = keptClarificationText(kept.body);
-    if (text !== undefined) clearAnswerQuestionBack(ask.id, text);
+    if (text !== undefined) clearAnswerReply(ask.id, text);
     kept.discard();
   };
   const completed = changing || inboxHold?.pending === true ? null : recordedAsk;
@@ -1087,7 +1093,7 @@ export function useAskAnswerForm({
   const refusing = isSubmitting || awaitingRead;
   const formNow = {
     answerRefusal,
-    approveRefusal: versionHold ?? questionBackRefusal,
+    approveRefusal: versionHold ?? askReplyRefusal,
     choice: questionChoice,
     clarificationRefusal,
     versionHold,
@@ -1097,8 +1103,8 @@ export function useAskAnswerForm({
   if (held !== heldForm) setHeldForm(held);
   const shown = held ?? formNow;
   if (questionChoice && backLanded) setBackLanded(false);
-  const askedBack = useRef(false);
-  askedBack.current = !shown.choice && backLanded;
+  const replied = useRef(false);
+  replied.current = !shown.choice && backLanded;
   const findingsChoice =
     findingsSend === undefined || reasonRequired
       ? findingsSend
@@ -1135,8 +1141,8 @@ export function useAskAnswerForm({
           },
         };
 
-  const keptQuestionBack = clarification.kept;
-  const retryQuestionBack = keptQuestionBack?.retry;
+  const keptAskReply = clarification.kept;
+  const retryAskReply = keptAskReply?.retry;
 
   return {
     answerFailure:
@@ -1151,25 +1157,26 @@ export function useAskAnswerForm({
               method: undefined,
             })),
     answerFieldRef,
+    answerNow,
     answerOut,
     answerPlaceholder,
     answerRefusal: shown.answerRefusal,
     approveRefusal: shown.approveRefusal,
     answers,
     askChanged,
-    askedBack,
+    replied,
     canChangeAnswer,
     cancelChanging,
     changing,
     choiceShown: shown.choice,
     clarification:
-      keptQuestionBack === undefined || retryQuestionBack === undefined
+      keptAskReply === undefined || retryAskReply === undefined
         ? clarification
         : {
             ...clarification,
             kept: {
-              ...keptQuestionBack,
-              retry: () => submitGuard.press("ask back", retryQuestionBack),
+              ...keptAskReply,
+              retry: () => submitGuard.press("ask reply", retryAskReply),
             },
           },
     clarificationRefusal: shown.clarificationRefusal,
@@ -1185,7 +1192,7 @@ export function useAskAnswerForm({
     onFormAttached,
     otherSelected,
     pickHeld,
-    questionBackOut,
+    askReplyOut,
     questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,

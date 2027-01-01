@@ -14,7 +14,7 @@ import {
   resolveAsk,
   resolveComment,
 } from "./api";
-import { askBack } from "./ask-card";
+import { replyToAsk } from "./ask-card";
 import { conversationFilter, marginCard, openMarginCard, openSpec, threadCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
 import { openView } from "./issue-views";
@@ -115,7 +115,7 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   await expect(card.locator("strong")).toHaveText("change");
   const thread = margin.getByTestId(`thread-${ask.id}`);
 
-  await askBack(card, "Any blockers first?");
+  await replyToAsk(card, "Any blockers first?");
   await expect(thread.getByText("Any blockers first?")).toBeVisible();
 
   await card.getByRole("radio", { name: "Ship" }).check();

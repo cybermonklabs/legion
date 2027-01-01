@@ -861,7 +861,7 @@ test("conflicts names two bindings of one scope that one press fires while both 
     { effect: "moves nothing", id: "refresh", keys: "r", label: "Refresh", run: () => {} },
   ]);
   keymap.register("ask", [
-    { effect: "moves nothing", id: "ask-back", keys: "b", label: "Ask back", run: () => {} },
+    { effect: "moves nothing", id: "ask-reply", keys: "b", label: "Reply", run: () => {} },
   ]);
   expect(keymap.conflicts()).toEqual([
     { first: "rewrite", keys: "r", scope: "ask", second: "rewrite" },
@@ -1027,7 +1027,6 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       ran.push(`${name} ${what}`);
     };
     const release = registerAskCard(element, {
-      askBack: act("ask back"),
       canDefine: () => true,
       decline: act("decline"),
       define: () => {
@@ -1036,6 +1035,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
       },
       handOn: act("hand on"),
       hasSelection: () => true,
+      reply: act("reply"),
       rewrite: act("rewrite"),
       rewriteWithInstructions: act("rewrite with instructions"),
       send: act("send"),
@@ -1078,7 +1078,7 @@ test("no two card bindings can act at once in any scope, and the card's scope ta
     expect(ran).toEqual([
       "first rewrite",
       "first rewrite with instructions",
-      "first ask back",
+      "first reply",
       "first hand on",
       "first decline",
       "first define",

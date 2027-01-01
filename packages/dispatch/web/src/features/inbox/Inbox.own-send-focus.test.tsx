@@ -76,7 +76,7 @@ afterEach(() => {
 
 const mocks = installInboxApiMocks();
 
-test("a later refused Retry of an older question back does not inherit an Answer's success, even at the same clock time", async () => {
+test("a later refused Retry of an older reply does not inherit an Answer's success, even at the same clock time", async () => {
   setSystemTime(new Date("2026-09-11T02:00:00Z"));
   const user = userEvent.setup();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
@@ -99,9 +99,9 @@ test("a later refused Retry of an older question back does not inherit an Answer
   const { unmount } = renderInbox("/", { pane: false });
   try {
     const card = within(await screen.findByTestId("ask-ask-a"));
-    await user.click(card.getByLabelText("Ask a question back"));
+    await user.click(card.getByLabelText("Reply or answer"));
     await user.paste("Which shipment?");
-    await user.click(card.getByRole("button", { name: "Ask back" }));
+    await user.click(card.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await act(async () => {
       refusal.reject(new ApiError(400, { error: "Dispatch refused this comment." }));
@@ -110,7 +110,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     const alert = await card.findByRole("alert");
     expect(alert).toHaveTextContent("Dispatch refused this comment.");
     await user.click(card.getByRole("radio", { name: "Ship" }));
-    await user.clear(card.getByLabelText("Your answer"));
+    await user.clear(card.getByLabelText("Reply or answer"));
     await user.click(card.getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await act(async () => {
@@ -127,7 +127,7 @@ test("a later refused Retry of an older question back does not inherit an Answer
     act(() => retry.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
-    const field = card.getByLabelText("Your answer");
+    const field = card.getByLabelText("Reply or answer");
     act(() => field.focus());
     await act(async () => {
       retried.reject(new ApiError(400, { error: "Dispatch refused this comment again." }));
@@ -1467,7 +1467,7 @@ test.each(Object.keys(LIVE_PRESSES) as LivePressKind[])(
   }
 );
 
-type OwnTakeKind = "an Assign to me" | "a hand-on" | "a question back";
+type OwnTakeKind = "an Assign to me" | "a hand-on" | "a reply";
 
 interface OwnTake {
   readonly asks: readonly InboxRow[];
@@ -1553,7 +1553,7 @@ const OWN_TAKES: Record<OwnTakeKind, (twoRows: boolean) => OwnTake> = {
       route: "/",
     };
   },
-  "a question back": (twoRows) => {
+  "a reply": (twoRows) => {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const ys = twoRows ? [y] : [];
@@ -1568,11 +1568,11 @@ const OWN_TAKES: Record<OwnTakeKind, (twoRows: boolean) => OwnTake> = {
         await sent.promise;
       },
       press: async (user, pane) => {
-        await user.click(within(pane).getByLabelText("Your answer"));
+        await user.click(within(pane).getByLabelText("Reply or answer"));
         await user.paste("Ship what, exactly?");
         await user.click(within(pane).getByRole("button", { name: "Answer" }));
-        const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
-        act(() => askBack.focus());
+        const replyInstead = await within(pane).findByRole("button", { name: "Reply instead" });
+        act(() => replyInstead.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       },
@@ -1638,9 +1638,9 @@ test.each(
   }
 );
 
-test("below the split width the reader's own question back from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
+test("below the split width the reader's own reply from the reading view with another row listed moves the view to that row and hands the focus to its scroller", async () => {
   const user = userEvent.setup();
-  const take = OWN_TAKES["a question back"](true);
+  const take = OWN_TAKES["a reply"](true);
   let served = take.asks;
   const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
   const getIssue = mockIssueReads();

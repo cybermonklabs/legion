@@ -1609,7 +1609,7 @@ test.each(["comment", "message", "ask"] as const)(
       const rowId = kind === "ask" ? "open" : "reply:open";
       const row = await rowDrawn(rowId);
       const box = await screen.findByRole<HTMLTextAreaElement>("textbox", {
-        name: kind === "ask" ? "Your answer" : "Reply",
+        name: kind === "ask" ? "Reply or answer" : "Reply",
       });
       await user.click(box);
       await user.type(box, "Keep these words");
@@ -3641,16 +3641,16 @@ test("a listed question opened on arrival and walked past and back before its re
     await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
     expect(document.activeElement, "on arrival").not.toBe(
-      screen.getByRole("textbox", { name: "Your answer" })
+      screen.getByRole("textbox", { name: "Reply or answer" })
     );
     await user.keyboard("j");
     expect(page.opened()).toEqual(openThread("c-5"));
     await user.keyboard("k");
     expect(page.opened()).toEqual(openThread("ask-1"));
-    const box = screen.getByRole("textbox", { name: "Your answer" });
+    const box = screen.getByRole("textbox", { name: "Reply or answer" });
     expect(document.activeElement).not.toBe(box);
     page.readAsk("ask-1");
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
+    expect(screen.getByRole("textbox", { name: "Reply or answer" })).toBe(box);
     expect(document.activeElement, "after a walk away and back").not.toBe(box);
   } finally {
     held.mockRestore();
@@ -3677,7 +3677,7 @@ function heldAskReads() {
 function listedCardShown(): boolean {
   return (
     document.querySelector('[data-ask-card="ask-1"]') !== null ||
-    screen.queryByRole("textbox", { name: "Your answer" }) !== null ||
+    screen.queryByRole("textbox", { name: "Reply or answer" }) !== null ||
     screen.queryByText("Leave them out") !== null
   );
 }
@@ -3914,11 +3914,11 @@ test("Enter on a listed question whose read is slow puts the caret in its answer
     await rowDrawn("ask-1");
     await page.user.keyboard("j{Enter}jk");
     expect(page.opened()).toEqual(openThread("ask-1"));
-    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply or answer" });
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe("jk");
     page.readAsk("ask-1");
-    expect(screen.getByRole("textbox", { name: "Your answer" })).toBe(box);
+    expect(screen.getByRole("textbox", { name: "Reply or answer" })).toBe(box);
     expect(document.activeElement).toBe(box);
     expect(box.value).toBe("jk");
   } finally {
@@ -3951,7 +3951,7 @@ test("in the single-item layout, Enter opens a question at its answer box", asyn
     await page.user.keyboard("j{Enter}");
     expect(page.opened()).toEqual(openThread("ask-1"));
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Your answer" }))
+      expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Reply or answer" }))
     );
   } finally {
     page.restore();
@@ -3964,7 +3964,7 @@ test("Escape from a question's answer box goes to its row beside the list, and t
     await rowDrawn("ask-1");
     await waitFor(() => expect(page.opened()).toEqual(openThread("ask-1")));
     await page.user.keyboard("jk{Enter}");
-    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply or answer" });
     expect(document.activeElement).toBe(box);
     await page.user.keyboard("jk{Escape}");
     expect(page.focused()).toBe("ask-1");

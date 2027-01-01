@@ -31,7 +31,7 @@ const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
 export interface AskCardMenu {
   readonly actions: AskCardActions | null;
   readonly actionsRef: RefObject<HTMLDivElement | null>;
-  readonly asksBack: boolean;
+  readonly replies: boolean;
   readonly define: () => (() => void) | undefined;
   readonly handOn: AskHandOnWrite;
   readonly openDecline: (() => void) | undefined;
@@ -93,7 +93,8 @@ export function AskMenuOverlays({
 }
 
 export function useAskCardMenu({
-  askBackRefused,
+  answerRefused,
+  replyRefused,
   assignee,
   footPick,
   form,
@@ -105,7 +106,8 @@ export function useAskCardMenu({
   root,
   uploading,
 }: {
-  askBackRefused?: () => void;
+  answerRefused?: () => void;
+  replyRefused?: () => void;
   assignee: string | null;
   footPick: boolean | undefined;
   form: AskAnswerForm;
@@ -118,6 +120,7 @@ export function useAskCardMenu({
   uploading: boolean;
 }): AskCardMenu {
   const {
+    answerNow,
     answerOut,
     answerRefusal,
     changing,
@@ -125,11 +128,8 @@ export function useAskCardMenu({
     completed,
     displayedAsk,
     isApproval,
-    otherSelected,
     pickHeld,
-    questionBackOut,
     refusing,
-    selected,
     sendClarification,
   } = form;
   const actionsRef = useRef<HTMLDivElement>(null);
@@ -145,17 +145,11 @@ export function useAskCardMenu({
   const handOnHeld = useHeldThroughAnswer(handOn.pending);
   const isOpen = displayedAsk.state === "open";
   const declinable = isOpen && displayedAsk.kind === "question";
-  const offersOptions = isApproval || (displayedAsk.options ?? []).length > 0;
-  const picked = footPick ?? (selected.length > 0 || otherSelected);
-  const asksBack = isOpen && !changing && offersOptions && !picked && !answerOut && !pickHeld;
+  const replies =
+    isOpen && !changing && (footPick === undefined || (!footPick && !answerOut && !pickHeld));
   const [keyPress, setKeyPress] = useState<WritePress>(null);
   useHeldThroughAnswer(refusing && keyPress !== null, keyPress);
-  const askBackNow = (keyTarget: Element | null = null) => {
-    if (refusing || uploading) return;
-    if (clarificationRefusal !== null) {
-      askBackRefused?.();
-      return;
-    }
+  const armKeyPress = (keyTarget: Element | null) => {
     if (
       keyTarget !== null &&
       (root?.closest("[data-ask-card]") ?? root)?.contains(keyTarget) === true
@@ -165,12 +159,25 @@ export function useAskCardMenu({
     } else {
       setKeyPress(null);
     }
+  };
+  const replyNow = (keyTarget: Element | null = null) => {
+    if (refusing || uploading) return;
+    if (clarificationRefusal !== null) {
+      replyRefused?.();
+      return;
+    }
+    armKeyPress(keyTarget);
     sendClarification();
   };
-  const [heldAskingBack, setHeldAskingBack] = useState<boolean | null>(null);
-  const pressAskedBack = refusing ? (heldAskingBack ?? asksBack) : null;
-  if (pressAskedBack !== heldAskingBack) setHeldAskingBack(pressAskedBack);
-  const sendsQuestionBack = pressAskedBack ?? asksBack;
+  const answerByKey = (keyTarget: Element | null) => {
+    if (refusing || uploading) return;
+    if (answerRefusal !== null) {
+      answerRefused?.();
+      return;
+    }
+    armKeyPress(keyTarget);
+    answerNow();
+  };
   const wordsInCard = () => {
     const active = document.activeElement;
     if (
@@ -216,7 +223,11 @@ export function useAskCardMenu({
     root === null || (!isOpen && !changing)
       ? null
       : {
-          askBack: isOpen ? () => askBackNow(document.activeElement) : undefined,
+          answer:
+            isOpen && !changing && footPick === undefined
+              ? () => answerByKey(document.activeElement)
+              : undefined,
+          reply: isOpen ? () => replyNow(document.activeElement) : undefined,
           canDefine,
           closeDefinition: definition === null ? undefined : () => setDefinition(null),
           decline: declinable ? () => setDeclineOpen(true) : undefined,
@@ -256,21 +267,6 @@ export function useAskCardMenu({
                   run: rewriting.startWithInstructions,
                 },
               ]),
-          ...(asksBack
-            ? []
-            : [
-                {
-                  hotkey: "b",
-                  id: "ask-back",
-                  label: ASK_MENU_WORDS.ask_back,
-                  refused: refusing
-                    ? ASK_MENU_WORDS.ask_back_held
-                    : uploading
-                      ? ASK_MENU_WORDS.ask_back_uploading
-                      : (clarificationRefusal ?? undefined),
-                  run: () => askBackNow(),
-                },
-              ]),
           {
             hotkey: "a",
             id: "hand-on",
@@ -299,26 +295,16 @@ export function useAskCardMenu({
           },
         ],
       ];
-  const actionLabel = asksBack ? ASK_FORM_WORDS.ask_back : ASK_FORM_WORDS.answer;
-  const actionBusy = asksBack
-    ? questionBackOut
-      ? ASK_FORM_WORDS.sending
-      : uploading
-        ? ASK_FORM_WORDS.ask_back
-        : undefined
-    : refusing && answerOut
+  const actionBusy =
+    refusing && answerOut
       ? ASK_FORM_WORDS.answering
       : uploading
         ? ASK_FORM_WORDS.answer
         : undefined;
-  const actionRefusal = sendsQuestionBack ? clarificationRefusal : answerRefusal;
-  const actionMark = asksBack
-    ? undefined
-    : { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" };
   return {
     actions,
     actionsRef,
-    asksBack,
+    replies,
     define: () => (canDefine() ? define : undefined),
     handOn,
     openDecline: declinable ? () => setDeclineOpen(true) : undefined,
@@ -358,11 +344,11 @@ export function useAskCardMenu({
         : undefined,
     },
     split: {
-      action: actionLabel,
+      action: ASK_FORM_WORDS.answer,
       actionBusy,
       actionHeld: refusing,
-      actionMark,
-      actionRefusal,
+      actionMark: { "data-dd-action-name": TIMING_ACTION.askAnswer, "data-timing-submit": "" },
+      actionRefusal: answerRefusal,
       groups: menuGroups,
       menuOpen,
       onMenuOpenChange: changeMenuOpen,

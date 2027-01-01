@@ -937,7 +937,7 @@ test("Inbox drawer holds an editing card and keeps its answer field mounted afte
 
     const card = row.locator(`[data-ask-card="${seeded.asks.own.id}"]`);
     const ship = card.getByRole("radio", { exact: true, name: "Ship" });
-    const answer = card.getByRole("textbox", { name: "Your answer" });
+    const answer = card.getByRole("textbox", { name: "Reply or answer" });
     await ship.check();
     await answer.click();
     await answer.fill("Ship after the audit");

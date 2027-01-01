@@ -1700,7 +1700,8 @@ test.each(["Approve", "Answer"] as const)(
       act(() => writesOf(client).resume("alice"));
       await user.click(await foot().findByRole("button", { name: "Retry" }));
       await waitFor(() => expect(getMyInbox).toHaveBeenCalled());
-      if (question) await user.type(await foot().findByLabelText("Your answer"), "Ship it now.");
+      if (question)
+        await user.type(await foot().findByLabelText("Reply or answer"), "Ship it now.");
       await waitOutTheSecondOfANewVersion();
       expect(button()).not.toHaveAttribute("aria-disabled");
       await user.click(button());
@@ -2015,7 +2016,7 @@ for (const control of REFUSED_ACTS) {
 
         try {
           if (question) {
-            await user.type(await foot().findByLabelText("Your answer"), "Ship it.");
+            await user.type(await foot().findByLabelText("Reply or answer"), "Ship it.");
           } else {
             expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
           }

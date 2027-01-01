@@ -4,7 +4,7 @@ import type { InboxRow } from "../../api/types";
 import { ShortRowFrame } from "../../components/list/InboxRowFrame";
 import { UrgencyBadge } from "../../components/list/urgency";
 import { AskHandOn } from "../ask-body/AskHandOn";
-import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { declineFailure } from "../ask-body/DeclineControl";
 import { useDeclineOut, useHeldDecline } from "../ask-body/decline-write";
 import { keptOfVersions } from "../doc/form-refusals";
@@ -162,7 +162,7 @@ export function AskShortRow({
                 ),
               }
             }
-            out={clarification.isPending ? "Asking back…" : undefined}
+            out={clarification.isPending ? ASK_APPROVAL_WORDS.replying : undefined}
             refusal={clarification.error === null ? undefined : clarificationFailure(clarification)}
           />
         </>

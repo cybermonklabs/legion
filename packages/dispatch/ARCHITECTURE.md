@@ -305,15 +305,15 @@ Each concern goes through one module (paths under `web/src/`):
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
   An item takes at once a repeat of the action that sent it, so that a Retry works, also on a row that leaves during its send and comes back refused.
   An answer or an approval takes that repeat at once only while it would name the version the first send named, since Dispatch refuses a send for a version that changed and the words were written for the old one.
-  Each send names its action (`PressAction`): an answer, a question back, an approval, a decline and a reply are different actions, so a press on Approve like the one on Reply that asked back waits out the second.
+  Each send names its action (`PressAction`): an answer, an ask reply, an approval, a decline and a reply are different actions, so a press on Approve like the one on Reply that sent an ask reply waits out the second.
   When the reader pressed at that spot or with the same keys again after the item left and before it came back, or while it was held, that press can have opened it anew or the documents that free it are unread, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
-  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, and when Approve, held while its request's documents load or while the reader's question back or upload is out, becomes free, since each of the four can bring a button under the reader's hand that they have not read yet.
+  The second starts again when an answer, approval, decline or ask reply lands, when the sent item leaves, when the next one comes, however late, and when Approve, held while its request's documents load or while the reader's ask reply or upload is out, becomes free, since each of the four can bring a button under the reader's hand that they have not read yet.
   When the version that Approve, Answer or Send request for changes would name changes, none of the three sends until a second after the new version is drawn, at any place and by any key, and no other press or key ends that second early, since nobody can have read the new version in that time and the line that tells of a refused send can move the button further than 24 px.
   When the reading pane holds these controls until it draws the version they name, that version changes when the pane draws it, so a version the reader picks to read changes none.
   A press whose pointer or key was down when the version changed sends nothing however long it stays down, since it went down on the older version; the next press goes by the second.
-  A question back, a decline and a reply name no version, so a change of version holds none of them (`NAMES_THE_VERSION`).
+  An ask reply, a decline and a reply name no version, so a change of version holds none of them (`NAMES_THE_VERSION`).
 
 - Focus of the button for more rows, in Waiting on you, a tile of Progress and Threads: it goes away once no row is left, after the reader's press or because another person took the last rows away.
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).

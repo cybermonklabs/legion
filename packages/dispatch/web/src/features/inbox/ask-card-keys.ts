@@ -8,7 +8,8 @@ import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./opt
 export interface AskCardActions {
   rewrite?: () => void;
   rewriteWithInstructions?: () => void;
-  askBack?: () => void;
+  answer?: () => void;
+  reply?: () => void;
   decline?: () => void;
   handOn?: () => void;
   canDefine: () => boolean;
@@ -117,11 +118,11 @@ export function useAskCardKeys(
     },
     {
       effect: "moves nothing",
-      id: "ask-back",
+      id: "ask-reply",
       keys: "b",
-      label: "Ask back",
-      run: () => actions()?.askBack?.(),
-      when: () => actions()?.askBack !== undefined,
+      label: "Reply",
+      run: () => actions()?.reply?.(),
+      when: () => actions()?.reply !== undefined,
     },
     {
       effect: "moves the reader",
@@ -165,10 +166,20 @@ export function useAskCardKeys(
       id: "send",
       inEditable: true,
       keys: "$mod+Enter",
-      label: "Send the answer, or the question back",
+      label: "Send the words as a reply, or save a changed answer",
       palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),
+    },
+    {
+      effect: "moves nothing",
+      id: "send-answer",
+      inEditable: true,
+      keys: "$mod+Shift+Enter",
+      label: "Send the answer",
+      palette: false,
+      run: () => actions()?.answer?.(),
+      when: () => actions()?.answer !== undefined && sendsFromFocus(card(), document.activeElement),
     },
     {
       effect: "moves nothing",

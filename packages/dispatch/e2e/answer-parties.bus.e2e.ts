@@ -98,7 +98,7 @@ async function answerNamingThePickedAgent(page: Page, askId: string): Promise<vo
   const answers = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
   await page.goto("/");
   const card = await askCard(page, askId);
-  const field = card.getByLabel("Your answer");
+  const field = card.getByLabel("Reply or answer");
   await pickReference(field, "Over to @", /^Planner\b/);
   await expect(field).toHaveValue(`Over to ${PICKED_MENTION}`);
   await field.press("End");

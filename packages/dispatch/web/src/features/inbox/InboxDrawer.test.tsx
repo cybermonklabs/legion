@@ -423,7 +423,7 @@ test("an approval card in the drawer keeps its Answer and the focus on it while 
   }
 });
 
-test("an approval card in the drawer whose request is approved sends its box's words back as a question", async () => {
+test("an approval card in the drawer whose request is approved sends its box's words as a reply", async () => {
   const screenIs = installIntersectionObserver(() => ({}));
   const user = userEvent.setup();
   const row = approvalRow();
@@ -440,7 +440,7 @@ test("an approval card in the drawer whose request is approved sends its box's w
     const card = await within(dialog).findByTestId("ask-ask-a");
     await waitFor(() => expect(within(card).queryAllByRole("radio")).toHaveLength(0));
     await user.type(within(card).getByRole("textbox"), "Which version did you approve?");
-    await user.click(within(card).getByRole("button", { name: /^Ask back\b/ }));
+    await user.click(within(card).getByRole("button", { name: "Reply" }));
     await waitFor(() =>
       expect(send.mock.calls.map(([request]) => JSON.stringify(request))).toEqual([
         expect.stringContaining('"body":"Which version did you approve?"'),
@@ -592,9 +592,11 @@ test("on a phone, the drawer holds no two bindings of a key that act at once, an
     expect(bindingApplies(DIALOG_SCOPE, "rewrite")).toBe(true);
     expect(bindingApplies(DIALOG_SCOPE, "back")).toBe(true);
 
-    expect(within(card).getByRole("button", { name: "Ask back" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Reply" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
     await user.click(ship);
     expect(within(card).getByRole("button", { name: "Answer" })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: "Reply" })).toBeTruthy();
 
     act(() => ship.focus());
     await user.keyboard("b");
@@ -921,7 +923,7 @@ test("Shift+F and Shift+V in the drawer open its Filter panel and its View menu,
 });
 
 test.each(["a new press", "a key repeat"] as const)(
-  "a second Ctrl+Enter as %s after the drawer's answer moves on sends nothing for the next card's stored pick",
+  "a second Ctrl+Shift+Enter as %s after the drawer's answer moves on sends nothing for the next card's stored pick",
   async (press) => {
     const user = userEvent.setup();
     const first = issueAsk({ id: "ask-drawer-a", options: [] });
@@ -957,11 +959,13 @@ test.each(["a new press", "a key repeat"] as const)(
       const card = await within(dialog).findByTestId(`ask-${first.id}`);
       expect(within(dialog).getByTestId(`ask-${second.id}`)).toBeTruthy();
       await user.type(
-        within(card).getByRole("textbox", { name: "Your answer" }),
+        within(card).getByRole("textbox", { name: "Reply or answer" }),
         "Ship on Friday."
       );
       const held = press === "a key repeat";
-      await user.keyboard(held ? "{Control>}{Enter>}" : "{Control>}{Enter}{/Control}");
+      await user.keyboard(
+        held ? "{Control>}{Shift>}{Enter>}" : "{Control>}{Shift>}{Enter}{/Shift}{/Control}"
+      );
       await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
       await waitFor(() =>
         expect(within(dialog).queryByTestId(`ask-${first.id}`)).not.toBeInTheDocument()
@@ -982,11 +986,12 @@ test.each(["a new press", "a key repeat"] as const)(
               ctrlKey: true,
               key: "Enter",
               repeat: true,
+              shiftKey: true,
             })
           );
         });
-        await user.keyboard("{/Enter}{/Control}");
-      } else await user.keyboard("{Control>}{Enter}{/Control}");
+        await user.keyboard("{/Enter}{/Shift}{/Control}");
+      } else await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
       await act(async () => {
         await new Promise((settle) => setTimeout(settle, 50));
       });
@@ -1001,7 +1006,7 @@ test.each(["a new press", "a key repeat"] as const)(
   }
 );
 
-test("after the drawer's last question is answered, a second Ctrl+Enter sends nothing for the question before it", async () => {
+test("after the drawer's last question is answered, a second Ctrl+Shift+Enter sends nothing for the question before it", async () => {
   const user = userEvent.setup();
   const first = issueAsk({
     id: "ask-drawer-before",
@@ -1035,8 +1040,11 @@ test("after the drawer's last question is answered, a second Ctrl+Enter sends no
     const dialog = await screen.findByRole("dialog", { name: "Inbox" });
     const card = await within(dialog).findByTestId(`ask-${last.id}`);
     const before = within(dialog).getByTestId(`ask-${first.id}`);
-    await user.type(within(card).getByRole("textbox", { name: "Your answer" }), "Ship on Friday.");
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.type(
+      within(card).getByRole("textbox", { name: "Reply or answer" }),
+      "Ship on Friday."
+    );
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(within(dialog).queryByTestId(`ask-${last.id}`)).not.toBeInTheDocument()
@@ -1047,7 +1055,7 @@ test("after the drawer's last question is answered, a second Ctrl+Enter sends no
     const now = performance.now.bind(performance);
     const later = spyOn(performance, "now").mockImplementation(() => now() + 1_000);
     try {
-      await user.keyboard("{Control>}{Enter}{/Control}");
+      await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
       await afterFrameAndTasks();
     } finally {
       later.mockRestore();

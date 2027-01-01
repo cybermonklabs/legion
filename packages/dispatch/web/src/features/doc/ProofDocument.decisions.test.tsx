@@ -145,7 +145,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
     expect(await block.findByText("Architect for CORE-1")).toBeDefined();
     await waitFor(() => expect(getAsk).toHaveBeenCalledWith("ask-1"));
     await user.click(await block.findByRole("radio", { name: "Ship Release it" }));
-    await user.click(block.getByLabelText("Your answer"));
+    await user.click(block.getByLabelText("Reply or answer"));
     await user.paste("Go.");
     const getArtifactText = spyOn(api, "getArtifactText");
     const textReadsBeforeAnswer = getArtifactText.mock.calls.length;
@@ -168,7 +168,7 @@ test("ProofDocument hands its decision blocks the indexed ask; the hosted card a
   }
 });
 
-test("after Ask back on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
+test("after Reply on a decision block, the hosted card's turn label follows the refetched issue asks to the agent's turn", async () => {
   const user = userEvent.setup();
   const openAsk: Ask = { ...blockAsk, waiting_on: "human" };
   const handedOver: IssueAskRow = {
@@ -230,9 +230,9 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     const block = within(section as HTMLElement);
     await block.findByRole("radio", { name: "Ship Release it" });
     expect(block.queryByTestId("turn-ask-1")).toBeNull();
-    await user.click(block.getByLabelText("Ask a question back"));
+    await user.click(block.getByLabelText("Reply or answer"));
     await user.paste("Ship where?");
-    await user.click(block.getByRole("button", { name: "Ask back" }));
+    await user.click(block.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(listIssueAsks).toHaveBeenCalled());
     await waitFor(() =>

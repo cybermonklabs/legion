@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, test } from "bun:test";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -31,6 +31,7 @@ import {
   reloadAnswerDrafts,
   setAnswerDraft,
   setAnswerPick,
+  useAnswerPick,
 } from "./answer-drafts";
 import {
   answeredAsk,
@@ -348,7 +349,7 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
   let kept: Record<string, unknown> = {};
   try {
     await user.click(await within(before.view.container).findByRole("radio", { name: "Ship" }));
-    await user.click(within(before.view.container).getByLabelText("Your answer"));
+    await user.click(within(before.view.container).getByLabelText("Reply or answer"));
     await user.paste("Keep this draft.");
     await user.click(within(before.view.container).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -386,7 +387,7 @@ test("unknown outcome: a kept answer whose Retry Dispatch refuses shows the refu
       )
     );
     expect(
-      (within(after.view.container).getByLabelText("Your answer") as HTMLTextAreaElement).value
+      (within(after.view.container).getByLabelText("Reply or answer") as HTMLTextAreaElement).value
     ).toBe("Keep this draft.");
   } finally {
     after.view.unmount();
@@ -462,9 +463,9 @@ test("nothing went out: a kept answer interrupted before any request went out sa
 });
 
 const S3_CLARIFICATION =
-  "Dispatch has not confirmed your clarification: it may have been sent. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
+  "Dispatch has not confirmed your reply: it may have been sent. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
 const S4_CLARIFICATION =
-  "Not sent: this page was closed before your clarification went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
+  "Not sent: this page was closed before your reply went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be sent twice.";
 
 function clarificationPage(client: QueryClient, open: Ask) {
   return (
@@ -481,14 +482,14 @@ function clarificationPage(client: QueryClient, open: Ask) {
   );
 }
 
-async function askBack(text: string): Promise<void> {
+async function sendReply(text: string): Promise<void> {
   const user = userEvent.setup();
-  await user.click(await screen.findByLabelText("Ask a question back"));
+  await user.click(await screen.findByLabelText("Reply or answer"));
   await user.paste(text);
-  await user.click(screen.getByRole("button", { name: "Ask back" }));
+  await user.click(screen.getByRole("button", { name: ASK_FORM_WORDS.reply }));
 }
 
-test("nothing went out: a question back a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
+test("nothing went out: an ask reply a reload interrupted before its request went out says Not sent beside one Pending changes row with no alert, and its Retry sends it", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments();
   const before = signedInClient();
@@ -498,7 +499,7 @@ test("nothing went out: a question back a reload interrupted before its request 
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBack("Ship what, exactly?");
+    await sendReply("Ship what, exactly?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     expect(posted).not.toHaveBeenCalled();
     key = beforeWrites.rows()[0]?.key ?? "";
@@ -520,7 +521,7 @@ test("nothing went out: a question back a reload interrupted before its request 
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
       within(corner).getByText(
-        /^Not saved: Question back on .* — this page was closed before it went out\./
+        /^Not saved: Reply on .* — this page was closed before it went out\./
       )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
@@ -542,7 +543,7 @@ test("nothing went out: a question back a reload interrupted before its request 
   }
 });
 
-test("unknown outcome: a question back a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
+test("unknown outcome: an ask reply a reload interrupted after its request went out says Dispatch has not confirmed it beside one Pending changes row with no alert, and its Retry keeps its key", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
@@ -550,7 +551,7 @@ test("unknown outcome: a question back a reload interrupted after its request we
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBack("Ship what, exactly?");
+    await sendReply("Ship what, exactly?");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     key = posted.mock.calls[0]?.[2].key ?? "";
     kept = keptWriteOf(key);
@@ -569,7 +570,7 @@ test("unknown outcome: a question back a reload interrupted after its request we
     expect(screen.queryByRole("status")).toBeNull();
     const corner = screen.getByTestId("pending-writes");
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(corner).getByText(/^Not confirmed: Question back on /)).toBeInTheDocument();
+    expect(within(corner).getByText(/^Not confirmed: Reply on /)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
@@ -600,7 +601,7 @@ async function sentAnswer(
     const user = userEvent.setup();
     await user.click(await card.findByRole("radio", { name: pick }));
     if (text !== "") {
-      await user.click(card.getByLabelText("Your answer"));
+      await user.click(card.getByLabelText("Reply or answer"));
       await user.paste(text);
     }
     await user.click(card.getByRole("button", { name: "Answer" }));
@@ -634,7 +635,7 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
     const user = userEvent.setup();
     const note = await screen.findByText(S3_ANSWER);
     expect(screen.queryByRole("alert")).toBeNull();
-    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it today.");
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
     await user.click(
@@ -646,7 +647,7 @@ test("a kept answer's Retry holds Answer as Answering… while it is out, and it
     expect(busy).toHaveAttribute("aria-disabled", "true");
     await user.click(busy);
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it today.");
 
     act(() => setAnswerDraft(open.id, "Hold it for review."));
     await act(async () => {
@@ -728,7 +729,7 @@ test("guard: a kept answer's Retry pressed by key, whose reader left the card by
     await userEvent.setup().keyboard("{Enter}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     act(() => screen.getByRole("link", { name: "Parent" }).focus());
-    const box = screen.getByLabelText("Your answer");
+    const box = screen.getByLabelText("Reply or answer");
     act(() => box.focus());
     expect(box).toHaveFocus();
     await act(async () => {
@@ -773,7 +774,7 @@ test("a kept answer that lands with no answer to give lets the box's words go wh
   }
 });
 
-test("a kept question back's Retry holds Ask back as Sending… while it is out, and its landing leaves words the draft took meanwhile", async () => {
+test("a kept ask reply's Retry holds Reply as Sending… while it is out, and its landing leaves words the draft took meanwhile", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = signedInClient();
@@ -781,7 +782,7 @@ test("a kept question back's Retry holds Ask back as Sending… while it is out,
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBack("Ship what, exactly?");
+    await sendReply("Ship what, exactly?");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     key = posted.mock.calls[0]?.[2].key ?? "";
     kept = keptWriteOf(key);
@@ -811,13 +812,11 @@ test("a kept question back's Retry holds Ask back as Sending… while it is out,
     act(() => setAnswerDraft(open.id, "Ship it once the tests pass."));
     await act(async () => landed.resolve({ body: "Ship what, exactly?" } as Comment));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument()
     );
     expect(screen.queryByRole("button", { name: ASK_FORM_WORDS.sending })).toBeNull();
     expect(answerDraft(open.id)).toBe("Ship it once the tests pass.");
-    expect(screen.getByLabelText("Ask a question back")).toHaveValue(
-      "Ship it once the tests pass."
-    );
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it once the tests pass.");
     expect(posted).toHaveBeenCalledTimes(2);
   } finally {
     second.unmount();
@@ -852,7 +851,7 @@ test("a kept answer's Retry that Dispatch refuses is said once, by the card, bes
     expect(screen.getAllByRole("alert")).toHaveLength(1);
     expect(screen.getByTestId("pending-writes").textContent).toContain("ask is already answered");
     expect(writes.rows()).toHaveLength(1);
-    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it today.");
   } finally {
     page.unmount();
     writes.clear();
@@ -876,11 +875,11 @@ function keyedPage(client: QueryClient, open: Ask) {
   );
 }
 
-async function askBackWithB(pick: string | undefined, words: string): Promise<void> {
+async function replyWithB(pick: string | undefined, words: string): Promise<void> {
   const user = userEvent.setup();
   const card = within(await screen.findByTestId("ask-ask-1"));
   if (pick !== undefined) await user.click(await card.findByRole("radio", { name: pick }));
-  await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+  await user.click(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
   await user.paste(words);
   const hand =
     pick === undefined
@@ -890,21 +889,21 @@ async function askBackWithB(pick: string | undefined, words: string): Promise<vo
   await user.keyboard("b");
 }
 
-async function answerHeldOverQuestionBack(
+async function answerHeldOverReply(
   answerAsk: ReturnType<typeof answerAskAnswers>,
   pick: string | undefined,
   words: string
 ): Promise<void> {
   const user = userEvent.setup();
   const card = within(screen.getByTestId("ask-ask-1"));
-  const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+  const box = card.getByLabelText(ASK_FORM_WORDS.reply_or_answer);
   expect(box).toHaveValue(words);
   if (pick !== undefined) expect(card.getByRole("radio", { name: pick })).toBeChecked();
   const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
   expect(answer).toHaveAttribute("aria-disabled", "true");
   await user.click(answer);
   act(() => box.focus());
-  await user.keyboard("{Control>}{Enter}{/Control}");
+  await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
   expect(answerAsk).not.toHaveBeenCalled();
 }
 
@@ -922,7 +921,7 @@ for (const { name, open, pick, words } of [
     words: "Ship it to the EU region first",
   },
 ]) {
-  test(`a question back from b that Dispatch refused, ${name}, holds Answer until Retry lands or the words change`, async () => {
+  test(`a reply from b that Dispatch refused, ${name}, holds Answer until Retry lands or the words change`, async () => {
     const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
     const posted = answerIssueComments().mockRejectedValueOnce(
       new ApiError(400, { error: "Dispatch refused this comment." })
@@ -931,11 +930,11 @@ for (const { name, open, pick, words } of [
     const page = render(keyedPage(client, open));
     try {
       const user = userEvent.setup();
-      await askBackWithB(pick, words);
+      await replyWithB(pick, words);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Dispatch refused this comment.");
-      await answerHeldOverQuestionBack(answerAsk, pick, words);
+      await answerHeldOverReply(answerAsk, pick, words);
 
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
@@ -944,7 +943,7 @@ for (const { name, open, pick, words } of [
       expect(posted.mock.calls[1]?.[1]).toEqual({ ask_id: open.id, body: words });
       await act(async () => landed.resolve({} as Comment));
       await waitFor(() =>
-        expect(screen.getByLabelText<HTMLTextAreaElement>(/^(Your answer|Ask a question back)$/))
+        expect(screen.getByLabelText<HTMLTextAreaElement>(ASK_FORM_WORDS.reply_or_answer))
       );
       expect(answerAsk).not.toHaveBeenCalled();
     } finally {
@@ -954,7 +953,7 @@ for (const { name, open, pick, words } of [
   });
 
   for (const edited of [true, false]) {
-    test(`a refused question back from b, ${name}, sent again with Retry ${edited ? "after the reader changed the box, leaves the new words and the caret" : "with the box unchanged, empties the box"}`, async () => {
+    test(`a refused reply from b, ${name}, sent again with Retry ${edited ? "after the reader changed the box, leaves the new words and the caret" : "with the box unchanged, empties the box"}`, async () => {
       answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
       const landed = Promise.withResolvers<Comment>();
       const posted = answerIssueComments()
@@ -965,11 +964,11 @@ for (const { name, open, pick, words } of [
       const page = render(keyedPage(client, open));
       try {
         const user = userEvent.setup();
-        await askBackWithB(pick, words);
+        await replyWithB(pick, words);
         const alert = await screen.findByRole("alert");
         expect(alert).toHaveTextContent("Dispatch refused this comment.");
         const box = within(screen.getByTestId("ask-ask-1")).getByLabelText<HTMLTextAreaElement>(
-          ASK_FORM_WORDS.your_answer
+          ASK_FORM_WORDS.reply_or_answer
         );
         if (edited) {
           await user.clear(box);
@@ -983,9 +982,7 @@ for (const { name, open, pick, words } of [
         await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
         await afterFrameAndTasks();
         expect(posted).toHaveBeenCalledTimes(2);
-        const after = screen.getByLabelText<HTMLTextAreaElement>(
-          /^(Your answer|Ask a question back)$/
-        );
+        const after = screen.getByLabelText<HTMLTextAreaElement>(ASK_FORM_WORDS.reply_or_answer);
         expect(after).toHaveValue(edited ? typed : "");
         expect(answerDraft(open.id)).toBe(edited ? typed : "");
         if (edited) expect([after.selectionStart, after.selectionEnd]).toEqual([4, 4]);
@@ -996,7 +993,7 @@ for (const { name, open, pick, words } of [
     });
   }
 
-  test(`an edit of the words of a refused question back from b, ${name}, lets Answer take them`, async () => {
+  test(`an edit of the words of a refused reply from b, ${name}, lets Answer take them`, async () => {
     const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
     const posted = answerIssueComments().mockRejectedValueOnce(
       new ApiError(400, { error: "Dispatch refused this comment." })
@@ -1005,11 +1002,11 @@ for (const { name, open, pick, words } of [
     const page = render(keyedPage(client, open));
     try {
       const user = userEvent.setup();
-      await askBackWithB(pick, words);
+      await replyWithB(pick, words);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       await screen.findByRole("alert");
       const card = within(screen.getByTestId("ask-ask-1"));
-      const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+      const box = card.getByLabelText(ASK_FORM_WORDS.reply_or_answer);
       await user.click(box);
       await user.keyboard(" now");
       const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
@@ -1029,7 +1026,7 @@ for (const { name, open, pick, words } of [
     }
   });
 
-  test(`a question back from b a reload kept, ${name}, holds Answer until its Retry lands`, async () => {
+  test(`a reply from b a reload kept, ${name}, holds Answer until its Retry lands`, async () => {
     answerDraftsSignedIn("alice");
     const posted = answerIssueComments();
     const before = signedInClient();
@@ -1039,7 +1036,7 @@ for (const { name, open, pick, words } of [
     let key = "";
     let kept: Record<string, unknown> = {};
     try {
-      await askBackWithB(pick, words);
+      await replyWithB(pick, words);
       await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
       expect(posted).not.toHaveBeenCalled();
       key = beforeWrites.rows()[0]?.key ?? "";
@@ -1055,7 +1052,7 @@ for (const { name, open, pick, words } of [
     const second = render(keyedPage(client, open));
     try {
       const note = await screen.findByText(S4_CLARIFICATION);
-      await answerHeldOverQuestionBack(answerAsk, pick, words);
+      await answerHeldOverReply(answerAsk, pick, words);
       const landed = Promise.withResolvers<Comment>();
       posted.mockImplementation(() => landed.promise);
       await userEvent
@@ -1074,7 +1071,7 @@ for (const { name, open, pick, words } of [
 }
 
 for (const outcome of ["refused", "stopped"] as const) {
-  test(`a ${outcome} question back from b stays held after a reload with no kept write`, async () => {
+  test(`a ${outcome} reply from b stays held after a reload with no kept write`, async () => {
     answerDraftsSignedIn("alice");
     const open = answeredAsk({ answer: null, state: "open" });
     const answerAsk = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
@@ -1088,7 +1085,7 @@ for (const outcome of ["refused", "stopped"] as const) {
       const card = within(await screen.findByTestId("ask-ask-1"));
       const ship = await card.findByRole("radio", { name: "Ship" });
       await user.click(ship);
-      await user.click(card.getByLabelText("Your answer"));
+      await user.click(card.getByLabelText("Reply or answer"));
       await user.paste("Which region?");
       act(() => ship.focus());
       await user.keyboard("b");
@@ -1120,16 +1117,16 @@ for (const outcome of ["refused", "stopped"] as const) {
     const second = render(keyedPage(client, open));
     try {
       const card = within(await screen.findByTestId("ask-ask-1"));
-      await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+      await answerHeldOverReply(answerAsk, "Ship", "Which region?");
       expect(card.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
-        "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer."
+        ASK_FORM_WORDS.refused.reply_no_retry
       );
       expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-      const box = card.getByLabelText("Your answer");
+      const box = card.getByLabelText("Reply or answer");
       const reader = userEvent.setup();
       await reader.click(box);
       await reader.keyboard(outcome === "stopped" ? "{Enter}" : " ");
-      await answerHeldOverQuestionBack(
+      await answerHeldOverReply(
         answerAsk,
         "Ship",
         `Which region?${outcome === "stopped" ? "\n" : " "}`
@@ -1145,7 +1142,7 @@ for (const outcome of ["refused", "stopped"] as const) {
       });
       await act(async () => resent.reject(new ApiError(400, { error: "Still refused." })));
       await card.findByRole("alert");
-      const editedBox = card.getByLabelText("Your answer");
+      const editedBox = card.getByLabelText("Reply or answer");
       await userEvent.setup().click(editedBox);
       await userEvent.setup().keyboard(" now");
       expect(card.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
@@ -1156,15 +1153,15 @@ for (const outcome of ["refused", "stopped"] as const) {
   });
 }
 
-test("a question back from b goes as written, and whitespace alone sends nothing", async () => {
+test("a reply from b goes as written, and whitespace alone sends nothing", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const client = signedInClient();
   const page = render(keyedPage(client, open));
   try {
-    await askBackWithB("Ship", " \n\t\n ");
-    await userEvent.setup().clear(screen.getByLabelText(ASK_FORM_WORDS.your_answer));
-    await askBackWithB("Ship", "\n    code\n1) b  \n");
+    await replyWithB("Ship", " \n\t\n ");
+    await userEvent.setup().clear(screen.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
+    await replyWithB("Ship", "\n    code\n1) b  \n");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     expect(posted.mock.calls[0]?.[1]).toEqual({ ask_id: open.id, body: "\n    code\n1) b  \n" });
   } finally {
@@ -1173,7 +1170,7 @@ test("a question back from b goes as written, and whitespace alone sends nothing
   }
 });
 
-test("discarding a kept question back from b releases the hold on Answer", async () => {
+test("discarding a kept reply from b releases the hold on Answer", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
   const before = signedInClient();
@@ -1183,7 +1180,7 @@ test("discarding a kept question back from b releases the hold on Answer", async
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBackWithB("Ship", "Which region?");
+    await replyWithB("Ship", "Which region?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     key = beforeWrites.rows()[0]?.key ?? "";
     kept = keptWriteOf(key);
@@ -1198,7 +1195,7 @@ test("discarding a kept question back from b releases the hold on Answer", async
   const second = render(keyedPage(client, open));
   try {
     const note = await screen.findByText(S4_CLARIFICATION);
-    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    await answerHeldOverReply(answerAsk, "Ship", "Which region?");
     await userEvent.setup().click(
       within(note.parentElement?.parentElement as HTMLElement).getByRole("button", {
         name: "Discard",
@@ -1218,7 +1215,7 @@ test("discarding a kept question back from b releases the hold on Answer", async
   }
 });
 
-test("a legacy draft keeps the existing question-back hold through a whitespace-only edit", async () => {
+test("a legacy draft keeps the existing ask-reply hold through a whitespace-only edit", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
   const before = signedInClient();
@@ -1228,7 +1225,7 @@ test("a legacy draft keeps the existing question-back hold through a whitespace-
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBackWithB("Ship", "Which region?");
+    await replyWithB("Ship", "Which region?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     key = beforeWrites.rows()[0]?.key ?? "";
     kept = keptWriteOf(key);
@@ -1240,7 +1237,8 @@ test("a legacy draft keeps the existing question-back hold through a whitespace-
   const stored = window.sessionStorage.getItem(draftKey);
   if (stored === null) throw new Error("the tab did not keep the answer draft");
   const legacy = JSON.parse(stored);
-  delete legacy.questionBack;
+  expect(legacy).toHaveProperty("reply", "Which region?");
+  delete legacy.reply;
   window.sessionStorage.setItem(draftKey, JSON.stringify(legacy));
   reloadAnswerDrafts();
   answerDraftsSignedIn("alice");
@@ -1249,19 +1247,57 @@ test("a legacy draft keeps the existing question-back hold through a whitespace-
   const page = render(keyedPage(client, open));
   try {
     await screen.findByText(S4_CLARIFICATION);
-    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
-    const box = screen.getByLabelText("Your answer");
+    await answerHeldOverReply(answerAsk, "Ship", "Which region?");
+    const box = screen.getByLabelText("Reply or answer");
     const user = userEvent.setup();
     await user.click(box);
     await user.keyboard(" ");
-    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region? ");
+    await answerHeldOverReply(answerAsk, "Ship", "Which region? ");
   } finally {
     act(() => writes.clear());
     page.unmount();
   }
 });
 
-test("discarding a kept question back from Pending changes releases the hold on Answer", async () => {
+for (const field of [undefined, "reply", "questionBack"] as const) {
+  test(`an answer draft kept over a pick ${field === undefined ? "with no reply lets Answer send" : `with its reply under \`${field}\` holds Answer as a reply that may not have been sent`}`, async () => {
+    const open = answeredAsk({ answer: null, state: "open" });
+    answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    reloadAnswerDrafts();
+    window.sessionStorage.setItem(
+      `dispatch.draft:answer:${open.id}`,
+      JSON.stringify({
+        held: false,
+        login: "alice",
+        other: false,
+        selected: ["Ship"],
+        text: "Which region?",
+        version: 1,
+        ...(field === undefined ? {} : { [field]: "Which region?" }),
+      })
+    );
+    answerDraftsSignedIn("alice");
+    const client = signedInClient();
+    const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
+    try {
+      const card = within(view.container);
+      expect(await card.findByRole("radio", { name: "Ship" })).toBeChecked();
+      expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("Which region?");
+      const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
+      if (field === undefined) {
+        expect(answer).not.toHaveAttribute("aria-disabled");
+      } else {
+        expect(answer).toHaveAttribute("aria-disabled", "true");
+        expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.reply_no_retry);
+      }
+    } finally {
+      writesOf(client).clear();
+      view.unmount();
+    }
+  });
+}
+
+test("discarding a kept ask reply from Pending changes releases the hold on Answer", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
   const before = signedInClient();
@@ -1271,7 +1307,7 @@ test("discarding a kept question back from Pending changes releases the hold on 
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBackWithB("Ship", "Which region?");
+    await replyWithB("Ship", "Which region?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     key = beforeWrites.rows()[0]?.key ?? "";
     kept = keptWriteOf(key);
@@ -1286,7 +1322,7 @@ test("discarding a kept question back from Pending changes releases the hold on 
   const second = render(keyedPage(client, open));
   try {
     await screen.findByText(S4_CLARIFICATION);
-    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    await answerHeldOverReply(answerAsk, "Ship", "Which region?");
     second.rerender(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -1311,7 +1347,7 @@ test("discarding a kept question back from Pending changes releases the hold on 
   }
 });
 
-test("a kept question back retried from Pending changes clears its draft without a card", async () => {
+test("a kept ask reply retried from Pending changes clears its draft without a card", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
   const before = signedInClient();
@@ -1321,7 +1357,7 @@ test("a kept question back retried from Pending changes clears its draft without
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBackWithB("Ship", "Which region?");
+    await replyWithB("Ship", "Which region?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     key = beforeWrites.rows()[0]?.key ?? "";
     kept = keptWriteOf(key);
@@ -1346,7 +1382,7 @@ test("a kept question back retried from Pending changes clears its draft without
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
     page.rerender(keyedPage(client, open));
-    expect(await screen.findByLabelText("Your answer")).toHaveValue("");
+    expect(await screen.findByLabelText("Reply or answer")).toHaveValue("");
     expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
     expect(screen.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
   } finally {
@@ -1355,7 +1391,7 @@ test("a kept question back retried from Pending changes clears its draft without
   }
 });
 
-test("discarding a kept question back on the sign-in page releases its draft after signing in", async () => {
+test("discarding a kept ask reply on the sign-in page releases its draft after signing in", async () => {
   answerDraftsSignedIn("alice");
   const open = answeredAsk({ answer: null, state: "open" });
   const before = signedInClient();
@@ -1365,7 +1401,7 @@ test("discarding a kept question back on the sign-in page releases its draft aft
   let key = "";
   let kept: Record<string, unknown> = {};
   try {
-    await askBackWithB("Ship", "Which region?");
+    await replyWithB("Ship", "Which region?");
     await waitFor(() => expect(beforeWrites.rows()).toHaveLength(1));
     key = beforeWrites.rows()[0]?.key ?? "";
     kept = keptWriteOf(key);
@@ -1404,7 +1440,7 @@ test("discarding a kept question back on the sign-in page releases its draft aft
   }
 });
 
-test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answer over the pick until its Retry lands", async () => {
+test("a reply from b the reader stopped past SEND_DEADLINE_MS holds Answer over the pick until its Retry lands", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -1418,7 +1454,7 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
     const card = within(await screen.findByTestId("ask-ask-1"));
     const ship = await card.findByRole("radio", { name: "Ship" });
     await user.click(ship);
-    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
     await user.paste("Which region?");
     act(() => ship.focus());
     await user.keyboard("b");
@@ -1431,10 +1467,10 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
     await act(async () => firstAttempt.reject(dropped()));
     await tick(0);
     const alert = await card.findByRole("alert");
-    expect(alert).toHaveTextContent("Dispatch has not confirmed your clarification");
+    expect(alert).toHaveTextContent("Dispatch has not confirmed your reply");
     realClock();
     faked = false;
-    await answerHeldOverQuestionBack(answerAsk, "Ship", "Which region?");
+    await answerHeldOverReply(answerAsk, "Ship", "Which region?");
 
     const landed = Promise.withResolvers<Comment>();
     posted.mockImplementation(() => landed.promise);
@@ -1442,7 +1478,9 @@ test("a question back from b the reader stopped past SEND_DEADLINE_MS holds Answ
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[2].key).toBe(key);
     await act(async () => landed.resolve({} as Comment));
-    await waitFor(() => expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue(""));
+    await waitFor(() =>
+      expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("")
+    );
     expect(answerAsk).not.toHaveBeenCalled();
   } finally {
     act(() => writesOf(client).clear());
@@ -1463,7 +1501,7 @@ test("a kept answer keeps its pick before its Retry and after Dispatch refuses i
     const note = await screen.findByText(S3_ANSWER);
     expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
     expect(screen.getByRole("button", { name: ASK_FORM_WORDS.answer })).toBeInTheDocument();
-    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it today.");
 
     const retried = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => retried.promise);
@@ -1476,7 +1514,7 @@ test("a kept answer keeps its pick before its Retry and after Dispatch refuses i
     });
     await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
     expect(screen.getByRole("radio", { name: "Ship" })).toBeChecked();
-    expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("Ship it today.");
     const action = screen.getByRole("button", { name: ASK_FORM_WORDS.answer });
 
     const again = Promise.withResolvers<Ask>();
@@ -1524,7 +1562,7 @@ function openApproval(): Ask {
 for (const { name, ask, pick, box, selected } of [
   {
     ask: () => answeredAsk({ answer: null, state: "open" }),
-    box: ASK_FORM_WORDS.your_answer,
+    box: ASK_FORM_WORDS.reply_or_answer,
     name: "a question with Other picked",
     pick: ASK_FORM_WORDS.other,
     selected: [] as string[],
@@ -1608,7 +1646,7 @@ async function pickAndLeave(
       await user.click(await card.findByRole(open.multiple ? "checkbox" : "radio", { name: pick }));
     }
     if (words !== "") {
-      await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+      await user.click(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
       await user.paste(words);
     }
   } finally {
@@ -1616,7 +1654,7 @@ async function pickAndLeave(
   }
 }
 
-test("a card drawn again for an edit that dropped the picked option picks none, and asks back over an empty box", async () => {
+test("a card drawn again for an edit that dropped the picked option picks none, and over an empty box refuses Answer and Reply", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
     ...open,
@@ -1632,10 +1670,15 @@ test("a card drawn again for an edit that dropped the picked option picks none, 
     const card = within(again.view.container);
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
     expect(card.getByRole("radio", { name: "Hold" })).not.toBeChecked();
-    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue("");
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(ASK_FORM_WORDS.answer_refused.no_pick);
+    const reply = card.getByRole("button", { name: ASK_FORM_WORDS.reply });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    expect(reply).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.empty);
     await userEvent.setup().click(action);
+    await userEvent.setup().click(reply);
     expect(answerAsk).not.toHaveBeenCalled();
     expect(posted).not.toHaveBeenCalled();
   } finally {
@@ -1659,10 +1702,11 @@ test("a card drawn again for an edit that dropped the picked option holds the ac
   try {
     const card = within(again.view.container);
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
-    expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("Ship it today.");
     const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    expect(action).toHaveAccessibleDescription(ASK_FORM_WORDS.answer_refused.no_pick);
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument();
     await userEvent.setup().click(action);
     expect(answerAsk).not.toHaveBeenCalled();
     expect(posted).not.toHaveBeenCalled();
@@ -1723,7 +1767,7 @@ test("after a reload whose new send of a kept answer Dispatch refuses, the card 
   try {
     const user = userEvent.setup();
     expect(await screen.findByRole("radio", { name: "Ship" })).toBeChecked();
-    expect(screen.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    expect(screen.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("Ship it today.");
     const landed = Promise.withResolvers<Ask>();
     answerAsk.mockImplementation(() => landed.promise);
     await user.click(screen.getByRole("button", { name: ASK_FORM_WORDS.answer }));
@@ -1752,7 +1796,7 @@ async function pressAnswer(container: HTMLElement, pick: string, words: string):
   const user = userEvent.setup();
   const card = within(container);
   await user.click(await card.findByRole("radio", { name: pick }));
-  await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+  await user.click(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
   await user.paste(words);
   await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
 }
@@ -1920,7 +1964,7 @@ for (const cause of ["Dispatch refused it", "a read alone brought it"] as const)
             target: await card.findByRole("radio", { name: "Ship" }),
           },
         ]);
-        const box = card.getByLabelText(ASK_FORM_WORDS.your_answer);
+        const box = card.getByLabelText(ASK_FORM_WORDS.reply_or_answer);
         act(() => box.focus());
         await user.keyboard("Ship it today.");
         if (refused) {
@@ -2047,7 +2091,7 @@ test("an answer refused because the question dropped its pick holds the action u
     expect(card.getByRole("radio", { name: ASK_FORM_WORDS.other })).not.toBeChecked();
     const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument();
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -2091,32 +2135,44 @@ async function heldAfterAnEdit() {
   return { answerAsk, card, client, open, posted, view };
 }
 
+function pickHeldFor(askId: string): boolean {
+  const { result, unmount } = renderHook(() => useAnswerPick(askId)[0].held);
+  unmount();
+  return result.current;
+}
+
 async function heldThroughWhitespace(
   card: ReturnType<typeof within>,
+  askId: string,
   answerAsk: ReturnType<typeof answerAskAnswers>,
   posted: ReturnType<typeof answerIssueComments>,
   priorAnswers: number
 ): Promise<void> {
   const user = userEvent.setup();
-  const box = card.getByLabelText("Your answer");
+  const box = card.getByLabelText("Reply or answer");
   await user.click(box);
   for (const key of [" ", "{Enter}"]) {
     await user.keyboard(key);
     const answer = card.getByRole("button", { name: "Answer" });
     expect(answer).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: "Ask back" })).toBeNull();
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(card.getByRole("button", { name: "Reply" })).toBeInTheDocument();
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     expect(answerAsk).toHaveBeenCalledTimes(priorAnswers);
     expect(posted).not.toHaveBeenCalled();
+    expect(pickHeldFor(askId)).toBe(true);
   }
   await user.keyboard(" changed");
-  expect(card.getByRole("button", { name: "Ask back" })).toBeInTheDocument();
+  expect(pickHeldFor(askId)).toBe(false);
+  expect(card.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
+    ASK_FORM_WORDS.answer_refused.no_pick
+  );
+  expect(card.getByRole("button", { name: "Reply" })).not.toHaveAttribute("aria-disabled");
 }
 
 test("a pick held after an edit stays held over trailing whitespace until the words change", async () => {
-  const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
+  const { answerAsk, card, client, open, posted, view } = await heldAfterAnEdit();
   try {
-    await heldThroughWhitespace(card, answerAsk, posted, 1);
+    await heldThroughWhitespace(card, open.id, answerAsk, posted, 1);
   } finally {
     writesOf(client).clear();
     view.unmount();
@@ -2136,7 +2192,7 @@ test("an old-format answer draft stays held over trailing whitespace until the w
   const client = signedInClient();
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />, client);
   try {
-    await heldThroughWhitespace(within(view.container), answerAsk, posted, 0);
+    await heldThroughWhitespace(within(view.container), open.id, answerAsk, posted, 0);
   } finally {
     writesOf(client).clear();
     view.unmount();
@@ -2149,7 +2205,8 @@ test("a held pick stays held when the same words are written back, and a press s
     act(() => setAnswerDraft(open.id, "Ship it today."));
     const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument();
+    expect(pickHeldFor(open.id)).toBe(true);
     await userEvent.setup().click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -2159,28 +2216,38 @@ test("a held pick stays held when the same words are written back, and a press s
   }
 });
 
-test("an edit of the words lets a held pick go: the box asks a question back", async () => {
-  const { card, client, view } = await heldAfterAnEdit();
+test("an edit of the words lets a held pick go, and the action still reads Answer with Reply beside it", async () => {
+  const { card, client, open, view } = await heldAfterAnEdit();
   try {
     const user = userEvent.setup();
-    await user.click(card.getByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.click(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
     await user.keyboard(" Or hold it?");
-    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue(
+    expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue(
       "Ship it today. Or hold it?"
     );
-    expect(card.getByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeInTheDocument();
+    expect(pickHeldFor(open.id)).toBe(false);
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.answer })).toHaveAccessibleDescription(
+      ASK_FORM_WORDS.answer_refused.no_pick
+    );
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).not.toHaveAttribute(
+      "aria-disabled"
+    );
   } finally {
     writesOf(client).clear();
     view.unmount();
   }
 });
 
-test("clearing the box lets a held pick go, and Ask back over the empty box is refused", async () => {
-  const { answerAsk, card, client, posted, view } = await heldAfterAnEdit();
+test("clearing the box lets a held pick go, and Reply over the empty box is refused", async () => {
+  const { answerAsk, card, client, open, posted, view } = await heldAfterAnEdit();
   try {
     const user = userEvent.setup();
-    await user.clear(card.getByLabelText(ASK_FORM_WORDS.your_answer));
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    await user.clear(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer));
+    expect(pickHeldFor(open.id)).toBe(false);
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.answer })).toHaveAccessibleDescription(
+      ASK_FORM_WORDS.answer_refused.no_pick
+    );
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.reply });
     expect(action).toHaveAttribute("aria-disabled", "true");
     expect(action).toHaveAccessibleDescription("Write something first.");
     await user.click(action);
@@ -2208,15 +2275,15 @@ test("an answer in words refused because the question gained options holds the a
   try {
     const user = userEvent.setup();
     const card = within(view.container);
-    await user.click(await card.findByLabelText(ASK_FORM_WORDS.your_answer));
+    await user.click(await card.findByLabelText(ASK_FORM_WORDS.reply_or_answer));
     await user.paste("Ship it today.");
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: "Ship" })).not.toBeChecked();
-    expect(card.getByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("Ship it today.");
     const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument();
     await user.click(action);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
@@ -2236,7 +2303,7 @@ test("an answer in words refused because the question gained options holds the a
   }
 });
 
-test("an answer refused because the question dropped its pick, over an empty box, asks back and is refused", async () => {
+test("an answer refused because the question dropped its pick, over an empty box, refuses Answer and Reply", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const edited: Ask = {
     ...open,
@@ -2256,10 +2323,15 @@ test("an answer refused because the question dropped its pick, over an empty box
     await user.click(card.getByRole("button", { name: ASK_FORM_WORDS.answer }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(await card.findByRole("radio", { name: /^Ship now/ })).not.toBeChecked();
-    expect(card.getByLabelText(ASK_FORM_WORDS.placeholder.ask_back)).toHaveValue("");
-    const action = card.getByRole("button", { name: ASK_FORM_WORDS.ask_back });
+    expect(card.getByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue("");
+    const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
+    expect(action).toHaveAccessibleDescription(ASK_FORM_WORDS.answer_refused.no_pick);
+    const reply = card.getByRole("button", { name: ASK_FORM_WORDS.reply });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    expect(reply).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.empty);
     await user.click(action);
+    await user.click(reply);
     expect(answerAsk).toHaveBeenCalledTimes(1);
     expect(posted).not.toHaveBeenCalled();
   } finally {
@@ -2348,10 +2420,12 @@ test("an answer draft an older build kept, with words and no pick, holds the act
   try {
     const user = userEvent.setup();
     const card = within(view.container);
-    expect(await card.findByLabelText(ASK_FORM_WORDS.your_answer)).toHaveValue("Ship it today.");
+    expect(await card.findByLabelText(ASK_FORM_WORDS.reply_or_answer)).toHaveValue(
+      "Ship it today."
+    );
     const action = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(card.queryByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeNull();
+    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).toBeInTheDocument();
     await user.click(action);
     expect(answerAsk).not.toHaveBeenCalled();
     expect(posted).not.toHaveBeenCalled();
@@ -2641,7 +2715,7 @@ test("a kept answer whose card is hidden while its Retry is out shows the outcom
         )
       );
       expect(screen.getAllByRole("alert")).toHaveLength(1);
-      expect(screen.getByLabelText("Your answer")).toHaveValue("Keep this draft.");
+      expect(screen.getByLabelText("Reply or answer")).toHaveValue("Keep this draft.");
       expect(writes.rows()).toHaveLength(1);
     } finally {
       page.unmount();
@@ -2658,7 +2732,7 @@ test("Clear Other of an answer already empty after an undo leaves nothing to red
     const card = within(view.container);
     const other = await card.findByRole("checkbox", { name: "Other" });
     await user.click(other);
-    const answer = card.getByLabelText("Your answer");
+    const answer = card.getByLabelText("Reply or answer");
     await user.click(answer);
     await user.keyboard("abc");
     await user.keyboard("{Control>}z{/Control}");

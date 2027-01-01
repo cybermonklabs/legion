@@ -10,8 +10,7 @@ import {
 } from "bun:test";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
@@ -265,9 +264,7 @@ function renderCard({
     section,
     user,
     async answerField() {
-      return (await scoped.findByLabelText(
-        /^(Your answer|Ask a question back)$/
-      )) as HTMLTextAreaElement;
+      return (await scoped.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     },
     recordRows() {
       return within(scoped.getByRole("list", { name: "Options" }))
@@ -374,7 +371,7 @@ test.each([
       expect(card.header.getByText(/Copied from/).textContent).toBe(
         `Copied from CORE-1 plan, ${there}`
       );
-      expect(card.footer.queryByLabelText("Your answer")).not.toBeInTheDocument();
+      expect(card.footer.queryByLabelText("Reply or answer")).not.toBeInTheDocument();
       expect(getAsk).not.toHaveBeenCalled();
     } finally {
       card.unmount();
@@ -490,7 +487,7 @@ test("a copy whose source was answered after it settled shows the answer settlem
     expect(card.section.querySelector("[data-dispatch-ask-answer]")?.textContent).toBe(
       "After the fix lands."
     );
-    expect(card.footer.queryByLabelText("Your answer")).not.toBeInTheDocument();
+    expect(card.footer.queryByLabelText("Reply or answer")).not.toBeInTheDocument();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();
@@ -679,14 +676,15 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     })) as HTMLInputElement;
     expect(card.footer.getByRole("radio", { name: "Hold" })).toBeDefined();
     expect(card.footer.getByRole("radio", { name: "Other" })).toBeDefined();
-    const refused = card.footer.getByRole("button", { name: "Ask back" }) as HTMLButtonElement;
+    const refused = card.footer.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
     expect(refused.disabled).toBe(false);
     expect(refused.getAttribute("aria-disabled")).toBe("true");
     expect(refused).toHaveAccessibleDescription("Write something first.");
-    expect(card.footer.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
+    const submit = card.footer.getByRole("button", { name: "Answer" });
+    expect(submit).toHaveAttribute("aria-disabled", "true");
+    expect(submit).toHaveAccessibleDescription("Pick an option first.");
     await card.user.click(ship);
     expect(ship.checked).toBe(true);
-    const submit = card.footer.getByRole("button", { name: "Answer" });
     expect((submit as HTMLButtonElement).disabled).toBe(false);
     expect(submit.getAttribute("aria-disabled")).toBeNull();
     await card.user.click(submit);
@@ -715,7 +713,7 @@ test("Other opens the composer; the words are the answer and no option is record
   const card = renderCard({ node: askNode({ urgency: "med" }) });
   try {
     await card.user.click(await card.footer.findByRole("radio", { name: "Other" }));
-    const field = card.footer.getByLabelText("Your answer");
+    const field = card.footer.getByLabelText("Reply or answer");
     const submit = card.footer.getByRole("button", { name: "Answer" });
     expect(submit).toHaveAttribute("aria-disabled", "true");
     await card.user.click(field);
@@ -748,7 +746,7 @@ test("with multiple choice, Other sits beside the options and both are sent", as
     expect(ship.checked).toBe(true);
     const submit = card.footer.getByRole("button", { name: "Answer" });
     expect(submit).toHaveAttribute("aria-disabled", "true");
-    await card.user.click(card.footer.getByLabelText("Your answer"));
+    await card.user.click(card.footer.getByLabelText("Reply or answer"));
     await card.user.paste("And a canary first.");
     expect(submit).not.toHaveAttribute("aria-disabled");
     await card.user.click(submit);
@@ -777,8 +775,7 @@ test("a decision with no options answers in words alone", async () => {
     await card.user.click(field);
     await card.user.paste(" Go. ");
     expect(submit).not.toHaveAttribute("aria-disabled");
-    // The answer form's own submit: user-event has no form for it.
-    fireEvent.submit(card.section.querySelector("form") as HTMLFormElement);
+    await card.user.click(submit);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]).toEqual([
       "ask-1",
@@ -805,20 +802,20 @@ test("until the server has indexed the block into an ask, the block shows its op
   }
 });
 
-test("Ask back on an issue document's decision posts a clarification on the issue, shows it under the block, and leaves the decision open", async () => {
+test("Reply on an issue document's decision posts a reply on the issue, shows it under the block, and leaves the decision open", async () => {
   const posted = reply("Ship to which environment?");
   createComment.mockResolvedValue(posted);
   const card = renderCard({ node: askNode({ urgency: "high" }) });
   try {
     expect(card.footer.queryByRole("button", { name: /repl/ })).not.toBeInTheDocument();
     const field = await card.answerField();
-    const askBack = card.footer.getByRole("button", { name: "Ask back" });
-    expect(askBack).toHaveAttribute("aria-disabled", "true");
+    const replyButton = card.footer.getByRole("button", { name: "Reply" });
+    expect(replyButton).toHaveAttribute("aria-disabled", "true");
     await card.user.click(field);
     await card.user.paste("Ship to which environment?");
-    expect(askBack).not.toHaveAttribute("aria-disabled");
+    expect(replyButton).not.toHaveAttribute("aria-disabled");
     getAsk.mockResolvedValue(threadRead(ask, [posted]));
-    await card.user.click(askBack);
+    await card.user.click(replyButton);
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     expect(createComment.mock.calls[0]).toEqual([
       "CORE-1",
@@ -828,7 +825,7 @@ test("Ask back on an issue document's decision posts a clarification on the issu
     expect(answerAsk).not.toHaveBeenCalled();
     await waitFor(() => expect(field.value).toBe(""));
     await waitFor(() => expect(card.footer.getByText("Ship to which environment?")).toBeDefined());
-    expect(card.footer.getByRole("button", { name: "Ask back" })).toBeDefined();
+    expect(card.footer.getByRole("button", { name: "Reply" })).toBeDefined();
     expect(card.section.querySelector("form")).not.toBeNull();
   } finally {
     card.unmount();
@@ -867,7 +864,7 @@ test("a decision block's Rewrite with instructions opens its box in the block's 
   }
 });
 
-test("Ask back on a project document's decision posts the clarification on the document", async () => {
+test("Reply on a project document's decision posts the reply on the document", async () => {
   const documentAsk: Ask = {
     ...ask,
     artifact_id: "doc-1",
@@ -887,7 +884,7 @@ test("Ask back on a project document's decision posts the clarification on the d
   try {
     await card.user.click(await card.answerField());
     await card.user.paste("Before or after the freeze?");
-    await card.user.click(card.footer.getByRole("button", { name: "Ask back" }));
+    await card.user.click(card.footer.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(createArtifactComment).toHaveBeenCalledTimes(1));
     expect(createArtifactComment.mock.calls[0]).toEqual([
       "doc-1",
@@ -900,14 +897,16 @@ test("Ask back on a project document's decision posts the clarification on the d
   }
 });
 
-test("a question typed with no option chosen goes back in one press of Ask back, as the Inbox card's does", async () => {
+test("a question typed with no option chosen goes as a reply in one press of Reply, as the Inbox card's does", async () => {
   createComment.mockResolvedValue(reply("Which release train?"));
   const card = renderCard({ node: askNode({ urgency: "med" }) });
   try {
     await card.user.click(await card.answerField());
     await card.user.paste("Which release train?");
-    expect(card.footer.queryByRole("button", { name: "Answer" })).not.toBeInTheDocument();
-    await card.user.click(card.footer.getByRole("button", { name: "Ask back" }));
+    expect(card.footer.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
+      "Pick an option first."
+    );
+    await card.user.click(card.footer.getByRole("button", { name: "Reply" }));
     expect(
       card.footer.queryByRole("group", { name: "Your answer reads as a question" })
     ).not.toBeInTheDocument();
@@ -1023,7 +1022,7 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   }
 });
 
-test("a read-only surface shows an open decision's options with nothing to answer or ask back, and names who asked", () => {
+test("a read-only surface shows an open decision's options with nothing to answer or reply to, and names who asked", () => {
   const card = renderCard({
     ask: askedThreeMinutesAgo(),
     node: askNode({ urgency: "med" }),
@@ -1031,7 +1030,7 @@ test("a read-only surface shows an open decision's options with nothing to answe
   });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    expect(card.footer.queryByRole("button", { name: "Ask back" })).not.toBeInTheDocument();
+    expect(card.footer.queryByRole("button", { name: "Reply" })).not.toBeInTheDocument();
     expect(card.footer.queryByRole("button")).not.toBeInTheDocument();
     expect(card.recordRows().map(([selected]) => selected)).toEqual(["false", "false"]);
     expect(card.section.querySelector("[data-dispatch-ask-asked]")?.textContent).toBe(

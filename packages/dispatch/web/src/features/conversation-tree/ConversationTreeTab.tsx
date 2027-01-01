@@ -37,10 +37,10 @@ import {
   closedOf,
   firstLineIn,
   hereOf,
-  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  isReplied,
   type TreeRow,
   treeMap,
   wroteBy,
@@ -261,10 +261,10 @@ function ReadersTree({
     const line = rowEdits.get(row);
     return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
   };
-  const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
+  const replied = useMemo(() => new Set(asks?.filter(isReplied).map((ask) => ask.id)), [asks]);
   const entries = useMemo(
-    () => treeMap(tree, maySettle, reader, askedBack),
-    [askedBack, maySettle, reader, tree]
+    () => treeMap(tree, maySettle, reader, replied),
+    [replied, maySettle, reader, tree]
   );
   const { here, marks } = useTreePoint(tree, itemOf, lines.live, reader, maySettle);
 

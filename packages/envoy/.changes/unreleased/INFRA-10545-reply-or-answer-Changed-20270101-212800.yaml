@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch's ask card has Reply and Answer as separate controls. Reply, Ctrl+Enter (Cmd+Enter) in
+  the box and `b` post the words as a reply in the ask's thread and record no answer, on every kind
+  of ask and whatever option or Other is picked. Only Answer, or Ctrl+Shift+Enter (Cmd+Shift+Enter),
+  records an answer; with no option picked on an ask with options, it says "Pick an option first."
+  The card no longer has Ask back.
+time: 2027-01-01T21:28:00Z
+custom:
+  Issue: INFRA-10545

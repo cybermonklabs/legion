@@ -119,7 +119,7 @@ async function openIssueAndInbox(
 
 async function expectOpenDecision(decision: Locator): Promise<void> {
   await expect(decision.getByRole("radio", { name: "Ship Release it" })).toBeVisible();
-  await expect(decision.getByRole("textbox", { name: "Ask a question back" })).toBeVisible();
+  await expect(decision.getByRole("textbox", { name: "Reply or answer" })).toBeVisible();
   await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
 }
 

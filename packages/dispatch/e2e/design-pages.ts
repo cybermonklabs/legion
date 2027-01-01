@@ -119,7 +119,9 @@ export function designPageRows(routes: readonly DesignRoute[]) {
         await expect(column.locator('a[href="/projects/CORE"]')).toBeVisible();
         await expect(column.getByRole("link", { name: /^Inbox \d/ })).toBeVisible();
         if (route.path === "/" && width >= 1280) {
-          await expect(page.getByRole("textbox", { name: "Your answer" }).first()).toBeVisible();
+          await expect(
+            page.getByRole("textbox", { name: "Reply or answer" }).first()
+          ).toBeVisible();
         }
       }
       test(`${route.name} keeps sizes and type at ${width}${suffix}`, async ({ page, scene }) => {

@@ -533,8 +533,13 @@ test("each surface draws the ask with the one ask body", async ({ page }) => {
         ...options,
         other,
         below.locator(ANSWER),
-        button(below, surface.changing ? "Save answer" : "Ask back"),
-        button(below, surface.changing ? "Cancel" : "More actions"),
+        ...(surface.changing
+          ? [button(below, "Save answer"), button(below, "Cancel")]
+          : [
+              below.locator("[data-ask-reply]"),
+              below.locator("[data-ask-action]"),
+              button(below, "More actions"),
+            ]),
       ]);
 
       if (surface.multiple) {
@@ -982,7 +987,7 @@ async function showQuestionChoice(card: Locator): Promise<void> {
 }
 
 // SLOW(>=2s): seed and read a question-shaped choice, a decline and two answer versions.
-test("a question-shaped answer offers Ask back instead, and a settled ask draws its record", async ({
+test("a question-shaped answer offers Reply instead, and a settled ask draws its record", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -994,7 +999,7 @@ test("a question-shaped answer offers Ask back instead, and a settled ask draws 
   await expect(open.locator(`${OPTION}:checked`)).toHaveCount(0);
   await showQuestionChoice(open);
   await expect(open.getByRole("group", { name: "Your answer reads as a question" })).toBeVisible();
-  await expect(button(open, "Ask back instead")).toBeVisible();
+  await expect(button(open, "Reply instead")).toBeVisible();
   await expect(button(open, "Answer with it anyway")).toBeVisible();
   await expect(turn(page, data.records.declined).getByTestId("ask-resolution-badge")).toHaveText(
     "Declined"
@@ -1750,7 +1755,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   for (const [part, id] of all) await capture(`Conversation/${part}`, turn(page, id), true);
   const shaped = turn(page, seeded.questionShaped);
   await showQuestionChoice(shaped);
-  await button(shaped, "Ask back instead").waitFor({ state: "visible" });
+  await button(shaped, "Answer with it anyway").waitFor({ state: "visible" });
   await capture("Conversation/questionShaped/choice", shaped);
   const decline = turn(page, seeded.byOption);
   const declineButton = button(decline, "Decline to answer");
@@ -1822,6 +1827,10 @@ const R7_DROPPED: Readonly<Record<string, true>> = {
   you: true,
 };
 
+const RENAMED: Readonly<Record<string, string>> = {
+  "Ask back instead": "Reply instead",
+};
+
 function compareInventory(before: Inventory, after: Inventory): void {
   const losses: string[] = [];
   for (const [part, old] of Object.entries(before.records)) {
@@ -1854,7 +1863,7 @@ function compareInventory(before: Inventory, after: Inventory): void {
       const newName =
         sharedAskBody && name === "Question-shaped answer"
           ? "Your answer reads as a question"
-          : name;
+          : (RENAMED[name] ?? name);
       if (!now.controls.some((control) => control.role === role && control.name === newName)) {
         losses.push(`${part}: ${role} ${JSON.stringify(newName)}`);
       }
@@ -1865,13 +1874,15 @@ function compareInventory(before: Inventory, after: Inventory): void {
     const text = now.words.join(" ");
     for (const words of old.words) {
       if (dropped(words) || words === "·") continue;
-      const revised = sharedAskBody
-        ? words === OLD_DECLINE
-          ? NEW_DECLINE
-          : words
-              .replace(/^Text changed\.$/, "Text changed")
-              .replace(/^(Approved at version .*)\.$/, "$1")
-        : words;
+      const revised =
+        RENAMED[words] ??
+        (sharedAskBody
+          ? words === OLD_DECLINE
+            ? NEW_DECLINE
+            : words
+                .replace(/^Text changed\.$/, "Text changed")
+                .replace(/^(Approved at version .*)\.$/, "$1")
+          : words);
       if (
         revised !== words
           ? !now.words.includes(revised)

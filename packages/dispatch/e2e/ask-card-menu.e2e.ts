@@ -1,4 +1,4 @@
-/** @stack real Each key of the card writes or reads the server: a rewrite through the stand-in, an ask back,
+/** @stack real Each key of the card writes or reads the server: a rewrite through the stand-in, a reply,
  *  a hand-on, a decline, a definition, and the Reaches list the server and the fake Envoy
  *  answer. */
 
@@ -121,6 +121,8 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   const { card } = hand;
   await expectOneSplitButton(card, INBOX_SURFACES.includes(surface));
   await expect(card.locator("[data-ask-action]")).toBeDisabled();
+  await expect(card.locator("[data-ask-reply]")).toHaveCount(1);
+  await expect(card.locator('[data-control="split-button"] [data-ask-reply]')).toHaveCount(0);
   await hand.grab();
   await expectMenu(page, card, GROUPS);
 
@@ -200,7 +202,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
 
 for (const surface of ALL_SURFACES) {
   // SLOW(>=2s): a seed, a page, the menu read twice and five keys, each opening something and
-  test(`on the ${surface} the card's one split button holds every action, and its keys act`, async ({
+  test(`on the ${surface} the card's one split button holds Answer and every menu action, Reply stands beside it, and its keys act`, async ({
     browser,
   }) => {
     const alice = await asUser(browser, "alice");
@@ -297,8 +299,8 @@ test("in the Inbox 1 to 8 pick each option of a question with eight, and 9 picks
   }
 });
 
-// SLOW(>=2s): two questions asked back, each a write the thread reads back.
-test("b sends the box as a comment at once, and the action's own send takes either modified Enter", async ({
+// SLOW(>=2s): two replies, each a write the thread reads back.
+test("b sends the box as a reply at once, and a modified Enter in the box sends it as a reply too", async ({
   browser,
 }) => {
   const { alice, hand, page, seeded } = await paneSeed(browser);
@@ -314,11 +316,15 @@ test("b sends the box as a comment at once, and the action's own send takes eith
     expect((await askNow(seeded.askId)).state).toBe("open");
     await expect(hand.card.getByTestId(`turn-${seeded.askId}`)).toContainText("Waiting on");
 
-    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Ask back");
+    await expect(hand.card.locator("[data-ask-reply]")).toHaveText("Reply");
+    await expect(hand.card.locator("[data-ask-action]")).toHaveText("Answer");
     await box.fill("And which ledger?");
     await page.keyboard.press("Meta+Enter");
-    await expect.poll(async () => ((await getAsk(seeded.askId)).replies ?? []).length).toBe(2);
+    await expect
+      .poll(async () => ((await getAsk(seeded.askId)).replies ?? []).map((reply) => reply.body))
+      .toEqual(["Which mirror do you mean?", "And which ledger?"]);
     expect((await askNow(seeded.askId)).state).toBe("open");
+    expect((await getAsk(seeded.askId)).answers ?? []).toEqual([]);
 
     await hand.grab();
     await page.keyboard.press("b");
@@ -433,12 +439,13 @@ const CARD_KEYS = [
   "Pick an option",
   "Put the cursor in the answer box",
   "Rewrite",
-  "Ask back",
+  "Reply",
   "Hand this question to…",
   "Decline to answer",
   "Define selected words",
   "Show or hide the original wording",
-  "Send the answer, or the question back",
+  "Send the words as a reply, or save a changed answer",
+  "Send the answer",
   "Close a definition",
 ];
 
@@ -480,13 +487,16 @@ test("the shortcut help lists the card's keys under one heading, and the command
       "Pick option 2",
       "Put the cursor in the answer box",
       "Rewrite",
-      "Ask back",
+      /^Reply\b/,
       "Decline to answer",
       "Hand this question to…",
       "Define selected words",
       "Show or hide the original wording",
     ]) {
-      await expect(actions.getByRole("option", { name: label }).first(), label).toBeVisible();
+      await expect(
+        actions.getByRole("option", { name: label }).first(),
+        String(label)
+      ).toBeVisible();
     }
   } finally {
     await alice.close();
@@ -494,7 +504,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
 });
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
-test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
+test("an approval request's chevron opens only Hand this question to and Define; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();

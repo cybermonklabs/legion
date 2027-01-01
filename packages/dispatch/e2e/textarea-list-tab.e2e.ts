@@ -14,7 +14,7 @@ import {
   listComments,
   userHeaders,
 } from "./api";
-import { sendAskBack } from "./ask-card";
+import { sendAskReply } from "./ask-card";
 import { barAction, composer, marginCard, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
@@ -590,17 +590,17 @@ test("S8: Reply stores a reply in an ask's thread that opens with indented code 
   await expect(again.field, "the Reply box after a reload").toHaveValue("");
 });
 
-// SLOW(>=2s): Seeds the writing world, asks back with the Inbox card's split action, and reads the
-test("S9: Ask back stores a question back that opens with indented code as written", async ({
+// SLOW(>=2s): Seeds the writing world, replies with the Inbox card's Reply, and reads the
+test("S9: an ask's Reply stores a reply that opens with indented code as written", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "ask answer");
   await pasteOver(field, CODE);
   const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
-  await sendAskBack(scope);
+  await sendAskReply(scope);
   const { comment } = await getComment(await createdId(posted), TREES);
-  expect(comment.ask_id, "the ask the question back is on").toBe(world.ask);
+  expect(comment.ask_id, "the ask the reply is on").toBe(world.ask);
   expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
 });
 
@@ -935,8 +935,8 @@ test("W8: Reply sends no reply in an ask's thread of whitespace alone, and sends
   expect(sent[0]?.input).toHaveProperty("body", "word");
 });
 
-// SLOW(>=2s): Seeds the writing world, and presses the Inbox card's split action, Ask back.
-test("W9: Ask back sends no question back of whitespace alone, and sends a word as written", async ({
+// SLOW(>=2s): Seeds the writing world, and presses the Inbox card's Reply.
+test("W9: an ask's Reply sends no reply of whitespace alone, and sends a word as written", async ({
   page,
 }) => {
   const world = await seedWritingBoxes();
@@ -944,15 +944,15 @@ test("W9: Ask back sends no question back of whitespace alone, and sends a word 
   const sent = watchWrites(page, "POST", path);
   const { field, scope } = await openBox(page, world, "ask answer");
   await pasteOver(field, BLANK);
-  const askBack = scope.locator("[data-ask-action]");
-  await expect(askBack).toHaveText("Ask back");
-  await pressRefused(askBack);
+  const reply = scope.locator("[data-ask-reply]");
+  await expect(reply).toHaveText("Reply");
+  await pressRefused(reply);
   await pastAnySend(page);
   expect(sent, "what whitespace alone sent").toEqual([]);
 
   await pasteOver(field, "word");
   const landed = answerTo(page, "POST", path);
-  await sendAskBack(scope);
+  await sendAskReply(scope);
   expect((await landed).ok()).toBe(true);
   expect(sent).toHaveLength(1);
   expect(sent[0]?.input).toHaveProperty("ask_id", world.ask);

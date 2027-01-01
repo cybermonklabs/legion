@@ -910,8 +910,8 @@ test("a question closed under the reader keeps their unsent answer, out of the f
   const { queryClient, view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   const card = within(view.container);
   try {
-    await user.clear(card.getByLabelText("Ask a question back"));
-    await user.click(card.getByLabelText("Ask a question back"));
+    await user.clear(card.getByLabelText("Reply or answer"));
+    await user.click(card.getByLabelText("Reply or answer"));
     await user.paste(typed);
 
     act(() => {
@@ -1066,7 +1066,7 @@ for (const surface of ["inline", "collapsed"] as const) {
           <QueryClientProvider client={queryClient}>{card(reopened)}</QueryClientProvider>
         </MemoryRouter>
       );
-      expect(await scope.findByLabelText("Ask a question back")).toBeInTheDocument();
+      expect(await scope.findByLabelText("Reply or answer")).toBeInTheDocument();
       expect(await scope.findByTestId("ask-unsent-reply")).toHaveTextContent(typed);
       expect(scope.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
       const chevron = scope.getByRole("button", { name: "More actions" });
@@ -1476,7 +1476,7 @@ for (const order of ["oldest", "newest"] as const) {
       );
       const fold = view.getByRole("button", { name: "Show 1 earlier reply" });
       const newest = view.getByText("Reply reply-3");
-      const answerBox = view.getByLabelText("Ask a question back");
+      const answerBox = view.getByLabelText("Reply or answer");
       expect(precedes(fold, newest)).toBe(order === "oldest");
       expect(precedes(answerBox, view.getByTestId("thread-ask-1"))).toBe(order === "newest");
     } finally {
@@ -1515,7 +1515,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       "Reply reply-2",
       "Reply reply-3",
     ]);
-    expect(precedes(threadElement, view.getByLabelText("Ask a question back"))).toBe(true);
+    expect(precedes(threadElement, view.getByLabelText("Reply or answer"))).toBe(true);
     const question = () => {
       const element = view.container.querySelector("[data-ask-question]");
       if (element === null) throw new Error("the card drew no question");
@@ -1530,7 +1530,7 @@ test("an open ask's thread keeps its fold and its element when the thread order 
       await user.click(view.getByRole("button", { name: pick }));
       expect(view.getByTestId("thread-ask-1"), pick).toBe(threadElement);
       expect(precedes(question(), threadElement), pick).toBe(true);
-      expect(precedes(view.getByLabelText("Ask a question back"), threadElement), pick).toBe(
+      expect(precedes(view.getByLabelText("Reply or answer"), threadElement), pick).toBe(
         pick === "Newest first"
       );
       expect(
@@ -1763,7 +1763,7 @@ test("Define is not offered over a reply in an open ask's thread, and is over it
     expect(defineWords).not.toHaveBeenCalled();
     expect(document.querySelector("[data-define-popover]")).toBeNull();
     await user.keyboard("q");
-    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
+    expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue(
       "> Reply reply-4\n\n"
     );
 
@@ -1963,7 +1963,7 @@ test("the answer box lists the session a pick names, and Answer sends the refere
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
 
   try {
-    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const field = (await view.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Over to ");
     expect((await view.findByRole("list", { name: "Mention targets" })).textContent).toContain(
       "session:A"
@@ -1993,7 +1993,7 @@ test("Answer sends a text that opens with indented code with its indent, and whi
   });
   const { view } = renderCard(<AskCard ask={open} initialThread={thread(open, [])} />);
   try {
-    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const field = (await view.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     await user.click(field);
     await user.paste(" \n\t\n ");
     await user.click(view.getByRole("button", { name: "Answer" }));
@@ -2038,7 +2038,7 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
   }
 });
 
-test("keyboard Send from a decision option outside Inbox hands focus back to its block", async () => {
+test("the answer key from a decision option outside Inbox hands focus back to its block", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
   const open = answeredAsk({ answer: null, state: "open" });
@@ -2060,7 +2060,7 @@ test("keyboard Send from a decision option outside Inbox hands focus back to its
     const choice = await view.findByRole("radio", { name: "Ship" });
     await user.click(choice);
     expect(choice).toHaveFocus();
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     await act(async () => out.resolve(answeredAsk()));
     await waitFor(() => expect(choice).not.toBeInTheDocument());
@@ -2070,7 +2070,7 @@ test("keyboard Send from a decision option outside Inbox hands focus back to its
   }
 });
 
-test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
+test("Reply instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their reply lands", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const sent: [string, CreateCommentInput][] = [];
@@ -2081,10 +2081,10 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
     </main>
   );
   try {
-    await user.click(await view.findByLabelText("Your answer"));
+    await user.click(await view.findByLabelText("Reply or answer"));
     await user.paste("How does this fit our release plan?");
     await user.click(view.getByRole("button", { name: "Answer" }));
-    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    const instead = await view.findByRole("button", { name: "Reply instead" });
     expect(instead).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(instead).not.toBeInTheDocument());
@@ -2095,7 +2095,7 @@ test("Ask back instead outside an Inbox, pressed by the reader, hands the focus 
   }
 });
 
-test("b on Ask back instead keeps focus until the question lands, then hands it to the ancestor", async () => {
+test("b on Reply instead keeps focus until the reply lands, then hands it to the ancestor", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const out = Promise.withResolvers<Comment>();
@@ -2108,10 +2108,10 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
     </KeymapProvider>
   );
   try {
-    await user.click(await view.findByLabelText("Your answer"));
+    await user.click(await view.findByLabelText("Reply or answer"));
     await user.paste("How does this fit our release plan?");
     await user.click(view.getByRole("button", { name: "Answer" }));
-    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    const instead = await view.findByRole("button", { name: "Reply instead" });
     expect(instead).toHaveFocus();
     await user.keyboard("b");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
@@ -2125,9 +2125,9 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
   }
 });
 
-const ASKED_BACK = "How does this fit our release plan?";
+const ASK_REPLY_WORDS = "How does this fit our release plan?";
 
-function askBackCard(open: Ask): ReactNode {
+function askReplyCard(open: Ask): ReactNode {
   return (
     <KeymapProvider>
       <div data-testid="ancestor" tabIndex={-1}>
@@ -2143,26 +2143,26 @@ async function undoesTo(user: UserEvent, box: HTMLTextAreaElement): Promise<stri
   return box.value;
 }
 
-test("signed in, b on Ask back instead closes the choice once the question lands, hands the focus to the ancestor, and undo brings nothing back", async () => {
+test("signed in, b on Reply instead closes the choice once the reply lands, hands the focus to the ancestor, and undo brings nothing back", async () => {
   answerDraftsSignedIn("alice");
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
   const out = Promise.withResolvers<Comment>();
   const posted = answerIssueComments().mockReturnValue(out.promise);
   const client = signedInClient();
-  const { view } = renderCard(askBackCard(open), client);
+  const { view } = renderCard(askReplyCard(open), client);
   try {
-    await user.click(await view.findByLabelText("Your answer"));
-    await user.paste(ASKED_BACK);
+    await user.click(await view.findByLabelText("Reply or answer"));
+    await user.paste(ASK_REPLY_WORDS);
     await user.click(view.getByRole("button", { name: "Answer" }));
-    const instead = await view.findByRole("button", { name: "Ask back instead" });
+    const instead = await view.findByRole("button", { name: "Reply instead" });
     expect(instead).toHaveFocus();
     await user.keyboard("b");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
     await waitFor(() => expect(instead).not.toBeInTheDocument());
     expect(view.getByTestId("ancestor")).toHaveFocus();
-    const box = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    const box = view.getByLabelText("Reply or answer") as HTMLTextAreaElement;
     expect(box).toHaveValue("");
     expect(await undoesTo(user, box)).toBe("");
   } finally {
@@ -2182,9 +2182,9 @@ const FOOT_REPLIES = [
     },
   },
   {
-    box: (container: HTMLElement) => within(container).findByLabelText("Your answer"),
-    card: askBackCard,
-    name: "an ask back by b",
+    box: (container: HTMLElement) => within(container).findByLabelText("Reply or answer"),
+    card: askReplyCard,
+    name: "an ask reply by b",
     open: () => answeredAsk({ answer: null, options: [], state: "open" }),
     send: async (user: UserEvent, container: HTMLElement) => {
       act(() => within(container).getByRole("button", { name: "Answer" }).focus());
@@ -2205,7 +2205,7 @@ for (const surface of FOOT_REPLIES) {
     try {
       const box = (await surface.box(view.container)) as HTMLTextAreaElement;
       await user.click(box);
-      await user.paste(ASKED_BACK);
+      await user.paste(ASK_REPLY_WORDS);
       await surface.send(user, view.container);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       await act(async () => out.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
@@ -2230,11 +2230,11 @@ for (const surface of FOOT_REPLIES) {
     const client = signedInClient();
     const { view } = renderCard(surface.card(open), client);
     const scope = within(view.container);
-    const changed = `${ASKED_BACK} Before Friday.`;
+    const changed = `${ASK_REPLY_WORDS} Before Friday.`;
     try {
       const box = (await surface.box(view.container)) as HTMLTextAreaElement;
       await user.click(box);
-      await user.paste(ASKED_BACK);
+      await user.paste(ASK_REPLY_WORDS);
       await surface.send(user, view.container);
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       await scope.findByRole("alert");
@@ -2244,13 +2244,13 @@ for (const surface of FOOT_REPLIES) {
       expect(box).toHaveValue(changed);
       await user.click(within(scope.getByRole("alert")).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-      expect(posted.mock.calls.at(-1)?.[1]).toEqual({ ask_id: open.id, body: ASKED_BACK });
+      expect(posted.mock.calls.at(-1)?.[1]).toEqual({ ask_id: open.id, body: ASK_REPLY_WORDS });
       await act(async () => landed.resolve(askReply("reply-1", "2026-10-08T04:00:00Z")));
       await waitFor(() => expect(scope.queryByText(/Sending|Replying/)).toBeNull());
       await afterFrameAndTasks();
       expect(box).toHaveValue(changed);
       expect(answerDraft(open.id)).toBe(changed);
-      expect(await undoesTo(user, box)).toBe(ASKED_BACK);
+      expect(await undoesTo(user, box)).toBe(ASK_REPLY_WORDS);
     } finally {
       act(() => writesOf(client).clear());
       view.unmount();
@@ -3175,7 +3175,7 @@ test("an outline card draws no card frame, while a block keeps its own spacing",
   }
 });
 
-test("an outline card draws no thread of its own, open or answered, and keeps the field that asks back", async () => {
+test("an outline card draws no thread of its own, open or answered, and keeps the field a reply or answer is written in", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const read = {
     ...thread(open),
@@ -3227,8 +3227,7 @@ test("an outline card draws no thread of its own, open or answered, and keeps th
       "the outline draws no thread: the rows under the question are the thread"
     ).toBe(0);
     expect(
-      outline.queryByRole("textbox", { name: "Ask a question back" }) ??
-        outline.queryByRole("textbox", { name: /answer/iu }),
+      outline.queryByRole("textbox", { name: "Reply or answer" }),
       "the outline keeps the field a reply is written in"
     ).not.toBeNull();
   } finally {
@@ -3236,11 +3235,52 @@ test("an outline card draws no thread of its own, open or answered, and keeps th
   }
 });
 
+async function pressAnswerKeyTwice(
+  user: UserEvent,
+  target: HTMLElement,
+  second: (typeof SECOND_PRESSES)[number],
+  sent: () => number
+): Promise<void> {
+  const send = {
+    bubbles: true,
+    cancelable: true,
+    code: "Enter",
+    ctrlKey: true,
+    key: "Enter",
+    shiftKey: true,
+  };
+  if (second === "in the same tick") {
+    act(() => {
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+      target.dispatchEvent(new KeyboardEvent("keydown", send));
+    });
+  } else if (second === "while the first is out") {
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    await waitFor(() => expect(sent()).toBe(1));
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+  } else {
+    await user.keyboard("{Control>}{Shift>}{Enter>}");
+    await waitFor(() => expect(sent()).toBe(1));
+    act(() => {
+      (document.activeElement ?? target).dispatchEvent(
+        new KeyboardEvent("keydown", { ...send, repeat: true })
+      );
+    });
+    await user.keyboard("{/Enter}{/Shift}{/Control}");
+  }
+  await act(async () => {
+    const settled = Promise.withResolvers<void>();
+    setTimeout(settled.resolve, 50);
+    await settled.promise;
+  });
+}
+
 for (const second of SECOND_PRESSES) {
-  test(`Ctrl+Enter pressed twice ${second} on a picked option sends one answer`, async () => {
+  test(`Ctrl+Shift+Enter pressed twice ${second} on a picked option sends one answer and no reply`, async () => {
     const user = userEvent.setup();
     const open = answeredAsk({ answer: null, state: "open" });
     const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const posted = answerIssueComments();
     const { view } = renderCard(
       <KeymapProvider>
         <AskCard
@@ -3256,23 +3296,26 @@ for (const second of SECOND_PRESSES) {
       const choice = await view.findByRole("radio", { name: "Ship" });
       await user.click(choice);
       expect(choice).toHaveFocus();
-      await pressSendTwice(user, choice, second, () => send.mock.calls.length);
+      await pressAnswerKeyTwice(user, choice, second, () => send.mock.calls.length);
       expect(send).toHaveBeenCalledTimes(1);
+      expect(posted).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }
   });
 
-  test(`Ctrl+Enter pressed twice ${second} in the answer box sends one answer`, async () => {
+  test(`Ctrl+Shift+Enter pressed twice ${second} in the answer box sends one answer and no reply`, async () => {
     const user = userEvent.setup();
     const open = answeredAsk({ answer: null, options: [], state: "open" });
     const send = answerAskAnswers().mockReturnValue(Promise.withResolvers<Ask>().promise);
+    const posted = answerIssueComments();
     const { view } = renderCard(keyedCard(open));
     try {
-      const box = await view.findByRole("textbox", { name: "Your answer" });
+      const box = await view.findByRole("textbox", { name: "Reply or answer" });
       await user.type(box, "Ship on Friday.");
-      await pressSendTwice(user, box, second, () => send.mock.calls.length);
+      await pressAnswerKeyTwice(user, box, second, () => send.mock.calls.length);
       expect(send).toHaveBeenCalledTimes(1);
+      expect(posted).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }

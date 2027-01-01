@@ -94,7 +94,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
       narration: [
         { at: 0.4, text: "Your Inbox holds the questions agents are waiting on you to answer." },
         { at: "asker", text: "This one is the Planner's." },
-        { at: "ask-back", text: "Unclear? Ask back." },
+        { at: "reply", text: "Unclear? Reply." },
         { at: "pick", text: "Pick an option, and give your reason in a note." },
         { at: "answer", text: "Answer, and it leaves your Inbox." },
         { at: "open", text: `${ISSUE_KEY}'s spec keeps your answer.` },
@@ -131,9 +131,9 @@ const answerAnAsk: Walkthrough<Seeded> = {
         );
         cue("asker");
         await linger(page, 1.45);
-        const askBack = foot.getByRole("button", { exact: true, name: "Ask back" });
-        await pointTo(page, askBack);
-        cue("ask-back");
+        const reply = foot.getByRole("button", { exact: true, name: "Reply" });
+        await pointTo(page, reply);
+        cue("reply");
         await linger(page, 2.3);
         const three = card.getByRole("radio", { name: /^Three times/ });
         await pointTo(page, three);
@@ -141,7 +141,7 @@ const answerAnAsk: Walkthrough<Seeded> = {
         await three.check();
         const answer = foot.getByRole("button", { exact: true, name: "Answer" });
         await expect(answer).toBeVisible();
-        const note = foot.getByRole("textbox", { exact: true, name: "Your answer" });
+        const note = foot.getByRole("textbox", { exact: true, name: "Reply or answer" });
         await pointTo(page, note);
         await note.click();
         await note.pressSequentially(NOTE, { delay: 40 });

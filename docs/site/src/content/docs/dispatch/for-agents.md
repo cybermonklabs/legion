@@ -407,7 +407,7 @@ Every open ask is waiting on a person or on an agent, and a person can group the
 (**View → Group by → Waiting on**).
 
 - Opening an ask puts it in front of the person, waiting on them.
-- When the person replies without answering (**Ask back**), the turn is yours. Answer in the same
+- When the person replies without answering (**Reply**), the turn is yours. Answer in the same
   thread with `dispatch comment --reply-to-ask`, or reword the question with
   `dispatch edit-ask`. Either puts the ask back in front of them. Do not open a second ask.
 - A progress note on an ask, such as "checking the release branch, back shortly", goes with

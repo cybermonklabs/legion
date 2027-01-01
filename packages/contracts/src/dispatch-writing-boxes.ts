@@ -35,7 +35,7 @@ export type DispatchWriting =
   | "suggestion"
   | "ask"
   | "ask-answer"
-  | "ask-back"
+  | "ask-reply"
   | "ask-decline"
   | "message-reply"
   | "issue-message"
@@ -85,7 +85,7 @@ export const DISPATCH_WRITINGS: readonly DispatchWritingBoxRow[] = [
   { box: "ask-option-label", delivers: false, write: "ask" },
   { box: "ask-option-description", delivers: false, write: "ask" },
   { box: "ask-answer", delivers: true, write: "ask-answer" },
-  { box: "ask-answer", delivers: true, write: "ask-back" },
+  { box: "ask-answer", delivers: true, write: "ask-reply" },
   { box: "ask-decline-note", delivers: false, write: "ask-decline" },
   { box: "ask-thread-reply", delivers: true, write: "comment" },
   { box: "rewrite-instructions", delivers: false, write: "rewrite-instructions" },

@@ -383,7 +383,7 @@ test("two options quote as two blocks, a described option's label and descriptio
 });
 
 // SLOW(>=2s): an issue page, a compact card quoted twice, then an answered ask changed and quoted.
-test("on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Ask back as the typed line does, and quotes while an answer is changed", async ({
+test("on an issue's page Quote reply opens a compact card's box, follows typed text, leaves Reply ready as the typed line does, and quotes while an answer is changed", async ({
   page,
 }) => {
   await page.setViewportSize(WIDE);
@@ -417,6 +417,7 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
   const question = card.locator("[data-ask-question]");
   const box = card.locator("[data-ask-answer]");
   const answer = card.locator("[data-ask-action]");
+  const reply = card.locator("[data-ask-reply]");
   await expect(box).toHaveValue("");
   await expect(box).not.toBeFocused();
   await selectWords(question, "go with B per the train?");
@@ -426,14 +427,14 @@ test("on an issue's page Quote reply opens a compact card's box, follows typed t
 
   await box.fill(TYPED);
   await releaseFocus(page);
-  await expect(answer).toHaveText("Ask back");
-  await expect(answer).toBeEnabled();
+  await expect(answer).toHaveText("Answer");
+  await expect(reply).toBeEnabled();
   await selectWords(question, "go with B per the train?");
   await expect(bar(page)).toBeVisible();
   await page.keyboard.press("q");
   await expectQuoted(box, `${TYPED}\n\n> go with B per the train?\n\n`);
-  await expect(answer).toHaveText("Ask back");
-  await expect(answer).toBeEnabled();
+  await expect(answer).toHaveText("Answer");
+  await expect(reply).toBeEnabled();
 
   const changed = page.locator(`[data-turn="ask:${shipped.id}"]`);
   await changed.getByRole("button", { name: "Change answer" }).click();

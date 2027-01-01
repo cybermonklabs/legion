@@ -80,7 +80,7 @@ test("Shift+F opens the Filter panel from the reading pane, and types an F in th
   try {
     const pane = await screen.findByTestId("inbox-pane");
     const box = await within(pane).findByRole<HTMLTextAreaElement>("textbox", {
-      name: "Your answer",
+      name: "Reply or answer",
     });
     await user.click(box);
     await user.keyboard(FILTER_KEY);

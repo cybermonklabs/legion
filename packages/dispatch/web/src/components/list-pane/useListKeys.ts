@@ -235,7 +235,7 @@ export function useListKeys<Row extends ListRow>({
       run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
       // Enter is the list's key: it carries the reader from the row they are on into the
       // column's answer box. Everywhere else the key belongs to the control that holds the
-      // focus - the card's own `Ask back instead` or an option inside the column, a row's owner
+      // focus - the card's own `Reply instead` or an option inside the column, a row's owner
       // link, a band's fold, the bulk-snooze bar, a filter control - and the registry's handler
       // calls `preventDefault` for every binding that fires, so a binding that claimed the key
       // there would press nothing. It fires from a row itself, with the focus on nothing

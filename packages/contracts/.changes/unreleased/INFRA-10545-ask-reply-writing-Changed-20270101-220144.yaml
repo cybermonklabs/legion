@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The Dispatch writing catalog (`DispatchWriting`, `DISPATCH_WRITING_BOXES`) names a reply posted on
+  an open ask `ask-reply`, not `ask-back`, as the ask card now calls the control Reply.
+time: 2027-01-01T22:01:44Z
+custom:
+  Issue: INFRA-10545

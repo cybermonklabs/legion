@@ -65,7 +65,7 @@ async function menuGroups(user: UserEvent): Promise<{ key: string | null; label:
   );
 }
 
-test("an open question's menu holds its other actions in three groups, each with its key, and Ask back only where the action reads Answer", async () => {
+test("an open question's menu holds its other actions in three groups, each with its key, and no Reply item, with or without a pick", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(openAsk()));
   try {
@@ -81,7 +81,15 @@ test("an open question's menu holds its other actions in three groups, each with
     ]);
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("radio", { name: /^Ship/ }));
-    expect((await menuGroups(user)).flat()).toContainEqual({ key: "b", label: "Ask back" });
+    expect(await menuGroups(user)).toEqual([
+      [
+        { key: "r", label: "Rewrite" },
+        { key: "Shift+R", label: "Rewrite with instructions…" },
+        { key: "a", label: "Hand this question to…" },
+      ],
+      [{ key: "n", label: "Decline to answer" }],
+      [{ key: "d", label: "Define selected words" }],
+    ]);
     expect(screen.getByRole("menuitem", { name: "Define selected words" })).toHaveAttribute(
       "aria-disabled",
       "true"
@@ -96,7 +104,6 @@ test("an open question's menu holds its other actions in three groups, each with
       [
         { key: "r", label: "Rewrite" },
         { key: "Shift+R", label: "Rewrite with instructions…" },
-        { key: "b", label: "Ask back" },
         { key: "a", label: "Hand this question to…" },
       ],
       [{ key: "n", label: "Decline to answer" }],
@@ -107,7 +114,7 @@ test("an open question's menu holds its other actions in three groups, each with
   }
 });
 
-test("`b` sends the box as a question back over a picked option, and leaves the action Answer", async () => {
+test("`b` sends the box as a reply over a picked option, and leaves the action Answer", async () => {
   const user = userEvent.setup();
   const posted = answerIssueComments().mockImplementation(
     () => Promise.withResolvers<Comment>().promise
@@ -115,10 +122,11 @@ test("`b` sends the box as a question back over a picked option, and leaves the 
   const { view } = renderCard(keyedCard(openAsk()));
   try {
     const ship = await card().findByRole("radio", { name: /^Ship/ });
-    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    expect(card().getByRole("button", { name: "Reply" })).toBeTruthy();
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
     await user.click(ship);
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
-    const box = card().getByLabelText("Your answer");
+    const box = card().getByLabelText("Reply or answer");
     await user.click(box);
     await user.paste("Can we wait for the freeze?");
     act(() => ship.focus());
@@ -129,7 +137,7 @@ test("`b` sends the box as a question back over a picked option, and leaves the 
       body: "Can we wait for the freeze?",
     });
     expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
-    expect(card().queryByRole("button", { name: "Ask back" })).toBe(null);
+    expect(ship).toBeChecked();
   } finally {
     view.unmount();
   }
@@ -150,16 +158,16 @@ test("`b` over an empty box refuses and sends nothing", async () => {
   }
 });
 
-const QUESTION_BACK_WORDS = "Can we wait for the freeze?";
+const REPLY_WORDS = "Can we wait for the freeze?";
 
-const sentBack: Comment = {
+const sentReply: Comment = {
   anchor: null,
   ask_id: "ask-1",
   author: { id: "alice", kind: "user" },
-  body: QUESTION_BACK_WORDS,
+  body: REPLY_WORDS,
   created_at: "2026-10-08T04:00:00Z",
   edited_at: null,
-  id: "question-back",
+  id: "ask-reply",
   issue_key: "CORE-1",
   reply_to: null,
   resolved: false,
@@ -184,20 +192,18 @@ async function focusAnswerAnyway(user: UserEvent, outside = false) {
       </main>
     </KeymapProvider>
   );
-  const box = await card().findByLabelText("Your answer");
+  const box = await card().findByLabelText("Reply or answer");
   await user.click(box);
-  await user.paste(QUESTION_BACK_WORDS);
+  await user.paste(REPLY_WORDS);
   await user.click(card().getByRole("button", { name: "Answer" }));
-  await waitFor(() =>
-    expect(card().getByRole("button", { name: "Ask back instead" })).toHaveFocus()
-  );
+  await waitFor(() => expect(card().getByRole("button", { name: "Reply instead" })).toHaveFocus());
   await user.tab();
   const anyway = card().getByRole("button", { name: "Answer with it anyway" });
   expect(anyway).toHaveFocus();
   return { anyway, box, view };
 }
 
-test("`b` on Answer with it anyway hands the focus on once its question back lands", async () => {
+test("`b` on Answer with it anyway hands the focus on once its reply lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<Comment>();
   const posted = answerIssueComments().mockImplementation(() => landing.promise);
@@ -205,17 +211,17 @@ test("`b` on Answer with it anyway hands the focus on once its question back lan
   try {
     await user.keyboard("b");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
-    await act(async () => landing.resolve(sentBack));
+    await act(async () => landing.resolve(sentReply));
     await waitFor(() => expect(anyway).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+    expect(card().getByRole("button", { name: "Reply" })).toHaveFocus();
   } finally {
-    landing.resolve(sentBack);
+    landing.resolve(sentReply);
     view.unmount();
   }
 });
 
-test("`b` after leaving a pending rewrite and returning to its held answer control starts its own question-back hand-off", async () => {
+test("`b` after leaving a pending rewrite and returning to its held answer control starts its own reply hand-off", async () => {
   const user = userEvent.setup();
   const rewriting = Promise.withResolvers<AskRewriteAnswer>();
   const rewrite = spyOn(api, "rewriteAsk").mockReturnValue(rewriting.promise);
@@ -246,23 +252,23 @@ test("`b` after leaving a pending rewrite and returning to its held answer contr
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
     expect(posted.mock.calls[1]?.[1]).toEqual({
       ask_id: "ask-1",
-      body: QUESTION_BACK_WORDS,
+      body: REPLY_WORDS,
     });
-    await act(async () => landing.resolve(sentBack));
+    await act(async () => landing.resolve(sentReply));
     await waitFor(() => expect(anyway).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+    expect(card().getByRole("button", { name: "Reply" })).toHaveFocus();
   } finally {
     view.unmount();
     rewriting.reject(new Error("the rewrite ended after the card closed"));
-    landing.resolve(sentBack);
+    landing.resolve(sentReply);
     disarm();
     rewrite.mockRestore();
     posted.mockRestore();
   }
 });
 
-test("`b` again on Answer with it anyway after a refused question back hands the focus on once it lands", async () => {
+test("`b` again on Answer with it anyway after a refused reply hands the focus on once it lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<Comment>();
   const posted = answerIssueComments().mockRejectedValueOnce(
@@ -279,12 +285,12 @@ test("`b` again on Answer with it anyway after a refused question back hands the
     posted.mockImplementation(() => landing.promise);
     await user.keyboard("b");
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
-    await act(async () => landing.resolve(sentBack));
+    await act(async () => landing.resolve(sentReply));
     await waitFor(() => expect(anyway).not.toBeInTheDocument());
     await afterFrameAndTasks();
-    expect(card().getByRole("button", { name: "Answer" })).toHaveFocus();
+    expect(card().getByRole("button", { name: "Reply" })).toHaveFocus();
   } finally {
-    landing.resolve(sentBack);
+    landing.resolve(sentReply);
     view.unmount();
   }
 });
@@ -337,7 +343,7 @@ test("a selection of an anchored ask's quote offers no Define, and q still quote
     act(() => chevron.focus());
     selectWordsOf(quote);
     await user.keyboard("q");
-    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveValue(
+    expect(card().getByRole("textbox", { name: "Reply or answer" })).toHaveValue(
       "> The chosen passage.\n\n"
     );
 
@@ -415,12 +421,13 @@ test("selecting words in an anchored ask's quote keeps ask-card Define inactive 
   }
 });
 
-test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and its action asks back", async () => {
+test("an approval request's menu is shorter: it is not rewritten and cannot be declined, and Reply stands beside Answer", async () => {
   const user = userEvent.setup();
   const { view } = renderCard(keyedCard(approvalAsk()));
   try {
     await screen.findByRole("radio", { name: "Approve" });
-    expect(card().getByRole("button", { name: "Ask back" })).toBeTruthy();
+    expect(card().getByRole("button", { name: "Reply" })).toBeTruthy();
+    expect(card().getByRole("button", { name: "Answer" })).toBeTruthy();
     expect(await menuGroups(user)).toEqual([
       [{ key: "a", label: "Hand this question to…" }],
       [{ key: "d", label: "Define selected words" }],
@@ -655,7 +662,7 @@ test("`r` on Rewrite failed hands the focus on at its press", async () => {
   }
 });
 
-test("`r` after leaving a pending question back and returning hands focus on when rewriting removes the badge", async () => {
+test("`r` after leaving a pending reply and returning hands focus on when rewriting removes the badge", async () => {
   const user = userEvent.setup();
   const asked = openAsk({
     options: [],
@@ -685,8 +692,8 @@ test("`r` after leaving a pending question back and returning hands focus on whe
     </KeymapProvider>
   );
   try {
-    await user.click(await card().findByLabelText("Your answer"));
-    await user.paste(QUESTION_BACK_WORDS);
+    await user.click(await card().findByLabelText("Reply or answer"));
+    await user.paste(REPLY_WORDS);
     const badge = card().getByRole("button", { name: "Rewrite failed" });
     act(() => badge.focus());
     await user.keyboard("b");
@@ -711,7 +718,7 @@ test("`r` after leaving a pending question back and returning hands focus on whe
   } finally {
     view.unmount();
     rewriting.reject(new Error("the rewrite ended after the card closed"));
-    landing.resolve(sentBack);
+    landing.resolve(sentReply);
     disarm();
     stopFocusFixup();
     rewrite.mockRestore();
@@ -779,7 +786,7 @@ test("of two cards on a page, the one holding the focus has the keys, and the co
       .map((action) => action.label);
     expect(rows).toEqual(
       expect.arrayContaining([
-        "Ask back",
+        "Reply",
         "Decline to answer",
         "Hand this question to…",
         "Pick option 1",
@@ -804,7 +811,7 @@ test("a press on the card's own text puts the card in hand, and Enter then puts 
     await user.click(screen.getByText(ask.question));
     expect(screen.getByTestId(`ask-${ask.id}`)).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(card().getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
+    expect(card().getByRole("textbox", { name: "Reply or answer" })).toHaveFocus();
   } finally {
     view.unmount();
   }
@@ -824,13 +831,13 @@ test("an ask body with no card around it is in hand the same way, and Enter puts
     const body = view.container.querySelector("[data-ask-body]");
     expect(body).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(screen.getByRole("textbox", { name: "Ask a question back" })).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Reply or answer" })).toHaveFocus();
   } finally {
     view.unmount();
   }
 });
 
-test("the card's send key sends nothing while a picture pasted into the answer uploads", async () => {
+test("the card's answer and reply keys send nothing while a picture pasted into the answer uploads", async () => {
   const user = userEvent.setup();
   const sent: AnswerAskInput[] = [];
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
@@ -843,13 +850,14 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     sent.push(input);
     return Promise.withResolvers<Ask>().promise;
   });
+  const posted = answerIssueComments();
   const { view } = renderCard(
     <KeymapProvider>
       <AskCard ask={ask} initialThread={thread(ask)} />
     </KeymapProvider>
   );
   try {
-    const answer = (await card().findByLabelText("Ask a question back")) as HTMLTextAreaElement;
+    const answer = (await card().findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     // An answer this card sends: an option picked, and a note in the box.
     await user.click(await card().findByRole("radio", { name: /^Ship/ }));
     await user.click(answer);
@@ -861,16 +869,19 @@ test("the card's send key sends nothing while a picture pasted into the answer u
     });
     await card().findByText("Uploading file…");
     await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
     await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
 
     land();
     const withPicture = "This one ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";
     await waitFor(() => expect(answer.value).toBe(withPicture));
     act(() => card().getByRole("radio", { name: /^Ship/ }).focus());
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(sent).not.toHaveLength(0));
     expect(sent.map((input) => input.text)).toEqual([withPicture]);
+    expect(posted).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     uploadArtifact.mockRestore();
@@ -878,7 +889,7 @@ test("the card's send key sends nothing while a picture pasted into the answer u
   }
 });
 
-test("b and the menu's Ask back send nothing while a picture pasted into the box uploads", async () => {
+test("b and Reply send nothing while a picture pasted into the box uploads", async () => {
   const user = userEvent.setup();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();
   const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(async () => {
@@ -893,7 +904,7 @@ test("b and the menu's Ask back send nothing while a picture pasted into the box
   try {
     const ship = await card().findByRole("radio", { name: /^Ship/ });
     await user.click(ship);
-    const box = card().getByLabelText("Your answer") as HTMLTextAreaElement;
+    const box = card().getByLabelText("Reply or answer") as HTMLTextAreaElement;
     await user.click(box);
     await user.paste("Which region?");
     // user-event's paste carries text, never the file this row uploads.
@@ -905,12 +916,9 @@ test("b and the menu's Ask back send nothing while a picture pasted into the box
     await card().findByText("Uploading file…");
     act(() => ship.focus());
     await user.keyboard("b");
-    await user.click(card().getByRole("button", { name: "More actions" }));
-    const item = await screen.findByRole("menuitem", { name: "Ask back" });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAccessibleDescription("A picture is still uploading");
-    await user.click(item);
-    await user.keyboard("{Escape}");
+    const reply = card().getByRole("button", { name: "Reply" });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    await user.click(reply);
 
     land();
     const withPicture = "Which region? ![shot.png](dispatch://CORE-1/artifact/shot-png@v1)";

@@ -802,7 +802,7 @@ test("a viewer who opens the issue after an anchored ask is answered sees it in 
     await openView(alicePage, "Spec");
     const aliceCard = marginCard(alicePage, ask.id);
     await expect(aliceCard).toContainText("brown");
-    await aliceCard.getByLabel("Your answer").fill("Because it is precise.");
+    await aliceCard.getByLabel("Reply or answer").fill("Because it is precise.");
     await aliceCard.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect.poll(() => getAsk(ask.id)).toMatchObject({ ask: { state: "answered" } });
 
@@ -1187,7 +1187,7 @@ test("long option labels and descriptions wrap inside the margin ask card @phone
     await setSheet(page, testInfo.project.name, true);
     const card = needsYouCards(page).getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("severity table shape");
-    await expect(card.getByLabel("Ask a question back")).toBeVisible();
+    await expect(card.getByLabel("Reply or answer")).toBeVisible();
     await page.screenshot({
       path: testInfo.outputPath(`margin-long-options-${testInfo.project.name}.png`),
     });

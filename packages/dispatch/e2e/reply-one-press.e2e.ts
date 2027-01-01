@@ -1,5 +1,5 @@
-/** @stack real Ask back in one press: each row's question back is a comment the server records on
- *  the ask, which stays open. */
+/** @stack real Reply in one press: each row's reply is a comment the server records on the ask,
+ *  which stays open with no answer. */
 
 import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getAsk, requestApproval, withOpenedAsk } from "./api";
@@ -66,56 +66,59 @@ async function openCard(
   return card;
 }
 
-async function expectAskedBack(askId: string, question: string, count = 1): Promise<void> {
+async function expectReplied(askId: string, words: string, count = 1): Promise<void> {
   await expect
     .poll(async () => {
       const read = await getAsk(askId);
       const bodies = (read.replies ?? []).map((reply) => reply.body);
       return {
+        answers: (read.answers ?? []).length,
         last: bodies.at(-1),
         replies: bodies.length,
         state: read.ask.state,
         waiting: read.ask.waiting_on,
       };
     })
-    .toEqual({ last: question, replies: count, state: "open", waiting: "agent" });
+    .toEqual({ answers: 0, last: words, replies: count, state: "open", waiting: "agent" });
 }
 
-async function askBackInOnePress(
+async function replyInOnePress(
   page: Page,
   card: Locator,
   askId: string,
-  question: string,
+  words: string,
   option: RegExp
 ): Promise<void> {
+  const reply = card.locator("[data-ask-reply]");
   const action = card.locator("[data-ask-action]");
-  await expect(action).toHaveText("Ask back");
-  await expect(action).toBeDisabled();
-  const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+  await expect(reply).toHaveText("Reply");
+  await expect(reply).toBeDisabled();
+  await expect(action).toHaveText("Answer");
+  await expect(action).toHaveAccessibleDescription("Pick an option first.");
   await card.locator("[data-ask-menu-button]").click();
   await expect(page.locator("[data-ask-menu]")).toBeVisible();
-  await expect(item).toHaveCount(0);
+  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-ask-menu]")).toHaveCount(0);
 
-  await card.locator("[data-ask-answer]").fill(question);
-  await expect(action).toBeEnabled();
-  await action.click();
-  await expectAskedBack(askId, question);
+  await card.locator("[data-ask-answer]").fill(words);
+  await expect(reply).toBeEnabled();
+  await reply.click();
+  await expectReplied(askId, words);
   await expect(card.locator("[data-ask-answer]")).toHaveValue("");
 
   await card.getByRole("radio", { name: option }).check();
   await expect(action).toHaveText("Answer");
   await card.locator("[data-ask-answer]").fill("And the one after it?");
-  await card.locator("[data-ask-menu-button]").click();
-  await item.click();
-  await expectAskedBack(askId, "And the one after it?", 2);
+  await reply.click();
+  await expectReplied(askId, "And the one after it?", 2);
   await expect(action).toHaveText("Answer");
+  await expect(card.getByRole("radio", { name: option })).toBeChecked();
 }
 
 for (const width of WIDTHS) {
   for (const surface of CHECKED) {
-    test(`on the ${surface} at ${width} px a question with options asks back in one press until an option is picked`, async ({
+    test(`on the ${surface} at ${width} px a question with options replies in one press before and after an option is picked`, async ({
       browser,
     }) => {
       await seedProject();
@@ -124,7 +127,7 @@ for (const width of WIDTHS) {
       try {
         const page = await alice.newPage();
         const card = await openCard(page, surface, seeded, seeded.askId, width);
-        await askBackInOnePress(
+        await replyInOnePress(
           page,
           card,
           seeded.askId,
@@ -138,7 +141,7 @@ for (const width of WIDTHS) {
   }
 
   for (const surface of CHECKED) {
-    test(`on the ${surface} at ${width} px b over a picked option asks back in one press`, async ({
+    test(`on the ${surface} at ${width} px b over a picked option replies in one press`, async ({
       browser,
     }) => {
       await seedProject();
@@ -154,7 +157,7 @@ for (const width of WIDTHS) {
         await expect(action).toHaveText("Answer");
         await option.focus();
         await page.keyboard.press("b");
-        await expectAskedBack(seeded.askId, "Which ledger moves first?");
+        await expectReplied(seeded.askId, "Which ledger moves first?");
         await expect(action).toHaveText("Answer");
         await expect(option).toBeChecked();
         await expect(card.locator("[data-ask-answer]")).toHaveValue("");
@@ -165,7 +168,7 @@ for (const width of WIDTHS) {
   }
 
   for (const surface of APPROVAL_CHECKED) {
-    test(`on the ${surface} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
+    test(`on the ${surface} at ${width} px an approval request replies in one press before and after Approve is picked`, async ({
       browser,
     }) => {
       await seedProject();
@@ -175,14 +178,14 @@ for (const width of WIDTHS) {
       try {
         const page = await alice.newPage();
         const card = await openCard(page, surface, seeded, request.ask.id, width);
-        await askBackInOnePress(page, card, request.ask.id, "Which section changed?", /^Approve/);
+        await replyInOnePress(page, card, request.ask.id, "Which section changed?", /^Approve/);
       } finally {
         await alice.close();
       }
     });
   }
 
-  test(`in the Inbox's reading column at ${width} px an approval request's Reply asks back in one press`, async ({
+  test(`in the Inbox's reading column at ${width} px an approval request's Reply sends in one press`, async ({
     browser,
   }) => {
     await seedProject();
@@ -199,13 +202,13 @@ for (const width of WIDTHS) {
       await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
       await expect(send).toBeEnabled();
       await send.click();
-      await expectAskedBack(request.ask.id, "Which section changed?");
+      await expectReplied(request.ask.id, "Which section changed?");
     } finally {
       await alice.close();
     }
   });
 
-  test(`in the Inbox's reading column at ${width} px a question with no options keeps Answer, and b and the menu's Ask back send the box at once`, async ({
+  test(`in the Inbox's reading column at ${width} px a question with no options keeps Answer, and b and Reply send the box at once`, async ({
     browser,
   }) => {
     await seedProject();
@@ -215,31 +218,32 @@ for (const width of WIDTHS) {
       const page = await alice.newPage();
       const card = await openCard(page, "reading pane", seeded, seeded.askId, width);
       const action = card.locator("[data-ask-action]");
+      const reply = card.locator("[data-ask-reply]");
       await expect(action).toHaveText("Answer");
-      const item = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+      await expect(reply).toHaveText("Reply");
+      await expect(reply).toBeDisabled();
       await card.locator("[data-ask-menu-button]").click();
-      await expect(item).toBeVisible();
-      await expect(item).toHaveAttribute("aria-disabled", "true");
+      await expect(page.locator("[data-ask-menu]")).toBeVisible();
+      await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
       await page.keyboard.press("Escape");
 
       await card.locator("[data-ask-answer]").fill("Which ledger moves first?");
-      await card.locator("[data-ask-menu-button]").click();
-      await item.click();
-      await expectAskedBack(seeded.askId, "Which ledger moves first?");
+      await reply.click();
+      await expectReplied(seeded.askId, "Which ledger moves first?");
       await expect(action).toHaveText("Answer");
       await expect(card.locator("[data-ask-answer]")).toHaveValue("");
 
       await card.locator("[data-ask-answer]").fill("And the ledger after it?");
       await card.locator("[data-ask-menu-button]").focus();
       await page.keyboard.press("b");
-      await expectAskedBack(seeded.askId, "And the ledger after it?", 2);
+      await expectReplied(seeded.askId, "And the ledger after it?", 2);
       await expect(action).toHaveText("Answer");
     } finally {
       await alice.close();
     }
   });
 
-  test(`in the Inbox's reading column at ${width} px a stopped question back stays held across reload`, async ({
+  test(`in the Inbox's reading column at ${width} px a stopped reply stays held across reload`, async ({
     browser,
   }) => {
     await seedProject();
@@ -259,16 +263,12 @@ for (const width of WIDTHS) {
       await card.locator("[data-ask-answer]").fill("Which region?");
       await card.getByRole("radio", { name: /^Run it first/ }).focus();
       await page.keyboard.press("b");
-      await expect
-        .poll(() => tried, { message: "the store tried the question back" })
-        .toBeGreaterThan(0);
+      await expect.poll(() => tried, { message: "the store tried the reply" }).toBeGreaterThan(0);
       await page.clock.fastForward(SEND_DEADLINE_MS + 1);
       const stop = page.getByRole("button", { name: "Stop trying" }).first();
       await expect(stop).toBeVisible();
       await stop.click();
-      await expect(card.getByRole("alert")).toContainText(
-        "Dispatch has not confirmed your clarification"
-      );
+      await expect(card.getByRole("alert")).toContainText("Dispatch has not confirmed your reply");
       await page.reload();
       card = page.locator(`[data-ask-card="${seeded.askId}"] >> visible=true`).first();
       await expect(card).toBeVisible();
@@ -278,7 +278,7 @@ for (const width of WIDTHS) {
       await expect(action).toHaveText("Answer");
       await expect(action).toHaveAttribute("aria-disabled", "true");
       await expect(action).toHaveAccessibleDescription(
-        "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer."
+        "Your reply may not have been sent. Press Reply to send it again, or change the words to send them as your answer."
       );
       await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
       let answers = 0;
@@ -290,13 +290,13 @@ for (const width of WIDTHS) {
           answers += 1;
       });
       await action.click({ force: true });
-      await box.press("ControlOrMeta+Enter");
+      await box.press("ControlOrMeta+Shift+Enter");
       await expect.poll(async () => (await getAsk(seeded.askId)).ask.state).toBe("open");
       expect(answers).toBe(0);
       await page.unroute(route);
       await card.getByRole("radio", { name: /^Run it first/ }).focus();
       await page.keyboard.press("b");
-      await expectAskedBack(seeded.askId, "Which region?");
+      await expectReplied(seeded.askId, "Which region?");
       await expect(box).toHaveValue("");
       await expect(card.getByRole("radio", { name: /^Run it first/ })).toBeChecked();
       await expect(action).toBeEnabled();
@@ -344,7 +344,7 @@ for (const width of WIDTHS) {
         await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
         await expect(card.locator("[data-ask-answer]")).toHaveAttribute(
           "aria-label",
-          "Your answer"
+          "Reply or answer"
         );
         await expect(card.locator("[data-ask-answer]")).toHaveValue(note);
       };
@@ -375,7 +375,7 @@ for (const width of WIDTHS) {
   });
 }
 
-test("b on Ask back instead keeps focus through the send and hands it to the ancestor", async ({
+test("b on Reply instead keeps focus through the send and hands it to the ancestor", async ({
   browser,
 }) => {
   await seedProject();
@@ -395,13 +395,13 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
     await card.getByRole("button", { name: "Answer", exact: true }).click();
     const choice = card.getByRole("group", { name: "Your answer reads as a question" });
     const instead = choice.locator("button").first();
-    await expect(instead).toHaveText("Ask back instead");
+    await expect(instead).toHaveText("Reply instead");
     await expect(instead).toBeFocused();
     await page.keyboard.press("b");
     await expect(instead).toHaveText("Sending…");
     await expect(instead).toBeFocused();
     release.resolve();
-    await expectAskedBack(seeded.askId, "How does this fit the release plan?");
+    await expectReplied(seeded.askId, "How does this fit the release plan?");
     await expect(instead).toHaveCount(0);
     await expect(ancestor).toBeFocused();
   } finally {
@@ -410,7 +410,7 @@ test("b on Ask back instead keeps focus through the send and hands it to the anc
   }
 });
 
-test("a on Ask back instead opens no list of people, and keeps the focus, so Enter asks back and hands the question to no one", async ({
+test("a on Reply instead opens no list of people, and keeps the focus, so Enter replies and hands the question to no one", async ({
   browser,
 }) => {
   await seedProject();
@@ -430,7 +430,7 @@ test("a on Ask back instead opens no list of people, and keeps the focus, so Ent
       .getByRole("group", { name: "Your answer reads as a question" })
       .locator("button")
       .first();
-    await expect(instead).toHaveText("Ask back instead");
+    await expect(instead).toHaveText("Reply instead");
     await expect(instead).toBeFocused();
     await page.keyboard.press("a");
     await nextFrames(page);
@@ -439,7 +439,7 @@ test("a on Ask back instead opens no list of people, and keeps the focus, so Ent
     await page.keyboard.press("ArrowDown");
     await expect(instead).toBeFocused();
     await page.keyboard.press("Enter");
-    await expectAskedBack(seeded.askId, "How does this work?");
+    await expectReplied(seeded.askId, "How does this work?");
     expect(handedOn).toEqual([]);
   } finally {
     await alice.close();

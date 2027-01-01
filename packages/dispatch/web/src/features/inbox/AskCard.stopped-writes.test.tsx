@@ -45,8 +45,8 @@ async function handOnTo(container: HTMLElement, person: string) {
   await userOnFakeClock().click(pick);
 }
 
-async function askBack(user: UserEvent, container: HTMLElement) {
-  await user.click(within(container).getByRole("button", { name: "Ask back" }));
+async function askReply(user: UserEvent, container: HTMLElement) {
+  await user.click(within(container).getByRole("button", { name: "Reply" }));
 }
 
 test("a hand-on the reader stopped says that it may have been made, and not that a Retry is harmless", async () => {
@@ -138,7 +138,7 @@ test("an answer stopped on a question that closed promises no Retry the card doe
   }
 });
 
-test("a clarification the reader stopped says Retry asks again under its key, not that it failed", async () => {
+test("an ask reply the reader stopped says Retry asks again under its key, not that it failed", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
@@ -148,13 +148,13 @@ test("a clarification the reader stopped says Retry asks again under its key, no
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    const field = card.getByLabelText("Ask a question back");
+    const field = card.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("Ship what, exactly?");
-    await askBack(user, view.container);
+    await askReply(user, view.container);
     await stopTheLateWrite(queryClient);
     expect(card.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("your clarification", "sent", {
+      stoppedWriteNote("your reply", "sent", {
         method: "POST",
         stopped: new SendStoppedError(),
       })
@@ -171,7 +171,7 @@ test.each([
   { code: "ISSUE_CLOSED", offered: 1, said: "Dispatch answers ISSUE_CLOSED", status: 409 },
   { code: "CAP_EXCEEDED", offered: 0, said: "Dispatch answers CAP_EXCEEDED", status: 413 },
 ])(
-  "a question back that Dispatch refuses with $code offers $offered Retry on the card",
+  "an ask reply that Dispatch refuses with $code offers $offered Retry on the card",
   async ({ code, offered, said, status }) => {
     const createComment = answerIssueComments().mockImplementation(() =>
       Promise.reject(new ApiError(status, { code, error: `Dispatch answers ${code}` }))
@@ -181,9 +181,9 @@ test.each([
     const card = within(view.container);
     try {
       const user = userEvent.setup();
-      await user.click(card.getByLabelText("Ask a question back"));
+      await user.click(card.getByLabelText("Reply or answer"));
       await user.paste("Ship what, exactly?");
-      await askBack(user, view.container);
+      await askReply(user, view.container);
       expect(await card.findByRole("alert")).toHaveTextContent(said);
       expect(card.queryAllByRole("button", { name: "Retry" })).toHaveLength(offered);
     } finally {
@@ -359,7 +359,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
     expect(onAnswered.mock.calls).toEqual([["ask-1"]]);
     expect(screen.queryAllByText(open.question).length).toBe(0);
     expect(screen.getByText(next.question)).toBeInTheDocument();
-    expect(screen.getByLabelText<HTMLTextAreaElement>("Ask a question back").value).toBe(
+    expect(screen.getByLabelText<HTMLTextAreaElement>("Reply or answer").value).toBe(
       "Hold until Friday"
     );
     expect(answerDraft(next.id)).toBe("Hold until Friday");
@@ -369,7 +369,7 @@ test("an answer that lands after the card moves to another ask leaves that ask's
   }
 });
 
-test("a stopped question back's Retry after the card moves to another ask posts on the ask it was pressed on", async () => {
+test("a stopped ask reply's Retry after the card moves to another ask posts on the ask it was pressed on", async () => {
   const createComment = answerIssueComments().mockRejectedValue(
     dropped("/api/v1/issues/CORE-1/comments")
   );
@@ -381,9 +381,9 @@ test("a stopped question back's Retry after the card moves to another ask posts 
   try {
     jest.useFakeTimers();
     const user = userOnFakeClock();
-    await user.click(screen.getByLabelText("Ask a question back"));
+    await user.click(screen.getByLabelText("Reply or answer"));
     await user.paste("Ship what, exactly?");
-    await askBack(user, view.container);
+    await askReply(user, view.container);
     await stopTheLateWrite(queryClient);
     const stoppedKey = createComment.mock.calls[0]?.[2].key;
     const stopped = createComment.mock.calls.length;
@@ -424,7 +424,7 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
   try {
     jest.useFakeTimers();
     // user-event's paste carries text, never the file this field uploads.
-    fireEvent.paste(screen.getByLabelText("Ask a question back"), {
+    fireEvent.paste(screen.getByLabelText("Reply or answer"), {
       clipboardData: { files: [shot] },
     });
     await tick(1_000);
@@ -444,7 +444,7 @@ test("a stopped upload's Retry after the card moves to another ask adds the file
     expect(again?.[0]).toEqual({ issue: "CORE-1" });
     expect(again?.[2].key).toBe(stoppedKey);
     expect(answerDraft("ask-1")).toBe(SHOT_TEXT);
-    expect(screen.getByLabelText("Ask a question back")).toHaveValue("");
+    expect(screen.getByLabelText("Reply or answer")).toHaveValue("");
   } finally {
     realClock();
     view.unmount();

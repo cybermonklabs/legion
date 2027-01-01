@@ -1249,7 +1249,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
   try {
     const card = await screen.findByTestId("ask-ask-b");
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
-    const field = within(card).getByLabelText("Your answer");
+    const field = within(card).getByLabelText("Reply or answer");
     await user.clear(field);
     await user.click(field);
     await user.paste("Ship it after the audit");
@@ -1274,7 +1274,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
     });
 
     const moved = screen.getByTestId("ask-ask-b");
-    expect(within(moved).getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe(
+    expect(within(moved).getByLabelText<HTMLTextAreaElement>("Reply or answer").value).toBe(
       "Ship it after the audit"
     );
     expect(within(moved).getByRole<HTMLInputElement>("radio", { name: "Ship" }).checked).toBe(true);
@@ -1291,7 +1291,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
       expect(headings()).toEqual(["Waiting on you (2)", "Waiting on agents (1)"])
     );
     expect(moved.closest("[data-inbox-section]")?.getAttribute("data-inbox-section")).toBe("agent");
-    expect(within(moved).getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe(
+    expect(within(moved).getByLabelText<HTMLTextAreaElement>("Reply or answer").value).toBe(
       "Ship it after the audit"
     );
   } finally {
@@ -1301,7 +1301,7 @@ test("a row being typed into stays under Waiting on you when an agent's note fli
   }
 });
 
-test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, until they leave it", async () => {
+test("the reader's own Reply keeps the row under Waiting on you, unscrolled, until they leave it", async () => {
   const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
   const askB = issueAsk({
@@ -1370,13 +1370,12 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     if (row === null) throw new Error("ask-b row missing");
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(row);
-    const draft = within(card).getByLabelText("Your answer");
+    const draft = within(card).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Ship what, exactly?");
-    await user.click(within(card).getByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
-    const askBack = within(card).getByRole("button", { name: "More actions" });
+    const replyButton = within(card).getByRole("button", { name: "Reply" });
+    await user.click(replyButton);
 
     await within(card).findByText("Ship what, exactly?");
     await waitFor(() =>
@@ -1390,8 +1389,8 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
       },
       keyedAttempt
     );
-    expect(askBack).toHaveFocus();
-    expect(row).toContainElement(askBack);
+    expect(replyButton).toHaveFocus();
+    expect(row).toContainElement(replyButton);
     expect(row).toHaveAttribute("data-inbox-section", "human");
     expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
     expect(headings()).toEqual(["Waiting on you (3)"]);
@@ -1456,7 +1455,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
 
   try {
     const card = await screen.findByTestId("ask-ask-b");
-    const field = within(card).getByLabelText("Your answer");
+    const field = within(card).getByLabelText("Reply or answer");
     await user.clear(field);
     await user.click(field);
     await user.paste("Half-typed");
@@ -1533,7 +1532,7 @@ test("an ask answered elsewhere while the reader's focus is in its form hands th
     const card = await screen.findByTestId("ask-ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
-    const field = within(card).getByLabelText("Your answer");
+    const field = within(card).getByLabelText("Reply or answer");
     await user.click(field);
     await afterFrameAndTasks();
     expect(field).toHaveFocus();
@@ -1602,7 +1601,7 @@ test("in the list, an ask answered elsewhere under the reader's focus keeps it o
     const card = await screen.findByTestId("ask-ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
-    const field = within(card).getByLabelText("Your answer");
+    const field = within(card).getByLabelText("Reply or answer");
     await user.click(field);
     await afterFrameAndTasks();
     expect(field).toHaveFocus();
@@ -1769,7 +1768,7 @@ test("a row whose answer the server refused is held under the reader's focus whe
   const { queryClient, unmount } = renderInbox("/", { pane: false });
   const answer = async () => {
     const card = within(await screen.findByTestId("ask-ask-b"));
-    const field = card.getByLabelText("Your answer");
+    const field = card.getByLabelText("Reply or answer");
     await user.click(field);
     await user.paste("JSON");
     await user.click(card.getByRole("button", { name: "Answer" }));
@@ -1839,7 +1838,7 @@ test.each(["Answer", "Reply"] as const)(
     try {
       await waitFor(() => expect(rowIds()).toEqual([id, next.id]));
       const row = shortRow(id);
-      const fieldName = action === "Answer" ? "Your answer" : "Reply";
+      const fieldName = action === "Answer" ? "Reply or answer" : "Reply";
       const field = await within(row).findByRole("textbox", { name: fieldName });
       await user.click(field);
       await user.paste("Keep this draft visible.");
@@ -2170,7 +2169,7 @@ test("a priority pick in the reading column that takes its question out of the p
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
     const pane = screen.getByTestId("inbox-pane");
-    const draft = within(pane).getByLabelText("Your answer");
+    const draft = within(pane).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Whichever the mirror already holds.");
@@ -2418,7 +2417,7 @@ test("a server edit that takes the row under the reader's hand out of the typed 
   const { queryClient, unmount } = renderInbox("/?q=ship", { pane: false });
   try {
     const card = await screen.findByTestId("ask-ask-a");
-    const draft = within(card).getByLabelText("Your answer");
+    const draft = within(card).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Ship it on Friday");
@@ -2431,7 +2430,7 @@ test("a server edit that takes the row under the reader's hand out of the typed 
       });
       expect(rowIds(), `after the ${read} read`).toContain("ask-a");
     }
-    const kept = within(screen.getByTestId("ask-ask-a")).getByLabelText("Your answer");
+    const kept = within(screen.getByTestId("ask-ask-a")).getByLabelText("Reply or answer");
     expect(kept).toHaveValue("Ship it on Friday");
     expect(kept).toHaveFocus();
   } finally {
@@ -2574,7 +2573,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
     const card = await screen.findByTestId("ask-ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
-    const field = within(card).getByLabelText("Your answer");
+    const field = within(card).getByLabelText("Reply or answer");
     await user.clear(field);
     await user.click(field);
     await user.paste("JSON");
@@ -2585,7 +2584,7 @@ test("after the reader's own answer fails, an answer from elsewhere still holds 
     await user.click(answer);
     await waitFor(() => expect(within(card).getByRole("alert")).toBeTruthy());
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    expect(within(card).getByLabelText<HTMLTextAreaElement>("Your answer").value).toBe("JSON");
+    expect(within(card).getByLabelText<HTMLTextAreaElement>("Reply or answer").value).toBe("JSON");
     act(() => {
       field.focus();
     });
@@ -8488,7 +8487,7 @@ test.each(["Enter", "o", "e", "x"] as const)(
         await waitFor(() => expect(address()).toBe("/issues/ACME-2/asks/ask-b"));
       } else if (key === "Enter") {
         const card = await screen.findByTestId("ask-ask-b");
-        expect(within(card).getByLabelText("Your answer")).toHaveFocus();
+        expect(within(card).getByLabelText("Reply or answer")).toHaveFocus();
       } else if (key === "x") {
         expect(within(shortRow(second)).getByRole("checkbox")).toBeChecked();
         expect(within(shortRow(first)).getByRole("checkbox")).not.toBeChecked();
@@ -9309,7 +9308,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    const draft = within(pane).getByLabelText("Your answer");
+    const draft = within(pane).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste(typed);
@@ -9338,7 +9337,7 @@ test("a question the reader was answering keeps its text in the column, closed, 
     expect(after.queryByTestId("ask-unsent-answer")).not.toBeInTheDocument();
 
     const lastTyped = "Two attempts, then the mirror takes over.";
-    const lastDraft = after.getByLabelText("Your answer");
+    const lastDraft = after.getByLabelText("Reply or answer");
     await user.clear(lastDraft);
     await user.click(lastDraft);
     await user.paste(lastTyped);
@@ -9392,7 +9391,7 @@ test("in the reading column, a question withdrawn under the reader's focus hands
   try {
     const pane = await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
-    const draft = within(pane).getByLabelText("Your answer");
+    const draft = within(pane).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Only on a cold start, and only back to the last lease.");
@@ -9457,7 +9456,7 @@ test("in the reading column, a question withdrawn under the reader's focus while
   try {
     const pane = await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
-    const draft = within(pane).getByLabelText("Your answer");
+    const draft = within(pane).getByLabelText("Reply or answer");
     expect((draft as HTMLTextAreaElement).value).toBe("");
     act(() => draft.focus());
     await afterFrameAndTasks();
@@ -9503,7 +9502,7 @@ test("in the reading column, an address that moves the column to another questio
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    const draft = await within(pane).findByLabelText("Your answer");
+    const draft = await within(pane).findByLabelText("Reply or answer");
     expect((draft as HTMLTextAreaElement).value).toBe("");
     act(() => draft.focus());
     await afterFrameAndTasks();
@@ -9559,7 +9558,7 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
   try {
     const pane = await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
-    const draft = within(pane).getByLabelText("Your answer");
+    const draft = within(pane).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Only on a cold start, and only back to the last lease.");
@@ -9628,7 +9627,7 @@ test("in the reading column, a question taken off the list under the focus in it
   try {
     const pane = await screen.findByTestId("inbox-pane");
     expect(selectedIds()).toEqual(["ask-a"]);
-    const answer = within(pane).getByLabelText("Your answer");
+    const answer = within(pane).getByLabelText("Reply or answer");
     act(() => answer.focus());
     await afterFrameAndTasks();
     expect(answer).toHaveFocus();
@@ -9757,7 +9756,7 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(snoozeAsk).toHaveBeenCalledTimes(1);
     expect(rowIds()).toEqual(["ask-b", "ask-c"]);
-    expect(within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer")).toBeTruthy();
+    expect(within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer")).toBeTruthy();
     await afterFrameAndTasks();
 
     const scroller = () => screen.getByTestId("inbox-pane-scroller");
@@ -9775,7 +9774,9 @@ test("a Snooze pick in the column's head hands the focus to the next question's 
     await user.keyboard("l");
     expect(scroller()).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer")).toHaveFocus();
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer")
+    ).toHaveFocus();
   } finally {
     view.unmount();
     narrow();
@@ -9831,7 +9832,9 @@ test("from the split width, Enter from the focus stop a Snooze in the column han
     expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
     await user.keyboard("{Enter}");
-    expect(within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer")).toHaveFocus();
+    expect(
+      within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer")
+    ).toHaveFocus();
   } finally {
     view.unmount();
     narrow();
@@ -9875,7 +9878,7 @@ test.each(heldSteps)(
         await waitFor(() => expect(selectedIds()).toEqual([rows[above + 1].id]));
       }
       await waitFor(() => expect(selectedIds()).toEqual([held.id]));
-      const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+      const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer");
       await user.clear(draft);
       await user.click(draft);
       await user.paste("Whichever the mirror already holds.");
@@ -10531,7 +10534,7 @@ test("a step out of a column held open over a hidden row drops the record, where
   try {
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+    const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Whichever the mirror already holds.");
@@ -10579,7 +10582,7 @@ test("a step that moves nothing in a column held open over a hidden row keeps th
   try {
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Your answer");
+    const draft = within(screen.getByTestId("inbox-pane")).getByLabelText("Reply or answer");
     await user.clear(draft);
     await user.click(draft);
     await user.paste("Whichever the mirror already holds.");
@@ -12713,7 +12716,7 @@ test("an Assign to me from the column's head keeps its row while it is out after
   }
 });
 
-test("a question back from the column's card keeps its row while it is out after the selection moves, shows a refusal on the row and in the card drawn again, and lets the row go once it lands", async () => {
+test("an ask reply from the column's card keeps its row while it is out after the selection moves, shows a refusal on the row and in the card drawn again, and lets the row go once it lands", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -12732,16 +12735,16 @@ test("a question back from the column's card keeps its row while it is out after
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    await user.click(within(pane).getByLabelText("Your answer"));
+    await user.click(within(pane).getByLabelText("Reply or answer"));
     await user.paste("Ship what, exactly?");
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
-    await user.click(await within(pane).findByRole("button", { name: "Ask back instead" }));
+    await user.click(await within(pane).findByRole("button", { name: "Reply instead" }));
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
 
     await user.click(shortRow("ask-b"));
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
-    expect(within(shortRow("ask-a")).getByText("Asking back…")).toBeTruthy();
+    expect(within(shortRow("ask-a")).getByText("Replying…")).toBeTruthy();
 
     await act(async () => {
       refusal.reject(new ApiError(400, { error: "Dispatch refused this comment." }));
@@ -12770,7 +12773,7 @@ test("a question back from the column's card keeps its row while it is out after
     });
     await within(shortRow("ask-b")).findByText("Which format, again?");
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
-    expect(within(shortRow("ask-a")).getByText("Asking back…")).toBeTruthy();
+    expect(within(shortRow("ask-a")).getByText("Replying…")).toBeTruthy();
 
     await act(async () => {
       landing.resolve(postedComment("CORE-1", "ask-a", "Ship what, exactly?"));
@@ -13010,17 +13013,17 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
     a: "ask-a",
     answered: answerIssueComments,
     code: "COMMENT_INVALID",
-    doubt: { made: "sent", what: "your clarification" },
+    doubt: { made: "sent", what: "your reply" },
     kept: {
-      label: "Question back on “Which approach?”",
+      label: "Reply on “Which approach?”",
       request: askCommentRequest(RETRY_QUESTION, "Ship what, exactly?"),
       subject: "clarification:ask-a",
     },
-    name: "the question back",
+    name: "the ask reply",
     out: "Sending…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
-    words: "this ask takes no question back now",
+    words: "this ask takes no reply now",
   },
   {
     a: "reply:ask-done",

@@ -50,7 +50,7 @@ async function expectOpen(page: Page, id: string, what: string): Promise<void> {
 function answerBox(page: Page): Locator {
   return inboxPane(page)
     .locator("[data-held-foot]")
-    .getByRole("textbox", { exact: true, name: "Your answer" });
+    .getByRole("textbox", { exact: true, name: "Reply or answer" });
 }
 
 // SLOW(>=2s): three questions seeded, then three windows, each stepped with Next and Previous.

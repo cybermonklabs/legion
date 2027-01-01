@@ -752,7 +752,7 @@ test("on a touch screen the line of a late answer in Dashboard takes room only w
     await gotoIssue(page, presetPath(key, "dashboard"));
     const card = itemOf(waitingOf(page.locator("main")), { id: ask.id, kind: "question" });
     await card.locator("[data-ask-answer]").fill("The next one");
-    await card.locator("[data-ask-answer]").press("ControlOrMeta+Enter");
+    await card.locator("[data-ask-answer]").press("ControlOrMeta+Shift+Enter");
     const stop = card.getByRole("button", { exact: true, name: "Stop trying" });
     await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
     for (const [width, room] of [

@@ -18,14 +18,14 @@ function matchesWordsOf(words: readonly string[]): (row: { readonly kind: string
 
 /** The row to keep where the reader last saw it (`seen`), if any: one kept for the reader
  *  (`kept`) - the row under their hand, or one whose Assign to me, hand-on, answer, decline,
- *  question back or reply is out, which the Inbox holds (`AskAssignWritesProvider`,
+ *  ask reply or reply is out, which the Inbox holds (`AskAssignWritesProvider`,
  *  `useAskHandOnWrites`, `useOutstandingAnswerWrites`) - or one whose snooze write is out
  *  (`snoozeOut`) - its own write, which the
  *  Inbox holds too (`useAskSnoozeWrites`), or the bar's over the rows the reader marked. Dropped
  *  from the list: a kept row is kept where last seen, drawn as `current`, or as last seen while
  *  `current` is undefined - an answer or a decline takes its row out of the Inbox's read, an
  *  Assign to me or a hand-on can take it out of the reader's list, and a read of the Inbox can
- *  take it out while a question back, a reply or a review is out. Moved to another band: what the
+ *  take it out while an ask reply, a reply or a review is out. Moved to another band: what the
  *  list says about it changed under the reader's hand, their write or their snooze, so the listed
  *  row is kept in the band they saw it in. A move into or out of Snoozed is a snooze, the reader's
  *  own press, and it is made once its write lands: the row is kept in its band while that write
@@ -108,7 +108,7 @@ export function holdRows<Row extends ListRow>({
 }) {
   // The rows held where the reader saw them: the row under their hand (focus or pointer), with
   // or without the reading column, and a row whose Assign to me, hand-on, answer, decline,
-  // question back, reply or review from the column's card is out. A row the column merely shows
+  // ask reply, reply or review from the column's card is out. A row the column merely shows
   // is not held; `paneRow` (`pane-selection.ts`) handles a selected question the server removes.
   // A row the reader dismissed or answered is not held either. Their successful Assign to me
   // or hand-on releases the hand's hold only if the row is no longer listed (`takeLanded`).

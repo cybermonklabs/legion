@@ -637,7 +637,7 @@ test("a sentence typed on after the document of an answer that its form refused 
   const { box, key, transport } = await typeInTheAnswerBox(page);
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Shift+Enter");
   await expect(box).toBeFocused();
   await loseTheEditor(page, transport);
   await changesNothing(page, key, () => page.keyboard.type(SENTENCE));
@@ -650,7 +650,7 @@ test("a sentence typed on after an answer went as the connection closed and was 
 }) => {
   const { box, key, transport } = await typeInTheAnswerBox(page);
   const sent = await holdFirstRequest(page, /\/api\/v1\/asks\/[^/]+\/answer$/u, { method: "POST" });
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Shift+Enter");
   const route = await sent.held;
   await loseTheEditor(page, transport);
   const refused = page.waitForResponse((response) => response.request() === route.request());
@@ -1010,14 +1010,14 @@ test("a sentence typed on after somebody else answered the question changes noth
 // SLOW(>=2s): an open decision is drawn in the document, and the person answers it.
 test("the page's keys act after the person sent the answer", async ({ page }) => {
   const { box } = await typeInTheAnswerBox(page);
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Shift+Enter");
   await expect(box).toHaveCount(0);
   await page.keyboard.press("c");
   await expect(page.getByRole("dialog", { name: "Create issue" })).toBeVisible();
 });
 
 for (const { key, leaves } of [
-  { key: "Control+Enter", leaves: "sends the answer" },
+  { key: "Control+Shift+Enter", leaves: "sends the answer" },
   { key: "Escape", leaves: "leaves the answer box" },
 ]) {
   // SLOW(>=2s): the Inbox is seeded, and the decision's document is drawn in its pane.

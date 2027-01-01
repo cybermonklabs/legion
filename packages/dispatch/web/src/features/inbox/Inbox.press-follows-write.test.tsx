@@ -93,8 +93,8 @@ async function menuItemFromKeys(user: UserEvent, pane: HTMLElement, item: string
   await user.keyboard("{Enter}");
 }
 
-async function writeAnswer(user: UserEvent, pane: HTMLElement, words: string): Promise<void> {
-  await user.click(within(pane).getByLabelText("Your answer"));
+async function writeWords(user: UserEvent, pane: HTMLElement, words: string): Promise<void> {
+  await user.click(within(pane).getByLabelText("Reply or answer"));
   await user.paste(words);
 }
 
@@ -106,10 +106,7 @@ type MayTakeKind =
   | "Snooze"
   | "Answer";
 
-type KeptForWordsKind =
-  | "question back"
-  | "question back from the card's `b`"
-  | "Retry of a refused question back";
+type KeptForWordsKind = "reply" | "reply from the card's `b`" | "Retry of a refused reply";
 
 interface MayTake {
   readonly asks: readonly InboxRow[];
@@ -336,7 +333,7 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
 };
 
 const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
-  "question back": () => {
+  reply: () => {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const sent = Promise.withResolvers<Comment>();
@@ -346,10 +343,10 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
       after: () => [y],
       asks: [x, y],
       press: async (user, pane) => {
-        await writeAnswer(user, pane, "Ship what, exactly?");
+        await writeWords(user, pane, "Ship what, exactly?");
         await user.click(within(pane).getByRole("button", { name: "Answer" }));
-        const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
-        act(() => askBack.focus());
+        const replyInstead = await within(pane).findByRole("button", { name: "Reply instead" });
+        act(() => replyInstead.focus());
         await user.keyboard("{Enter}");
         await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       },
@@ -361,7 +358,7 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
       stop: () => stopped(sent),
     };
   },
-  "question back from the card's `b`": () => {
+  "reply from the card's `b`": () => {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const sent = Promise.withResolvers<Comment>();
@@ -371,7 +368,7 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
       after: () => [y],
       asks: [x, y],
       press: async (user, pane) => {
-        await writeAnswer(user, pane, "Can we wait for the freeze?");
+        await writeWords(user, pane, "Can we wait for the freeze?");
         const answer = within(pane).getByRole("button", { name: "Answer" });
         act(() => answer.focus());
         await user.keyboard("b");
@@ -385,7 +382,7 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
       stop: () => stopped(sent),
     };
   },
-  "Retry of a refused question back": () => {
+  "Retry of a refused reply": () => {
     const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
     const y = inboxIssue("ask-b", "CORE-2", "Which format?");
     const retried = Promise.withResolvers<Comment>();
@@ -399,9 +396,9 @@ const KEPT_FOR_WORDS: Record<KeptForWordsKind, () => MayTake> = {
       after: () => [y],
       asks: [x, y],
       press: async (user, pane) => {
-        await writeAnswer(user, pane, "Ship what, exactly?");
+        await writeWords(user, pane, "Ship what, exactly?");
         await user.click(within(pane).getByRole("button", { name: "Answer" }));
-        await user.click(await within(pane).findByRole("button", { name: "Ask back instead" }));
+        await user.click(await within(pane).findByRole("button", { name: "Reply instead" }));
         const refused = await within(pane).findByRole("alert");
         const retry = within(refused).getByRole("button", { name: "Retry" });
         act(() => retry.focus());
@@ -535,7 +532,7 @@ test("a Priority pick that may have been made takes its row, so the last row a l
   }
 });
 
-test("a question back that lands keeps its press through the read it starts, so that read's removal of its row hands the focus on", async () => {
+test("a reply that lands keeps its press through the read it starts, so that read's removal of its row hands the focus on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -551,7 +548,7 @@ test("a question back that lands keeps its press through the read it starts, so 
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    await writeAnswer(user, pane, "Can we wait for the freeze?");
+    await writeWords(user, pane, "Can we wait for the freeze?");
     const answer = within(pane).getByRole("button", { name: "Answer" });
     act(() => answer.focus());
     await user.keyboard("b");
@@ -585,7 +582,7 @@ test("a question back that lands keeps its press through the read it starts, so 
   }
 });
 
-test("a question back hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
+test("a reply hands the focus on when an earlier read of the Inbox was paused at its landing", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
@@ -604,7 +601,7 @@ test("a question back hands the focus on when an earlier read of the Inbox was p
   try {
     const pane = await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
-    await writeAnswer(user, pane, "Can we wait for the freeze?");
+    await writeWords(user, pane, "Can we wait for the freeze?");
     act(() => within(pane).getByRole("button", { name: "Answer" }).focus());
     await pauseRead(client, inboxQuery().queryKey);
     getInbox.mockResolvedValue([y]);
@@ -673,7 +670,7 @@ test("a kept answer's Retry pressed from the keyboard in the drawer keeps the fo
   }
 });
 
-test("guard: a reader who moved on after their own question back landed is not moved when the read after it drops the row: the list comes back saying the row left", async () => {
+test("guard: a reader who moved on after their own reply landed is not moved when the read after it drops the row: the list comes back saying the row left", async () => {
   const user = userEvent.setup();
   const x = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const y = inboxIssue("ask-b", "CORE-2", "Which format?");
@@ -691,10 +688,10 @@ test("guard: a reader who moved on after their own question back landed is not m
     await user.click(shortRow("ask-a"));
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
     const pane = await within(screen.getByTestId("inbox-reading-view")).findByTestId("inbox-pane");
-    await writeAnswer(user, pane, "Ship what, exactly?");
+    await writeWords(user, pane, "Ship what, exactly?");
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
-    const askBack = await within(pane).findByRole("button", { name: "Ask back instead" });
-    act(() => askBack.focus());
+    const replyInstead = await within(pane).findByRole("button", { name: "Reply instead" });
+    act(() => replyInstead.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();

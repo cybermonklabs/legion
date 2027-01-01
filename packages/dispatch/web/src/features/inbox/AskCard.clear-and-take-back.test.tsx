@@ -81,7 +81,11 @@ test("Clear selection shows once an option is picked, and clears it back to no c
     expect(live).toBeEmptyDOMElement();
     await user.click(view.getByRole("button", { name: "Clear selection" }));
     expect(live).toHaveTextContent("Selection cleared.");
-    expect(view.getByRole("button", { name: "Ask back" })).toBeTruthy();
+    const answer = view.getByRole("button", { name: "Answer" });
+    expect(answer).toHaveAttribute("aria-disabled", "true");
+    expect(view.getByRole("button", { name: "Reply" })).toBeTruthy();
+    await user.click(answer);
+    expect(await view.findByText("Pick an option first.")).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -112,19 +116,19 @@ test("a multiple-choice ask draws no Clear selection, since each box unticks", a
   }
 });
 
-test("unticking Other on a multiple-choice ask keeps the words for Ask back", async () => {
+test("unticking Other on a multiple-choice ask keeps the words for Reply", async () => {
   const user = userEvent.setup();
   const ask = openAsk({ multiple: true });
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   try {
     const other = await view.findByRole("checkbox", { name: "Other" });
     await user.click(other);
-    await user.type(view.getByRole("textbox", { name: "Your answer" }), "Can we wait?");
+    await user.type(view.getByRole("textbox", { name: "Reply or answer" }), "Can we wait?");
     await user.click(other);
 
     expect(other).not.toBeChecked();
-    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("Can we wait?");
-    expect(view.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
+    expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue("Can we wait?");
+    expect(view.getByRole("button", { name: "Reply" })).not.toHaveAttribute("aria-disabled");
   } finally {
     view.unmount();
   }
@@ -158,7 +162,7 @@ test("picked, written, then cleared: the words go as a reply on the ask, record 
   const { view } = renderCard(<AskCard ask={ask} initialThread={thread(ask)} />);
   try {
     await user.click(await view.findByRole("radio", { name: /Ship/ }));
-    const box = view.getByRole("textbox", { name: "Your answer" });
+    const box = view.getByRole("textbox", { name: "Reply or answer" });
     await user.click(box);
     await user.keyboard("I need the numbers before I choose.");
     await user.click(view.getByRole("button", { name: "Clear selection" }));
@@ -167,7 +171,7 @@ test("picked, written, then cleared: the words go as a reply on the ask, record 
       .closest("fieldset")
       ?.querySelector('[aria-live="polite"]');
     expect(live).toHaveTextContent("Selection cleared.");
-    await user.click(view.getByRole("button", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "Reply" }));
 
     await waitFor(() => expect(replies).toHaveLength(1));
     expect(replies[0]).toMatchObject({
@@ -176,7 +180,7 @@ test("picked, written, then cleared: the words go as a reply on the ask, record 
     });
     expect(answers).not.toHaveBeenCalled();
     await waitFor(() =>
-      expect(view.getByRole("textbox", { name: /Ask a question back|Your answer/ })).toHaveValue("")
+      expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue("")
     );
     expect(live).toBeEmptyDOMElement();
   } finally {
@@ -210,7 +214,7 @@ test("the answerer takes back an answer: the question opens with the answer's wo
     expect(ship.checked).toBe(false);
     expect(radio(view, "Hold").checked).toBe(false);
     expect(ship).toHaveFocus();
-    const box = view.getByRole("textbox", { name: "Ask a question back" }) as HTMLTextAreaElement;
+    const box = view.getByRole("textbox", { name: "Reply or answer" }) as HTMLTextAreaElement;
     expect(box.value).toBe("First note");
     expect(view.queryByText(/Answered by/)).not.toBeInTheDocument();
     expect(view.queryByRole("button", { name: "Take back answer" })).not.toBeInTheDocument();
@@ -250,7 +254,7 @@ async function takeBackThenResolve(
   const { queryClient, view } = renderCard(<AskCard ask={before} initialThread={thread(before)} />);
   try {
     await user.click(await view.findByRole("button", { name: "Take back answer" }));
-    const box = await view.findByRole("textbox", { name: "Ask a question back" });
+    const box = await view.findByRole("textbox", { name: "Reply or answer" });
     await waitFor(() => expect(box).toHaveValue("First note"));
     if (typed !== "") {
       await user.click(box);
@@ -402,7 +406,7 @@ test("a confirmed take-back restores the answer words after a lost response", as
     await user.click(await view.findByRole("button", { name: "Take back answer" }));
     await view.findByTestId("ask-answer-history");
 
-    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("First note");
+    expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue("First note");
     expect(view.queryByRole("alert")).not.toBeInTheDocument();
     expect(queryClient.getQueryState(ledgerKey)?.isInvalidated).toBe(true);
   } finally {
@@ -700,7 +704,7 @@ test("an acknowledged take-back keeps an old answered thread read from closing t
     });
 
     expect(view.getByRole("radio", { name: "Ship" })).not.toBeChecked();
-    expect(view.getByRole("textbox", { name: "Ask a question back" })).toHaveValue("First note");
+    expect(view.getByRole("textbox", { name: "Reply or answer" })).toHaveValue("First note");
     const history = view.getByTestId("ask-answer-history");
     expect(history).toHaveTextContent("Answer taken back");
     await user.click(within(history).getByText("Show 1 earlier answer"));

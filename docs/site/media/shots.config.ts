@@ -291,7 +291,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "ask-card",
-      alt: "An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.",
+      alt: "An ask card in the Inbox drawer: the question, its two options and Other, the box, Reply, and Answer.",
       route: "/projects/CORE/issues",
       viewport: "desktop",
       size: { height: 900, width: 1024 },

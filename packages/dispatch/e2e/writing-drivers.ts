@@ -347,9 +347,9 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await field.pressSequentially(back);
       const body = `${SESSION_MENTION}${back}`;
       await expect(field).toHaveValue(body);
-      await expect(card.locator("[data-ask-action]")).toHaveText("Ask back");
-      await expectSend("ask-answer", "ask-back", body, () =>
-        card.locator("[data-ask-action]").click()
+      await expect(card.locator("[data-ask-reply]")).toHaveText("Reply");
+      await expectSend("ask-answer", "ask-reply", body, () =>
+        card.locator("[data-ask-reply]").click()
       );
       await expect(field).toHaveValue("");
       await expectRow(field, "ask-answer", "ask-answer", async () => {

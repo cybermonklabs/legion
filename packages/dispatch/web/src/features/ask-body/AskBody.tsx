@@ -133,7 +133,7 @@ const ON_PAGE = {
   warning: pageStateText.waiting,
 } as const;
 
-type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack";
+type AnswerRefusalName = "answer" | "anyway" | "approve" | "reply";
 
 export interface ApprovalFootPress {
   readonly held: boolean;
@@ -152,7 +152,7 @@ export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean 
     form.displayedAsk.state !== "resolved" &&
     frame !== "block" &&
     !form.answerOut &&
-    !form.questionBackOut
+    !form.askReplyOut
   );
 }
 
@@ -332,13 +332,14 @@ export function AskBody({
   const {
     answerFailure,
     answerFieldRef,
+    answerNow,
     answerOut,
     answerPlaceholder,
     answerRefusal,
     approveRefusal,
     answers,
     askChanged,
-    askedBack,
+    replied,
     canChangeAnswer,
     cancelChanging,
     changing,
@@ -357,7 +358,7 @@ export function AskBody({
     mutation,
     onFormAttached,
     otherSelected,
-    questionBackOut,
+    askReplyOut,
     questionLabel,
     reasonFieldShownBefore,
     reasonRequired: changesPicked,
@@ -416,7 +417,8 @@ export function AskBody({
   const askOwner = ask.document ?? owner;
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
   const uploading = upload.pending > 0;
-  const askBackRefusedRef = useRef<(() => void) | undefined>(undefined);
+  const replyRefusedRef = useRef<(() => void) | undefined>(undefined);
+  const answerRefusedRef = useRef<(() => void) | undefined>(undefined);
   const answerPress = usePressCapture();
   const focusReasonOnShow = useRef(false);
   const changesCancelledIn = useRef<HTMLElement | null>(null);
@@ -460,7 +462,7 @@ export function AskBody({
   });
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
-  const focusAskBackInstead = useCallback(
+  const focusReplyInstead = useCallback(
     (button: HTMLButtonElement | null) => {
       if (button === null) return undefined;
       if (focusedChoice.current === button || takeChoiceFocus()) {
@@ -470,11 +472,11 @@ export function AskBody({
       return () => {
         const form = formRef.current;
         if (form !== null && document.activeElement === button) {
-          handOffFocus(form, askedBack.current);
+          handOffFocus(form, replied.current);
         }
       };
     },
-    [askedBack, formRef, takeChoiceFocus]
+    [replied, formRef, takeChoiceFocus]
   );
   const urgency = askUrgency(displayedAsk.urgency);
   const drawsUrgencyWord =
@@ -603,7 +605,8 @@ export function AskBody({
         );
   const blockQuestion = useBlockQuestion(inBlock ? {} : displayedAsk);
   const menu = useAskCardMenu({
-    askBackRefused: () => askBackRefusedRef.current?.(),
+    answerRefused: () => answerRefusedRef.current?.(),
+    replyRefused: () => replyRefusedRef.current?.(),
     assignee: ask.issue?.assignee ?? null,
     footPick: approvalFoot === undefined ? undefined : reasonRequired,
     form,
@@ -616,8 +619,7 @@ export function AskBody({
     uploading,
   });
   const keyRoot = useAskCardScope(root, menu.actions, inInbox);
-  const askBackBox = menu.asksBack && approvalFoot === undefined;
-  const answerClosed = framed && isApproval && !approvalAwaits && !menu.asksBack;
+  const answerClosed = framed && isApproval && !approvalAwaits && !menu.replies;
   const changesOption = approvalAwaits
     ? (displayedAsk.options ?? []).find((option) => requiresReason(option.label))
     : undefined;
@@ -635,18 +637,33 @@ export function AskBody({
     reasonId,
     refusedPress,
   }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
-    askBackRefusedRef.current = refusedPress.askBack;
+    replyRefusedRef.current = refusedPress.reply;
+    answerRefusedRef.current = refusedPress.answer;
+    const replyControl = (look: "card-secondary" | "secondary" | "secondary-small") => (
+      <RefusableButton
+        busy={askReplyOut ? ASK_FORM_WORDS.sending : uploading ? ASK_FORM_WORDS.reply : undefined}
+        held={refusing}
+        look={look}
+        onPress={() => sendClarification()}
+        onRefusedPress={refusedPress.reply}
+        refusal={clarificationRefusal}
+        refusalShownBy={reasonId.reply}
+        wordsMark={{ ...marks?.pageChrome, "data-ask-reply": "" }}
+      >
+        {ASK_FORM_WORDS.reply}
+      </RefusableButton>
+    );
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
         <button
           {...heldPress(refusing, sendClarification)}
           className={`${outline ? "min-h-6 rounded-md px-2 text-xs" : "min-h-11 rounded-lg px-3 py-2 text-sm"} font-semibold ${filledLook}`}
           disabled={uploading}
-          ref={focusAskBackInstead}
+          ref={focusReplyInstead}
           type="button"
           {...marks?.pageChrome}
         >
-          {questionBackOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.ask_back_instead}
+          {askReplyOut ? ASK_FORM_WORDS.sending : ASK_FORM_WORDS.reply_instead}
         </button>
         <RefusableButton
           busy={
@@ -796,7 +813,7 @@ export function AskBody({
             <>
               <RefusableButton
                 busy={
-                  questionBackOut
+                  askReplyOut
                     ? ASK_APPROVAL_WORDS.replying
                     : uploading
                       ? ASK_APPROVAL_WORDS.reply
@@ -805,16 +822,16 @@ export function AskBody({
                 held={refusing}
                 look="card-secondary"
                 onPress={() => sendClarification()}
-                onRefusedPress={refusedPress.askBack}
+                onRefusedPress={refusedPress.reply}
                 refusal={clarificationRefusal}
-                refusalShownBy={reasonId.askBack}
+                refusalShownBy={reasonId.reply}
                 wordsMark={marks?.pageChrome}
               >
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
               <AskMenuButton look="card" menu={menu} menuOnly />
               {approvalFoot({
-                held: questionBackOut || uploading,
+                held: askReplyOut || uploading,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
                 refusal: approveRefusal,
@@ -839,23 +856,27 @@ export function AskBody({
               )}
             </>
           ) : (
-            <AskMenuButton
-              look="card"
-              menu={menu}
-              onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
-              reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
-            />
+            <>
+              {replyControl("card-secondary")}
+              <AskMenuButton
+                look="card"
+                menu={menu}
+                onRefusedPress={refusedPress.answer}
+                reasonId={reasonId.answer}
+              />
+            </>
           )}
         </div>
       </div>
     ) : (
       <div className="flex gap-2">
         {/* The tree draws these buttons outside the form (AnswerActionsSlot), so the action names it. */}
+        {replyControl(outline ? "secondary-small" : "secondary")}
         <AskMenuButton
           form={formId}
           menu={menu}
-          onRefusedPress={menu.asksBack ? refusedPress.askBack : refusedPress.answer}
-          reasonId={menu.asksBack ? reasonId.askBack : reasonId.answer}
+          onRefusedPress={refusedPress.answer}
+          reasonId={reasonId.answer}
           size={outline ? "small" : "regular"}
         />
       </div>
@@ -875,9 +896,14 @@ export function AskBody({
     >
       {(answerText) => (
         <AskAnswerArea
+          answerKey={
+            menu.replies && approvalFoot === undefined && !choiceShown
+              ? { name: "answer", send: () => answerNow() }
+              : undefined
+          }
           draft={answerText}
           heldPress={heldPressLine}
-          keySends={choiceShown || answerClosed ? undefined : menu.asksBack ? "askBack" : "answer"}
+          keySends={choiceShown || answerClosed ? undefined : menu.replies ? "reply" : "answer"}
           onDraftChange={(text) => {
             words.set(text);
             setQuestionChoice(false);
@@ -886,18 +912,18 @@ export function AskBody({
           reasonMark={marks?.pageChrome}
           refusals={
             choiceShown
-              ? { answer: null, anyway: answerRefusal, approve: null, askBack: null }
+              ? { answer: null, anyway: answerRefusal, approve: null, reply: null }
               : changing
-                ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
+                ? { answer: answerRefusal, anyway: null, approve: null, reply: null }
                 : {
-                    answer: menu.asksBack ? null : answerRefusal,
+                    answer: menu.replies && approvalFoot !== undefined ? null : answerRefusal,
                     anyway: null,
                     approve: approvalFoot === undefined || reasonRequired ? null : approveRefusal,
-                    askBack: clarificationRefusal,
+                    reply: clarificationRefusal,
                   }
           }
           shownAtOnce={
-            reasonRequired && !menu.asksBack ? ["answer"] : versionHold === null ? [] : ["approve"]
+            reasonRequired && !menu.replies ? ["answer"] : versionHold === null ? [] : ["approve"]
           }
           upload={upload}
           uploadDraft={ask.id}
@@ -912,19 +938,19 @@ export function AskBody({
                 held={refusing}
                 issueKey={displayedAsk.issue_key ?? undefined}
                 label={
-                  askBackBox
-                    ? ASK_FORM_WORDS.placeholder.ask_back
-                    : reasonRequired
-                      ? ASK_FORM_WORDS.reason_required
-                      : isApproval
-                        ? boxPlaceholder
-                        : ASK_FORM_WORDS.your_answer
+                  reasonRequired
+                    ? ASK_FORM_WORDS.reason_required
+                    : approvalFoot !== undefined
+                      ? boxPlaceholder
+                      : changing
+                        ? ASK_FORM_WORDS.your_answer
+                        : ASK_FORM_WORDS.reply_or_answer
                 }
-                labelHidden={askBackBox || !reasonRequired}
+                labelHidden={!reasonRequired}
                 look={outline ? OUTLINE_FIELD : undefined}
                 pickerFloats={outline}
                 pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
-                placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
+                placeholder={boxPlaceholder}
                 project={askDocumentProject(displayedAsk, askOwner)}
                 sharedDraft={sharedDraft}
                 start={inFoot ? "line" : field.start}
@@ -1112,7 +1138,10 @@ export function AskBody({
         const press = answerPress.take(event);
         if (refusing || answerClosed || uploading) {
           event.preventDefault();
-        } else if (menu.asksBack) {
+        } else if (
+          menu.replies &&
+          (event.nativeEvent as SubmitEvent).submitter?.hasAttribute("data-ask-action") !== true
+        ) {
           event.preventDefault();
           sendClarification();
         } else {
@@ -1163,10 +1192,10 @@ export function AskBody({
           message={clarificationFailure(clarification)}
           onRetry={
             retryCanHelp(clarification.error)
-              ? () => submitGuard.retryLast("ask back", clarification)
+              ? () => submitGuard.retryLast("ask reply", clarification)
               : undefined
           }
-          retrying={questionBackOut}
+          retrying={askReplyOut}
         />
       )}
     </form>

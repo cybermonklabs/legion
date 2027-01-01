@@ -3839,7 +3839,7 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
           await expect(
             head
               .locator("xpath=ancestor::article[1]")
-              .getByRole("textbox", { exact: true, name: "Your answer" }),
+              .getByRole("textbox", { exact: true, name: "Reply or answer" }),
             `${at}: the card's answer box`
           ).toBeVisible();
           await expect(head.locator("[data-ask-more]"), `${at}: the head's More`).toBeVisible();

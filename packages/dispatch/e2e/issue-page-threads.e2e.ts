@@ -2549,7 +2549,7 @@ test.describe("Spec refused reply recovery", () => {
         await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
         const answer = marginCard(drawer, open).getByRole("textbox", {
           exact: true,
-          name: "Your answer",
+          name: "Reply or answer",
         });
         const first = "I started this answer";
         const rest = " while the reply reopened its thread.";
@@ -2773,7 +2773,7 @@ for (const width of [DESKTOP_WIDTH, PHONE_WIDTH]) {
           try {
             const answer = marginCard(marginShell(page), open).getByRole("textbox", {
               exact: true,
-              name: "Your answer",
+              name: "Reply or answer",
             });
             await expect(answer).toBeVisible();
             const before = await visibleSpecCards(page);

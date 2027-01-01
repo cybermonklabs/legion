@@ -167,7 +167,7 @@ for (const [place, pointer] of [
   });
 }
 
-for (const keys of ["Enter", "Control+Enter"] as const) {
+for (const keys of ["Enter", "Control+Shift+Enter"] as const) {
   // SLOW(>=2s): seeds two questions, answers one, and waits out the hold on the other.
   // If this test fails because it is brittle, delete it.
   test(`${keys} pressed twice never sends the next question's saved choice`, async ({ page }) => {
@@ -246,9 +246,9 @@ test("a click beside Approve and one on its other side as soon as the next reque
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-// SLOW(>=2s): seeds two documents, asks back on one, approves the other, and waits out the hold.
+// SLOW(>=2s): seeds two documents, replies on one, approves the other, and waits out the hold.
 // If this test fails because it is brittle, delete it.
-test("a click at the spot that approved the next request never approves the one drawn back as its question back lands", async ({
+test("a click at the spot that approved the next request never approves the one drawn back as its reply lands", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -300,7 +300,7 @@ test("a click at the spot that approved the next request never approves the one 
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-async function askBackByTap(page: Page, askId: string): Promise<Spot> {
+async function replyByTap(page: Page, askId: string): Promise<Spot> {
   const foot = inboxPane(page).locator("[data-held-foot]");
   await foot.getByRole("textbox", { name: "Note (optional)" }).fill("Which section changed?");
   const reply = await boxOf(foot.getByRole("button", { exact: true, name: "Reply" }));
@@ -329,9 +329,9 @@ async function approveFreeBeside(page: Page, askId: string, replied: Spot): Prom
   return spot;
 }
 
-// SLOW(>=2s): seeds a document, holds its read for 3 s, asks back on it, and waits out the hold.
+// SLOW(>=2s): seeds a document, holds its read for 3 s, replies on it, and waits out the hold.
 // If this test fails because it is brittle, delete it.
-test("a tap on Approve like the tap on Reply that asked back never approves the request as its document lands", async ({
+test("a tap on Approve like the tap on Reply never approves the request as its document lands", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -349,7 +349,7 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
       response.request().method() === "POST" &&
       /\/issues\/[^/]+\/comments(\?|$)/.test(response.url())
   );
-  const replied = await askBackByTap(page, asked);
+  const replied = await replyByTap(page, asked);
   await landed;
   await expect(paneApprove(page, asked)).toHaveAttribute("aria-disabled", "true");
 
@@ -363,9 +363,9 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
   await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
-// SLOW(>=2s): seeds a document, holds a question back on it, and waits out the hold.
+// SLOW(>=2s): seeds a document, holds a reply on it, and waits out the hold.
 // If this test fails because it is brittle, delete it.
-test("a tap on Approve like the tap on Reply that asked back never approves the request as the question back lands", async ({
+test("a tap on Approve like the tap on Reply never approves the request as the reply lands", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -378,7 +378,7 @@ test("a tap on Approve like the tap on Reply that asked back never approves the 
     if (route.request().method() === "POST") await held;
     await route.continue();
   });
-  const replied = await askBackByTap(page, asked);
+  const replied = await replyByTap(page, asked);
   release();
 
   const spot = await approveFreeBeside(page, asked, replied);

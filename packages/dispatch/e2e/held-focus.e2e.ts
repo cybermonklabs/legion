@@ -536,31 +536,30 @@ async function seedAsk(
   return { ask, issue };
 }
 
-for (const label of ["Ask back instead", "answer box"] as const) {
+for (const label of ["Reply instead", "answer box"] as const) {
   test(`Inbox ${label} keeps keyboard focus during its write`, async ({ page }) => {
-    const askBack = label === "Ask back instead";
-    const { ask, issue } = await seedAsk(askBack ? [] : undefined);
+    const replyInstead = label === "Reply instead";
+    const { ask, issue } = await seedAsk(replyInstead ? [] : undefined);
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const field = card.getByLabel("Your answer");
-    if (askBack) {
+    const field = card.getByLabel("Reply or answer");
+    if (replyInstead) {
       await field.fill("How does this fit our release plan?");
       await button(card, "Answer").press("Enter");
-      await expect(
-        button(card, "Ask back instead"),
-        `${label}: confirmation is open`
-      ).toBeFocused();
+      await expect(button(card, "Reply instead"), `${label}: confirmation is open`).toBeFocused();
     } else {
       await card.getByRole("radio", { exact: true, name: "Ship" }).check();
       await field.fill("Ship it on Friday.");
     }
     await checkPress(
-      askBack ? button(card, label) : field,
+      replyInstead ? button(card, label) : field,
       label,
-      askBack ? /Sending/ : /Answering/,
+      replyInstead ? /Sending/ : /Answering/,
       "POST",
-      askBack ? issueURL(issue.key, "/comments") : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
-      askBack ? {} : { busyIn: button(card, "Answering…"), key: modEnter }
+      replyInstead
+        ? issueURL(issue.key, "/comments")
+        : new RegExp(`/api/v1/asks/${ask.id}/answer$`),
+      replyInstead ? {} : { busyIn: button(card, "Answering…"), key: "Control+Shift+Enter" }
     );
   });
 }

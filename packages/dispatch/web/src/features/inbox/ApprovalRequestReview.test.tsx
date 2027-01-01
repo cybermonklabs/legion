@@ -874,7 +874,7 @@ const approveAt = (clientX: number) =>
   pointAt(clientX, screen.getByRole("button", { name: "Approve" }));
 
 async function afterApprovingTheFirst(
-  nextIs: "reading" | "read" | "asking back",
+  nextIs: "reading" | "read" | "replying",
   presses: (next: {
     approved: () => readonly string[];
     comes: () => void;
@@ -920,7 +920,7 @@ async function afterApprovingTheFirst(
           draw({
             ask: next,
             documents: nextIs === "reading" ? readingDocuments : waitingDocuments,
-            held: nextIs === "asking back",
+            held: nextIs === "replying",
           })
         ),
       lands: () => act(() => draw({ ask: next, documents: [...waitingDocuments] })),
@@ -934,7 +934,7 @@ async function afterApprovingTheFirst(
 
 const holds = [
   ["documents land", "reading"],
-  ["question back lands", "asking back"],
+  ["reply lands", "replying"],
 ] as const;
 
 test.each(holds)(

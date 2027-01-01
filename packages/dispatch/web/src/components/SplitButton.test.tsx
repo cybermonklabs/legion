@@ -67,7 +67,7 @@ test("the chevron opens the card's other actions in their groups, each item show
   const view = render(
     <SplitButton
       groups={[
-        [item("rewrite", "Rewrite", "r"), item("ask-back", "Ask back", "b")],
+        [item("rewrite", "Rewrite", "r"), item("hand-on", "Hand this question to…", "a")],
         [],
         [item("define", "Define selected words", "d")],
       ]}
@@ -78,7 +78,7 @@ test("the chevron opens the card's other actions in their groups, each item show
     expect(menuGroups()).toEqual([
       [
         { key: "r", label: "Rewrite" },
-        { key: "b", label: "Ask back" },
+        { key: "a", label: "Hand this question to…" },
       ],
       [{ key: "d", label: "Define selected words" }],
     ]);
@@ -87,7 +87,7 @@ test("the chevron opens the card's other actions in their groups, each item show
       within(menu)
         .getAllByRole("menuitem")
         .map((entry) => entry.textContent)
-    ).toEqual(["Rewriter", "Ask backb", "Define selected wordsd"]);
+    ).toEqual(["Rewriter", "Hand this question to…a", "Define selected wordsd"]);
   } finally {
     view.unmount();
   }
@@ -97,17 +97,17 @@ test("the chevron opens the menu while the action is refused", async () => {
   const user = userEvent.setup();
   const view = render(
     <SplitButton
-      actionRefusal="Pick an option or write an answer."
-      groups={[[item("ask-back", "Ask back", "b")]]}
+      actionRefusal="Pick an option first."
+      groups={[[item("hand-on", "Hand this question to…", "a")]]}
     />
   );
   try {
     const action = screen.getByRole("button", { name: "Answer" });
     expect(action).toBeEnabled();
     expect(action).toHaveAttribute("aria-disabled", "true");
-    expect(action).toHaveAccessibleDescription("Pick an option or write an answer.");
+    expect(action).toHaveAccessibleDescription("Pick an option first.");
     await user.click(screen.getByRole("button", { name: "More actions" }));
-    expect(screen.getByRole("menuitem", { name: "Ask back" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Hand this question to…" })).toBeTruthy();
   } finally {
     view.unmount();
   }
@@ -115,12 +115,12 @@ test("the chevron opens the menu while the action is refused", async () => {
 
 test("an item's key runs it from the open menu, and a refused item runs on neither", async () => {
   const user = userEvent.setup();
-  const askBack = mock(() => {});
+  const handOn = mock(() => {});
   const define = mock(() => {});
   const view = render(
     <SplitButton
       groups={[
-        [item("ask-back", "Ask back", "b", askBack)],
+        [item("hand-on", "Hand this question to…", "a", handOn)],
         [{ ...item("define", "Define selected words", "d", define), refused: "Select words" }],
       ]}
     />
@@ -134,8 +134,8 @@ test("an item's key runs it from the open menu, and a refused item runs on neith
     await user.click(refused);
     expect(define).not.toHaveBeenCalled();
 
-    await user.keyboard("b");
-    expect(askBack).toHaveBeenCalledTimes(1);
+    await user.keyboard("a");
+    expect(handOn).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   } finally {
     view.unmount();
@@ -210,7 +210,12 @@ test("Escape, Tab and an item that moves no focus each leave the focus on the ch
   const view = render(
     <div>
       <SplitButton
-        groups={[[item("rewrite", "Rewrite", "r", rewrite), item("ask-back", "Ask back", "b")]]}
+        groups={[
+          [
+            item("rewrite", "Rewrite", "r", rewrite),
+            item("hand-on", "Hand this question to…", "a"),
+          ],
+        ]}
       />
       <button type="button">After</button>
     </div>

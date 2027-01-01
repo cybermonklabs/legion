@@ -47,7 +47,7 @@ function renderBesideDetails(): RenderResult {
       <QueryClientProvider client={detailsDrawerClient()}>
         <DetailsDrawerShell>
           <Controls />
-          <textarea aria-label="Your answer" />
+          <textarea aria-label="Reply or answer" />
           <button type="button">Elsewhere</button>
           <Select defaultValue="Todo">
             <SelectTrigger aria-label="Step">
@@ -71,7 +71,7 @@ test("the Details control leaves the focus where it is as Details opens, and ask
   try {
     const details = await screen.findByTestId("desktop-margin-shell");
     const control = screen.getByTestId("issue-details-control");
-    const answer = screen.getByRole("textbox", { name: "Your answer" });
+    const answer = screen.getByRole("textbox", { name: "Reply or answer" });
     await user.click(answer);
     await user.click(control);
     expect(details.hasAttribute("hidden"), "the Details control opened no Details").toBe(false);

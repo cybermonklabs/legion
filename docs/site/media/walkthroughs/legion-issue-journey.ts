@@ -154,7 +154,7 @@ const legionIssueJourney: Walkthrough<Seeded> = {
         const view = page.getByTestId("inbox-pane");
         const carrier = view.getByRole("radio", { name: /^Carrier/ });
         await expect(carrier).toBeInViewport({ ratio: 1 });
-        await expect(view.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
+        await expect(view.getByRole("button", { exact: true, name: "Reply" })).toBeVisible();
         await highlight(page, carrier);
         await carrier.check();
         cue("pick");

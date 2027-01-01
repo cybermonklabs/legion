@@ -133,7 +133,7 @@ test("an answer's label reads the question's plain-text projection", async () =>
   const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await user.click(card.getByLabelText("Your answer"));
+    await user.click(card.getByLabelText("Reply or answer"));
     await user.paste("Ship it on Friday.");
     await user.click(card.getByRole("button", { name: "Answer" }));
     expect(await labelOut(client)).toBe(`Answer to “${PROJECTED}”`);
@@ -143,18 +143,17 @@ test("an answer's label reads the question's plain-text projection", async () =>
   }
 });
 
-test("a question back's label reads the question's plain-text projection", async () => {
+test("an ask reply's label reads the question's plain-text projection", async () => {
   const user = userEvent.setup();
   const ask = openAsk();
   answerIssueComments().mockImplementation(neverAnswered);
   const { client, view } = draw(<AskCard ask={ask} initialThread={thread(ask)} />);
   const card = within(view.container);
   try {
-    await user.click(card.getByLabelText("Your answer"));
+    await user.click(card.getByLabelText("Reply or answer"));
     await user.paste("Which build?");
-    await user.click(card.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    expect(await labelOut(client)).toBe(`Question back on “${PROJECTED}”`);
+    await user.click(card.getByRole("button", { name: "Reply" }));
+    expect(await labelOut(client)).toBe(`Reply on “${PROJECTED}”`);
   } finally {
     view.unmount();
     writesOf(client).clear();

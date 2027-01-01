@@ -1,6 +1,6 @@
 /** @stack real a question in the Conversation outline is answered with the Inbox's own ask
  *  component: an answer worded as a question gets the Inbox's choice and sends, a digit picks
- *  an option, Ask back and Decline are there, the question's earlier replies show, Define takes
+ *  an option, Reply and Decline are there, the question's earlier replies show, Define takes
  *  words of the question its row draws, and one press of Rewrite sends one request */
 
 import { setLiveSessions } from "./agents";
@@ -98,7 +98,7 @@ test("tree-ask-shaped: an answer worded as a question, on a question with no opt
   await question.locator("[data-ask-action]").click();
   const anyway = question.getByRole("button", { name: "Answer with it anyway" });
   await expect(anyway, "the press shows the Inbox's choice").toBeVisible();
-  await expect(question.getByRole("button", { name: "Ask back instead" })).toBeVisible();
+  await expect(question.getByRole("button", { name: "Reply instead" })).toBeVisible();
   await anyway.click();
   await expect
     .poll(async () => (await readNodes(key)).find((node) => node.id === id)?.answer?.text ?? "")
@@ -106,11 +106,11 @@ test("tree-ask-shaped: an answer worded as a question, on a question with no opt
   await expect(rowOf(page, `ask/${id}/answer`)).toContainText(SHAPED);
 });
 
-// SLOW(>=2s): one page load; a digit, Ask back and Decline on one question.
-test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and earlier replies show in the outline", async ({
+// SLOW(>=2s): one page load; a digit, Reply and Decline on one question.
+test("tree-ask-inbox: a digit picks an option, Reply and Decline work, and earlier replies show in the outline", async ({
   page,
 }) => {
-  const { id, key } = await seeded(page, "Pick, ask back and decline in place", [
+  const { id, key } = await seeded(page, "Pick, reply and decline in place", [
     "On leave",
     "After a pause",
   ]);
@@ -140,20 +140,20 @@ test("tree-ask-inbox: a digit picks an option, Ask back and Decline work, and ea
 
   await question.locator("[data-ask-menu-button]").click();
   await expect(page.locator('[data-ask-menu] [data-ask-menu-item="decline"]')).toBeVisible();
-  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toBeVisible();
+  await expect(page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  const back = "Does a pause mean five seconds?";
-  await question.locator("[data-ask-answer]").fill(back);
-  await question.locator("[data-ask-menu-button]").click();
-  await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
-  await expect.poll(() => replies(id)).toContain(back);
-  await expect(replyRow(back), "the reply asked back stands in its own row").toHaveCount(1);
-  await expect(page.getByText(back), "the reply asked back is drawn once").toHaveCount(1);
+  const words = "Does a pause mean five seconds?";
+  await question.locator("[data-ask-answer]").fill(words);
+  await question.locator("[data-ask-reply]").click();
+  await expect.poll(() => replies(id)).toContain(words);
+  await expect(replyRow(words), "the person's reply stands in its own row").toHaveCount(1);
+  await expect(page.getByText(words), "the person's reply is drawn once").toHaveCount(1);
   await expect(
     question.locator("[data-ask-answer-thread]"),
-    "the card still draws no thread once the person has asked back"
+    "the card still draws no thread once the person has replied"
   ).toHaveCount(0);
+  await expect(question.getByRole("radio", { name: /^After a pause/ })).toBeChecked();
 
   await question.locator("[data-ask-menu-button]").click();
   await page.locator('[data-ask-menu] [data-ask-menu-item="decline"]').click();
@@ -220,14 +220,11 @@ for (const [width, height] of [
   [800, 900],
   [390, 844],
 ] as const) {
-  // SLOW(>=2s): one page load; the person asks back, then the session replies.
-  test(`tree-ask-back-still at ${width} px: asking back and the reply move no row but by the new row's own height, and the label says asked back until the reply`, async ({
+  // SLOW(>=2s): one page load; the person replies, then the session replies.
+  test(`tree-ask-reply-still at ${width} px: the person's reply and the session's move no row but by the new row's own height, and the label says Replied until the session replies`, async ({
     page,
   }) => {
-    const { id, key } = await seeded(page, `Ask back at ${width} px`, [
-      "On leave",
-      "After a pause",
-    ]);
+    const { id, key } = await seeded(page, `Reply at ${width} px`, ["On leave", "After a pause"]);
     for (let at = 0; at < 6; at += 1) {
       await comment(key, `dispatch://${key}`, `A row below the question, the ${at + 1} of them.`);
     }
@@ -239,22 +236,22 @@ for (const [width, height] of [
     const waits = page.locator(`aside [data-tree-map="ask/${id}"] [role=img]`);
     await expect(waits, "Contents marks the question as waiting").toHaveCount(1);
 
-    const back = "Does a pause mean five seconds?";
-    await question.locator("[data-ask-answer]").fill(back);
+    const words = "Does a pause mean five seconds?";
+    await question.locator("[data-ask-answer]").fill(words);
     await page.waitForTimeout(300);
     const asked = await rowBoxes(page);
-    await question.getByRole("button", { exact: true, name: "Ask back" }).click();
-    await expect(page.locator('[data-tree-row^="comment/"]').filter({ hasText: back })).toHaveCount(
-      1
-    );
-    await expect(state, "the label says the person asked back").toHaveAttribute(
+    await question.locator("[data-ask-reply]").click();
+    await expect(
+      page.locator('[data-tree-row^="comment/"]').filter({ hasText: words })
+    ).toHaveCount(1);
+    await expect(state, "the label says the person replied").toHaveAttribute(
       "data-node-state",
-      "asked-back"
+      "replied"
     );
-    await expect(state).toHaveText(/Asked back$/u);
+    await expect(state).toHaveText(/Replied$/u);
     await expect(waits, "Contents marks a question that waits for the agent").toHaveCount(0);
     await page.waitForTimeout(300);
-    await movedOnlyByNewRow(page, asked, "asking back");
+    await movedOnlyByNewRow(page, asked, "the person's reply");
 
     const reply = "Five seconds after the last key.";
     const replied = await rowBoxes(page);

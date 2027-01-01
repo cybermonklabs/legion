@@ -303,7 +303,7 @@ test("on a phone with the keyboard up an opened item keeps its question and answ
     const page = await openPhoneInbox(alice);
     await selectRow(page, seed.shortId);
     const card = readingView(page).getByTestId(`ask-${seed.shortId}`);
-    const box = card.getByRole("textbox", { name: "Your answer" });
+    const box = card.getByRole("textbox", { name: "Reply or answer" });
     await expect(box).toBeVisible();
 
     const above = PHONE_SCREEN.height - PHONE_KEYBOARD;

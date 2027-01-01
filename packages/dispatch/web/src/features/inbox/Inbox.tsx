@@ -431,7 +431,7 @@ export function Inbox({
 
 /**
  * Every write one Inbox holds by ask (`ask-writes.ts`, `AskAssignWritesProvider`): each row's
- * snooze and Assign to me, and the hand-on, the answer, the decline, the question back and the
+ * snooze and Assign to me, and the hand-on, the answer, the decline, the ask reply and the
  * reply of every card the Inbox draws, the document page's own cards in its reading column
  * included. A control can go while its write is out - the reading column's card goes
  * whenever the reader moves the selection - and the write, its row's hold and its refusal stay.
@@ -785,17 +785,17 @@ function InboxBody({
    *  words it was held under (`searchWords`, joined): it stays held while the reader's words are
    *  those, whatever the server does to the text they search. Written on every render below. */
   const heldUnder = useRef<{ readonly id: string; readonly words: string } | undefined>(undefined);
-  // Every row's Assign to me, and every card's hand-on, answer, decline, question back and reply,
+  // Every row's Assign to me, and every card's hand-on, answer, decline, ask reply and reply,
   // held by ask around this list (`Inbox`) as each snooze is, since the control that pressed can
   // go while the write is out: the column's card goes when the reader moves the
   // selection. An answer or a decline takes its row out of the Inbox's read the moment it goes,
   // an Assign to me's optimistic assignee takes it out of the Unassigned filter, a hand-on's
   // optimistic `waiting_on_person` can take it out of the reader's own list, and a read of the
-  // Inbox can take it out or move it while a question back or a reply is out. Ordinarily a row
+  // Inbox can take it out or move it while an ask reply or a reply is out. Ordinarily a row
   // whose write is out stays where the reader saw it until the write lands (`heldRow`).
   // An Inbox Answer or Reply follows the live server read while the reading pane or view keeps
   // that row's form (`ownSend`). A form in the row itself keeps the row until the write answers.
-  // Other answers, questions back and replies keep their row while out. After a refusal or stop,
+  // Other answers, ask replies and replies keep their row while out. After a refusal or stop,
   // the write holds nothing, but the reader's focus or pointer still keeps the row and its refusal.
   //
   // Only a row this list drew is kept. The cards reach these writes through the context this
@@ -826,7 +826,7 @@ function InboxBody({
   const assignsOutBefore = useRef<ReadonlySet<string>>(assignsOut);
   /** The asks whose hand-on was out at the last commit. */
   const handOnsOutBefore = useRef<ReadonlySet<string>>(handOnsOut);
-  /** The asks whose question back was out at the last commit. */
+  /** The asks whose ask reply was out at the last commit. */
   const clarificationsOutBefore = useRef<ReadonlySet<string>>(clarificationsOut);
   /** The asks whose Assign to me or hand-on landed while this list still drew their rows. */
   const takenHere = useRef<Set<string>>(new Set());
@@ -853,12 +853,12 @@ function InboxBody({
     takenHere.current.has(id) ||
     (assignsOutBefore.current.has(id) && !assignsLive.has(id)) ||
     (handOnsOutBefore.current.has(id) && !handOnsLive.has(id));
-  /** Whether the reader's question back landed in this commit, rather than failed or stopped. It
+  /** Whether the reader's ask reply landed in this commit, rather than failed or stopped. It
    *  hands the turn to the asker, so the read after it drops the row: the reader's removal while
-   *  the question back's press is still theirs (`writeStillTakes`). Kept apart from `takeLanded`,
+   *  the ask reply's press is still theirs (`writeStillTakes`). Kept apart from `takeLanded`,
    *  which the hand's hold reads: a row under the reader's hand stays after their own question
    *  back. */
-  const askBackLanded = (id: string): boolean =>
+  const askReplyLanded = (id: string): boolean =>
     clarificationsOutBefore.current.has(id) &&
     !clarificationsOut.has(id) &&
     !questionsBack.of(id).isError;
@@ -1092,8 +1092,8 @@ function InboxBody({
     dismissedHere(id) ||
     dismissWrite.pending.has(id);
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
-   *  it: a Dismiss or a Move to Inbox, a Snooze (`snoozeTakes`), an Assign to me, a hand-on, a
-   *  question back or a Priority pick (`priorityTakes`) while it is out or once it landed.
+   *  it: a Dismiss or a Move to Inbox, a Snooze (`snoozeTakes`), an Assign to me, a hand-on, an
+   *  ask reply or a Priority pick (`priorityTakes`) while it is out or once it landed.
    *  `ListPane` adds their Send that takes its row and a reviewed row (`own.tookRow`,
    *  `own.reviewLanded`).
    *  Unlike `leftByReader`, a write Dispatch refused or the reader stopped takes no row here, so
@@ -1110,10 +1110,10 @@ function InboxBody({
     handOnsOut.has(id) ||
     clarificationsOut.has(id) ||
     takeLanded(id) ||
-    askBackLanded(id) ||
+    askReplyLanded(id) ||
     priorityTakes(id);
   /** Whether a write of the reader's own that takes the row with this id - an Assign to me, a
-   *  hand-on, an Answer or a decline, a question back, a Snooze of the row's own or the bar's, or
+   *  hand-on, an Answer or a decline, an ask reply, a Snooze of the row's own or the bar's, or
    *  a Priority pick of its issue - is out, landed, or ended leaving open whether it was made,
    *  under a press that is still theirs (`pressStillReaders`): the later read that draws such a
    *  write is the reader's doing as its landing is. One Dispatch refused with its verdict is
@@ -2797,7 +2797,7 @@ function InboxBody({
   // the motion hold keeps drawn after its write lands is named until it goes, and its going after
   // the landing moves no row. If its name ended with the write, the anchor could scroll the list
   // back when the row leaves. Beside them, the rows an Assign to me, a hand-on, an answer, a
-  // decline, a question back or a reply lets go of, which then leave the list where the read no
+  // decline, an ask reply or a reply lets go of, which then leave the list where the read no
   // longer lists them there; the row of the reader's own Send, which can leave with a live read
   // before the POST responds only while its pane or view keeps the form (`ownSend.leaving`);
   // and the rows of a band the reader's press on its toggle

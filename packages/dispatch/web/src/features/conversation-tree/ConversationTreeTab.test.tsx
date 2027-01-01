@@ -371,7 +371,7 @@ test("a question closed with no answer draws Declined in its label, who closed i
   });
 });
 
-test("an open question the person asked back on says asked back in its label, not open, and its card draws no turn line", async () => {
+test("an open question the person replied on says Replied in its label, not open, and its card draws no turn line", async () => {
   const waiting = server();
   await withTree(waiting, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
@@ -384,13 +384,13 @@ test("an open question the person asked back on says asked back in its label, no
   );
   await withTree(given, async ({ row }) => {
     const q2 = row(`ask/${IDS.q2}`);
-    await waitFor(() => expect(openStateOf(q2)).toBe("asked-back"));
-    expect(statusOf(q2)).toBe(sentenceCase(TREE_WORDS.askedBack));
+    await waitFor(() => expect(openStateOf(q2)).toBe("replied"));
+    expect(statusOf(q2)).toBe(sentenceCase(TREE_WORDS.replied));
     expect(within(q2).queryByTestId(`turn-${IDS.q2}`), "the card draws no turn line").toBeNull();
   });
 });
 
-test("Contents marks an open question as waiting for the person until the person asks back on it", async () => {
+test("Contents marks an open question as waiting for the person until the person replies on it", async () => {
   const marked = () =>
     document.querySelector(
       `[data-tree-map="ask/${IDS.q2}"] [role=img][aria-label="${TREE_WORDS.waits}"]`
@@ -964,7 +964,7 @@ test("an undo refused as NODE_CHANGED says it was not undone", async () => {
   });
 });
 
-test("keys alone answer a question as in the Inbox: a digit picks that option and focuses it, the arrows move the choice, Enter puts the caret in the answer field, and Ctrl+Enter sends", async () => {
+test("keys alone answer a question as in the Inbox: a digit picks that option and focuses it, the arrows move the choice, Enter puts the caret in the answer field, and Ctrl+Shift+Enter sends the answer", async () => {
   const given = server();
   const three = ["The first way", "The second way", "The third way"];
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
@@ -1001,7 +1001,7 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
       await waitFor(() => expect(document.activeElement).toBe(field));
       expect(answers).toHaveLength(0);
       await user.keyboard("Because it reads well.");
-      await user.keyboard("{Control>}{Enter}{/Control}");
+      await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
       await waitFor(() => expect(answers).toHaveLength(1));
       expect(answers[0]?.[0]).toBe(IDS.q2);
       expect(answers[0]?.[1]).toMatchObject({ selected: ["The second way"] });
@@ -1012,7 +1012,7 @@ test("keys alone answer a question as in the Inbox: a digit picks that option an
   }
 });
 
-test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches it right after the field, the tree's keys leave it alone, a refused press says why, and a click sends the answer once however often it is pressed on the way", async () => {
+test("an open question's Answer button stands in the place its row keeps for it, outside the answer box: Tab reaches Reply after the field and it after Reply, the tree's keys leave it alone, a refused press says why, and a click sends the answer once however often it is pressed on the way", async () => {
   const given = server();
   given.asks = sampleAsks(given.page.nodes).map((ask) =>
     ask.id === IDS.q2 ? { ...ask, options: [{ label: "One way" }, { label: "Another way" }] } : ask
@@ -1050,13 +1050,19 @@ test("an open question's Answer button stands in the place its row keeps for it,
       await waitFor(() => expect(place.className).not.toContain("invisible"));
       const press = within(place).getByRole("button", { name: "Answer" });
       await user.tab();
-      expect(document.activeElement, "Tab goes from the field to Answer").toBe(press);
+      expect(document.activeElement, "Tab goes from the field to Reply").toBe(
+        within(place).getByRole("button", { name: "Reply" })
+      );
+      await user.tab();
+      expect(document.activeElement, "and then to Answer").toBe(press);
       await user.keyboard("j");
       expect(document.activeElement, "a tree key pressed on Answer moves no selection").toBe(press);
       await user.keyboard("{Enter}");
       const reason = (press.getAttribute("aria-describedby") ?? "").split(" ")[0] ?? "";
       const said = document.getElementById(reason);
-      expect(said?.textContent, "the refused press says why").toBe(ASK_FORM_WORDS.refused.answer);
+      expect(said?.textContent, "the refused press says why").toBe(
+        ASK_FORM_WORDS.answer_refused.no_words
+      );
       expect(said?.classList.contains("sr-only"), "and says it where it can be read").toBe(false);
       expect(document.activeElement, "the refused press keeps the focus").toBe(press);
       expect(answers).toEqual([]);

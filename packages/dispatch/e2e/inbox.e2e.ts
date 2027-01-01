@@ -21,7 +21,7 @@ import {
   putProjectDefaultAssignee,
   replyToCommentDelivery,
 } from "./api";
-import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
+import { openCardRecipients, pressMenuItem, replyToAsk } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
@@ -209,7 +209,7 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await showFewer.click();
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
-    await askBack(card, "Fresh reply");
+    await replyToAsk(card, "Fresh reply");
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply", "Fresh reply"]);
     await expect(showMore).toHaveAttribute("aria-expanded", "false");
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
@@ -539,7 +539,7 @@ test("inbox shows current asks and answers issue asks in the margin", async ({
   const textOnlyCard = await askCard(alicePage, textOnlyAsk.id);
   await textOnlyCard.getByRole("radio", { name: "Other" }).check();
   await textOnlyCard
-    .getByLabel("Your answer")
+    .getByLabel("Reply or answer")
     .fill("Neither option fits; going with a third path.");
   await textOnlyCard.getByRole("button", { exact: true, name: "Answer" }).click();
   await expect(textOnlyCard).toHaveCount(0);
@@ -600,7 +600,7 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
 
     const card = await askCard(page, clarifying.id);
     const thread = card.getByTestId(`thread-${clarifying.id}`);
-    await askBack(card, "Ship what, exactly?");
+    await replyToAsk(card, "Ship what, exactly?");
     await expect(thread.getByText("Ship what, exactly?")).toBeVisible();
     await expect(card).toBeVisible();
 
@@ -653,11 +653,11 @@ test("a clarification moves an ask under Waiting on agents until the asker hands
       session
     );
     const questionCard = await askCard(page, questionShaped.id);
-    await questionCard
-      .getByLabel("Ask a question back")
-      .fill("How does this fit our release plan?");
-    await expect(questionCard.getByRole("button", { exact: true, name: "Answer" })).toHaveCount(0);
-    await questionCard.getByRole("button", { exact: true, name: "Ask back" }).click();
+    await questionCard.getByLabel("Reply or answer").fill("How does this fit our release plan?");
+    await expect(
+      questionCard.getByRole("button", { exact: true, name: "Answer" })
+    ).toHaveAccessibleDescription("Pick an option first.");
+    await questionCard.getByRole("button", { exact: true, name: "Reply" }).click();
     await expect(questionCard.getByTestId(`thread-${questionShaped.id}`)).toContainText(
       "How does this fit our release plan?"
     );
@@ -1773,14 +1773,14 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
   }
 });
 
-// SLOW(>=2s): three questions seeded, then an Ask back, a snooze and a decline written through the
-test("on a phone a question is asked back, another snoozed and a third declined from the reading view each row opens @phone @phone-only", async ({
+// SLOW(>=2s): three questions seeded, then a reply, a snooze and a decline written through the
+test("on a phone a question is replied to, another snoozed and a third declined from the reading view each row opens @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const options = [{ label: "Ship" }, { label: "Hold" }];
-  const asked = await createIssue({ project: "CORE", title: "Ask back" });
-  const askedBack = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
+  const asked = await createIssue({ project: "CORE", title: "Reply" });
+  const replied = await createAsk(asked.key, { options, question: "Ship the audit?" }, session);
   const deferred = await createIssue({ project: "CORE", title: "Snooze" });
   const snoozed = await createAsk(deferred.key, { options, question: "Ship the mirror?" }, session);
   const declinedIssue = await createIssue({ project: "CORE", title: "Decline" });
@@ -1796,9 +1796,9 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await page.goto("/");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
-    const backCard = await askCard(page, askedBack.id);
-    await askBack(backCard, "Ship what, exactly?");
-    await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
+    const replyCard = await askCard(page, replied.id);
+    await replyToAsk(replyCard, "Ship what, exactly?");
+    await expect.poll(() => getAsk(replied.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
     const snoozing = page.waitForRequest(

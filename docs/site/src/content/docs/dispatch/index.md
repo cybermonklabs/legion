@@ -50,7 +50,7 @@ threads, which include replies from agents. Widening the Inbox filter leaves tha
    Google Workspace account; you must be in the group the server admits. You land on the Inbox.
 2. **Answer one ask.** Read the top question. Pick an option, or type an answer, and choose
    **Answer**. If the question is unclear, type what you need to know and choose
-   **Ask back** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.
+   **Reply** instead. [The Inbox and asks](/legion/dispatch/inbox-and-asks/) explains both.
 3. **Open its issue.** Choose the issue name at the top of the ask, or press `o` on a focused row.
    Read its spec: choose **Spec** above its Conversation, or press `t` and then `s`. Then press `?`
    to see every keyboard shortcut on that page.

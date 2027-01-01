@@ -12,12 +12,13 @@ function recorded(): { actions: AskCardActions; calls: string[] } {
   const call = (name: string) => mock(() => void calls.push(name));
   return {
     actions: {
-      askBack: call("askBack"),
+      answer: call("answer"),
       canDefine: () => false,
       decline: call("decline"),
       define: () => false,
       handOn: call("handOn"),
       hasSelection: () => false,
+      reply: call("reply"),
       rewrite: call("rewrite"),
       send: call("send"),
     },
@@ -80,7 +81,7 @@ test("the letter keys of a question drawn in another question's document act on 
     screen.getByRole("button", { name: "nested option" }).focus();
     await user.keyboard("rban");
     expect({ nested, outer }).toEqual({
-      nested: ["rewrite", "askBack", "handOn", "decline"],
+      nested: ["rewrite", "reply", "handOn", "decline"],
       outer: [],
     });
   } finally {
@@ -117,7 +118,7 @@ test("Ctrl+Enter in a question drawn in another question's document sends that q
   }
 });
 
-test("Ctrl+Enter while writing in the question's document sends no answer", async () => {
+test("Ctrl+Enter while writing in the question's document sends nothing", async () => {
   const user = userEvent.setup();
   const { nested, outer, unmount } = drawOuterThenNested();
   try {
@@ -132,7 +133,7 @@ test("Ctrl+Enter while writing in the question's document sends no answer", asyn
   }
 });
 
-test("Ctrl+Enter from a button in the question's document sends no answer, and from the question's own option sends it", async () => {
+test("Ctrl+Enter from a button in the question's document sends nothing, and from the question's own option sends", async () => {
   const user = userEvent.setup();
   const { nested, outer, unmount } = drawOuterThenNested();
   try {
@@ -142,6 +143,21 @@ test("Ctrl+Enter from a button in the question's document sends no answer, and f
     screen.getByRole("button", { name: "outer option" }).focus();
     await user.keyboard("{Control>}{Enter}{/Control}");
     expect({ nested, outer }).toEqual({ nested: [], outer: ["send"] });
+  } finally {
+    unmount();
+  }
+});
+
+test("Ctrl+Shift+Enter in a question drawn in another question's document answers that question alone", async () => {
+  const user = userEvent.setup();
+  const { nested, outer, unmount } = drawOuterThenNested();
+  try {
+    screen.getByRole("textbox", { name: "nested answer" }).focus();
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: ["answer"], outer: [] });
+    screen.getByRole("textbox", { name: "document" }).focus();
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+    expect({ nested, outer }).toEqual({ nested: ["answer"], outer: [] });
   } finally {
     unmount();
   }

@@ -69,8 +69,8 @@ function Card({
       <button onClick={submitGuard.cancelled} type="button">
         Cancel {askId}
       </button>
-      <button onClick={() => submitGuard.guard("ask back", send)} type="button">
-        Ask back {askId}
+      <button onClick={() => submitGuard.guard("ask reply", send)} type="button">
+        Reply {askId}
       </button>
       <output aria-label={`Held ${askId}`}>
         {heldPress === undefined ? "" : `${heldPress.action} ${heldPress.because}`}
@@ -633,11 +633,11 @@ test.each([
       await enterOn("Answer first");
       show(undefined);
       show("first");
-      act(() => screen.getByRole("button", { name: "Ask back first" }).focus());
+      act(() => screen.getByRole("button", { name: "Reply first" }).focus());
       await tick(900);
       repeatEnter();
       await tick(900);
-      await enterOn("Ask back first");
+      await enterOn("Reply first");
       return { item: "first", sent };
     },
   ],
@@ -659,7 +659,7 @@ test.each([
         );
       }
       renderIn(<Question />);
-      await press("Ask back first");
+      await press("Reply first");
       act(() => box.landing.get("first")?.());
       await tick(2_000);
       act(() => close());
@@ -669,12 +669,12 @@ test.each([
     },
   ],
   [
-    "the reader's own Ask back on the same question was just sent and landed",
+    "the reader's own Reply on the same question was just sent and landed",
     "no line",
     ["first"],
     async (): Promise<HeldAt> => {
       const { landing, sent } = onePlace();
-      await press("Ask back first");
+      await press("Reply first");
       act(() => landing.get("first")?.());
       await tick(300);
       await press("Answer first");
@@ -728,7 +728,7 @@ test.each([
     },
   ],
   [
-    "Ask back was pressed just after the reader's own send, refused for a version drawn earlier, landed",
+    "Reply was pressed just after the reader's own send, refused for a version drawn earlier, landed",
     "no line",
     ["first v4"],
     async (): Promise<HeldAt> => {
@@ -739,7 +739,7 @@ test.each([
       await tick(1_500);
       act(() => landing.get("first")?.());
       await tick(300);
-      await press("Ask back first");
+      await press("Reply first");
       return { item: "first", sent };
     },
   ],
@@ -752,7 +752,7 @@ test.each([
       await press("Retry kept first");
       act(() => landing.get("first")?.());
       await tick(300);
-      await press("Ask back first");
+      await press("Reply first");
       return { item: "first", sent };
     },
   ],
@@ -1323,22 +1323,22 @@ test.each(ANY_PRESSES)(
   }
 );
 
-test("Ask back pressed more than 24 px away just after a new version is drawn sends at once, since it names no version", async () => {
+test("Reply pressed more than 24 px away just after a new version is drawn sends at once, since it names no version", async () => {
   const { name, sent } = onePlace(undefined, "v4");
   await pressBeside(SPOT.clientX + 10);
   await tick(2_000);
   name("v5");
   await tick(300);
-  await press("Ask back first", FAR);
+  await press("Reply first", FAR);
   expect(sent).toEqual(["first v5"]);
 });
 
-test("Ask back pressed again at once after Dispatch refused it sends again though the version changed, since it names none", async () => {
+test("Reply pressed again at once after Dispatch refused it sends again though the version changed, since it names none", async () => {
   const { landing, name, sent } = onePlace(undefined, "v4");
-  await press("Ask back first");
+  await press("Reply first");
   act(() => landing.get("first")?.());
   name("v5");
-  await press("Ask back first");
+  await press("Reply first");
   expect(sent).toEqual(["first v4", "first v5"]);
 });
 

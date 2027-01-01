@@ -516,19 +516,19 @@ test("a listed question whose read fails while the connection is down stays read
     const card = drawnCard(pane.container);
     if (card === null) throw new Error("the failed read took the card away");
     expect(failure.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const box = page.getByRole("textbox", { name: "Ask a question back" });
+    const box = page.getByRole("textbox", { name: "Reply or answer" });
     await user.click(box);
     await user.paste("Which region?");
-    await user.click(page.getByRole("button", { name: "Ask back" }));
+    await user.click(page.getByRole("button", { name: "Reply" }));
     expect(sent).toEqual([]);
     expect(shownWait(pane.container)).toHaveLength(1);
     await user.click(page.getByRole("button", { name: "Retry" }));
     await pane.land();
     expect(page.queryByText("Could not load this thread.")).toBeNull();
     expect(shownWait(pane.container)).toEqual([]);
-    expect(page.getByRole("textbox", { name: "Ask a question back" })).toBe(box);
+    expect(page.getByRole("textbox", { name: "Reply or answer" })).toBe(box);
     expect(box).toHaveValue("Which region?");
-    await user.click(page.getByRole("button", { name: "Ask back" }));
+    await user.click(page.getByRole("button", { name: "Reply" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
     );
@@ -646,17 +646,17 @@ test("Pin in the head of a held card stores nothing and says why", async () => {
   }
 });
 
-test("Ask back on a card drawn from the list sends nothing and keeps the words until the read lands", async () => {
+test("Reply on a card drawn from the list sends nothing and keeps the words until the read lands", async () => {
   const user = userEvent.setup();
   const pane = drawPane();
   try {
-    const box = await within(pane.container).findByRole("textbox", { name: "Ask a question back" });
+    const box = await within(pane.container).findByRole("textbox", { name: "Reply or answer" });
     await user.click(box);
     await user.paste("Which region?");
-    const askBack = within(pane.container).getByRole("button", { name: "Ask back" });
-    expect(askBack).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
+    const reply = within(pane.container).getByRole("button", { name: "Reply" });
+    expect(reply).toHaveAccessibleDescription(THREAD_UNREAD_REFUSAL);
     expect(shownWait(pane.container)).toEqual([]);
-    await user.click(askBack);
+    await user.click(reply);
     expect(sent).toEqual([]);
     expect(box).toHaveValue("Which region?");
     const [reason, ...more] = shownWait(pane.container);
@@ -665,12 +665,12 @@ test("Ask back on a card drawn from the list sends nothing and keeps the words u
     expect(drawnCard(pane.container)?.contains(reason)).toBe(true);
     await pane.land();
     expect(shownWait(pane.container)).toEqual([]);
-    expect(within(pane.container).getByRole("button", { name: "Ask back" })).not.toHaveAttribute(
+    expect(within(pane.container).getByRole("button", { name: "Reply" })).not.toHaveAttribute(
       "aria-disabled"
     );
-    expect(within(pane.container).getByRole("textbox", { name: "Ask a question back" })).toBe(box);
+    expect(within(pane.container).getByRole("textbox", { name: "Reply or answer" })).toBe(box);
     expect(box).toHaveValue("Which region?");
-    await user.click(within(pane.container).getByRole("button", { name: "Ask back" }));
+    await user.click(within(pane.container).getByRole("button", { name: "Reply" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/issues/CORE-1/comments"])
     );
@@ -810,7 +810,7 @@ test("a file pasted into a card drawn from the list uploads nothing and says why
   const upload = spyOn(api, "uploadArtifact").mockImplementation(() => new Promise(() => {}));
   try {
     const card = within(pane.container);
-    const box = await card.findByRole("textbox", { name: "Ask a question back" });
+    const box = await card.findByRole("textbox", { name: "Reply or answer" });
     await user.click(box);
     fireEvent.paste(box, pastedShot());
     expect(card.queryByText("Uploading file…")).toBeNull();
@@ -819,7 +819,7 @@ test("a file pasted into a card drawn from the list uploads nothing and says why
     expect(upload).not.toHaveBeenCalled();
     await pane.land();
     expect(shownWait(pane.container)).toEqual([]);
-    fireEvent.paste(card.getByRole("textbox", { name: "Ask a question back" }), pastedShot());
+    fireEvent.paste(card.getByRole("textbox", { name: "Reply or answer" }), pastedShot());
     await card.findByText("Uploading file…");
     await waitFor(() => expect(upload).toHaveBeenCalledTimes(1));
   } finally {

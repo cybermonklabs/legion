@@ -19,10 +19,10 @@ import {
 import {
   askedBy,
   closedOf,
-  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  isReplied,
   type TreeRow as Row,
   type RowKind,
 } from "./assemble";
@@ -74,7 +74,7 @@ const ASK_GLYPHS = GLYPH_TOKENS.states.ask;
 const QUESTION_WORDS: readonly string[] = [
   NODE_STATE_WORDS.ask.open,
   NODE_STATE_WORDS.ask.answered,
-  sentenceCase(TREE_WORDS.askedBack),
+  sentenceCase(TREE_WORDS.replied),
   ...Object.values(TREE_WORDS.closed),
 ];
 
@@ -101,13 +101,13 @@ function useReader(): string | undefined {
   return useQuery({ ...whoAmIQuery(), enabled: false, select: (user) => user.login }).data;
 }
 
-function useAskedBack(issueKey: string, askId: string | undefined): boolean {
+function useReplied(issueKey: string, askId: string | undefined): boolean {
   const asked = useQuery({
     ...issueAsksQuery(issueKey),
     enabled: askId !== undefined,
     select: (asks: readonly Ask[]) => {
       const ask = askId === undefined ? undefined : asks.find((each) => each.id === askId);
-      return ask !== undefined && isAskedBack(ask);
+      return ask !== undefined && isReplied(ask);
     },
   });
   return asked.data === true;
@@ -117,7 +117,7 @@ export function closedKind(kind: string): ClosedKind {
   return kind === "declined" || kind === "retracted" ? kind : "resolved";
 }
 
-function questionState(row: Row, askedBack: boolean, reader: string | undefined): RowLabelState {
+function questionState(row: Row, replied: boolean, reader: string | undefined): RowLabelState {
   const closed = closedOf(row);
   if (closed !== undefined) {
     const kind = closedKind(closed.kind);
@@ -131,17 +131,17 @@ function questionState(row: Row, askedBack: boolean, reader: string | undefined)
       word: NODE_STATE_WORDS.ask.answered,
     };
   }
-  if (askedBack && row.by?.kind !== "user") {
+  if (replied && row.by?.kind !== "user") {
     return {
       glyph: ASK_GLYPHS.open,
       tone: "quiet",
-      value: "asked-back",
-      word: sentenceCase(TREE_WORDS.askedBack),
+      value: "replied",
+      word: sentenceCase(TREE_WORDS.replied),
     };
   }
   return {
     glyph: ASK_GLYPHS.open,
-    tone: askedBack || askedBy(row, reader) ? "quiet" : "waiting",
+    tone: replied || askedBy(row, reader) ? "quiet" : "waiting",
     value: "unanswered",
     word: NODE_STATE_WORDS.ask.open,
   };
@@ -149,11 +149,10 @@ function questionState(row: Row, askedBack: boolean, reader: string | undefined)
 
 function stateOf(
   row: Row,
-  askedBack: boolean,
+  replied: boolean,
   reader: string | undefined
 ): RowLabelState | undefined {
-  if (row.kind === "question" && !isRemoved(row.state))
-    return questionState(row, askedBack, reader);
+  if (row.kind === "question" && !isRemoved(row.state)) return questionState(row, replied, reader);
   const word = stateWord(row.kind, row.state);
   if (word === "") return undefined;
   const tone = row.state === "proposed" ? "waiting" : "quiet";
@@ -274,8 +273,8 @@ export function TreeRowLabel({
   readonly children?: ReactNode;
 }): ReactNode {
   const reader = useReader();
-  const askedBack = useAskedBack(issueKey, isOpenQuestion(row) ? row.node.id : undefined);
-  const state = children == null ? stateOf(row, askedBack, reader) : undefined;
+  const replied = useReplied(issueKey, isOpenQuestion(row) ? row.node.id : undefined);
+  const state = children == null ? stateOf(row, replied, reader) : undefined;
   if (kindOf(row.kind) === undefined && state === undefined && children == null) {
     return row.kind === "answer" ? <AnswerRoom /> : null;
   }

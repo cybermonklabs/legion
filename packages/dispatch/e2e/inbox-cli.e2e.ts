@@ -342,7 +342,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     }
 
     const card = await askCard(page, seeded.ordinaryAsk);
-    await card.getByLabel("Your answer").fill("Drafting my own words here");
+    await card.getByLabel("Reply or answer").fill("Drafting my own words here");
     const answered = await withToken(`/api/v1/asks/${seeded.ordinaryAsk}/answer`, token, {
       expected_edited_at: null,
       selected: [],

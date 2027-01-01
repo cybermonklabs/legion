@@ -57,7 +57,7 @@ export interface AssembledTree {
   readonly byAddress: ReadonlyMap<string, string>;
 }
 
-const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
+const NONE_REPLIED: ReadonlySet<string> = new Set();
 
 export function rowIdOf(kind: string, id: string): string {
   return `${kind}/${id}`;
@@ -301,7 +301,7 @@ export function treeMap(
   tree: AssembledTree,
   maySettle: boolean,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  replied: ReadonlySet<string> = NONE_REPLIED
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
   const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
@@ -318,7 +318,7 @@ export function treeMap(
       requirements += below.requirements;
       waitsBelow ||= below.waits;
     }
-    const waits = waitsOnReader(row, maySettle, reader, askedBack);
+    const waits = waitsOnReader(row, maySettle, reader, replied);
     if (listed) {
       entries[slot] = {
         depth,
@@ -364,7 +364,7 @@ export function askedBy(row: TreeRow, reader: string | undefined): boolean {
   return row.kind === "question" && wroteBy(row, reader);
 }
 
-export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
+export function isReplied(ask: Pick<Ask, "state" | "waiting_on">): boolean {
   return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
 }
 
@@ -372,10 +372,10 @@ export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  replied: ReadonlySet<string> = NONE_REPLIED
 ): boolean {
   if (row.kind === "question") {
-    return isOpenQuestion(row) && !askedBy(row, reader) && !askedBack.has(row.node.id);
+    return isOpenQuestion(row) && !askedBy(row, reader) && !replied.has(row.node.id);
   }
   return rowWaits(row, maySettle);
 }

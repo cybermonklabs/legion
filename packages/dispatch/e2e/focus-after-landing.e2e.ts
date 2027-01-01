@@ -322,7 +322,7 @@ test("Board Load more pressed with Enter hands the focus on once its last page l
 
 const inboxWrites = [
   ["button", "Answer pressed from the keyboard"],
-  ["box", "Answer by Ctrl+Enter (Cmd+Enter on macOS) in the answer box"],
+  ["box", "Answer by Ctrl+Shift+Enter (Cmd+Shift+Enter on macOS) in the answer box"],
   ["decline", "Decline to answer through its confirmation"],
   ["snooze", "Snooze selected from the keyboard with Later folded"],
 ] as const;
@@ -357,12 +357,12 @@ async function openWrite(page: Page, askId: string, write: (typeof inboxWrites)[
   }
 
   const ship = card.getByRole("radio", { exact: true, name: "Ship" });
-  const field = card.getByLabel("Your answer");
+  const field = card.getByLabel("Reply or answer");
   await ship.check();
   if (write === "box") await field.fill("Ship it on Friday.");
   return {
     control: write === "box" ? field : card.getByRole("button", { exact: true, name: "Answer" }),
-    key: write === "box" ? "ControlOrMeta+Enter" : "Enter",
+    key: write === "box" ? "ControlOrMeta+Shift+Enter" : "Enter",
     method: "POST",
     path: new RegExp(`/api/v1/asks/${askId}/answer$`),
   };
@@ -879,7 +879,7 @@ async function keepAskDraftChange(
   await page.goto("/");
   const card = await askCard(page, ask.id);
   await page.mouse.move(0, 0);
-  await card.getByLabel("Your answer").fill(UNSENT_WORDS);
+  await card.getByLabel("Reply or answer").fill(UNSENT_WORDS);
   await answerAsk(ask.id, { expected_edited_at: null, selected: [], text: "Ship it." });
   await expect(row(page, ask.id), "the read leaves the answered ask out").toHaveCount(0);
   const pane = inboxPane(page);
@@ -1132,7 +1132,7 @@ for (const end of ["Cancel", "Save answer"] as const) {
   });
 }
 
-test("below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
+test("below 1280 px the reader's own reply from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
@@ -1143,9 +1143,9 @@ test("below 1280 px the reader's own question back from the keyboard in Blocked 
   await page.goto("/?section=needs-you");
   const card = await askCard(page, ask.id);
   await card.locator("[data-ask-answer]").fill("Which lease moves first?");
-  const askBack = card.locator("[data-ask-action]");
-  await expect(askBack, "no option is picked, so the action asks back").toHaveText("Ask back");
-  await pressAndRelease(askBack, "POST", new RegExp(`/api/v1/issues/${issue.key}/comments$`));
+  const reply = card.locator("[data-ask-reply]");
+  await expect(reply).toHaveText("Reply");
+  await pressAndRelease(reply, "POST", new RegExp(`/api/v1/issues/${issue.key}/comments$`));
 
   await expectViewMovedOn(page, next.ask.id, { section: "needs-you" });
 });

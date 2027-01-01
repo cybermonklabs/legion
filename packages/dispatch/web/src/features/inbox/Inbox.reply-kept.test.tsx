@@ -616,7 +616,7 @@ test("beside the list, an open ask's thread whose answer box holds words keeps t
     await waitFor(() => expect(rowIds()).toContain("reply:ask-open"));
     await user.click(shortRow("reply:ask-open"));
     const pane = screen.getByTestId("inbox-pane");
-    const answer = await within(pane).findByLabelText("Your answer");
+    const answer = await within(pane).findByLabelText("Reply or answer");
     await user.click(answer);
     await user.keyboard("The second one");
     act(() => answer.blur());
@@ -629,7 +629,7 @@ test("beside the list, an open ask's thread whose answer box holds words keeps t
     await afterFrameAndTasks();
     expect(rowIds()).toEqual([NEXT]);
     expect(screen.getByTestId("inbox-pane")).toBe(pane);
-    expect(within(pane).getByLabelText("Your answer")).toHaveValue("The second one");
+    expect(within(pane).getByLabelText("Reply or answer")).toHaveValue("The second one");
     expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
   } finally {
     unmount();
@@ -826,7 +826,7 @@ test("in the drawer, an open question's card the reader is answering stays after
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
     const card = shortRow("ask-a");
-    const answer = await within(card).findByLabelText("Your answer");
+    const answer = await within(card).findByLabelText("Reply or answer");
     await user.click(answer);
     await user.keyboard("The second one");
     expect(card.querySelector("[data-inbox-snooze]")).not.toBeNull();
@@ -864,7 +864,7 @@ test("in the drawer, a question card whose own Answer is out when a read drops i
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", NEXT]));
     const card = shortRow("ask-a");
-    const answer = await within(card).findByLabelText("Your answer");
+    const answer = await within(card).findByLabelText("Reply or answer");
     await user.click(answer);
     await user.keyboard("The second one");
     await user.click(within(card).getByRole("button", { name: "Answer" }));
@@ -927,7 +927,7 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
       const shown = await waitFor(
         () => document.querySelector<HTMLElement>(STRIP_VIEW) ?? screen.getByTestId("inbox-pane")
       );
-      const answer = await within(shown).findByLabelText("Your answer");
+      const answer = await within(shown).findByLabelText("Reply or answer");
       await user.click(answer);
       await user.keyboard("The second one");
       expect(shown.querySelector("[data-inbox-snooze]")).not.toBeNull();
@@ -936,7 +936,7 @@ test.each([1440, 1024, PHONE_LAYOUT_WIDTH])(
       await reads.leave(queryClient);
       expect(rowIds()).toEqual([NEXT]);
       expect(within(shown).getByTestId("ask-ask-a")).toBeTruthy();
-      expect(within(shown).getByLabelText("Your answer")).toHaveValue("The second one");
+      expect(within(shown).getByLabelText("Reply or answer")).toHaveValue("The second one");
       expect(shown.querySelector("[data-inbox-snooze]")).toBeNull();
       expect(screen.getByText(LEFT_LINE).getAttribute("role")).toBe("status");
     } finally {
@@ -956,7 +956,7 @@ test("beside the list, a question whose own Answer is out when a read drops it k
   const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a");
   try {
     const pane = await screen.findByTestId("inbox-pane");
-    const answer = await within(pane).findByLabelText("Your answer");
+    const answer = await within(pane).findByLabelText("Reply or answer");
     await user.click(answer);
     await user.keyboard("The second one");
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
@@ -994,7 +994,7 @@ test.each(["listed", "kept"] as const)(
     const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a", { main: true });
     try {
       const pane = await screen.findByTestId("inbox-pane");
-      const answer = await within(pane).findByLabelText("Your answer");
+      const answer = await within(pane).findByLabelText("Reply or answer");
       await user.click(answer);
       await user.keyboard("The second one");
       act(() => answer.blur());

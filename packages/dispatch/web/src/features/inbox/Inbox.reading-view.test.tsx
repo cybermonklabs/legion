@@ -18,6 +18,7 @@ import {
   answerAskDeclines,
   answerAskSnoozes,
   answerInboxDismisses,
+  answerIssueComments,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -402,8 +403,8 @@ test("below the split width an answer given in the reading view reads the next r
     await user.click(shortRow("ask-a"));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(await within(view).findByRole("radio", { name: "Ship" }));
-    await user.type(within(view).getByLabelText("Your answer"), "Ship on Friday.");
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.type(within(view).getByLabelText("Reply or answer"), "Ship on Friday.");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
 
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
     expect(rowIds()).toEqual(["ask-b"]);
@@ -3691,7 +3692,7 @@ test("credential content supplies no target beside a held row", async () => {
   }
 });
 
-test("a second Ctrl+Enter pressed after the first answer landed and the reading view moved on answers nothing on the next row", async () => {
+test("a second Ctrl+Shift+Enter pressed after the first answer landed and the reading view moved on answers nothing on the next row", async () => {
   const user = userEvent.setup();
   const first = inboxIssue("ask-twice-a", "CORE-1", "Which approach?", {
     options: [{ label: "Ship" }, { label: "Hold" }],
@@ -3724,12 +3725,12 @@ test("a second Ctrl+Enter pressed after the first answer landed and the reading 
     await user.click(shortRow(first.id));
     const view = await screen.findByTestId("inbox-reading-view");
     await user.click(await within(view).findByRole("radio", { name: "Ship" }));
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(address()).toBe(`/?item=${second.id}`));
     const next = screen.getByTestId("inbox-reading-view");
     await waitFor(() => expect(within(next).getByTestId("inbox-pane-scroller")).toHaveFocus());
     expect(within(next).getByRole("radio", { name: "PDF" })).toBeChecked();
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await afterFrameAndTasks();
     expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id]);
   } finally {
@@ -3751,7 +3752,7 @@ const SECOND_PRESS = ["a new press", "a key repeat"] as const;
 describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) => {
   describe.each([...FIRST_SENDS])("the first item %s", (sends) => {
     test.each([...SECOND_PRESS])(
-      "a second Ctrl+Enter as %s on the next item's column sends nothing more",
+      "the send key again as %s on the next item's column sends nothing more",
       async (press) => {
         const user = userEvent.setup();
         const viewport = movableReadingPaneWidth(1280);
@@ -3829,12 +3830,16 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
             );
           } else {
             await user.type(
-              await within(pane).findByRole("textbox", { name: "Your answer" }),
+              await within(pane).findByRole("textbox", { name: "Reply or answer" }),
               "Ship on Friday."
             );
           }
           const held = press === "a key repeat";
-          await user.keyboard(held ? "{Control>}{Enter>}" : "{Control>}{Enter}{/Control}");
+          const shift = approval ? "" : "{Shift>}";
+          const unshift = approval ? "" : "{/Shift}";
+          await user.keyboard(
+            held ? `{Control>}${shift}{Enter>}` : `{Control>}${shift}{Enter}${unshift}{/Control}`
+          );
           await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
           await waitFor(() =>
             expect(
@@ -3852,9 +3857,10 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
               ctrlKey: true,
               key: "Enter",
               repeat: true,
+              shiftKey: !approval,
             });
-            await user.keyboard("{/Enter}{/Control}");
-          } else await user.keyboard("{Control>}{Enter}{/Control}");
+            await user.keyboard(`{/Enter}${unshift}{/Control}`);
+          } else await user.keyboard(`{Control>}${shift}{Enter}${unshift}{/Control}`);
           await afterFrameAndTasks();
           await act(async () => {
             await new Promise((settle) => setTimeout(settle, 50));
@@ -3863,9 +3869,9 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
           await user.keyboard("{Enter}");
           expect(document.activeElement?.matches("[data-ask-answer]")).toBe(true);
           expect(
-            within(screen.getByTestId(`ask-${second.id}`)).getByLabelText("Your answer")
+            within(screen.getByTestId(`ask-${second.id}`)).getByLabelText("Reply or answer")
           ).toHaveFocus();
-          await user.keyboard("{Control>}{Enter}{/Control}");
+          await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
           await waitFor(() =>
             expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id, second.id])
           );
@@ -3886,17 +3892,19 @@ describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) 
   });
 });
 
-test("two columns: Ctrl+Enter with the focus on the page body or on the column's own stop sends nothing, and Enter from the column takes it to the answer box, where Ctrl+Enter sends", async () => {
+test("two columns: Ctrl+Enter or Ctrl+Shift+Enter with the focus on the page body or on the column's own stop sends nothing, and Enter from the column takes it to the answer box, where Ctrl+Shift+Enter sends", async () => {
   const user = userEvent.setup();
   const viewport = movableReadingPaneWidth(1280);
   const only = inboxIssue("ask-col-body", "CORE-2", "Which format?", {
     options: [{ label: "Markdown" }, { label: "PDF" }],
   });
   setAnswerPick(only.id, { held: false, other: false, selected: ["PDF"] });
+  setAnswerDraft(only.id, "PDF for the export.");
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
   const getAsk = mockAskReads([only]);
   const getIssue = mockIssueReads();
   const answerAsk = answerAskAnswers().mockReturnValue(Promise.withResolvers<InboxRow>().promise);
+  const comment = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const { unmount } = renderInbox();
   try {
     await waitFor(() => expect(rowIds()).toEqual([only.id]));
@@ -3906,23 +3914,30 @@ test("two columns: Ctrl+Enter with the focus on the page body or on the column's
     act(() => (document.activeElement as HTMLElement | null)?.blur());
     expect(document.activeElement).toBe(document.body);
     await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await afterFrameAndTasks();
     expect(answerAsk).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
     const column = within(pane).getByTestId("inbox-pane-scroller");
     act(() => column.focus());
     expect(column).toHaveFocus();
     await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await afterFrameAndTasks();
     expect(answerAsk).not.toHaveBeenCalled();
+    expect(comment).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
-    expect(within(pane).getByLabelText("Your answer")).toHaveFocus();
-    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(within(pane).getByLabelText("Reply or answer")).toHaveFocus();
+    await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
     await waitFor(() => expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([only.id]));
+    expect(comment).not.toHaveBeenCalled();
   } finally {
     unmount();
     viewport.restore();
     setAnswerPick(only.id, { held: false, other: false, selected: [] });
+    setAnswerDraft(only.id, "");
     answerAsk.mockRestore();
+    comment.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();

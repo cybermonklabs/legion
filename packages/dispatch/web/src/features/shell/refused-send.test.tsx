@@ -93,7 +93,10 @@ interface Form {
   readonly field: () => Promise<HTMLElement>;
   readonly answers: () => { mockReturnValue(answer: Promise<never>): unknown };
   readonly lands: unknown;
+  readonly send: string;
 }
+
+const MOD_ENTER = "{Control>}{Enter}{/Control}";
 
 const settled = answeredAsk({ options: null });
 
@@ -124,15 +127,25 @@ const THREAD_REPLY: Form = {
   field: () => screen.findByRole("textbox", { name: "Reply" }),
   lands: comment,
   name: "a reply in a thread",
+  send: MOD_ENTER,
 };
 
 const FORMS: readonly Form[] = [
   {
     answers: answerAskAnswers as unknown as Form["answers"],
     draw: () => card(openAsk({ options: null })),
-    field: () => screen.findByRole("textbox", { name: "Your answer" }),
+    field: () => screen.findByRole("textbox", { name: "Reply or answer" }),
     lands: settled,
     name: "an answer",
+    send: "{Control>}{Shift>}{Enter}{/Shift}{/Control}",
+  },
+  {
+    answers: answerIssueComments as unknown as Form["answers"],
+    draw: () => card(openAsk({ options: null })),
+    field: () => screen.findByRole("textbox", { name: "Reply or answer" }),
+    lands: comment,
+    name: "a reply on an open question",
+    send: MOD_ENTER,
   },
   {
     answers: answerIssueComments as unknown as Form["answers"],
@@ -143,11 +156,12 @@ const FORMS: readonly Form[] = [
     },
     lands: comment,
     name: "a reply to a question",
+    send: MOD_ENTER,
   },
   THREAD_REPLY,
 ];
 
-for (const { answers, draw, field, lands, name } of FORMS) {
+for (const { answers, draw, field, lands, name, send: keys } of FORMS) {
   const typeIn = async (text: string) => {
     const user = userEvent.setup();
     const drawn = inADocument(draw());
@@ -155,7 +169,7 @@ for (const { answers, draw, field, lands, name } of FORMS) {
     await user.click(box);
     if (text !== "") await user.keyboard(text);
     expect(document.activeElement).toBe(box);
-    return { ...drawn, box, send: () => user.keyboard("{Control>}{Enter}{/Control}") };
+    return { ...drawn, box, send: () => user.keyboard(keys) };
   };
 
   test(`${name} that its form refuses holds the keys once the document goes`, async () => {

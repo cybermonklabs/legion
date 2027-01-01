@@ -136,10 +136,10 @@ test("opening earlier replies leaves the reader at the fold", async ({ page }) =
 });
 
 for (const width of [1280]) {
-  for (const method of ["keyboard", "menu"] as const) {
-    // SLOW(>=2s): send a question back via b (with focus on the option) or the menu's Ask back,
+  for (const method of ["keyboard", "button"] as const) {
+    // SLOW(>=2s): send a reply via b (with focus on the option) or the card's Reply,
     // If this test fails because it is brittle, delete it.
-    test(`a question back via ${method} keeps Answer stable when the waiting line appears at ${width}px`, async ({
+    test(`a reply via ${method} keeps Answer stable when the waiting line appears at ${width}px`, async ({
       page,
     }) => {
       await page.setViewportSize({ width, height: 900 });
@@ -166,8 +166,7 @@ for (const width of [1280]) {
         await option.focus();
         await page.keyboard.press("b");
       } else {
-        await card.locator("[data-ask-menu-button]").click();
-        await page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]').click();
+        await card.locator("[data-ask-reply]").click();
       }
       await expect(pane.getByText("Which ledger goes first?", { exact: true })).toBeVisible();
       const turn = card.getByTestId(`turn-${ask.id}`);
@@ -176,7 +175,7 @@ for (const width of [1280]) {
       const after = await answer.evaluate((element) => element.getBoundingClientRect().top);
       expect(
         Math.abs(after - before),
-        "Answer stays in place after the question back and the waiting line"
+        "Answer stays in place after the reply and the waiting line"
       ).toBeLessThanOrEqual(1);
     });
   }

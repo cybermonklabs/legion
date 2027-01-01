@@ -115,8 +115,8 @@ does nothing on it.
 
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
-Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
-`Ctrl+Enter` sends from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
+Inside the card's answer box only `Ctrl+Enter`, `Ctrl+Shift+Enter` and `Escape` work, so the other letters type text.
+`Ctrl+Enter` and `Ctrl+Shift+Enter` send from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
 
 | Keys | Action |
 | --- | --- |
@@ -124,13 +124,14 @@ Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other l
 | `Enter` | Put the cursor in the answer box |
 | `r` | Rewrite the question |
 | `Shift+R` | Rewrite the question with your instructions: open the box above the question |
-| `b` | Send what the answer box holds as a question back |
+| `b` | Post what the answer box holds as a reply, with no answer |
 | `a` | Hand this question to… |
 | `n` | Decline to answer |
 | `d` | Define the words selected in the question |
 | `q` | Quote the words selected in the question in your answer |
 | `w` | Show or hide the original wording of a rewritten question |
-| `Ctrl+Enter` | Send the answer, or the question back |
+| `Ctrl+Enter` | Post the box's words as a reply, with no answer. In the **Change answer** form, save the answer; in the Inbox's **Request changes** form, send the request for changes |
+| `Ctrl+Shift+Enter` | Send the answer: your pick and the box's words |
 | `Escape` | Close a definition |
 
 `r`, `Shift+R` and `n` do nothing on an approval request, which is not rewritten and cannot be declined.

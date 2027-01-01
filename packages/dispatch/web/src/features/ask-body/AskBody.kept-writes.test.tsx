@@ -24,7 +24,7 @@ function heldReads(client: QueryClient): QueryClient {
   return client;
 }
 
-test("a kept question back's refused own Retry is the body's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
+test("a kept ask reply's refused own Retry is the body's one alert, in Dispatch's words, and no alert of Pending changes", async () => {
   const ask = openAsk();
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
   const before = heldReads(signedInClient());
@@ -34,9 +34,9 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   try {
     const user = userEvent.setup();
     const body = within(bodyOf(first.view.container));
-    await user.click(await body.findByRole("textbox", { name: "Ask a question back" }));
+    await user.click(await body.findByRole("textbox", { name: "Reply or answer" }));
     await user.paste("Ship what, exactly?");
-    await user.click(body.getByRole("button", { name: "Ask back" }));
+    await user.click(body.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
     key = posted.mock.calls[0]?.[2].key ?? "";
     kept = keptWriteOf(key);
@@ -56,7 +56,7 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
   );
   try {
     const body = bodyOf(second.view.container);
-    const note = await within(body).findByText(/^Dispatch has not confirmed your clarification:/);
+    const note = await within(body).findByText(/^Dispatch has not confirmed your reply:/);
     expect(screen.queryByRole("alert")).toBeNull();
     const refused = Promise.withResolvers<never>();
     posted.mockImplementation(() => refused.promise);
@@ -76,7 +76,7 @@ test("a kept question back's refused own Retry is the body's one alert, in Dispa
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
-      within(corner).getByText(/^Not saved: Question back on .* — the comment cannot be posted$/)
+      within(corner).getByText(/^Not saved: Reply on .* — the comment cannot be posted$/)
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {

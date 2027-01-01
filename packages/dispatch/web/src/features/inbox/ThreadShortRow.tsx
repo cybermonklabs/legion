@@ -62,8 +62,8 @@ export interface ShortRowProps {
   selected: boolean;
 }
 
-/** What a short row says of a write the column made for its row - an answer, a decline, a
- *  question back, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
+/** What a short row says of a write the column made for its row - an answer, a decline, an
+ *  ask reply, a reply: why it was refused, or that the reader stopped it (`refusal`), as an
  *  `alert`; else the ending of a kept write of the row, read from its row in the store (`held`),
  *  in the words of the card's own kept write (`keptNote`), as the row's one `alert` where the
  *  Inbox announces a refused Retry there (`HeldRefusal.alert`) and as plain text otherwise; else

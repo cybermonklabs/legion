@@ -446,7 +446,7 @@ test("a thread that leaves Resolved while its reply lands keeps the post it answ
   const replyKey = await refuseReplyToNested(queryClient);
   const page = (overrides: Partial<ComponentProps<typeof ThreadList>>) => (
     <>
-      <textarea aria-label="Your answer" />
+      <textarea aria-label="Reply or answer" />
       {list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient)}
     </>
   );
@@ -459,7 +459,7 @@ test("a thread that leaves Resolved while its reply lands keeps the post it answ
       within(screen.getByRole("region", { name: "Resolved" })).getByRole("textbox")
     ).toHaveValue("Refused words");
     expect(answers()).toBe(nested.id);
-    const other = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    const other = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply or answer" });
     await user.type(other, "I started ");
 
     act(() => {

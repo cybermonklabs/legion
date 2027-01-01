@@ -171,7 +171,7 @@ const itemView = (item: WaitingItem) => within(screen.getByTestId(itemId(item)))
 const replyBox = (item: Thread) =>
   itemView(item).findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
 const answerBox = (item: WaitingItem) =>
-  itemView(item).findByLabelText<HTMLTextAreaElement>("Your answer");
+  itemView(item).findByLabelText<HTMLTextAreaElement>("Reply or answer");
 
 async function writeDraft(user: UserEvent, field: HTMLTextAreaElement): Promise<void> {
   await user.click(field);

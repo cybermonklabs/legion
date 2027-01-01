@@ -1,6 +1,6 @@
 ---
 title: The Inbox and asks
-description: How the Inbox lists your questions and threads, and how to answer, reply, ask back, snooze, and approve.
+description: How the Inbox lists your questions and threads, and how to answer, reply, snooze, and approve.
 sidebar:
   order: 1
 ---
@@ -135,8 +135,8 @@ instead.
 
 - **Waiting on you** holds the asks where it is a person's turn, and every thread, since a thread
   is waiting for you to read it.
-- **Waiting on agents** holds the asks where an agent owes the next reply. Your own **Ask back**
-  puts an ask here, and so does an agent's progress note.
+- **Waiting on agents** holds the asks where an agent owes the next reply. Your own **Reply** on
+  an open ask puts the ask here, and so does an agent's progress note.
 
 The split follows whose turn it is, not who wrote last. In the drawer, where a row holds its own
 card, the row shows a chip such as `Planner replied` when an agent wrote last and the turn is
@@ -494,7 +494,7 @@ An ask card holds the question and the answer. The Inbox page draws it in the ri
 below 1024 px in place of the list; for an ask block, the document the block sits in follows the
 card. A document draws it in the ask block itself, and the drawer draws it in the ask's own row.
 
-![An ask card in the Inbox drawer: the question, its two options and Other, a box for a question back, and Ask back.](/legion/media/dispatch/ask-card.png)
+![An ask card in the Inbox drawer: the question, its two options and Other, the box, Reply, and Answer.](/legion/media/dispatch/ask-card.png)
 
 1. Read the question. In the Inbox, the head band above it holds the issue with its priority, the
    ask's urgency and state, and the card's actions, with the kind of ask at its right and **Copy
@@ -508,7 +508,12 @@ card. A document draws it in the ask block itself, and the drawer draws it in th
    own words, pick **Other** and type your answer; Other needs text.
    `1` to `9` pick an option too.
 3. Add a note if you want. You can type context beside any option.
-4. Choose **Answer**, or press `Ctrl+Enter` (`⌘Enter` on a Mac). `Enter` alone starts a new line.
+4. Choose **Answer**, or press `Ctrl+Shift+Enter` (`⌘⇧Enter` on a Mac). **Answer** needs a pick
+   on an ask with options, and words on an ask without them. `Enter` alone starts a new line.
+
+Your words become the answer only when you choose **Answer**. **Reply** beside it, and
+`Ctrl+Enter` (`⌘Enter` on a Mac) in the box, post the words as a reply on the ask and record no
+answer, on every kind of ask and whatever you picked ([Reply](#reply)).
 
 The ask leaves the Inbox once your answer is saved, and so does its thread. **Approve** and
 **Request changes**, on the card or on the document itself, and **Decline to answer** take the ask
@@ -522,7 +527,7 @@ options is left and the box holds your text, **Answer** stays refused until you 
 change the text, so the edit never sends your answer in one press. If someone answered or closed
 the ask before you, the card says so and offers no retry.
 
-Where Dispatch refuses an answer, a question back or a reply for any other reason, the card gives
+Where Dispatch refuses an answer or a reply for any other reason, the card gives
 Dispatch's reason and keeps your pick and your text, with **Retry** where sending the same words
 again can work.
 
@@ -532,20 +537,14 @@ and still takes your answer.
 
 ### The card's other actions
 
-The left half of one button is the card's action.
-On an ask that offers options — a question with options, or an approval request — it reads **Ask back** until you pick an option, and **Answer** after.
+The card's foot holds **Reply** and, beside it, **Answer**.
 An approval opened in the Inbox's reading column is the exception: its foot holds **Reply**, **Approve** and **Request changes** as separate buttons, and the chevron beside **Reply** opens the menu alone.
-On an ask with no options it reads **Answer**.
-The chevron on its right half opens every other action of the card, each with its key:
+The chevron on the right half of **Answer** opens every other action of the card, each with its key:
 
 - **Rewrite** (`r`) asks Dispatch to rewrite the question for you ([Rewrite](#rewrite)).
 
 - **Rewrite with instructions…** (`Shift+R`) opens a box above the question for how to rewrite it
   ([Rewrite with instructions](#rewrite-with-instructions)).
-
-- **Ask back** (`b`) sends what the answer box holds as a question back to the agent, in one press
-  ([Ask back](#ask-back)). The menu holds it wherever the card's action reads **Answer**; where
-  the action already reads **Ask back**, that press is the same send.
 
 - **Hand this question to…** (`a`) hands the question to another person ([Whose asks you see](#whose-asks-you-see)).
 
@@ -556,6 +555,7 @@ The chevron on its right half opens every other action of the card, each with it
 
 An approval request offers no Rewrite, no Rewrite with instructions… and no Decline.
 The keys work while the card holds the focus, or while its row is selected in the Inbox.
+`b` is **Reply** there.
 Inside the answer box they type text.
 
 ### Rewrite
@@ -639,29 +639,27 @@ The ask is back under **Waiting on you** in the Inbox of the person it asks: you
 The answer stays on the ask, marked taken back:
 the card reads **Answer taken back** and the time, the issue's history and Activity say you took back the answer, and Done and your answer list mark it `taken back`.
 The card keeps that answer in its history after the agent closes the ask.
-You can then answer again, reply with **Ask back**, or leave the ask open.
+You can then answer again, press **Reply**, or leave the ask open.
 An answer you give after taking one back reads `Answered again <time>` in the card, not `Changed <time>`.
 
 If the agent closed the ask, or someone changed the answer, after you opened the card, Dispatch takes nothing back and says why.
 
-### Ask back
+### Reply
 
-When you cannot answer yet, type what you need to know in the answer box.
-On an ask that offers options, with no option picked, the card's action reads **Ask back**: one press, or `Ctrl+Enter`, sends it. In the Inbox's reading column an approval sends it with **Reply** instead.
-To answer in your own words instead, pick **Other** and type.
-Everywhere else — on an ask with no options, and on an ask with options once you picked one — choose **Ask back** in the card's menu, or press `b`: either sends what the box holds at once, and the action goes on reading **Answer**.
-Your question is posted as a reply on the ask.
+When you cannot answer yet, type what you need to know in the box and press **Reply**, or
+`Ctrl+Enter` (`⌘Enter` on a Mac), or `b` while the card holds the focus outside the box.
+Your words are posted as a reply on the ask, and no answer is recorded, whatever option you picked.
 The ask stays open and waits on the agent until it replies.
-With the box empty, **Ask back** sends nothing and says why.
-If Dispatch refuses your question back, or it was not confirmed, its words stay in the box and **Answer** refuses them until you send the question back, discard it on the card or in **Pending changes**, or change the words, so they never go out as your answer by mistake.
-Use **Retry** while it is shown; if it is not shown after a reload, use **Ask back** to send the words again.
+With the box empty, **Reply** sends nothing and says why.
+If Dispatch refuses your reply, or it was not confirmed, its words stay in the box and **Answer** refuses them until you send the reply, discard it on the card or in **Pending changes**, or change the words, so they never go out as your answer by mistake.
+Use **Retry** while it is shown; if it is not shown after a reload, press **Reply** to send the words again.
 
 On an ask with no options, if you type a question and choose **Answer**, Dispatch checks first. It
-offers **Ask back instead** and **Answer with it anyway**.
+offers **Reply instead** and **Answer with it anyway**.
 
-A pick you did not mean can be cleared before you send.
+A pick you did not mean can be cleared before you answer.
 On an ask where only one option can be picked, **Clear selection** stands under the options once you pick one.
-Press it and no option is picked, the focus goes back to the first option, and the action reads **Ask back** again, so your words go as a reply and record no answer.
+Press it and no option is picked, and the focus goes back to the first option.
 The **Change answer** form has no **Clear selection**: use **Take back answer** there to remove your answer.
 On an ask where several options can be picked, press a picked option again to clear it.
 
@@ -783,7 +781,7 @@ whatever page you're on, and so does a **Peek** button, whose place differs by s
   the drawer instead. On a touch screen **Peek** always shows beside the count.
 
 The drawer holds no second column at any width: every row is a card. The actions are the same:
-answer, ask back, snooze, read a thread or open a row
+answer, reply, snooze, read a thread or open a row
 without losing your place. The page underneath keeps its state, a half-typed message included,
 so a reply you were drafting is still there when you close the drawer.
 

@@ -331,15 +331,15 @@ const HELD_SENDS: readonly HeldSend[] = [
     },
   },
   {
-    name: "Ctrl+Enter on Other with words",
+    name: "Ctrl+Shift+Enter on Other with words",
     press: async (page, card, seeded) => {
       await card.getByRole("radio", { name: /^Other/ }).check();
       await answerBoxOf(page, seeded.first).fill(TYPED);
-      await answerBoxOf(page, seeded.first).press("ControlOrMeta+Enter");
+      await answerBoxOf(page, seeded.first).press("ControlOrMeta+Shift+Enter");
     },
     kept: async (page, _card, seeded) => expectBoxKeeps(page, seeded),
     after: async (page, _card, seeded, sends) => {
-      await answerBoxOf(page, seeded.first).press("ControlOrMeta+Enter");
+      await answerBoxOf(page, seeded.first).press("ControlOrMeta+Shift+Enter");
       await expect.poll(sentOnce(sends, new RegExp(`/asks/${seeded.first}/answer$`))).toBe(1);
       await expect.poll(async () => (await getAsk(seeded.first)).ask.state).toBe("answered");
     },
@@ -427,7 +427,7 @@ for (const layout of BESIDE) {
 }
 
 for (const layout of BESIDE) {
-  test(`question at once: ${layout.name}, an edit that lands with the read keeps the words, and the one-second hold refuses a repeated Ctrl+Enter${layout.tag}`, async ({
+  test(`question at once: ${layout.name}, an edit that lands with the read keeps the words, and the one-second hold refuses a repeated Ctrl+Shift+Enter${layout.tag}`, async ({
     page,
   }) => {
     const seeded = await seedQuestions();
@@ -437,7 +437,7 @@ for (const layout of BESIDE) {
     await takeRow(page, layout, seeded.first);
     await page.keyboard.press("3");
     await page.keyboard.type(TYPED);
-    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
     await reads.asked;
     await editAsk(seeded.first, { question: EDITED }, asSession());
     const card = cardOf(page, seeded.first);
@@ -446,17 +446,18 @@ for (const layout of BESIDE) {
     reads.release();
     await landed;
     await expect(card).toContainText(EDITED);
-    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
     await page.waitForTimeout(300);
-    expect(sends.list(), "a Ctrl+Enter within a second of the new version sends nothing").toEqual(
-      []
-    );
+    expect(
+      sends.list(),
+      "a Ctrl+Shift+Enter within a second of the new version sends nothing"
+    ).toEqual([]);
     const after = await answerState(page, seeded.first);
     expect(after.value, "the typed words stay through the edit").toBe(TYPED);
     expect(after.focused).toBe(true);
     await page.waitForTimeout(1_000);
     expect(sends.list(), "nothing is sent by itself").toEqual([]);
-    await page.keyboard.press("ControlOrMeta+Enter");
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
     await expect.poll(async () => (await getAsk(seeded.first)).ask.state).toBe("answered");
     expect((await getAsk(seeded.first)).ask.answer?.text).toBe(TYPED);
     expect((await getIssue(seeded.key)).priority).toBe(PRIORITY);
@@ -514,7 +515,7 @@ for (const layout of BESIDE) {
       const card = await openCard(page, layout, seeded.first);
       await page.keyboard.type(TYPED);
       await reads.asked;
-      await card.locator("[data-ask-action]").click({ force: true });
+      await card.locator("[data-ask-reply]").click({ force: true });
       await expect(sendWaits(page)).toBeVisible();
       reads.release(status);
       const failure = threadsOf(page).getByText("Could not load this thread.");
@@ -660,7 +661,7 @@ for (const layout of BESIDE) {
     await page.waitForTimeout(500);
     const box = answerBoxOf(page, seeded.first);
     await expect(box, "the card stays while the connection is down").toHaveValue(TYPED);
-    await box.press("ControlOrMeta+Enter");
+    await box.press("ControlOrMeta+Shift+Enter");
     await expect(sendWaits(page), "the held send says why during the gap").toBeVisible();
     await page.waitForTimeout(500);
     await page.context().setOffline(false);

@@ -125,17 +125,20 @@ test("each option keeps its description, its role and the option mark", async ()
 });
 
 // If this test fails because it is brittle, delete it.
-test("the answer box stands in place under the options with the split button's action, and Save answer beside Cancel while an answer changes", async () => {
+test("the answer box stands in place under the options with Reply and then the split button's action, and Save answer beside Cancel while an answer changes", async () => {
   const user = userEvent.setup();
   const open = draw(<Body ask={openAsk()} />);
   try {
     const body = within(bodyOf(open.container));
     const hold = await body.findByRole("radio", { name: "Hold" });
-    const box = body.getByRole("textbox", { name: "Ask a question back" });
+    const box = body.getByRole("textbox", { name: "Reply or answer" });
     expect(box).toHaveAttribute("data-ask-answer", "");
-    const action = body.getByRole("button", { name: "Ask back" });
+    const reply = body.getByRole("button", { name: "Reply" });
+    const action = body.getByRole("button", { name: "Answer" });
+    expect(reply).toHaveAttribute("data-ask-reply", "");
     expect(precedes(hold, box)).toBe(true);
-    expect(precedes(box, action)).toBe(true);
+    expect(precedes(box, reply)).toBe(true);
+    expect(precedes(reply, action)).toBe(true);
     expect(body.queryByRole("button", { name: "Add a note or answer in your own words" })).toBe(
       null
     );
@@ -158,7 +161,7 @@ test("the answer box stands in place under the options with the split button's a
   }
 });
 
-test("on an ask that offers options the action reads Ask back until an option is picked, and the menu holds no Ask back", async () => {
+test("on an ask that offers options Reply stands beside Answer, Answer is refused until an option is picked, and the menu holds no Reply", async () => {
   const user = userEvent.setup();
   for (const [ask, option] of [
     [openAsk({ id: "ask-options" }), "Hold"],
@@ -169,26 +172,29 @@ test("on an ask that offers options the action reads Ask back until an option is
       const root = bodyOf(view.container);
       const body = within(root);
       await body.findByRole("radio", { name: option });
-      const askBack = body.getByRole("button", { name: "Ask back" });
-      expect(body.queryByRole("button", { name: "Answer" }), ask.kind).toBe(null);
-      expect(askBack).toBeEnabled();
-      expect(askBack).toHaveAttribute("aria-disabled", "true");
-      expect(askBack).toHaveAccessibleDescription("Write something first.");
-      await user.click(askBack);
-      expect(askBack).toHaveFocus();
+      const reply = body.getByRole("button", { name: "Reply" });
+      const answer = body.getByRole("button", { name: "Answer" });
+      expect(reply).toBeEnabled();
+      expect(reply).toHaveAttribute("aria-disabled", "true");
+      expect(reply).toHaveAccessibleDescription("Write something first.");
+      await user.click(reply);
+      expect(reply).toHaveFocus();
+      expect(answer, ask.kind).toHaveAttribute("aria-disabled", "true");
+      expect(answer, ask.kind).toHaveAccessibleDescription("Pick an option first.");
       expect(body.queryByText(/^(Sending…|Answering…|Could not send)/)).toBe(null);
       const box = root.querySelector<HTMLTextAreaElement>("[data-ask-answer]");
       if (box === null) throw new Error("the body draws no answer box");
-      expect(box).toHaveAttribute("placeholder", "Ask a question back");
+      expect(box).toHaveAttribute("placeholder", "Write a reply or an answer");
       await user.click(box);
       await user.paste("Can we wait for the freeze?");
-      expect(body.getByRole("button", { name: "Ask back" })).not.toHaveAttribute("aria-disabled");
+      expect(reply).not.toHaveAttribute("aria-disabled");
+      expect(answer, ask.kind).toHaveAccessibleDescription("Pick an option first.");
       const items = (await menuOf(user, root)).flat();
-      expect(items, ask.kind).not.toContain("Ask back");
+      expect(items, ask.kind).not.toContain("Reply");
       expect(items, ask.kind).toContain("Hand this question to…");
       await user.click(body.getByRole("radio", { name: option }));
       expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
-      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+      expect(body.getByRole("button", { name: "Reply" })).toBe(reply);
     } finally {
       view.unmount();
     }
@@ -198,15 +204,15 @@ test("on an ask that offers options the action reads Ask back until an option is
     const body = within(bodyOf(other.container));
     await user.click(await body.findByRole("radio", { name: "Other" }));
     expect(body.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
-      "Pick an option or write an answer."
+      "Write your answer first."
     );
-    expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+    expect(body.getByRole("button", { name: "Reply" })).toBeTruthy();
   } finally {
     other.unmount();
   }
 });
 
-test("on an ask with no options Ask back is the split button's menu item, and a question-shaped answer offers Ask back instead and Answer with it anyway", async () => {
+test("on an ask with no options Reply stands beside Answer, and a question-shaped answer offers Reply instead and Answer with it anyway", async () => {
   const user = userEvent.setup();
   const posted = answerIssueComments();
   const view = draw(<Body ask={openAsk({ options: [] })} />);
@@ -215,22 +221,21 @@ test("on an ask with no options Ask back is the split button's menu item, and a 
     const answer = await body.findByRole("button", { name: "Answer" });
     expect(answer).toBeEnabled();
     expect(answer).toHaveAttribute("aria-disabled", "true");
-    expect(answer).toHaveAccessibleDescription("Pick an option or write an answer.");
+    expect(answer).toHaveAccessibleDescription("Write your answer first.");
     await user.click(answer);
     expect(answer).toHaveFocus();
-    await user.click(body.getByRole("button", { name: "More actions" }));
-    const item = await within(document.body).findByRole("menuitem", { name: "Ask back" });
-    expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAccessibleDescription("Write something first.");
-    await user.click(item);
+    const reply = body.getByRole("button", { name: "Reply" });
+    expect(reply).toHaveAttribute("aria-disabled", "true");
+    expect(reply).toHaveAccessibleDescription("Write something first.");
+    await user.click(reply);
     expect(posted).not.toHaveBeenCalled();
-    const box = body.getByRole("textbox", { name: "Your answer" });
+    const box = body.getByRole("textbox", { name: "Reply or answer" });
     await user.click(box);
     await user.paste("Can we wait for the freeze?");
     expect(body.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
     await user.click(body.getByRole("button", { name: "Answer" }));
     const choice = await body.findByRole("group", { name: "Your answer reads as a question" });
-    expect(within(choice).getByRole("button", { name: "Ask back instead" })).toBeTruthy();
+    expect(within(choice).getByRole("button", { name: "Reply instead" })).toBeTruthy();
     expect(within(choice).getByRole("button", { name: "Answer with it anyway" })).toBeTruthy();
   } finally {
     view.unmount();
@@ -239,25 +244,33 @@ test("on an ask with no options Ask back is the split button's menu item, and a 
 
 const HELD_ANSWER_CONTROLS = [
   [
-    "outside NoTooltips, Ask back instead keeps the focus while the question is sent",
-    "Ask back instead",
+    "outside NoTooltips, Reply instead keeps the focus while the reply is sent",
+    "Reply instead",
+    undefined,
   ],
   [
-    "outside NoTooltips, a modified Enter in the answer box keeps the focus in the box while the answer is sent",
-    "Your answer",
+    "outside NoTooltips, Ctrl+Shift+Enter in the answer box keeps the focus in the box while the answer is sent",
+    "Reply or answer",
+    "{Control>}{Shift>}{Enter}{/Shift}{/Control}",
+  ],
+  [
+    "outside NoTooltips, Ctrl+Enter in the answer box keeps the focus in the box while the reply is sent",
+    "Reply or answer",
+    "{Control>}{Enter}{/Control}",
   ],
   [
     "outside NoTooltips, Enter in an option keeps the focus on the option while the answer is sent",
     "Ship",
+    undefined,
   ],
 ] as const;
 
-test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
+test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name, keys) => {
   const user = userEvent.setup();
   const reply = Promise.withResolvers<never>();
   void reply.promise.catch(() => undefined);
-  const asksBack = name === "Ask back instead";
-  const send = asksBack
+  const replies = name === "Reply instead" || keys === "{Control>}{Enter}{/Control}";
+  const send = replies
     ? answerIssueComments().mockImplementation(() => reply.promise)
     : answerAskAnswers().mockImplementation(() => reply.promise);
   const view = draw(
@@ -272,10 +285,10 @@ test.each(HELD_ANSWER_CONTROLS)("%s", async (_title, name) => {
       await pressHeld(user, option, { name, sent });
       expect(option).toBeChecked();
     } else {
-      const box = body.getByRole("textbox", { name: "Your answer" });
-      await user.type(box, asksBack ? "Can we wait?" : "Wait for the freeze.");
-      if (name === "Your answer") {
-        await pressHeld(user, box, { name, press: "{Control>}{Enter}{/Control}", sent });
+      const box = body.getByRole("textbox", { name: "Reply or answer" });
+      await user.type(box, name === "Reply instead" ? "Can we wait?" : "Wait for the freeze.");
+      if (keys !== undefined) {
+        await pressHeld(user, box, { name, press: keys, sent });
         expect(box).toHaveAttribute("readonly");
       } else {
         await user.click(body.getByRole("button", { name: "Answer" }));
@@ -294,27 +307,27 @@ for (const [name, ask, pick] of [
   ["an ask with no options", openAsk({ id: "ask-b-none", options: [] }), undefined],
   ["an ask with options and a pick", openAsk({ id: "ask-b-options" }), "Hold"],
 ] as const) {
-  test(`on ${name}, the menu's Ask back sends the box as a question back at once`, async () => {
+  test(`on ${name}, Reply sends the box as a reply at once`, async () => {
     const user = userEvent.setup();
     const posted = answerIssueComments();
+    const answered = answerAskAnswers();
     const view = draw(<Body ask={ask} />);
     try {
       const root = bodyOf(view.container);
       const body = within(root);
       if (pick !== undefined) await user.click(await body.findByRole("radio", { name: pick }));
       const action = await body.findByRole("button", { name: "Answer" });
-      const box = body.getByRole("textbox", { name: "Your answer" });
+      const box = body.getByRole("textbox", { name: "Reply or answer" });
       await user.click(box);
       await user.paste("Can we wait for the freeze?");
-      await user.click(body.getByRole("button", { name: "More actions" }));
-      await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+      await user.click(body.getByRole("button", { name: "Reply" }));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
       expect(posted.mock.calls[0]?.[1]).toEqual({
         ask_id: ask.id,
         body: "Can we wait for the freeze?",
       });
       expect(action).toHaveTextContent(/^(Answer|Answering…)/);
-      expect(body.queryByRole("button", { name: "Ask back" })).toBe(null);
+      expect(answered).not.toHaveBeenCalled();
     } finally {
       view.unmount();
     }
@@ -322,7 +335,7 @@ for (const [name, ask, pick] of [
 }
 
 test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
-  "Ask back instead drawn again for the kept choice, %s, takes no focus",
+  "Reply instead drawn again for the kept choice, %s, takes no focus",
   async (since) => {
     const user = userEvent.setup();
     const draft = "Can we try the smaller batch first?";
@@ -352,27 +365,27 @@ test.each(["after the reader acted elsewhere", "with no act of the reader's sinc
     const view = draw(<Reopened />);
     try {
       const page = within(view.container);
-      await user.click(await page.findByRole("textbox", { name: "Your answer" }));
+      await user.click(await page.findByRole("textbox", { name: "Reply or answer" }));
       await user.paste(draft);
       await user.click(page.getByRole("button", { name: "Answer" }));
-      const offered = await page.findByRole("button", { name: "Ask back instead" });
-      expect(offered, "the reader's own submit gave Ask back instead no focus").toHaveFocus();
+      const offered = await page.findByRole("button", { name: "Reply instead" });
+      expect(offered, "the reader's own submit gave Reply instead no focus").toHaveFocus();
 
       if (since === "after the reader acted elsewhere") {
         await user.click(page.getByRole("button", { name: "Edit title" }));
       }
       act(() => held.reopen?.(false));
-      expect(page.queryByRole("button", { name: "Ask back instead" })).toBe(null);
+      expect(page.queryByRole("button", { name: "Reply instead" })).toBe(null);
       expect(document.activeElement, "the close did not leave the focus on the body").toBe(
         document.body
       );
 
       act(() => held.reopen?.(true));
-      await page.findByRole("button", { name: "Ask back instead" });
-      expect(page.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" }).value).toBe(
-        draft
-      );
-      expect(document.activeElement, "Ask back instead drawn again took the focus").toBe(
+      await page.findByRole("button", { name: "Reply instead" });
+      expect(
+        page.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply or answer" }).value
+      ).toBe(draft);
+      expect(document.activeElement, "Reply instead drawn again took the focus").toBe(
         document.body
       );
     } finally {
@@ -793,11 +806,10 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
 ];
 
-test("AskBody draws the split button on every host", async () => {
+test("AskBody draws Reply and the split button on every host", async () => {
   const user = userEvent.setup();
   const asks = [
     {
-      action: "Ask back",
       ask: openAsk(),
       menu: [
         ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
@@ -806,15 +818,13 @@ test("AskBody draws the split button on every host", async () => {
       ],
     },
     {
-      action: "Ask back",
       ask: approvalAsk(),
       menu: [["Hand this question to…"], ["Define selected words"]],
     },
     {
-      action: "Answer",
       ask: openAsk({ id: "ask-free", options: [] }),
       menu: [
-        ["Rewrite", "Rewrite with instructions…", "Ask back", "Hand this question to…"],
+        ["Rewrite", "Rewrite with instructions…", "Hand this question to…"],
         ["Decline to answer"],
         ["Define selected words"],
       ],
@@ -826,7 +836,7 @@ test("AskBody draws the split button on every host", async () => {
   });
   try {
     for (const host of HOSTS) {
-      for (const { action, ask, menu } of asks) {
+      for (const { ask, menu } of asks) {
         const view = draw(host.draw(ask));
         try {
           const body = bodyOf(view.container);
@@ -835,7 +845,8 @@ test("AskBody draws the split button on every host", async () => {
             await within(body).findAllByRole("button", { name: "More actions" }),
             host.name
           ).toHaveLength(1);
-          expect(within(body).getByRole("button", { name: action }), named).toBeTruthy();
+          expect(within(body).getByRole("button", { name: "Reply" }), named).toBeTruthy();
+          expect(within(body).getByRole("button", { name: "Answer" }), named).toBeTruthy();
           expect(await menuOf(user, body), named).toEqual(menu);
         } finally {
           view.unmount();

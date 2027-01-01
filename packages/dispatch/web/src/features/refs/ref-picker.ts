@@ -366,5 +366,5 @@ export function pickerWordsFor(
 
 export const REF_PICKER_ASK_ANSWER_WORDS: RefPickerWords = {
   ...REF_PICKER_DEFAULT_WORDS,
-  stoppedRole: "not running: an answer and Ask back wait for it",
+  stoppedRole: "not running: an answer and a reply wait for it",
 };

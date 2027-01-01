@@ -330,10 +330,10 @@ const LABEL_CASES: readonly (readonly [
     { asks: waitingOn([ASKED], "human"), reader: READER.id },
   ],
   [
-    "a question the reader asked back",
+    "a question the reader replied on",
     [ASKED],
     rowIdOf("ask", IDS.q1),
-    { state: "asked-back", stateWords: "Asked back" },
+    { state: "replied", stateWords: "Replied" },
     { asks: waitingOn([ASKED], "agent"), reader: READER.id },
   ],
   [

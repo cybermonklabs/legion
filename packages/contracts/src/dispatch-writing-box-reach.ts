@@ -236,7 +236,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     covered: true,
     files: ["packages/dispatch/web/src/features/ask-body/AskBody.tsx"],
     reach: "[data-ask-answer]",
-    write: "ask-back",
+    write: "ask-reply",
   },
   {
     box: "ask-decline-note",

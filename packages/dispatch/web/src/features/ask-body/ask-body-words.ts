@@ -44,9 +44,9 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
   diff_loading: "Loading versions to compare…",
   hide_diff: "Hide diff",
   refused: Object.freeze({
-    question_back:
+    reply:
       "Your reply was not sent, or Dispatch has not confirmed it. Retry it, or change the words before you send them.",
-    question_back_no_retry:
+    reply_no_retry:
       "Your reply may not have been sent. Reply to send it again, or change the words before you send them.",
   } as const),
   reply: "Reply",
@@ -68,32 +68,36 @@ export const ASK_FORM_WORDS = Object.freeze({
   answer: "Answer",
   answer_anyway: "Answer with it anyway",
   answering: "Answering…",
-  ask_back: "Ask back",
-  ask_back_instead: "Ask back instead",
+  answer_refused: Object.freeze({
+    no_pick: "Pick an option first.",
+    no_words: "Write your answer first.",
+  } as const),
+  reply_instead: "Reply instead",
   cancel: "Cancel",
   changed:
     "This question changed while you were answering. Review the latest wording and confirm your answer again; your draft text is still here.",
-  clarification_failed: "Could not send your clarification.",
+  clarification_failed: "Could not send your reply.",
   clear_selection: "Clear selection",
   options: "Answer options",
   other: "Other",
   placeholder: Object.freeze({
     add_note: "Add a note (optional)",
-    ask_back: "Ask a question back",
     note: "Note (optional)",
     own_words: "Answer in your own words",
+    reply_or_answer: "Write a reply or an answer",
     why: "Why?",
   } as const),
   reason_hint: "Add a reason to send",
   question_shaped: "Your answer reads as a question",
   refused: Object.freeze({
-    answer: "Pick an option or write an answer.",
     empty: EMPTY_DRAFT_REFUSAL,
-    question_back:
-      "Your question back was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.",
-    question_back_no_retry:
-      "Your question back may not have been sent. Ask back to send it again, or change the words to send them as your answer.",
+    reply:
+      "Your reply was not sent, or Dispatch has not confirmed it. Retry it, or change the words to send them as your answer.",
+    reply_no_retry:
+      "Your reply may not have been sent. Press Reply to send it again, or change the words to send them as your answer.",
   } as const),
+  reply: "Reply",
+  reply_or_answer: "Reply or answer",
   reason_required: "Reason (required)",
   selection_cleared: "Selection cleared.",
   save_answer: "Save answer",
@@ -104,7 +108,7 @@ export const ASK_FORM_WORDS = Object.freeze({
     answer_done: "saved",
     answer_late: stillSendingText("answer", "saved"),
     closed: "The question has closed, and the record above shows how.",
-    clarification: "your clarification",
+    clarification: "your reply",
     clarification_done: "sent",
   } as const),
   your_answer: "Your answer",
@@ -122,9 +126,6 @@ export const ASK_HAND_ON_WORDS = Object.freeze({
 } as const);
 
 export const ASK_MENU_WORDS = Object.freeze({
-  ask_back: "Ask back",
-  ask_back_held: "The card is still sending",
-  ask_back_uploading: "A picture is still uploading",
   decline: "Decline to answer",
   define: "Define selected words",
   define_refused: "Select words in the question first",

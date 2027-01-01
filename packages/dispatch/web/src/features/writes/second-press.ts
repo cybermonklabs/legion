@@ -21,7 +21,7 @@ const PUT_IN_WITHOUT_A_KEY: ReadonlySet<string> = new Set([
   "insertReplacementText",
 ]);
 
-export type PressAction = "answer" | "approve" | "ask back" | "decline" | "reply" | "retry";
+export type PressAction = "answer" | "approve" | "ask reply" | "decline" | "reply" | "retry";
 
 export interface HeldPress {
   readonly action: PressAction;
@@ -32,7 +32,7 @@ export interface HeldPress {
 const NAMES_THE_VERSION: Record<PressAction, boolean> = {
   answer: true,
   approve: true,
-  "ask back": false,
+  "ask reply": false,
   decline: false,
   reply: false,
   retry: false,

@@ -154,7 +154,7 @@ for (const { open, place, sizes } of [
     ],
   },
   {
-    open: async (page: Page) => (await answerCard(page)).getByLabel("Your answer"),
+    open: async (page: Page) => (await answerCard(page)).getByLabel("Reply or answer"),
     place: "an answer box, over which the Comment form stays at the top of the page",
     sizes: [
       { font: 16, height: 390, whole: false, width: 844 },
@@ -196,7 +196,7 @@ test("an open list takes the room that a taller window gives, in an answer box a
   const card = await answerCard(page);
   await setDefaultFont(page, 32);
   for (const [where, open] of [
-    ["the answer box", async () => card.getByLabel("Your answer")],
+    ["the answer box", async () => card.getByLabel("Reply or answer")],
     [
       "an agent's composer",
       async () => {
@@ -276,7 +276,7 @@ test("the chosen row of the references looks the same over an agent's box and un
   await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
   const overTheAgentsBox = await look();
   const card = await answerCard(page, "Which release path?");
-  await openFresh(card.getByLabel("Your answer"), "@");
+  await openFresh(card.getByLabel("Reply or answer"), "@");
   await expect(list.getByRole("option", { name: "Hal" })).toBeAttached();
   expect(await look()).toEqual(overTheAgentsBox);
 });
@@ -337,7 +337,7 @@ test("rows that come late bring the longer list into the window, but not once th
   const lamps = await createIssue({ project: "CORE", title: "Quayside lamps" });
   await searchable("quayside", "issue", lamps.key);
   await page.setViewportSize({ height: 700, width: 1280 });
-  const field = card.getByLabel("Your answer");
+  const field = card.getByLabel("Reply or answer");
   for (const { asks, away, late, text } of [
     { asks: isAgentList, away: false, late: "Hal", text: "@" },
     { asks: isAgentList, away: true, late: "Hal", text: "@" },
@@ -402,7 +402,7 @@ test("rows that come together with a read of the conversation bring the longer l
   });
   const card = await answerCard(page, LONG_QUESTION);
   await page.setViewportSize({ height: 700, width: 1280 });
-  const field = card.getByLabel("Your answer");
+  const field = card.getByLabel("Reply or answer");
   const list = await openFresh(field, "@");
   await expect.poll(() => page.evaluate("heldReads()")).toBeGreaterThanOrEqual(2);
   await expect(list.getByRole("option", { name: "Hal" })).toHaveCount(0);
@@ -423,7 +423,7 @@ test("an arrow key brings the chosen row of an answer box's list back into sight
   const field = page
     .locator("#issue-conversation-panel")
     .getByTestId(`ask-${ask.id}`)
-    .getByLabel("Your answer");
+    .getByLabel("Reply or answer");
   await expect(field).toBeVisible();
   const chosen = highlightedRow(refPicker(page));
   const hidden = () => hiddenParts(chosen);

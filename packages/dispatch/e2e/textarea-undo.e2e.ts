@@ -389,7 +389,7 @@ test("issue page composer: a typed run after a refused Send is one undo step @we
   await expectPlainRun(browser, page, refusedIssueComposer);
 });
 
-for (const send of ["Answer over options", "Ask back", "Reply"] as const) {
+for (const send of ["Answer over options", "Reply on an open ask", "Reply"] as const) {
   // SLOW(>=2s): opens the ask's box in the Inbox, presses its refused send, then types and undoes.
   // If this test fails because it is brittle, delete it.
   test(`${send === "Reply" ? "ask reply" : "ask answer"}: a typed run after a refused ${send} is one undo step @webkit @firefox`, async ({

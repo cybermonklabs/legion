@@ -954,7 +954,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       PRESET_NAMES.verification,
       ASK_APPROVAL_WORDS.requested,
       ASK_LINE_WORDS.kind,
-      ASK_FORM_WORDS.ask_back,
+      ASK_FORM_WORDS.reply,
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];

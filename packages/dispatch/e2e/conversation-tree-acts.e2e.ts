@@ -331,7 +331,7 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
       `starting the answer moved nothing (${shape})`
     ).toBeLessThan(1);
     if (words !== "") await field.fill(words);
-    await field.press("Control+Enter");
+    await field.press("Control+Shift+Enter");
     const answer = rowOf(page, `ask/${id}/answer`);
     await expect(answer).toBeVisible();
     const answerLine = answer.locator("[data-tree-answer-line]");
@@ -409,7 +409,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       expect(await topOf(above), "the second line moved the row above").toBe(aboveTop);
       expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
 
-      await field.press("Control+Enter");
+      await field.press("Control+Shift+Enter");
       await expect(question.getByRole("alert")).toContainText("Dispatch refused the answer");
       await expect(field).toHaveValue(words);
       expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
@@ -419,7 +419,7 @@ for (const { height, line, touch, width } of FIELD_STATES) {
       );
 
       await page.unroute("**/api/v1/asks/*/answer");
-      await field.press("Control+Enter");
+      await field.press("Control+Shift+Enter");
       const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
       await expect(answer).toHaveText(words);
       await expect(field).toHaveCount(0);
@@ -493,7 +493,7 @@ test("tree-answer-tabs: an answer that takes the Threads count away leaves its r
   await question.getByRole("radio", { name: "Other" }).click();
   await expect(field).toBeFocused();
   await field.fill("Neither; at noon.");
-  await field.press("Control+Enter");
+  await field.press("Control+Shift+Enter");
   await expect(rowOf(page, `ask/${id}/answer`)).toBeVisible();
   await expect(bar.getByRole("tab", { exact: true, name: "Threads" })).toBeVisible();
   await expect(field).toHaveCount(0);
@@ -509,7 +509,7 @@ test("tree-answer-tabs: an answer that takes the Threads count away leaves its r
 });
 
 // SLOW(>=2s): one page load, answered with keys only.
-test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an option, the arrows move the choice, Enter puts the caret in the field and Ctrl+Enter sends; the views in tree mode carry no margin", async ({
+test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an option, the arrows move the choice, Enter puts the caret in the field and Ctrl+Shift+Enter sends the answer; the views in tree mode carry no margin", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -581,7 +581,7 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
     button.top < frame.box.bottom;
   expect(overlaps, "the frame runs into no part of the Answer button").toBe(false);
   await page.emulateMedia({ forcedColors: null });
-  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+Shift+Enter");
   await expect
     .poll(
       async () =>
@@ -1464,7 +1464,7 @@ for (const { touch, width } of ANSWER_WIDTHS) {
         expect(typed.lines, `the field holds ${lines} lines`).toBe(lines);
         const before = await topOf(below);
         await takeFrames(page);
-        await field.press("Control+Enter");
+        await field.press("Control+Shift+Enter");
         const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
         await expect(answer).toHaveText(words);
         await expect(field).toHaveCount(0);

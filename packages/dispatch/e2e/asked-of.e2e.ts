@@ -243,7 +243,7 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await selectRow(bobPage, moved.id);
     const bobCard = inboxPane(bobPage).getByTestId(`ask-${moved.id}`);
-    await bobCard.getByLabel("Your answer").fill("Read DISPATCH_ROLLOUT_FLAG.");
+    await bobCard.getByLabel("Reply or answer").fill("Read DISPATCH_ROLLOUT_FLAG.");
     await bobCard.getByRole("button", { name: "Answer", exact: true }).click();
     await handsOff(bobPage);
     await expect

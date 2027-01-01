@@ -131,7 +131,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
       await expect(reviewToggle).toBeVisible();
       await reviewToggle.click();
       const askCard = needsYouCards(page).getByTestId(`ask-${openAsk.id}`);
-      await askCard.getByLabel("Your answer").fill("Yes.");
+      await askCard.getByLabel("Reply or answer").fill("Yes.");
       await askCard.getByRole("button", { exact: true, name: "Answer" }).click();
       await expect
         .poll(() => getAsk(openAsk.id))

@@ -75,7 +75,7 @@ export async function refusedIssueComposer(page: Page): Promise<Locator> {
   return field;
 }
 
-const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
+const EMPTY_ANSWER_REFUSAL = "Write your answer first.";
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
 const ASK_OPTIONS = [{ label: "Ship" }, { label: "Hold" }];
 
@@ -88,7 +88,7 @@ interface AskSend {
 
 async function askSend(
   page: Page,
-  send: "Answer over options" | "free-text Answer" | "Ask back" | "Reply"
+  send: "Answer over options" | "free-text Answer" | "Reply on an open ask" | "Reply"
 ): Promise<AskSend> {
   const issue = await readIssue("Refused sends");
   if (send === "Reply") {
@@ -112,18 +112,20 @@ async function askSend(
   if (send === "Answer over options") {
     await card.getByRole("radio", { exact: true, name: "Other" }).check();
   }
-  const button = card.locator("[data-ask-action]");
-  await expect(button).toHaveText(send === "Ask back" ? "Ask back" : "Answer");
+  const button = card.locator(
+    send === "Reply on an open ask" ? "[data-ask-reply]" : "[data-ask-action]"
+  );
+  await expect(button).toHaveText(send === "Reply on an open ask" ? "Reply" : "Answer");
   return {
     button,
     card,
     field: card.locator("[data-ask-answer]"),
-    reason: send === "Ask back" ? EMPTY_DRAFT_REFUSAL : EMPTY_ANSWER_REFUSAL,
+    reason: send === "Reply on an open ask" ? EMPTY_DRAFT_REFUSAL : EMPTY_ANSWER_REFUSAL,
   };
 }
 
 export function refusedAskBox(
-  send: "Answer over options" | "Ask back" | "Reply"
+  send: "Answer over options" | "Reply on an open ask" | "Reply"
 ): (page: Page) => Promise<Locator> {
   return async (page) => {
     const { button, card, field, reason } = await askSend(page, send);

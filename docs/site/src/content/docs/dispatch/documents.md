@@ -322,7 +322,7 @@ accept or reject one.
 
 An ask block is a question written into the document itself, at the end of the section it is
 about. It shows as a card with its urgency and the word **Decision**, and its options as rows you
-can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Ask back**
+can pick. It is an ask like any other: it appears in your Inbox too, and an answer or **Reply**
 made in either place shows in both. Your answer is kept on the ask, not in the document's text:
 no version of the document holds your words or the options you chose. Answering, resolving or
 declining the ask, or closing or reopening its issue, writes one version of the document. When the

@@ -10,12 +10,12 @@ export interface AnswerPick {
 
 interface AnswerDraft extends AnswerPick {
   readonly text: string;
-  readonly questionBack: string | undefined;
+  readonly reply: string | undefined;
 }
 
 export const NO_PICK: AnswerPick = { held: false, other: false, selected: [] };
 
-const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, questionBack: undefined, text: "" };
+const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, reply: undefined, text: "" };
 
 export interface AnswerWords {
   readonly read: () => string;
@@ -36,7 +36,7 @@ const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
   empty: EMPTY_ANSWER_DRAFT,
   fields: (draft) => {
     const pick = { held: draft.held, other: draft.other, selected: draft.selected };
-    return draft.questionBack === undefined ? pick : { ...pick, questionBack: draft.questionBack };
+    return draft.reply === undefined ? pick : { ...pick, reply: draft.reply };
   },
   isEmpty: (draft) => draft.text === "" && !draft.other && draft.selected.length === 0,
   kept: (draft) => draft.text,
@@ -45,14 +45,19 @@ const ANSWER_DRAFTS: DraftKind<AnswerDraft> = {
       entry.held === true ||
       (text !== "" && entry.other === undefined && entry.selected === undefined),
     other: entry.other === true,
-    questionBack: typeof entry.questionBack === "string" ? entry.questionBack : undefined,
+    reply:
+      typeof entry.reply === "string"
+        ? entry.reply
+        : typeof entry.questionBack === "string"
+          ? entry.questionBack
+          : undefined,
     selected: Array.isArray(entry.selected)
       ? entry.selected.filter((label): label is string => typeof label === "string")
       : [],
     text,
   }),
   same: (left, right) =>
-    left.text === right.text && left.questionBack === right.questionBack && samePick(left, right),
+    left.text === right.text && left.reply === right.reply && samePick(left, right),
 };
 
 const store = draftStore("answer", ANSWER_DRAFTS);
@@ -68,12 +73,11 @@ export function answerDraft(askId: string): string {
 function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDraft {
   const text = nextOf(next, current.text);
   if (text === current.text) return current;
-  const questionBack =
-    text.trim() === (current.questionBack ?? current.text).trim() ? current.questionBack : "";
+  const reply = text.trim() === (current.reply ?? current.text).trim() ? current.reply : "";
   return {
     ...current,
     held: current.held && text.trim() === current.text.trim(),
-    questionBack,
+    reply,
     text,
   };
 }
@@ -115,19 +119,17 @@ export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): 
   });
 }
 
-export function useAnswerQuestionBack(askId: string): string | undefined {
-  return store.useSelected(askId, (draft) => draft.questionBack);
+export function useAnswerReply(askId: string): string | undefined {
+  return store.useSelected(askId, (draft) => draft.reply);
 }
 
-export function markAnswerQuestionBack(askId: string, words: string): void {
-  store.set(askId, (current) =>
-    current.text === words ? { ...current, questionBack: words } : current
-  );
+export function markAnswerReply(askId: string, words: string): void {
+  store.set(askId, (current) => (current.text === words ? { ...current, reply: words } : current));
 }
 
-export function clearAnswerQuestionBack(askId: string, sent: string, login?: string): void {
+export function clearAnswerReply(askId: string, sent: string, login?: string): void {
   const clear = (current: AnswerDraft): AnswerDraft =>
-    current.questionBack?.trim() === sent.trim() ? { ...current, questionBack: "" } : current;
+    current.reply?.trim() === sent.trim() ? { ...current, reply: "" } : current;
   if (login === undefined) store.set(askId, clear);
   else store.updateKept(login, askId, clear);
 }

@@ -152,7 +152,13 @@ export async function expectSent(
     (answer) =>
       answer.request().method() === "POST" && new URL(answer.url()).pathname.endsWith(endpoint)
   );
-  await field.press(sendsOnEnter(box) ? "Enter" : "ControlOrMeta+Enter");
+  await field.press(
+    sendsOnEnter(box)
+      ? "Enter"
+      : box === "ask answer"
+        ? "ControlOrMeta+Shift+Enter"
+        : "ControlOrMeta+Enter"
+  );
   expect((await response).ok()).toBe(true);
   await expect.poll(readSent).toContain(markdown);
 }

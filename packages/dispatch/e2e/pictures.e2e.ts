@@ -123,7 +123,7 @@ test("a picture pasted into an ask's answer shows inline in the answer", async (
     const page = await alice.newPage();
     await page.goto("/");
     const card = page.getByTestId(`ask-${ask.id}`);
-    const answer = card.getByLabel("Your answer");
+    const answer = card.getByLabel("Reply or answer");
 
     const uploaded = posted(page, `/api/v1/issues/${issue.key}/artifacts`);
     await pastePicture(answer, "screen.png");

@@ -2450,7 +2450,7 @@ async function sendFromFoot(
 ): Promise<void> {
   const box = foot.getByRole("textbox").first();
   const send = await boxOf(
-    foot.getByRole("button", { name: /^(Ask back|Reply|Send)$/ }).first(),
+    foot.getByRole("button", { name: /^(Reply|Send)$/ }).first(),
     "the send button"
   );
   const gate = Promise.withResolvers<void>();

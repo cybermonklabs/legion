@@ -3369,7 +3369,7 @@ interface AskCardControl {
 
 function answerBoxOf(scope: CardScope): HTMLTextAreaElement {
   return scope.getByRole("textbox", {
-    name: /^(Your answer|Ask a question back)$/,
+    name: "Reply or answer",
   }) as HTMLTextAreaElement;
 }
 
@@ -3377,17 +3377,17 @@ async function radioOf(scope: CardScope, name: string): Promise<HTMLInputElement
   return (await scope.findByRole("radio", { name })) as HTMLInputElement;
 }
 
-function askBackOf(scope: CardScope): HTMLElement {
-  return scope.getByRole("button", { name: "Ask back" });
+function replyOf(scope: CardScope): HTMLElement {
+  return scope.getByRole("button", { name: "Reply" });
 }
 
-async function offerToAskBack(
+async function offerReplyInstead(
   scope: CardScope,
   user: UserEvent
 ): Promise<{ anyway: HTMLElement; instead: HTMLElement }> {
   await user.type(answerBoxOf(scope), "Which path is safer?");
-  await user.keyboard("{Control>}{Enter}{/Control}");
-  const instead = await scope.findByRole("button", { name: "Ask back instead" });
+  await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
+  const instead = await scope.findByRole("button", { name: "Reply instead" });
   expect(document.activeElement).toBe(instead);
   return { anyway: scope.getByRole("button", { name: "Answer with it anyway" }), instead };
 }
@@ -3415,18 +3415,35 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     again: async (scope, user, control) => {
       await user.keyboard("more");
       expect(answerBoxOf(scope).value).toBe("Ship it after the freeze");
-      await user.keyboard("{Control>}{Enter}{/Control}");
+      await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
       expect(document.activeElement).toBe(control);
     },
     ask: { options: [] },
-    name: "answer box",
+    name: "answer box, with Ctrl+Shift+Enter,",
     press: async (scope, user) => {
       const box = answerBoxOf(scope);
       await user.type(box, "Ship it after the freeze");
-      await user.keyboard("{Control>}{Enter}{/Control}");
+      await user.keyboard("{Control>}{Shift>}{Enter}{/Shift}{/Control}");
       return box;
     },
     write: "answer",
+  },
+  {
+    again: async (scope, user, control) => {
+      await user.keyboard("more");
+      expect(answerBoxOf(scope).value).toBe("Stage it before the release");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(document.activeElement).toBe(control);
+    },
+    keepsFocusOnLanding: true,
+    name: "answer box, with Ctrl+Enter,",
+    press: async (scope, user) => {
+      const box = answerBoxOf(scope);
+      await user.type(box, "Stage it before the release");
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      return box;
+    },
+    write: "clarification",
   },
   {
     again: pressEnter,
@@ -3472,24 +3489,24 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
   {
     again: pressEnter,
     keepsFocusOnLanding: true,
-    name: "Ask back",
+    name: "Reply",
     press: async (scope, user) => {
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = askBackOf(scope);
+      const reply = replyOf(scope);
       act(() => {
-        askBack.focus();
+        reply.focus();
       });
       await user.keyboard("{Enter}");
-      return askBack;
+      return reply;
     },
     write: "clarification",
   },
   {
     again: pressEnter,
     ask: { options: [] },
-    name: "Ask back instead",
+    name: "Reply instead",
     press: async (scope, user) => {
-      const { instead } = await offerToAskBack(scope, user);
+      const { instead } = await offerReplyInstead(scope, user);
       await user.keyboard("{Enter}");
       return instead;
     },
@@ -3500,7 +3517,7 @@ const ASK_CARD_CONTROLS: readonly AskCardControl[] = [
     ask: { options: [] },
     name: "Answer with it anyway",
     press: async (scope, user) => {
-      const { anyway } = await offerToAskBack(scope, user);
+      const { anyway } = await offerReplyInstead(scope, user);
       anyway.focus();
       await user.keyboard("{Enter}");
       return anyway;
@@ -3775,7 +3792,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
   }
 });
 
-test("inside NoTooltips Ask back keeps the focus until the ask is read again", async () => {
+test("inside NoTooltips Reply keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
@@ -3789,18 +3806,18 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       const scope = within(view.container);
       await settleReads();
       await user.type(answerBoxOf(scope), "Stage it before the release");
-      const askBack = askBackOf(scope);
+      const reply = replyOf(scope);
       act(() => {
-        askBack.focus();
+        reply.focus();
       });
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
-      expectRefusedHoldingFocus(askBack);
+      expectRefusedHoldingFocus(reply);
       await user.keyboard("{Enter}");
       await settleReads();
       expect(createComment).toHaveBeenCalledTimes(1);
-      expectRefusedHoldingFocus(askBack);
+      expectRefusedHoldingFocus(reply);
 
       focus.start();
       const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
@@ -3808,28 +3825,28 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
       );
       expect(answerBoxOf(scope).value).toBe("");
       if (surface === "inside") {
-        expectRefusedHoldingFocus(askBack);
+        expectRefusedHoldingFocus(reply);
         await user.keyboard("{Enter}");
         await settleReads();
         expect(createComment).toHaveBeenCalledTimes(1);
-        expectRefusedHoldingFocus(askBack);
+        expectRefusedHoldingFocus(reply);
         expectAnswerBoxReadOnly(scope);
         expect(focus.moved).toHaveLength(0);
       } else {
-        expectRefusedHoldingFocus(askBack);
-        expect(askBack.hasAttribute("readonly")).toBe(false);
-        expect(askBack.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
+        expectRefusedHoldingFocus(reply);
+        expect(reply.hasAttribute("readonly")).toBe(false);
+        expect(reply.closest("fieldset")?.hasAttribute("aria-disabled") ?? false).toBe(false);
         expect(focus.moved).toHaveLength(0);
       }
 
       answerReread(threadOf(ask));
-      await waitFor(() => expect(askBack.getAttribute("aria-describedby")).not.toBeNull());
+      await waitFor(() => expect(reply.getAttribute("aria-describedby")).not.toBeNull());
       await settleReads();
-      expectRefusedHoldingFocus(askBack);
+      expectRefusedHoldingFocus(reply);
       expect(
-        document.getElementById(askBack.getAttribute("aria-describedby") ?? "")?.textContent
+        document.getElementById(reply.getAttribute("aria-describedby") ?? "")?.textContent
       ).toBe(ASK_FORM_WORDS.refused.empty);
-      expect(document.activeElement).toBe(askBack);
+      expect(document.activeElement).toBe(reply);
       expect(focus.moved).toHaveLength(0);
       expect(createComment).toHaveBeenCalledTimes(1);
     } finally {
@@ -3841,7 +3858,7 @@ test("inside NoTooltips Ask back keeps the focus until the ask is read again", a
   }
 });
 
-test("inside NoTooltips Ask back instead keeps the focus until the ask is read again", async () => {
+test("inside NoTooltips Reply instead keeps the focus until the ask is read again", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const unemulate = emulateChromiumFocusFixup();
@@ -3855,7 +3872,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
       const scope = within(view.container);
       const row = scope.getByTestId("ask-row");
       await settleReads();
-      const { anyway, instead } = await offerToAskBack(scope, user);
+      const { anyway, instead } = await offerReplyInstead(scope, user);
       await user.keyboard("{Enter}");
       await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
       await settleReads();
@@ -3899,7 +3916,7 @@ test("inside NoTooltips Ask back instead keeps the focus until the ask is read a
 
 test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the ask is read again", async () => {
   const user = userEvent.setup();
-  for (const attempt of ["first", "after a refused question back"] as const) {
+  for (const attempt of ["first", "after a refused reply"] as const) {
     const unemulate = emulateChromiumFocusFixup();
     const ask = openAsk({ id: `ask-b-${attempt === "first" ? "first" : "retry"}`, options: [] });
     const reads = askReads(ask);
@@ -3922,7 +3939,7 @@ test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the
     try {
       const scope = within(view.container);
       await settleReads();
-      const { anyway } = await offerToAskBack(scope, user);
+      const { anyway } = await offerReplyInstead(scope, user);
       await user.tab();
       expect(document.activeElement).toBe(anyway);
       if (attempt !== "first") {
@@ -3950,7 +3967,7 @@ test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the
       await waitFor(() => expect(anyway.isConnected).toBe(false));
       await settleReads();
       await afterFrameAndTasks();
-      expect(document.activeElement).toBe(scope.getByRole("button", { name: "Answer" }));
+      expect(document.activeElement).toBe(replyOf(scope));
     } finally {
       createComment.mockRestore();
       undraw(view);
@@ -3959,7 +3976,7 @@ test("inside NoTooltips `b` on Answer with it anyway hands the focus on once the
   }
 });
 
-test("outside NoTooltips AskCard sends an answer pressed while the ask is read again after a question back", async () => {
+test("outside NoTooltips AskCard sends an answer pressed while the ask is read again after a reply", async () => {
   const user = userEvent.setup();
   for (const surface of ["inside", "outside"] as const) {
     const ask = openAsk({ id: `ask-${surface}` });

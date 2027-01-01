@@ -1,5 +1,5 @@
 /** @stack real
- *  Answer, Ask back and Reply are writes the rows re-read, the picked session's message is read
+ *  Answer, an ask's Reply and a thread's Reply are writes the rows re-read, the picked session's message is read
  *  back from the fake Envoy, and the decision-block rows answer inside the live document. */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
@@ -16,7 +16,7 @@ import {
   resolveAsk,
 } from "./api";
 import { expectHosted } from "./ask-blocks-rows";
-import { sendAskBack } from "./ask-card";
+import { sendAskReply } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { setDefaultFont } from "./default-font";
 import {
@@ -55,7 +55,7 @@ const PLANNER_TARGET = `session:${sessionIds.planner}`;
 
 const asker = asSession(planner);
 
-const EMPTY_ANSWER_REFUSAL = "Pick an option or write an answer.";
+const EMPTY_ANSWER_REFUSAL = "Write your answer first.";
 const EMPTY_DRAFT_REFUSAL = "Write something first.";
 
 test.beforeEach(async () => {
@@ -357,7 +357,7 @@ test("a decision block draws the same header fields as the ask's other places, w
   }
 });
 
-test("a session picked in an Inbox ask's answer area goes out on Ask back, and an answer keeps it as a link @phone", async ({
+test("a session picked in an Inbox ask's answer area goes out on Reply, and an answer keeps it as a link @phone", async ({
   browser,
 }) => {
   const { ask, issue } = await seedOpenAsk();
@@ -368,10 +368,10 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const field = card.getByLabel("Your answer");
+    const field = card.getByLabel("Reply or answer");
     await pickPlanner(field, "Ask ");
 
-    await sendAskBack(card);
+    await sendAskReply(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -396,7 +396,7 @@ test("a session picked in an Inbox ask's answer area goes out on Ask back, and a
   }
 });
 
-test("a decision block's answer area picks a session the same way and asks back with it @phone", async ({
+test("a decision block's answer area picks a session the same way and replies with it @phone", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -413,10 +413,10 @@ test("a decision block's answer area picks a session the same way and asks back 
     await page.goto(`/issues/${issue.key}`);
     const block = documentEditor(page).locator('[data-dispatch-ask-block="decide"]');
     const card = await expectHosted(block);
-    const field = card.getByLabel("Ask a question back");
+    const field = card.getByLabel("Reply or answer");
     await pickPlanner(field, "Ask ");
 
-    await sendAskBack(card);
+    await sendAskReply(card);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: blockAsk.id, body: `Ask ${plannerMention}` }]);
@@ -431,7 +431,9 @@ test("a decision block's answer area picks a session the same way and asks back 
 function referenceFields(page: Page, issueKey: string, askId: string) {
   return [
     {
-      field: viewPanel(page, "Conversation").getByTestId(`ask-${askId}`).getByLabel("Your answer"),
+      field: viewPanel(page, "Conversation")
+        .getByTestId(`ask-${askId}`)
+        .getByLabel("Reply or answer"),
       path: `/issues/${issueKey}/conversation`,
       where: "the answer box",
     },
@@ -602,8 +604,8 @@ test("the Conversation tab's copy of an ask, and the reply box under an answered
     const conversation = viewPanel(page, "Conversation");
 
     const openCard = conversation.getByTestId(`ask-${ask.id}`);
-    await pickPlanner(openCard.getByLabel("Your answer"), "Ask ");
-    await sendAskBack(openCard);
+    await pickPlanner(openCard.getByLabel("Reply or answer"), "Ask ");
+    await sendAskReply(openCard);
     await expect
       .poll(() => comments.map((write) => write.input))
       .toEqual([{ ask_id: ask.id, body: `Ask ${plannerMention}` }]);
@@ -661,7 +663,7 @@ test("an ask draft keeps its picked mention when its box closes and opens again 
   }
 });
 
-test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothing @phone", async ({
+test("Answer, an ask's Reply and a thread's Reply refuse an empty box in place, sending nothing @phone", async ({
   browser,
 }) => {
   const { ask, issue } = await seedOpenAsk();
@@ -693,37 +695,26 @@ test("Answer, Ask back and Reply refuse an empty ask box in place, sending nothi
       card.getByRole("button", { exact: true, name: "Answer" }),
       EMPTY_ANSWER_REFUSAL
     );
-    await card.locator("[data-ask-menu-button]").click();
-    const askBackItem = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
-    await expect(askBackItem).toHaveAttribute("aria-disabled", "true");
-    await expect(askBackItem).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    await askBackItem.focus();
-    await expect(askBackItem).toBeFocused();
-    await askBackItem.press("Enter");
-    await expect(askBackItem).toBeFocused();
-    await askBackItem.click({ force: true });
-    await expect(askBackItem).toBeFocused();
-    await expect(page.locator("[data-ask-menu]")).toBeVisible();
-    await page.keyboard.press("Escape");
+    await expectRefused(card.locator("[data-ask-reply]"), EMPTY_DRAFT_REFUSAL);
     await spendPageClock(
       page,
       500,
       () => JSON.stringify({ answers, comments }),
       JSON.stringify({ answers: [], comments: [] }),
-      "a refused Answer or Ask back sent a write"
+      "a refused Answer or Reply sent a write"
     );
     expect(answers).toEqual([]);
     expect(comments).toEqual([]);
 
     await expect(card.locator("[data-ask-action]")).toHaveText("Answer");
-    const field = card.getByLabel("Your answer");
+    const field = card.getByLabel("Reply or answer");
     await field.fill("Ship it.");
     const landed = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
         new URL(response.url()).pathname === `/api/v1/asks/${ask.id}/answer`
     );
-    await field.press("ControlOrMeta+Enter");
+    await field.press("ControlOrMeta+Shift+Enter");
     await expect
       .poll(() => answers.map((write) => write.input))
       .toEqual([{ expected_edited_at: null, selected: [], text: "Ship it." }]);
@@ -782,17 +773,19 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
     const answers = watchWrites(page, "POST", `/api/v1/asks/${ask.id}/answer`);
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const field = card.getByLabel("Your answer");
+    const field = card.getByLabel("Reply or answer");
     await field.fill("See");
     await pasteFile(field, "notes.md", "the notes");
     const line = `dispatch://${issue.key}/artifact/notes-md`;
     await expect(field).toHaveValue(`See ${line}`);
     await field.press("ControlOrMeta+Enter");
     await expect
-      .poll(() => answers.map((write) => write.input))
-      .toEqual([{ expected_edited_at: null, selected: [], text: `See ${line}` }]);
+      .poll(() => comments.map((write) => write.input))
+      .toEqual([{ ask_id: ask.id, body: `See ${line}` }]);
+    expect(answers).toEqual([]);
 
-    await gotoOnceAnswerSettles(page, ask.id, `/issues/${issue.key}/conversation`);
+    await expect.poll(() => keptWrites(page), { message: "a write the page shows is out" }).toBe(0);
+    await page.goto(`/issues/${issue.key}/conversation`);
     const turn = conversationTurn(page, decided.id);
     await turn.getByRole("button", { name: "Write a reply" }).click();
     const replyField = turn.getByLabel("Reply");
@@ -803,7 +796,11 @@ test("a file pasted into an ask's answer box and into its reply box adds its lin
     await replyField.press("ControlOrMeta+Enter");
     await expect
       .poll(() => comments.map((write) => write.input))
-      .toEqual([{ ask_id: decided.id, body: `And ${second}` }]);
+      .toEqual([
+        { ask_id: ask.id, body: `See ${line}` },
+        { ask_id: decided.id, body: `And ${second}` },
+      ]);
+    expect(answers).toEqual([]);
   } finally {
     await alice.close();
   }
@@ -827,7 +824,7 @@ test("the open picker owns the arrows and Enter inside an Inbox ask card @phone"
     const page = await alice.newPage();
     await page.goto("/");
     const card = await askCard(page, ask.id);
-    const field = card.getByLabel("Your answer");
+    const field = card.getByLabel("Reply or answer");
     const list = await openRefPicker(field, "@plan");
     const option = list.getByRole("option", { name: /^Planner\b/ });
     const next = list.getByRole("option", { name: /^Planning assistant\b/ });
@@ -979,20 +976,32 @@ async function sendFromOwnBox(
   id: string,
   where: string
 ): Promise<void> {
-  await outer
+  const words = "Left, for the mirror.";
+  const box = outer
     .locator("[data-ask-answer]:not([data-ask-documents] [data-ask-answer])")
-    .first()
-    .fill("Left, for the mirror.");
+    .first();
+  await box.fill(words);
   await page.keyboard.press("ControlOrMeta+Enter");
   await expect
+    .poll(
+      async () => {
+        const read = await getAsk(id);
+        return { last: (read.replies ?? []).at(-1)?.body, state: read.ask.state };
+      },
+      { message: `${where}: the check sees Ctrl+Enter send the opened decision's words as a reply` }
+    )
+    .toEqual({ last: words, state: "open" });
+  await box.focus();
+  await page.keyboard.press("ControlOrMeta+Shift+Enter");
+  await expect
     .poll(() => stateOf(id), {
-      message: `${where}: the check sees Ctrl+Enter send the opened decision`,
+      message: `${where}: the check sees Ctrl+Shift+Enter send the opened decision's answer`,
     })
     .toBe("answered");
 }
 
 // SLOW(>=2s): two decision blocks indexed out of a live document, opened in the Inbox and in the drawer.
-test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's document act on that decision alone @phone", async ({
+test("Enter, Ctrl+Enter, Ctrl+Shift+Enter and a digit in a decision drawn in another decision's document act on that decision alone @phone", async ({
   browser,
 }) => {
   const ids = await seedNestedDecisions();
@@ -1012,6 +1021,8 @@ test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's do
     expect(await heldCard(page), `${where}: Enter on the other decision's option`).toBe(ids.inner);
     await innerOption.focus();
     await page.keyboard.press("ControlOrMeta+Enter");
+    await innerOption.focus();
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
     await innerOption.focus();
     await page.keyboard.press("2");
     await expect(

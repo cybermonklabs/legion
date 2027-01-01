@@ -169,7 +169,7 @@ function shownReason(button: HTMLElement): string | null {
   return line === null || line.classList.contains("sr-only") ? null : line.textContent;
 }
 
-test("Ask back posts the picked session as a mention, and Answer sends a draft that names one", async () => {
+test("Reply posts the picked session as a mention, and Answer sends a draft that names one", async () => {
   const input = ask();
   const posted: CreateCommentInput[] = [];
   const answered: unknown[] = [];
@@ -185,10 +185,9 @@ test("Ask back posts the picked session as a mention, and Answer sends a draft t
 
   try {
     const user = userEvent.setup();
-    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const field = (await view.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     await pickPlanner(view, field, "Ask ");
-    await user.click(view.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(view.getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0]).toEqual({ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` });
 
@@ -221,7 +220,7 @@ test("opening the ask's @ picker reads the registry again, so a session started 
   );
 
   try {
-    const field = (await view.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const field = (await view.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     expect(listAgents).not.toHaveBeenCalled();
     const user = userEvent.setup();
     await user.click(field);
@@ -243,17 +242,16 @@ test("a draft whose box closes and opens again still posts its picked mention", 
   });
   const card = <AskCard ask={input} getAskThread={async () => thread(input)} />;
   const first = renderWithClient(card);
-  const field = (await first.findByLabelText("Your answer")) as HTMLTextAreaElement;
+  const field = (await first.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
   await pickPlanner(first, field, "Ask ");
   first.unmount();
 
   const second = renderWithClient(card);
   try {
     const user = userEvent.setup();
-    const reopened = (await second.findByLabelText("Your answer")) as HTMLTextAreaElement;
+    const reopened = (await second.findByLabelText("Reply or answer")) as HTMLTextAreaElement;
     expect(reopened.value).toBe(`Ask ${PLANNER_MENTION}`);
-    await user.click(second.getByRole("button", { name: "More actions" }));
-    await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
+    await user.click(second.getByRole("button", { name: "Reply" }));
     await waitFor(() =>
       expect(posted).toEqual([{ ask_id: "ask-1", body: `Ask ${PLANNER_MENTION}` }])
     );
@@ -303,7 +301,7 @@ test("the reply box under an answered ask posts the picked session as a mention"
   }
 });
 
-test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps the focus", async () => {
+test("an empty answer area refuses Answer and Reply, sends nothing, and keeps the focus", async () => {
   const user = userEvent.setup();
   const input = ask();
   const answered: unknown[] = [];
@@ -319,21 +317,24 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
   const view = renderWithClient(<AskCard ask={input} getAskThread={async () => thread(input)} />);
 
   try {
-    await view.findByLabelText("Your answer");
-    const field = view.getByLabelText("Your answer") as HTMLTextAreaElement;
+    await view.findByLabelText("Reply or answer");
+    const field = view.getByLabelText("Reply or answer") as HTMLTextAreaElement;
     const answer = view.getByRole("button", { name: "Answer" });
-    expect(answer.getAttribute("title")).toBe(ASK_FORM_WORDS.refused.answer);
-    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
-    expect(view.queryByText(ASK_FORM_WORDS.refused.answer, { ignore: ".sr-only" })).toBe(null);
+    const reply = view.getByRole("button", { name: "Reply" });
+    const noWords = ASK_FORM_WORDS.answer_refused.no_words;
+    expect(answer.getAttribute("title")).toBe(noWords);
+    expect(answer).toHaveAccessibleDescription(noWords);
+    expect(view.queryByText(noWords, { ignore: ".sr-only" })).toBe(null);
     await user.click(field);
     await user.keyboard("{Control>}{Enter}{/Control}");
-    await waitFor(() => expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer));
+    await waitFor(() => expect(shownReason(reply)).toBe(EMPTY_DRAFT_REFUSAL));
+    expect(posted).toEqual([]);
     act(() => answer.focus());
     // A press on a control the refusal already holds, which user-event will not perform.
     fireEvent.click(answer);
     expect(document.activeElement).toBe(answer);
-    expect(shownReason(answer)).toBe(ASK_FORM_WORDS.refused.answer);
-    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
+    expect(shownReason(answer)).toBe(noWords);
+    expect(answer).toHaveAccessibleDescription(noWords);
     expect(answered).toEqual([]);
     // its description, and the line waits for a press of its own.
     fireEvent.change(field, { target: { value: "Ship" } });
@@ -341,23 +342,18 @@ test("an empty answer area refuses Answer and Ask back, sends nothing, and keeps
     fireEvent.change(field, { target: { value: "" } });
     await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
     expect(shownReason(answer)).toBe(null);
-    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
+    expect(answer).toHaveAccessibleDescription(noWords);
 
-    // nothing.
-    await user.click(view.getByRole("button", { name: "More actions" }));
-    const askBack = await within(document.body).findByRole("menuitem", { name: "Ask back" });
-    expect(askBack.getAttribute("aria-disabled")).toBe("true");
-    expect(askBack).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
-    fireEvent.click(askBack);
+    expect(reply.getAttribute("aria-disabled")).toBe("true");
+    expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
+    fireEvent.click(reply);
     expect(posted).toEqual([]);
-    await user.keyboard("{Escape}");
-    // Answer's own line is still the one the draft's change takes away.
     fireEvent.change(field, { target: { value: "Ship" } });
-    await waitFor(() => expect(answer.hasAttribute("aria-disabled")).toBe(false));
+    await waitFor(() => expect(reply.hasAttribute("aria-disabled")).toBe(false));
     fireEvent.change(field, { target: { value: "" } });
-    await waitFor(() => expect(answer.getAttribute("aria-disabled")).toBe("true"));
-    expect(shownReason(answer)).toBe(null);
-    expect(answer).toHaveAccessibleDescription(ASK_FORM_WORDS.refused.answer);
+    await waitFor(() => expect(reply.getAttribute("aria-disabled")).toBe("true"));
+    expect(shownReason(reply)).toBe(null);
+    expect(reply).toHaveAccessibleDescription(EMPTY_DRAFT_REFUSAL);
   } finally {
     view.unmount();
   }
@@ -378,7 +374,7 @@ test("Answer with it anyway sends a draft another card put a mention in", async 
   );
 
   try {
-    const fields = (await view.findAllByLabelText("Your answer")) as HTMLTextAreaElement[];
+    const fields = (await view.findAllByLabelText("Reply or answer")) as HTMLTextAreaElement[];
     const [asking, other] = fields;
     if (asking === undefined || other === undefined) throw new Error("expected two answer boxes");
     const user = userEvent.setup();

@@ -22,7 +22,7 @@ const RESERVED_HEADER = 320;
 async function recordScrollCalls(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const calls: unknown[] = [];
-    Object.assign(window, { __testerAskBackScrollCalls: calls });
+    Object.assign(window, { __testerReplyScrollCalls: calls });
     const note = (fn: string, args: unknown[]) =>
       calls.push({
         args: JSON.stringify(args).slice(0, 120),
@@ -82,7 +82,7 @@ function rowTop(page: Page, turnKey: string): Promise<number | null> {
 
 async function stage(page: Page, name: string, askId: string) {
   const at = await page.evaluate((id) => {
-    const record = "__testerAskBackScrollCalls" in window ? window.__testerAskBackScrollCalls : [];
+    const record = "__testerReplyScrollCalls" in window ? window.__testerReplyScrollCalls : [];
     const calls = Array.isArray(record) ? record.splice(0) : [];
     const composer = document.querySelector('[aria-label="Comment composer"]');
     return {
@@ -97,7 +97,7 @@ async function stage(page: Page, name: string, askId: string) {
       scrollY: window.scrollY,
     };
   }, askId);
-  console.log(`TESTER-ASKBACK-STAGE ${test.info().project.name} ${name} ${JSON.stringify(at)}`);
+  console.log(`TESTER-REPLY-STAGE ${test.info().project.name} ${name} ${JSON.stringify(at)}`);
   return at;
 }
 
@@ -106,7 +106,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
-  await createProject({ key: "QRMT", name: "Ask back remount probe" });
+  await createProject({ key: "QRMT", name: "Reply remount probe" });
   const issue = await createIssue({
     assignee: "alice",
     project: "QRMT",
@@ -153,13 +153,13 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await answer.fill(QUESTION_DRAFT);
     await expect(answer).toBeFocused();
     await expect(answer).toHaveValue(QUESTION_DRAFT);
-    await page.keyboard.press("ControlOrMeta+Enter");
-    const askBack = turn.getByRole("button", { name: "Ask back instead", exact: true });
+    await page.keyboard.press("ControlOrMeta+Shift+Enter");
+    const replyInstead = turn.getByRole("button", { name: "Reply instead", exact: true });
     await expect(
       turn.getByRole("group", { name: "Your answer reads as a question", exact: true })
     ).toBeVisible();
-    await expect(askBack).toBeVisible();
-    await expect(askBack).toBeFocused();
+    await expect(replyInstead).toBeVisible();
+    await expect(replyInstead).toBeFocused();
 
     const header = page.getByTestId("issue-header");
     const editTitle = header.getByRole("button", { name: "Edit title", exact: true });
@@ -234,7 +234,7 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     await nextFrames(page);
     await page.evaluate(() => {
       const moves: string[] = [];
-      Object.assign(window, { __testerAskBackRemountMoves: moves });
+      Object.assign(window, { __testerReplyRemountMoves: moves });
       document.addEventListener(
         "focusin",
         (event) => {
@@ -305,20 +305,20 @@ test("tester probe reopening an ask after an unrelated live focus loss leaves fo
     const reopened = await stage(page, "S3-after-reopen", ask.id);
     const observed = await page.evaluate(() => {
       if (
-        !("__testerAskBackRemountMoves" in window) ||
-        !Array.isArray(window.__testerAskBackRemountMoves)
+        !("__testerReplyRemountMoves" in window) ||
+        !Array.isArray(window.__testerReplyRemountMoves)
       ) {
         throw new Error("the probe did not install its focus recorder");
       }
       return {
         focused: `${document.activeElement?.tagName}#${document.activeElement?.id} ${document.activeElement?.textContent?.trim().slice(0, 80) ?? ""}`,
-        moves: window.__testerAskBackRemountMoves,
+        moves: window.__testerReplyRemountMoves,
         window: [window.scrollX, window.scrollY],
       };
     });
     const moved = (rowAfter ?? Number.NaN) - (rowBefore ?? Number.NaN);
     console.log(
-      "TESTER-ASKBACK-REMOUNT " +
+      "TESTER-REPLY-REMOUNT " +
         testInfo.project.name +
         " " +
         JSON.stringify({ ...observed, readerRow: rowKey, rowBefore, rowAfter, moved })
