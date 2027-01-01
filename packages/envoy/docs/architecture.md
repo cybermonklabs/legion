@@ -258,7 +258,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Only a server whose max payload is smaller than the notice's fixed fields, its subject and the relay's headers meets that, and it is the one case in which the session is told nothing: the frame fails as any failed publish does, the relay restarts at the consumer's ack floor, and the message stays unacknowledged and comes first again, so it holds back the messages after it.
   A notice whose publish fails is the frame's failure too, and the relay restarts at the ack floor the same way.
   The listener's own checks leave a frame its room ("Send and publish answers"), and a webhook delivery past that room is refused `422`, as one past the max payload is (`failureOutcome`, `internal/webhook/webhook.go`).
-  The writes that keep the stream's bound alone, which `bus.RelayFrameHeaderBytes` names for a message stored on its own subject, can still store a message in that band, and so can an older build or a max payload the server has since lowered; each such message reaches its session whole where its own frame fits, and as the notice where it does not.
+  The writes that keep the stream's bound alone, which `bus.RelayFrameHeaderBytes` names for a message stored on its own subject, can still store a message in that band, and so can an older build or a max payload the server has since lowered; each such message reaches its session as the notice.
 
 - A copy too large for required headers: each forward and keep of the listener names, in `Envoy-Origin-Subject`, the subject its message was first published on ("Each forward and keep", below), and one rule in the bus weighs the stored copy with that header at every store and at the publish route's check of a forward (`fitHeader`, `internal/bus/origin_fit.go`).
   Where only that header takes the stored copy past the max payload, the listener stores the copy without it, writes a WARN line and counts it on `envoy_origin_headers_dropped_total{path,source}`: the message goes where it would go with no header, and a reader then judges the copy by the subject it is stored on.
@@ -2271,11 +2271,9 @@ A gap is a notice to a session that messages may be missing, not a count of lost
    Where such a start and an older gap both wait for that frame, the frame has the key of the start.
    A gap that a start or a create of the relay read waits for that frame too, and each is judged by itself, at the position and first sequence where it was found (`startNotice`).
    It ends with the relay where the relay ends before that frame: `gap` counts the notices sent, and a session that sends a resume point is told by its registration.
-   A frame that has no room for its gap, and has room for its message without it, goes out without it: the gap waits for the next frame, and counts there alone (`takeGapOff`).
    The notice a message too large to frame goes out as carries the frame's headers, `Envoy-Gap` among them, and tells its gap as a frame does, counted once at its publish (`gapNotices.frameSent`).
    A pause probe sends the frame again, with the notice it told, and counts that notice no second time (`sendProbe`).
    A probe counts what no copy of its frame has told yet: a repository mark that came since, or a keyed notice that the copies before it were too large for.
-   A mark that came since waits for the next frame where the probe has no room for it, and a gap that a copy before the probe carried stays on the probe.
 
 3. The edge's repository mark: a frame with `Envoy-Gap-Reason: repository_withheld`.
 
@@ -2350,10 +2348,10 @@ A role claim's rewrite of the entry keeps it.
 While the session has no entry, no notice ends as told.
 In a rolling deploy, a listener of an earlier build keeps what the entry said of the client before, until the session registers with a listener that knows the field.
 
-The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without its notice: without the key, and with `Envoy-Gap` only where it also carries the edge's repository mark and has room for that.
+The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without its notice: without the key, and with `Envoy-Gap` only where it also carries the edge's repository mark.
 The session's next registration repeats the notice.
 A frame loses its notice in the same way once the session may no longer read it, or has confirmed it.
-The front's gap goes with the notice, since its key tells it again; a client that does not confirm has no key, so its frame keeps that gap (`gapWithoutNotice`), or the next frame does where it has no room for it.
+The front's gap goes with the notice, since its key tells it again; a client that does not confirm has no key, so its frame keeps that gap (`gapWithoutNotice`).
 
 #### The resume point's gap
 
