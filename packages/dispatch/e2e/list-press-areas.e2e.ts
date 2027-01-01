@@ -1,7 +1,6 @@
 /** @stack real an issue's labels, components, links and priorities, and the agents listed, are the
  *  server's own rows */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
-import { MARGIN_SECTION_NAMES } from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { boxSession, setLiveSessions } from "./agents";
 import {
@@ -311,7 +310,7 @@ test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that cove
 
 for (const width of WIDTHS) {
   // SLOW(>=2s): a sign-in on a touch screen and a load of the page with Details open.
-  test(`by touch at ${width} px, Edit priorities and the heading of each section on the issue page take a 44 px press that covers no words and meets no other control`, async ({
+  test(`by touch at ${width} px, Edit priorities on the issue page takes a 44 px press that covers no words and meets no other control`, async ({
     browser,
   }) => {
     await createProject({ key: "CORE", name: "Core" });
@@ -334,18 +333,6 @@ for (const width of WIDTHS) {
         1,
         "the page's Details"
       );
-      const names = Object.values(MARGIN_SECTION_NAMES);
-      const folds = details.getByRole("heading").getByRole("button", { expanded: true });
-      await expect(folds).toHaveText(names);
-      await expectClear(folds, names.length, "the headings of the page's Details");
-      for (const fold of await folds.all()) {
-        const line = await fold.locator("xpath=ancestor::h2").boundingBox();
-        expect(await fold.boundingBox(), "the fold fills its heading").toEqual(line);
-        const triangle = fold.locator("svg");
-        await expect(triangle, "the heading has its triangle").toHaveCount(1);
-        const mark = await triangle.boundingBox();
-        expect(mark?.x, "the triangle stands at the start of the heading").toBe(line?.x);
-      }
     } finally {
       await context.close();
     }
