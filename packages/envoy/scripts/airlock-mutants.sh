@@ -117,7 +117,9 @@ built with the tag natslive beside testhooks, and the latter read this checkout'
 packages/contracts; ./infra/core/'s tests get the calloutd built from their own tree, through cmdtest's
 ENVOY_TEST_BINARIES manifest. ./infra/gcp/'s tests are built with the tag natslive, and those that
 render the hub with Helm take the program that CLUSTERED_HUB_HELM names, else the pinned Helm, which
-the script downloads; without either, a mutant that names such a test is UNKNOWN and the others run.
+the script downloads; those that run the config reloader take the one that CLUSTERED_HUB_RELOADER
+names, else the one that the script builds from this checkout's tools/pinned; without either program,
+a mutant that names a test of it is UNKNOWN and the others run.
 A nats-*.patch also lives in the testdata/mutants of internal/visible.
 
   --skip-database-mutants   choose not to run the requests-*, nats-session-path-*,
@@ -697,6 +699,11 @@ nats_build() {
 			if [[ -z "${CLUSTERED_HUB_HELM:-}" ]] &&
 				bash "$REPO_DIR/scripts/fetch-ci-tool.sh" helm "$NATS_DIR/helm" >>"$log" 2>&1 </dev/null; then
 				export CLUSTERED_HUB_HELM="$NATS_DIR/helm"
+			fi
+			if [[ -z "${CLUSTERED_HUB_RELOADER:-}" ]] &&
+				GOWORK=off go -C "$REPO_DIR/tools/pinned/nats-server-config-reloader" build -o "$NATS_DIR/nats-server-config-reloader" \
+					github.com/nats-io/nack/cmd/nats-server-config-reloader >>"$log" 2>&1 </dev/null; then
+				export CLUSTERED_HUB_RELOADER="$NATS_DIR/nats-server-config-reloader"
 			fi
 		fi
 	fi
