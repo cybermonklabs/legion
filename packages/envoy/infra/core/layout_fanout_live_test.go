@@ -440,7 +440,7 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 			requireMsgKept(t, connectStatic(t, s.url, probes[account]).Conn, mailboxes, seqs[i])
 		})
 	}
-	wake := "notifications.legion.p1.wake"
+	const wake, privateWake = "notifications.legion.p1.wake", "private.P1.notifications.legion.wake"
 	t.Run("wake/clients", func(t *testing.T) {
 		storeOn(t, static(t, s.url, rigListener, h.seeds[rigListener]).Conn, wake, "from clients")
 	})
@@ -454,6 +454,10 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 		c := connectStatic(t, s.url, roleWaker)
 		storeOn(t, c.Conn, wake, "from role")
 		storeOn(t, c.Conn, bus.LegionWakeTopic, "from role")
+		storeOn(t, c.Conn, privateWake, "from role")
+	})
+	t.Run("private-wake/fanout", func(t *testing.T) {
+		storeOn(t, connectStatic(t, s.url, waker).Conn, privateWake, "from fanout")
 	})
 }
 
