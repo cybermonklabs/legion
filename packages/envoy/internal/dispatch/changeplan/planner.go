@@ -202,6 +202,23 @@ func (r Request) whole() (words, said string, done []string) {
 	return words, strings.Join(own, "\n"), done
 }
 
+// carriedOut is what the person asked for in the requests of the conversation that were carried
+// out, each after the requests that it corrected, the oldest first.
+func (r Request) carriedOut() []string {
+	var carried, open []string
+	for _, turn := range r.Earlier {
+		switch {
+		case turn.Dropped:
+			open = nil
+		case !turn.Question:
+			if open = append(open, turn.Words); turn.Done {
+				carried, open = append(carried, open...), nil
+			}
+		}
+	}
+	return carried
+}
+
 func answeredTurn(turn Turn) string {
 	if turn.Reply == "" || turn.Outside {
 		return fmt.Sprintf("%q", turn.Words)

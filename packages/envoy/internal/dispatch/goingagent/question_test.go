@@ -552,6 +552,66 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 	}
 }
 
+func TestACorrectionOfAPlanIsAnsweredOnlyWhenItAsksAQuestionAndItsAnswerKnowsThePlan(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200&offset=0": `{"items":[{"key":"DEMO","name":"Demo"}],"total":1}`,
+		"/api/v2/users?limit=200&offset=0":    `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":               `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":        `{"labels":["wontfix"]}`,
+	}
+	waiting := agentwire.EarlierTurn{Words: "label DEMO-1 duplicate"}
+	for _, tc := range []struct {
+		name     string
+		earlier  []agentwire.EarlierTurn
+		yes      string
+		answered bool
+	}{
+		{"a correction that reads as a text to write", []agentwire.EarlierTurn{waiting}, question.Drafts, false},
+		{"a correction that asks a question too", []agentwire.EarlierTurn{waiting}, "asks", true},
+		{"a text to write after a plan that was carried out", []agentwire.EarlierTurn{{Words: waiting.Words, Done: true}}, question.Drafts, true},
+		{"a text to write after a plan that was discarded", []agentwire.EarlierTurn{{Words: waiting.Words, Dropped: true}}, question.Drafts, true},
+		{"a text to write after an answer", []agentwire.EarlierTurn{{Words: "who works on DEMO-1?", Question: true}}, question.Drafts, true},
+		{"a text to write in a new conversation", nil, question.Drafts, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			wire := &fakeWire{}
+			wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				switch {
+				case request.Kind == agentwire.KindDecision:
+					return agentwire.CallAnswer{Status: 200, Decision: decided(map[string]bool{tc.yes: true, "op:label_add": true},
+						map[string]string{"wants": question.LineDo, "add:DEMO-1": "wontfix"}, request.Decision)}, nil
+				case request.Kind == agentwire.KindPlan:
+					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
+				case request.Kind == agentwire.KindGrant && request.Prose:
+					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
+						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+					}
+					return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
+				}
+				return agentwire.CallAnswer{Status: 200}, nil
+			}
+			writer := &boundWriter{written: changeplan.Written{Words: "DEMO-1 is about the export page."}}
+			run := agentwire.ClaimedRun{ID: "run-correct", LeaseToken: "lease-correct", Words: "label DEMO-1 wontfix", Line: agentwire.LineDo, Person: "person@example.com",
+				Page: &agentwire.RunPage{Issue: "DEMO-1"}, Earlier: tc.earlier}
+			(&Agent{Wire: wire, Writer: writer}).Work(t.Context(), run)
+			said := strings.Join(wire.said(), "\n")
+			if !strings.Contains(said, "call "+agentwire.KindPlan) {
+				t.Fatalf("UNKNOWN: the run kept no plan, so its answer could not be judged:\n%s", said)
+			}
+			if got := strings.Contains(said, "step model: Replied"); got != tc.answered {
+				t.Fatalf("the run answered beside its plan %t, want %t:\n%s", got, tc.answered, said)
+			}
+			if tc.answered && (len(writer.inputs) != 1 || !strings.Contains(writer.inputs[0], "write nothing that differs from it") || !strings.Contains(writer.inputs[0], `"wontfix"`)) {
+				t.Errorf("the writer of the answer was given %q, want what the plan does, with its label", writer.inputs)
+			}
+		})
+	}
+}
+
 func TestTheAnswerBesideAPlanThatAsksThePersonKnowsItsQuestion(t *testing.T) {
 	t.Parallel()
 	reads := map[string]string{
