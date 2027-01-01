@@ -80,6 +80,101 @@ func TestAnUpdateTheGrantRefusesEndsAtOnceNamingTheRefusal(t *testing.T) {
 	}
 }
 
+func TestACreateOfAConsumerNeverUpdatesItAndTheGrantsRefusalOfItIsDefinite(t *testing.T) {
+	t.Parallel()
+	const created, refused = "created-once", "create-refused"
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, jsAPI("CONSUMER.CREATE", Stream, refused))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
+	requireConsumerActions(t, client)
+	configOf := func(durable string) nats.ConsumerConfig {
+		return nats.ConsumerConfig{Durable: durable, DeliverSubject: "deliver." + durable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: ">"}
+	}
+
+	_, err = client.CreateConsumer(t.Context(), Stream, configOf(refused))
+	if !errors.Is(err, ErrPublishDenied) || errors.Is(err, ErrPublishUncertain) {
+		t.Fatalf("a create the grant refuses = %v, want ErrPublishDenied from its second send on a connection of its own", err)
+	}
+	if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", Stream, refused) + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the refused create = %v, want it to name %q", err, want)
+	}
+	if _, err := owner.JS().ConsumerInfo(Stream, refused); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("the read of consumer %s after the refused create = %v, want nats.ErrConsumerNotFound", refused, err)
+	}
+
+	config := configOf(created)
+	first, err := client.CreateConsumer(t.Context(), Stream, config)
+	if err != nil {
+		t.Fatalf("create consumer %s: %v", created, err)
+	}
+	if again, err := client.CreateConsumer(t.Context(), Stream, config); err != nil || !again.Created.Equal(first.Created) {
+		t.Fatalf("a second create of %s with its config = %+v, %v; want the consumer the first made", created, again, err)
+	}
+	changed := config
+	changed.MaxAckPending = first.Config.MaxAckPending / 2
+	_, err = client.CreateConsumer(t.Context(), Stream, changed)
+	var exists *nats.APIError
+	if !errors.As(err, &exists) || exists.ErrorCode != nats.ErrorCode(jetstream.JSErrCodeConsumerExists) {
+		t.Fatalf("a create of %s with another config = %v, want the server's refusal %d (consumer already exists)", created, err, jetstream.JSErrCodeConsumerExists)
+	}
+	if info, err := owner.JS().ConsumerInfo(Stream, created); err != nil || info.Config.MaxAckPending != first.Config.MaxAckPending {
+		t.Fatalf("consumer %s after the refused create = %+v, %v; want MaxAckPending %d as the first create made it", created, info, err, first.Config.MaxAckPending)
+	}
+}
+
+func TestTheGrantsAnswerForAConsumersCreateSubjectChangesNoConsumer(t *testing.T) {
+	t.Parallel()
+	const kept, absent, refused = "answer-kept", "answer-absent", "answer-refused"
+	seed, public := testnats.User(t)
+	uri := testnats.StartNkeyDenied(t, public, jsAPI("CONSUMER.CREATE", Stream, refused))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithReplicas(1))...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(owner.Close)
+	client := serverClient(t, uri, WithEnvironment(testnats.SeedOnly(seed)))
+	requireConsumerActions(t, client)
+	configOf := func(durable string) nats.ConsumerConfig {
+		return nats.ConsumerConfig{Durable: durable, DeliverSubject: "deliver." + durable, AckPolicy: nats.AckExplicitPolicy, FilterSubject: ">"}
+	}
+	keptConfig := configOf(kept)
+	held, err := owner.JS().AddConsumer(Stream, &keptConfig)
+	if err != nil {
+		t.Fatalf("create consumer %s: %v", kept, err)
+	}
+	changed := held.Config
+	changed.MaxAckPending = held.Config.MaxAckPending / 2
+
+	for _, config := range []nats.ConsumerConfig{changed, configOf(absent)} {
+		if err := client.ConsumerWriteRefusal(t.Context(), Stream, config); err != nil {
+			t.Fatalf("the grant's answer for consumer %s's create subject = %v, want nil: the grant admits it", config.Durable, err)
+		}
+	}
+	if info, err := owner.JS().ConsumerInfo(Stream, kept); err != nil || info.Config.MaxAckPending != held.Config.MaxAckPending {
+		t.Fatalf("consumer %s after the ask = %+v, %v; want MaxAckPending %d as it was", kept, info, err, held.Config.MaxAckPending)
+	}
+	if _, err := owner.JS().ConsumerInfo(Stream, absent); !errors.Is(err, nats.ErrConsumerNotFound) {
+		t.Fatalf("the read of consumer %s after the ask = %v, want nats.ErrConsumerNotFound: the ask created it", absent, err)
+	}
+	if err := client.ConsumerWriteRefusal(t.Context(), Stream, configOf(refused)); !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the grant's answer for consumer %s's create subject = %v, want ErrPublishDenied", refused, err)
+	} else if want := `Permissions Violation for Publish to "` + jsAPI("CONSUMER.CREATE", Stream, refused) + `"`; !strings.Contains(err.Error(), want) {
+		t.Fatalf("the grant's refusal = %v, want it to name %q", err, want)
+	}
+
+	if _, err := client.UpdateExistingConsumer(t.Context(), Stream, changed); err != nil {
+		t.Fatalf("control: update consumer %s: %v", kept, err)
+	}
+	if info, err := owner.JS().ConsumerInfo(Stream, kept); err != nil || info.Config.MaxAckPending != changed.MaxAckPending {
+		t.Fatalf("control: consumer %s after its update = %+v, %v; want MaxAckPending %d, or the read cannot see a change", kept, info, err, changed.MaxAckPending)
+	}
+}
+
 func requireConsumerActions(t *testing.T, client *Client) {
 	t.Helper()
 	if version := client.Connection().ConnectedServerVersion(); !natsServerMinVersion(version, 2, 10, 0) {
