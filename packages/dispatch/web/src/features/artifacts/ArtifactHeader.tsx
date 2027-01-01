@@ -367,7 +367,7 @@ export function ArtifactHeader({
             </Link>
           )}
           {}
-          <div className="flex min-w-0 items-start gap-1">
+          <div className="flex min-w-0 items-start">
             <h2
               className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
