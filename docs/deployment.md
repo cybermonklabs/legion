@@ -1858,7 +1858,7 @@ A name in no row of this table is the pane's as the daemon holds it.
   then the role's own files, then any experiment overlays. On an Oh My Pi pane the daemon's own
   settings file stands before them all. It sets `tools.intentTracing` to `true`, and
   `task.crossInstance` and `tools.textToolCalls` to `false`; a configured file that names one of
-  these keys wins (`docs/kubernetes/operator-configuration.md`, "Settings order"). Each configured
+  these keys wins. Each configured
   path must be absolute; boot and `legion config check` refuse one the host does not hold
   as a file a pane can read, naming the role and the path, and a pane of a role the key
   leaves out is told what it was told without it.
