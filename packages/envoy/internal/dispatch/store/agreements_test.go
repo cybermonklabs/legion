@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	agreementsWaitVersion      = 20270101135900
 	agreementsVersion          = 20270101151500
 	agreementsDocumentsVersion = agreementsVersion + 1
 
@@ -255,8 +256,15 @@ func TestTheMigrationRefusesAStartedFill(t *testing.T) {
 			}
 			before := readText(t, database, fills)
 			migrations := shippedMigrations(t)
-			at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == agreementsVersion })
-			err := database.applyMigration(t.Context(), migrations, migrations[at])
+			shipped := func(version int) pgmigrate.Migration {
+				return migrations[slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version == version })]
+			}
+			refusal := "have not ended: " + test.open + ". "
+			_, early := database.Pool.Exec(t.Context(), shipped(agreementsWaitVersion).SQL)
+			if refused := early != nil && strings.Contains(early.Error(), refusal) && strings.Contains(early.Error(), "run migrate again"); refused != (test.open != "") || early != nil && !refused {
+				t.Fatalf("the check ahead of the direct posts answers %v, want a refusal %t with the open steps %q and what to do", early, test.open != "", test.open)
+			}
+			err := database.applyMigration(t.Context(), migrations, shipped(agreementsVersion))
 			if test.open == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -268,7 +276,7 @@ func TestTheMigrationRefusesAStartedFill(t *testing.T) {
 						and (held.started_at, held.done_at, held.next_block) is distinct from (old.started_at, old.done_at, old.next_block)`, "0")
 				return
 			}
-			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), "have not ended: "+test.open+". ") || !strings.Contains(err.Error(), "run migrate again") {
+			if !ReadSQLState(err).Is(pgerrcode.RaiseException) || !strings.Contains(err.Error(), refusal) || !strings.Contains(err.Error(), "run migrate again") {
 				t.Fatalf("the migration answers %v, want its refusal with the open steps %s and what to do", err, test.open)
 			}
 			contentWant(t, database, `select relkind::text || ' ' || coalesce(to_regclass('agreements')::text, 'no agreements') from pg_class where oid = 'answer_agreements'::regclass`, "r no agreements")

@@ -18,6 +18,7 @@
 -- No other step writes into the two, so each of those may be open. A fill starts and ends a step in two transactions. A row
 -- with one time for both is no start: the migration that made its table stored it, because a new table has no row to fill.
 -- agreements takes the marks of answer_agreements in key_fills, and the old row stays as done.
+-- 20270101135900_agreements_wait_for_key_fill refuses in the same case, ahead of the files of the direct posts.
 --
 -- It locks one table, for changes of the catalog and for the few rows that it holds, and waits for that lock 1.5 s at most.
 set local lock_timeout = '1500ms';

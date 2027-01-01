@@ -9,7 +9,7 @@ The job starts after boot and holds the lease `key-fill`, so one process fills a
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
 The release that brings the table `agreements` has two limits for the operator.
 Start or continue no key fill until you will not return to a release before it; it is not enough that every server runs it.
-If your key fill has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `envoy-dispatch migrate` refuses while one of these five has not ended, and changes nothing.
+If your key fill has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `envoy-dispatch migrate` refuses while one of these five has not ended, and those servers can go on with their fill.
 Other steps may still be open.
 It keeps to a share of the time and a write-ahead log rate, which `duty` and `wal_bytes_per_second` of the same row (`key_fill_control`) set.
 An operator changes them with one SQL statement, `update key_fill_control set duty = 0.125, wal_bytes_per_second = 1048576;`, and the job keeps to the new pace from its next batch, with no restart.

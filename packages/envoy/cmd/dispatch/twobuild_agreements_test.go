@@ -826,7 +826,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 	migrateSQL(t, b.database, `update key_fill_control set duty = 1, wal_bytes_per_second = $1, paused = false`, int64(1)<<40)
 	testwait.Until(t, "the key fill of the "+b.previousName()+" to end every step", func() (string, bool) {
 		open := migrateRead[string](t, b.database, openSteps)
-		return "open: " + open, open == ""
+		return migrateRead[string](t, b.database, `select 'paused ' || paused || ', stopped because "' || coalesce(stopped_because, '') || '"' from key_fill_control`) + ", open: " + open, open == ""
 	})
 	b.migrateLane(t, b.executable)
 	requireAgreementStepsEnded := func(when string) {
