@@ -712,12 +712,9 @@ def holds(path, packages, modules, closure):
         return False
     if any(pattern_holds(path, *pattern) for pattern in closure.patterns):
         return True
-    above = posixpath.dirname(path)
-    while above:
-        if above in closure.tested:
-            return True
-        above = posixpath.dirname(above)
     directory = package_directory(path, packages, modules, closure.directories)
+    if directory in closure.tested:
+        return True
     if name == GIT_ATTRIBUTES:
         above = posixpath.dirname(path)
         places = closure.directories | closure.reads | {posixpath.dirname(file) for file in closure.files}
