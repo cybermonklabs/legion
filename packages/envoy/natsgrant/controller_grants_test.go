@@ -98,3 +98,13 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		require.NotContains(t, dispatch.Subscribe, entry, "Dispatch subscribes to a staged entry")
 	}
 }
+
+// TestAnEmptiedStagedGrantHoldsNoDeny: the staged grant that a release leaves once it moves each entry
+// into Dispatch holds no allow and no deny, and DispatchStaged holds no deny.
+func TestAnEmptiedStagedGrantHoldsNoDeny(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, natsgrant.Permissions{}, natsgrant.Staged(nil, nil))
+	staged := natsgrant.DispatchStaged()
+	require.Empty(t, staged.PublishDeny)
+	require.Empty(t, staged.SubscribeDeny)
+}

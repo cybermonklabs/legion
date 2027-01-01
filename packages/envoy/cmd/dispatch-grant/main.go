@@ -75,7 +75,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case *listeners:
 		document, err = renderListeners()
 	case *staged:
-		document, err = render(natsgrant.DispatchStaged())
+		document, err = renderStaged(natsgrant.DispatchStaged())
 	default:
 		document, err = render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	}
@@ -95,6 +95,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func render(grant natsgrant.Permissions) ([]byte, error) {
 	return encode(documentOf(grant))
+}
+
+func renderStaged(grant natsgrant.Permissions) ([]byte, error) {
+	return render(natsgrant.Permissions{Publish: grant.Publish, Subscribe: grant.Subscribe})
 }
 
 func renderListeners() ([]byte, error) {
