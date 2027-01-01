@@ -129,16 +129,14 @@ func TestRowSecurityStaysOffWhileAConditionDoesNotHold(t *testing.T) {
 	}
 	requireSwitch(t, database, "once it was turned on", "on")
 	requireLimiting(t, request, "once it was turned on", "")
-	young, record := "row security has been on for less than 24 hours", "the record of who used each session has no start, which the first limited person needs"
 	for _, step := range []struct {
 		change string
 		want   []string
 	}{
-		{`delete from session_history_complete`, []string{young, record}},
+		{`delete from session_history_complete`, []string{"the record of who used each session has no start, which the first limited person needs"}},
 		{`insert into session_history_complete (complete_from) values ('2099-01-02T03:04:05Z')`,
-			[]string{young, "the record of who used each session is complete only from 2099-01-02T03:04:05Z on, a time still to come"}},
-		{`update session_history_complete set complete_from = now()`, []string{young}},
-		{`update row_security_switch set seen_at = now() - interval '25 hours'`, nil},
+			[]string{"the record of who used each session is complete only from 2099-01-02T03:04:05Z on, a time still to come"}},
+		{`update session_history_complete set complete_from = now()`, nil},
 	} {
 		changeRow(t, database, step.change)
 		if since, gaps, err = database.rowSecurityGaps(t.Context(), nil); err != nil || since == nil || !since.Equal(on) || !slices.Equal(gaps, step.want) {

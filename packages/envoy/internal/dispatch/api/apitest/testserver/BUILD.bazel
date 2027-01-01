@@ -265,6 +265,7 @@ go_library(
         "reply_quote.go",
         "request_keys.go",
         "request_keys_unkeyed.go",
+        "request_routes.go",
         "results.go",
         "results_after_merge_rig.go",
         "results_carry.go",

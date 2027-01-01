@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/session-moves/assign", Caller: core.CallerRule{Kind: core.CallerSessionMoveConsumerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Sight:      core.SightOpenOnlyForAPI,
+		OwnerRules: []store.OwnerRule{store.OwnerManagesSessionMoves},
 		Description: "Record the next Sandbox for a session. The token's service-account subject and issuer must match " +
 			"an entry in DISPATCH_SESSION_MOVE_CONSUMERS. Use the generation from the watch record, not the request time. " +
 			"A different Sandbox requires a strictly later generation. For a regular move without a reservation or " +

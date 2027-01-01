@@ -1514,7 +1514,7 @@ linters:
           files:
             - "**/internal/dispatch/issuerecords/**_test.go"
             - "**/internal/dispatch/legion/**_test.go"
-            - "**/internal/dispatch/podview/**_test.go"
+            - "**/internal/dispatch/podview/**"
             - "**/internal/dispatch/workflowstore/**_test.go"
           deny:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/checkapply$", desc: "legion stands below checks"}
@@ -2227,7 +2227,7 @@ linters:
             - "!**/internal/dispatch/lanerepair/**_test.go"
             - "!**/internal/dispatch/legion/**_test.go"
             - "!**/internal/dispatch/pmdoc/schemanodes/**_test.go"
-            - "!**/internal/dispatch/podview/**_test.go"
+            - "!**/internal/dispatch/podview/**"
             - "!**/internal/dispatch/privateprojects/**_test.go"
             - "!**/internal/dispatch/processes/**_test.go"
             - "!**/internal/dispatch/push/**_test.go"

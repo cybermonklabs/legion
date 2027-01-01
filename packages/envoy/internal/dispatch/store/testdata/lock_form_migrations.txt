@@ -150,4 +150,5 @@
 20261231050000_file_text_search_owed_closed.up.sql
 20261231073900_agent_token_revoked_by.up.sql
 20261231190000_worker_tables_closed.up.sql
+20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
