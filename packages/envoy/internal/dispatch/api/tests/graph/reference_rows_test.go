@@ -605,7 +605,9 @@ func TestReferencedByRouteNamesNoIssueItsReaderMayNotRead(t *testing.T) {
 // A source in PRIV that cites ACME-1 adds one to the count of alice, who reads PRIV, on each
 // surface, and nothing to the count of bob, an open member who does not, nor of
 // carol, a restricted member on ACME alone; and an issue of PRIV is 404 NOT_FOUND to carol on both
-// routes, as an issue that does not exist is, and 200 to alice.
+// routes, as an issue that does not exist is, and 200 to alice. A constraint and a lens that alice
+// stands under ACME-1 and reserves for herself add one each to her count alone: the routes give
+// either the issue's own project, so its author's reservation is all that can hide one here.
 func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	handler, database, _, reference := referenceRowsParentFixture(t, testserver.TestServerOptions{})
@@ -650,6 +652,36 @@ func TestReferencedByCountLeavesOutASourceItsReaderMayNotRead(t *testing.T) {
 			counted := before[reader.login+" "+target]
 			if got, want := count(reader.login, target), counted+reader.grows; got != want {
 				t.Errorf("GET %s as %s counts %d once %s, an issue of PRIV, cites ACME-1, and %d before, want %d", target, reader.login, got, source, counted, want)
+			}
+		}
+	}
+	for at, reserved := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"constraints", map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2", "visibility": "author"}},
+		{"lenses", map[string]any{"on": reference, "kind": "trade-off", "verdict": "The build fits in the window.", "visibility": "author"}},
+	} {
+		if written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/ACME-1/"+reserved.path, reserved.body, "alice"); written.Code != http.StatusCreated {
+			t.Fatalf("reserve one of ACME-1's %s: status=%d body=%s", reserved.path, written.Code, written.Body.String())
+		}
+		for _, reader := range readers {
+			for _, target := range targets {
+				want := before[reader.login+" "+target] + reader.grows*(at+2)
+				if got := count(reader.login, target); got != want {
+					t.Errorf("GET %s as %s counts %d once alice reserves one of ACME-1's %s, want %d", target, reader.login, got, reserved.path, want)
+				}
+			}
+		}
+	}
+	for _, reader := range readers {
+		for _, surface := range []string{"header", "details"} {
+			query, rows := apitest.ReferenceRowsQuery(reference, surface), 0
+			for _, page := range readReferenceRowsPages(t, referenceRowsPerson(handler, reader.login, false), query, 0) {
+				rows += len(page.Items)
+			}
+			if counted := count(reader.login, "/api/v2/reference-row-count?"+query.Encode()); rows != counted {
+				t.Errorf("the %s pages hold %d rows for %s, whose count is %d", surface, rows, reader.login, counted)
 			}
 		}
 	}
@@ -718,5 +750,81 @@ func TestReferencedByRoutesHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *testing
 				t.Fatalf("control: GET %s as alice, who owns PRIV, answers %s both before and after %s cites ACME-1", target, owner, source)
 			}
 		})
+	}
+}
+
+func TestReferencedByListsNoLinkOfTheConversationTree(t *testing.T) {
+	t.Parallel()
+	const placed = 40
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "ACME")
+	cited := createUnderIssue(t, handler, "ACME", "Cited and discussed")
+	other := createUnderIssue(t, handler, "ACME", "Beside it")
+	quiet := createUnderIssue(t, handler, "ACME", "Discussed alone")
+	cite := func(name string) {
+		for at := range 6 {
+			postUnderComment(t, handler, other, "alice", map[string]any{"body": fmt.Sprintf("%s %d waits on dispatch://%s.", name, at, cited)})
+		}
+	}
+	discuss := func(issue string) {
+		under, first := "dispatch://"+issue, ""
+		for at := range placed {
+			id := postUnderComment(t, handler, issue, "alice", map[string]any{"body": fmt.Sprintf("Thought %d.", at), "under": under})
+			if at == 0 {
+				first = under + "/comment/" + id
+			}
+		}
+		postUnderComment(t, handler, issue, "alice", map[string]any{"body": "A reply under the first.", "under": first})
+		postUnderComment(t, handler, issue, "alice", map[string]any{"body": "A response to the first.", "responds_to": first})
+		asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+			map[string]any{"question": "Which one?", "under": under, "actor": apitest.SessionActor()}, "alice")
+		if asked.Code != http.StatusCreated {
+			t.Fatalf("place an ask: status=%d body=%s", asked.Code, asked.Body.String())
+		}
+	}
+	cite("Early")
+	discuss(cited)
+	postUnderComment(t, handler, cited, "alice", map[string]any{"body": "Placed here, and it names dispatch://" + cited + ".", "under": "dispatch://" + cited})
+	cite("Late")
+	discuss(quiet)
+
+	reader := referenceRowsPerson(handler, "alice", true)
+	for _, listed := range []struct {
+		issue string
+		rows  map[string]int
+	}{
+		{cited, map[string]int{"header": 14, "details": 13}},
+		{quiet, map[string]int{"header": 1, "details": 1}},
+	} {
+		issue := listed.issue
+		var comments, asks int
+		if err := database.Pool.QueryRow(t.Context(), `select count(*) filter (where from_kind = 'comment'), count(*) filter (where from_kind = 'ask')
+			from graph_tuples where to_kind = 'issue' and to_id = $1 and kind = 'part_of' and asserted`, issue).Scan(&comments, &asks); err != nil {
+			t.Fatal(err)
+		}
+		if comments < placed || asks < 1 {
+			t.Fatalf("%s holds %d placed comments and %d placed asks, so the case proves nothing", issue, comments, asks)
+		}
+		node, whole := referenceRowsWhole(t, reader, "dispatch://"+issue)
+		for _, surface := range []string{"header", "details"} {
+			want := referenceRowsOracle(whole, issue, surface, func(referenceRowsEdge) bool { return false })
+			if len(want.edges) != listed.rows[surface] {
+				t.Fatalf("the whole read lists %d links of %s on %s, want %d: its spec, each comment that names it, and none that only stands under it",
+					len(want.edges), issue, surface, listed.rows[surface])
+			}
+			query := apitest.ReferenceRowsQuery("dispatch://"+issue, surface)
+			counted := reader.get(t, "/api/v2/reference-row-count?"+query.Encode())
+			if counted.Code != http.StatusOK {
+				t.Fatalf("count %s on %s: %d %s", issue, surface, counted.Code, counted.Body.String())
+			}
+			if count := apitest.DecodeBody[struct {
+				Count int `json:"count"`
+			}](t, counted).Count; count != len(want.edges) {
+				t.Errorf("%s on %s counts %d links, want the %d of the whole read", issue, surface, count, len(want.edges))
+			}
+			for _, size := range []int{5, 20} {
+				requireReferenceRowsPages(t, readReferenceRowsPages(t, reader, query, size), node, want, size)
+			}
+		}
 	}
 }
