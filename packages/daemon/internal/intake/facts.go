@@ -50,6 +50,8 @@ type DispatchIssue struct {
 
 	ActorSession string
 
+	SessionProven bool
+
 	DaemonActor bool
 
 	PersonActor string

@@ -174,7 +174,7 @@ func (r *ownerRig) factOf(key, status, session string, seq int64) intake.Dispatc
 	}
 	return intake.DispatchIssue{Key: key, ResolvedRepo: recorded.Repo, Seq: seq, Type: kind, Status: status,
 		Title: recorded.Title, Rank: recorded.Rank, Parent: deref(recorded.Parent), HandedOver: recorded.HandedOver,
-		ActorSession: session}
+		ActorSession: session, SessionProven: session != ""}
 }
 
 func (r *ownerRig) applyEvent(eventID string, fact intake.DispatchIssue) {

@@ -224,7 +224,7 @@ type Store interface {
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 
-	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error)
+	ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (SessionArchitect, bool, error)
 
 	SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 

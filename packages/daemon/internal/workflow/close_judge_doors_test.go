@@ -103,7 +103,7 @@ func TestEachDoorToDoneOfAMergedIssueJudgesItsClose(t *testing.T) {
 		rig.mergeChild()
 		rig.read(waitChild, answerOf(waitChild, nil, noResult("c-child", waitChildMerge)))
 		rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-			ActorSession: "session-architect"})
+			ActorSession: "session-architect", SessionProven: true})
 		endedByAnAct(t, rig, waitChild)
 		closed := "Session session-architect closed " + waitChild + " before the checks of its goal closed it."
 		if messages := messageBodies(t, rig.pool); !slices.ContainsFunc(messages, func(body string) bool { return strings.HasPrefix(body, closed) }) {

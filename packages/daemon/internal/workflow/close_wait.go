@@ -1442,6 +1442,9 @@ func (e *Engine) closedPast(ctx context.Context, tx pgx.Tx, issue *record.Issue,
 	if err := putStoredWait(issue, stored); err != nil {
 		return err
 	}
+	if err := e.publishWait(ctx, tx, *issue); err != nil {
+		return err
+	}
 	issue.NextChange = 0
 	if session != "" {
 		e.logOnCommit(ctx, "workflow: the owning architect's session closed an issue whose close waited for its checks; its open records stay open",
@@ -1529,16 +1532,18 @@ func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue
 	return e.heldSnapshotMerge(ctx, issue, e.snapshotRow(issue, row, nil), "the close of the issue") != nil, nil
 }
 
-func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
+func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue, linksHold string) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return err
 	}
 	writer, held := "", false
 	if fact.ActorSession != "" {
-		if writer, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
+		var architect record.SessionArchitect
+		if architect, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
 			return err
 		}
+		writer = architect.Issue
 	}
 	told, set := issue.Key, fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", fact.ActorSession, issue.Key, fact.Status)
 	switch {
@@ -1548,6 +1553,9 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		set = fmt.Sprintf("The controller set %s to %s, and the daemon set it back.", issue.Key, fact.Status)
 	}
 	setBack, closes := issue.Status, " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
+	if linksHold != "" {
+		closes = linksHold
+	}
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
 		owns := false
 		if held {

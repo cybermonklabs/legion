@@ -10,11 +10,12 @@ import (
 )
 
 type StatusChange struct {
-	Seq         int64
-	Changed     bool
-	Actor       dispatch.Actor
-	DaemonActor bool
-	WriteID     string
+	Seq           int64
+	Changed       bool
+	Actor         dispatch.Actor
+	SessionProven bool
+	DaemonActor   bool
+	WriteID       string
 }
 
 func (c StatusChange) Person() string {
@@ -33,7 +34,7 @@ func StatusChangeOf(raw json.RawMessage) (StatusChange, error) {
 	if err := json.Unmarshal(raw, &event); err != nil {
 		return StatusChange{}, fmt.Errorf("decode Dispatch event: %w", err)
 	}
-	change := StatusChange{Seq: event.Seq, Actor: dispatch.Actor(event.Actor), DaemonActor: event.daemonActor()}
+	change := StatusChange{Seq: event.Seq, Actor: event.Actor.actor(), SessionProven: event.provenSession(), DaemonActor: event.daemonActor()}
 	if event.Type != "issue.updated" && event.Type != "issue.closed" {
 		return change, nil
 	}

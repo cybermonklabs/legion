@@ -255,7 +255,7 @@ func (r *retroRig) moved(t *testing.T, key, status, session string) intake.Dispa
 	}
 	r.seq++
 	fact := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: r.seq, Type: "issue.updated", Status: status, Title: issue.Title,
-		Rank: issue.Rank, ActorSession: session}
+		Rank: issue.Rank, ActorSession: session, SessionProven: session != ""}
 	if issue.Parent != nil {
 		fact.Parent = *issue.Parent
 	}

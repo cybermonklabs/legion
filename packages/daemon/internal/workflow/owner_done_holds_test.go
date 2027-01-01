@@ -63,7 +63,7 @@ func TestAClosePastTheChecksPublishesTheClosedWaitAgain(t *testing.T) {
 	}{
 		{name: "the owning architect's done", close: func(rig *waitRig) {
 			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-				ActorSession: "session-architect"})
+				ActorSession: "session-architect", SessionProven: true})
 		}},
 		{name: "a person's done", close: func(rig *waitRig) {
 			rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",

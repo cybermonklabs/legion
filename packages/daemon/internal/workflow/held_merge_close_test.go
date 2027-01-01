@@ -115,7 +115,7 @@ var stoppedBeforeItsFirstStep = planTask{id: "a", steps: []string{"implementer",
 func doneBy(rig *waitRig, session string) {
 	rig.t.Helper()
 	rig.fact(intake.DispatchIssue{Key: waitChild, ResolvedRepo: waitRepo, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild,
-		Parent: waitRoot, Rank: "V", ActorSession: session})
+		Parent: waitRoot, Rank: "V", ActorSession: session, SessionProven: session != ""})
 }
 
 func architectsDone(rig *waitRig) {

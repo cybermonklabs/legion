@@ -161,7 +161,7 @@ func TestTheOwningArchitectsDoneOnAMergedChildClosesIt(t *testing.T) {
 	t.Parallel()
 	rig := mergedChildWithTwoArchitects(t)
 	rig.fact(intake.DispatchIssue{Key: waitChild, Seq: 2, Type: "issue.closed", Status: "done", Title: waitChild, Parent: waitRoot, Rank: "V",
-		ActorSession: "session-architect"})
+		ActorSession: "session-architect", SessionProven: true})
 	if got := rig.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
 		t.Fatalf("%s after its owning architect's done stands in %s with change %d, want done", waitChild, got.Phase, got.NextChange)
 	}

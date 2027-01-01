@@ -23,18 +23,25 @@ func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, sessi
 	return claims, nil
 }
 
-func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error) {
-	var issue string
-	err := tx.QueryRow(ctx, `select issue from claims where md5(session) = md5($2) and session = $2 and session <> ''
+type SessionArchitect struct {
+	Issue     string
+	HoldsRole bool
+}
+
+func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (SessionArchitect, bool, error) {
+	var architect SessionArchitect
+	var state, by string
+	err := tx.QueryRow(ctx, `select issue, state, suspended_by from claims where md5(session) = md5($2) and session = $2 and session <> ''
 		and tree = $1 and role = $3 order by (issue = tree) desc, token collate "C" limit 1`,
-		tree, session, string(claim.RoleArchitect)).Scan(&issue)
+		tree, session, string(claim.RoleArchitect)).Scan(&architect.Issue, &state, &by)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return SessionArchitect{}, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read the architect claim of session %s in %s: %w", session, tree, err)
+		return SessionArchitect{}, false, fmt.Errorf("read the architect claim of session %s in %s: %w", session, tree, err)
 	}
-	return issue, true, nil
+	architect.HoldsRole = supervise.HoldsRole(supervise.ClaimState(state), supervise.SuspendSource(by))
+	return architect, true, nil
 }
 
 func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {

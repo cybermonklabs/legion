@@ -175,6 +175,7 @@ go_test(
         "replay_test.go",
         "resolved_decode_test.go",
         "review_kind_test.go",
+        "session_proven_test.go",
         "status_change_test.go",
         "status_changed_test.go",
         "stream_decode_test.go",

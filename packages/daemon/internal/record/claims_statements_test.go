@@ -639,15 +639,21 @@ func TestTheRecordsClaimReadsKeepTheirAnswers(t *testing.T) {
 			insert(tx, "legion-legion-legion-500-zarchitect", "legion", "LEGION-500", "LEGION-500", "ses-a", "idle", 1, 0)
 			got, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-500", "ses-a")
 			must(t, err)
-			if !found || got != "LEGION-500" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want the root LEGION-500, whose claim was written second and whose token sorts last", got, found)
+			if !found || got.Issue != "LEGION-500" || !got.HoldsRole {
+				t.Errorf("ArchitectIssueOfSession = %+v, %t; want the root LEGION-500, holding its role, whose claim was written second and whose token sorts last", got, found)
 			}
 			insert(tx, "legion-legion-legion-513-architect", "legion", "LEGION-510", "LEGION-513", "ses-b", "idle", 1, 0)
 			insert(tx, "legion-legion-legion-512-architect", "legion", "LEGION-510", "LEGION-512", "ses-b", "idle", 1, 0)
 			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-510", "ses-b")
 			must(t, err)
-			if !found || got != "LEGION-512" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want LEGION-512, the lower token's, of two child architects", got, found)
+			if !found || got.Issue != "LEGION-512" {
+				t.Errorf("ArchitectIssueOfSession = %+v, %t; want LEGION-512, the lower token's, of two child architects", got, found)
+			}
+			insert(tx, "legion-legion-legion-520-architect", "legion", "LEGION-520", "LEGION-520", "ses-c", "retired", 1, 0)
+			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-520", "ses-c")
+			must(t, err)
+			if !found || got.Issue != "LEGION-520" || got.HoldsRole {
+				t.Errorf("ArchitectIssueOfSession = %+v, %t; want LEGION-520's retired claim, which holds no role", got, found)
 			}
 		})
 	})
@@ -714,15 +720,15 @@ func TestTheRecordsClaimReadsKeepTheirAnswersAmongTenThousandRetiredClaims(t *te
 			insert(tx, "legion-legion-legion-500-zarchitect", "legion", "LEGION-500", "LEGION-500", "ses-r0", "idle", 1, 0)
 			got, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-500", "ses-r0")
 			must(t, err)
-			if !found || got != "LEGION-500" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want the root LEGION-500, not the root of another tree that records the session", got, found)
+			if !found || got.Issue != "LEGION-500" {
+				t.Errorf("ArchitectIssueOfSession = %+v, %t; want the root LEGION-500, not the root of another tree that records the session", got, found)
 			}
 			insert(tx, "legion-legion-legion-513-architect", "legion", "LEGION-510", "LEGION-513", "ses-r5", "idle", 1, 0)
 			insert(tx, "legion-legion-legion-512-architect", "legion", "LEGION-510", "LEGION-512", "ses-r5", "idle", 1, 0)
 			got, found, err = s.ArchitectIssueOfSession(ctx, tx, "LEGION-510", "ses-r5")
 			must(t, err)
-			if !found || got != "LEGION-512" {
-				t.Errorf("ArchitectIssueOfSession = %q, %t; want LEGION-512, the lower token's, of two child architects, not a child of another tree that records the session", got, found)
+			if !found || got.Issue != "LEGION-512" {
+				t.Errorf("ArchitectIssueOfSession = %+v, %t; want LEGION-512, the lower token's, of two child architects, not a child of another tree that records the session", got, found)
 			}
 		})
 	})

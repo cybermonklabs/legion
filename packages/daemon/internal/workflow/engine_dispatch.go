@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -179,10 +181,13 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, nil
 	}
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
+	held := ""
 	if waits && fact.Status == record.DoneStatus && fact.ActorSession != "" {
-		if _, owns, err := e.sessionsArchitectOwns(ctx, tx, issue, fact.ActorSession); err != nil || owns {
+		closes, holds, err := e.owningArchitectsClose(ctx, tx, issue, fact)
+		if err != nil || closes {
 			return false, err
 		}
+		held = holds
 	}
 	if !waits && fact.Status == record.DoneStatus {
 		var err error
@@ -201,7 +206,58 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
 		return false, err
 	}
-	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact)
+	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact, held)
+}
+
+// owningArchitectsClose says whether a done on a child whose close waits closes it: the done of the architect that
+// owns the child, by a session Dispatch proved, whose claim holds its role, and that owns the child both under its
+// recorded parent and under the parent this event gives it. A child held with its task stopped keeps the set-back,
+// where stoppedMergeVerifies takes its merge. A linked pull request that holds the close holds this done too: holds
+// names them for the set-back.
+func (e *Engine) owningArchitectsClose(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, string, error) {
+	if !fact.SessionProven || record.HeldFor(issue, record.HoldTaskStopped) {
+		return false, "", nil
+	}
+	architect, owns, err := e.sessionsArchitectOwns(ctx, tx, issue, fact.ActorSession)
+	if err != nil || !owns || !architect.HoldsRole {
+		return false, "", err
+	}
+	if owns, err = e.ownsUnderParent(ctx, tx, issue, architect.Issue, fact.Parent); err != nil || !owns {
+		return false, "", err
+	}
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil || len(holds) == 0 {
+		return err == nil, "", err
+	}
+	named := make([]string, 0, len(holds))
+	for _, held := range holds {
+		named = append(named, held.named())
+	}
+	e.logOnCommit(ctx, "workflow: linked pull requests hold the close of the owning architect's done", "issue", issue.Key,
+		"session", fact.ActorSession, "holds", len(holds))
+	return false, fmt.Sprintf(" Linked pull requests hold its close: %s. Close or withdraw each pull request, or remove its link, then write done on it again, or a person closes it.",
+		strings.Join(named, "; ")), nil
+}
+
+func (e *Engine) ownsUnderParent(ctx context.Context, tx pgx.Tx, issue record.Issue, architect, parent string) (bool, error) {
+	if parent == "" {
+		return false, nil
+	}
+	members, err := e.treeMembers(ctx, tx, issue)
+	if err != nil {
+		return false, err
+	}
+	if parent != issue.Tree && !slices.ContainsFunc(members, func(member record.Issue) bool { return member.Key == parent }) {
+		return false, nil
+	}
+	moved := issue
+	moved.Parent = &parent
+	for i := range members {
+		if members[i].Key == issue.Key {
+			members[i] = moved
+		}
+	}
+	return record.OwnsUnder(members, issue.Tree, architect, moved), nil
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {
@@ -280,21 +336,21 @@ func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue reco
 		return false, err
 	}
 	e.logOnCommit(ctx, "workflow: the owning architect's status on its child stands", "issue", issue.Key,
-		"session", fact.ActorSession, "architect", architect, "status", fact.Status)
+		"session", fact.ActorSession, "architect", architect.Issue, "status", fact.Status)
 	return true, nil
 }
 
-func (e *Engine) sessionsArchitectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, session string) (string, bool, error) {
+func (e *Engine) sessionsArchitectOwns(ctx context.Context, tx pgx.Tx, issue record.Issue, session string) (record.SessionArchitect, bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return "", false, nil
+		return record.SessionArchitect{}, false, nil
 	}
 	architect, held, err := e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, session)
 	if err != nil || !held {
-		return "", false, err
+		return record.SessionArchitect{}, false, err
 	}
-	owns, err := e.architectOwns(ctx, tx, issue, architect)
+	owns, err := e.architectOwns(ctx, tx, issue, architect.Issue)
 	if err != nil || !owns {
-		return "", false, err
+		return record.SessionArchitect{}, false, err
 	}
 	return architect, true, nil
 }
