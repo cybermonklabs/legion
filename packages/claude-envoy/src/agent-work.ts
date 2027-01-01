@@ -93,7 +93,6 @@ export interface SubagentStart {
   readonly agent?: string | undefined
   readonly at: number | undefined
   readonly toolCallId?: string | undefined
-  readonly place?: number | undefined
 }
 
 export interface SubagentEnd {
@@ -110,7 +109,6 @@ interface Child {
   readonly row: AgentStreamSubagent
   readonly at: number | undefined
   readonly own: boolean
-  readonly place?: number | undefined
 }
 
 function newer(child: Child, record: SubagentRecord | undefined): boolean {
@@ -124,17 +122,8 @@ function recorded(
   record: SubagentRecord | undefined,
 ): Child {
   return record?.at === undefined
-    ? { at: before?.at, own: before?.own ?? false, place: before?.place, row }
-    : { at: record.at, own: record.own === true, place: before?.place, row }
-}
-
-function precedes(child: Child, other: Child): boolean {
-  const at = child.row.startedAt
-  const started = other.row.startedAt
-  if (at === undefined || started === undefined) return false
-  if (child.place === undefined && other.place === undefined) return false
-  if (started !== at) return started > at
-  return child.place !== undefined && (other.place === undefined || other.place > child.place)
+    ? { at: before?.at, own: before?.own ?? false, row }
+    : { at: record.at, own: record.own === true, row }
 }
 
 export class Subagents {
@@ -191,7 +180,7 @@ export class Subagents {
 
   start(
     id: string,
-    { agent, at, place, title, toolCallId }: SubagentStart,
+    { agent, at, title, toolCallId }: SubagentStart,
     record?: SubagentRecord,
   ): boolean {
     if (this.#rows.has(id)) return false
@@ -205,7 +194,7 @@ export class Subagents {
       ...(at !== undefined && { startedAt: at }),
       ...(toolCallId !== undefined && { toolCallId }),
     }
-    this.#insert(id, { ...recorded(row, undefined, record), place })
+    this.#rows.set(id, recorded(row, undefined, record))
     if (!live) this.#endedNow(id)
     this.#bound()
     return true
@@ -268,19 +257,6 @@ export class Subagents {
     this.#rows.set(id, recorded(child.row, child, record))
   }
 
-  forget(id: string): void {
-    this.#rows.delete(id)
-    this.#endedIn.delete(id)
-  }
-
-  endingTurn(): number {
-    return this.#turnRunning ? this.#turn : this.#turn + 1
-  }
-
-  endsIn(id: string, turn: number): void {
-    if (this.#rows.has(id)) this.#endedIn.set(id, turn)
-  }
-
   queued(id: string): void {
     if (this.ended(id)) this.#endedIn.set(id, Number.POSITIVE_INFINITY)
   }
@@ -325,13 +301,6 @@ export class Subagents {
     return true
   }
 
-  #insert(id: string, child: Child): void {
-    const rows = [...this.#rows]
-    rows.splice(rows.findLastIndex(([, other]) => !precedes(child, other)) + 1, 0, [id, child])
-    this.#rows.clear()
-    for (const [key, value] of rows) this.#rows.set(key, value)
-  }
-
   #put(id: string, next: Child, before: Child): boolean {
     this.#rows.set(id, next)
     return JSON.stringify(next.row) !== JSON.stringify(before.row)
@@ -345,7 +314,7 @@ export class Subagents {
   }
 
   #endedNow(id: string): void {
-    this.#endedIn.set(id, this.endingTurn())
+    this.#endedIn.set(id, this.#turnRunning ? this.#turn : this.#turn + 1)
   }
 
   #live(at: number | undefined): boolean {

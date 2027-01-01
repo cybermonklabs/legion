@@ -858,207 +858,271 @@ test("a subagent's own subagent in the background ends at the notice in the suba
   expect(states()).toEqual(["child-g running", "grandchild-g completed"])
 })
 
-const nestedStates = (view: ReturnType<typeof watching>): string[] =>
-  view.last().subagents.map(({ title, state }) => `${title} ${state}`)
-
-test("a nested subagent whose end was queued before its launch was read stays listed until that notice is delivered", () => {
-  const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
-  const queued = nestedParent.findLastIndex((row) => row["operation"] === "enqueue")
-  const delivered = nestedParent.findLastIndex((row) => row["type"] === "user")
-  view.feed(nestedParent.slice(0, queued + 1))
-  for (const row of nestedChild) view.work.child("a1086db7cc924ddaf", row)
-  expect(nestedStates(view)).toEqual(["child-g completed", "grandchild-g completed"])
-  view.feed(nestedParent.slice(queued + 1, delivered))
-  expect(nestedStates(view)).toContain("grandchild-g completed")
-  view.feed(nestedParent.slice(delivered))
-  expect(nestedStates(view)).toEqual(["grandchild-g completed"])
-  view.feed([{ ...nestedParent[delivered], message: { content: "Go on.", role: "user" } } as Row])
-  expect(nestedStates(view)).toEqual([])
-})
-
 const GRANDCHILD = "a9fc88c7afdbdae4f"
+const NESTED_CHILD = "a1086db7cc924ddaf"
 const SENT_CALL = "toolu_nested_send"
-const grandchildNotice = String(
-  nestedParent.find((row) => String(row["content"]).includes(`<task-id>${GRANDCHILD}`))?.[
-    "content"
-  ],
-)
-const [childPrompt, , childLaunch = {}, childAck = {}] = nestedChild
-const answered = (content: Row, more: Row = {}): Row => ({
-  ...childAck,
-  message: {
-    content: [{ tool_use_id: GRANDCHILD_CALL, type: "tool_result", ...content }],
-    role: "user",
-  },
-  ...more,
-})
-const resumeAnswer = JSON.stringify({ resumedAgentId: GRANDCHILD, success: true })
-
-interface Told {
-  readonly root?: Row
-  readonly child?: Row
-  readonly direct?: Row
-  readonly history?: true
-  readonly order: number
+const GREAT_CALL = "toolu_nested_great"
+const [, , childLaunch = {}, childAck = {}] = nestedChild
+const launchedChild = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+const noticeOf = (agent: string): string =>
+  String(
+    nestedParent.find((row) => String(row["content"]).includes(`<task-id>${agent}`))?.["content"],
+  )
+const DROPPED: Record<string, string[]> = {
+  none: ["<task-id>", "<tool-use-id>"],
+  task: ["<tool-use-id>"],
+  tool: ["<task-id>"],
 }
 
-function told(token: string, order: number): Told {
-  const [name, ...words] = token.split(":")
-  const status = words.find((word) => word !== "send") ?? "completed"
-  const notice = grandchildNotice
-    .replace("<status>completed</status>", `<status>${status}</status>`)
-    .replace(GRANDCHILD_CALL, words.includes("send") ? SENT_CALL : GRANDCHILD_CALL)
-  const timestamp = new Date(Date.parse("2026-12-19T18:40:00.000Z") + order * 100).toISOString()
-  const at = (row: Row): Row => ({ ...row, timestamp })
-  const user = (content: string, more: Row = {}) =>
-    at({ message: { content, role: "user" }, type: "user", ...more })
-  const both = (child: Row, direct: Row = child): Told => ({
-    child: at(child),
-    direct: at(direct),
-    order,
-  })
-  switch (name) {
-    case "turn":
-      return { order, root: user("Go on.") }
-    case "interrupt":
-      return { order, root: user("[Request interrupted by user]") }
-    case "kill":
-      return { order, root: at({ subtype: "agents_killed", type: "system" }) }
-    case "enqueue":
-    case "remove":
-      return { order, root: at({ content: notice, operation: name, type: "queue-operation" }) }
-    case "deliver":
-      return { order, root: user(notice, { origin: { kind: "task-notification" } }) }
-    case "launch":
-      return both(
-        JSON.parse(
-          JSON.stringify(childLaunch).replace(
-            '"run_in_background":true',
-            `"run_in_background":${status !== "fg"}`,
-          ),
-        ),
-      )
-    case "ack":
-      return both(childAck, {
-        ...childAck,
-        toolUseResult: { agentId: GRANDCHILD, status: "async_launched" },
-      })
-    case "result": {
-      const row = answered(
-        { content: "DONE-G", is_error: status === "failed" },
-        status === "denied" ? { toolDenialKind: "user" } : {},
-      )
-      return both(row, status === "completed" ? { ...row, toolUseResult: { status } } : row)
-    }
-    case "copy":
-      return both(
-        {
-          ...childPrompt,
-          isMeta: true,
-          message: { content: notice, role: "user" },
-          origin: { kind: "task-notification" },
-        },
-        { content: notice, operation: "remove", type: "queue-operation" },
-      )
-    case "quote":
-      return {
-        child: user(`Summarize this sample:\n${notice}`, {
-          agentId: "a1086db7cc924ddaf",
-          isSidechain: true,
-        }),
-        order,
-      }
-    case "send": {
-      const use = {
-        id: SENT_CALL,
-        input: { message: "Again.", to: GRANDCHILD },
-        name: "SendMessage",
-        type: "tool_use",
-      }
-      return both({
-        ...childLaunch,
-        message: { ...fields(childLaunch["message"]), content: [use] },
-      })
-    }
-    default: {
-      const row = answered({ content: resumeAnswer, tool_use_id: SENT_CALL })
-      return both(row, { ...row, toolUseResult: JSON.parse(resumeAnswer) })
-    }
+type Stream = "root" | "child" | "grand"
+
+interface Step {
+  readonly stream: Stream
+  readonly row: Row
+  readonly history?: true
+}
+
+function launchOf(id: string, description: string, background: boolean): Row {
+  const input = { description, prompt: "Go.", run_in_background: background }
+  const use = { id, input: { ...input, subagent_type: "general-purpose" }, name: "Agent" }
+  return {
+    ...childLaunch,
+    message: { ...fields(childLaunch["message"]), content: [{ ...use, type: "tool_use" }] },
   }
 }
 
-function* orders(count: number, slots: number, from = 0): Generator<number[]> {
-  if (count === 0) yield []
-  else
-    for (let slot = from; slot <= slots; slot += 1)
-      for (const rest of orders(count - 1, slots, slot)) yield [slot, ...rest]
+function answerOf(id: string, content: string, more: Row = {}): Row {
+  const result = { content, tool_use_id: id, type: "tool_result", ...more }
+  return { ...childAck, message: { content: [result], role: "user" } }
 }
 
-const launchedChild = nestedParent.findIndex((row) => row["toolUseResult"] !== undefined)
+function stepOf(token: string): Step {
+  const [name = "", status = "", ids = ""] = token.replace("=", "").split(":")
+  const notice = noticeOf(GRANDCHILD)
+    .replace("<status>completed</status>", `<status>${status || "completed"}</status>`)
+    .replace(GRANDCHILD_CALL, ids === "send" ? SENT_CALL : GRANDCHILD_CALL)
+    .split("\n")
+    .filter((line) => !(DROPPED[ids] ?? []).some((open) => line.startsWith(open)))
+    .join("\n")
+  const user = (content: unknown, more: Row = {}): Row => ({
+    message: { content, role: "user" },
+    type: "user",
+    ...more,
+  })
+  const grand = (row: Row): Step => ({ row: { ...row, agentId: GRANDCHILD }, stream: "grand" })
+  const child = (row: Row): Step => ({ row, stream: "child" })
+  const root = (row: Row): Step => ({ row, stream: "root" })
+  const send = {
+    input: { message: "Again.", to: GRANDCHILD },
+    name: "SendMessage",
+    type: "tool_use",
+  }
+  const sent = JSON.stringify({ message: "Resuming.", resumedAgentId: GRANDCHILD, success: true })
+  const back = {
+    input: { message: "Again.", to: NESTED_CHILD },
+    name: "SendMessage",
+    type: "tool_use",
+  }
+  switch (name) {
+    case "launch":
+      return child(launchOf(GRANDCHILD_CALL, "grandchild-g", status !== "fg"))
+    case "ack":
+      return child(childAck)
+    case "result": {
+      const denied = status === "denied" ? { toolDenialKind: "user" } : {}
+      return child({
+        ...answerOf(GRANDCHILD_CALL, "DONE-G", { is_error: status === "failed" }),
+        ...denied,
+      })
+    }
+    case "enqueue":
+    case "remove":
+      return root({ content: notice, operation: name, type: "queue-operation" })
+    case "copy":
+      return child(
+        user(notice, {
+          agentId: NESTED_CHILD,
+          isMeta: true,
+          isSidechain: true,
+          origin: { kind: "task-notification" },
+        }),
+      )
+    case "own":
+      return grand(user("Go on.", { isSidechain: true }))
+    case "kill":
+      return root({ subtype: "agents_killed", type: "system" })
+    case "send":
+      return child({
+        ...childLaunch,
+        message: { ...fields(childLaunch["message"]), content: [{ ...send, id: SENT_CALL }] },
+      })
+    case "sent":
+      return child(answerOf(SENT_CALL, sent))
+    case "turn":
+      return root(user("Go on."))
+    case "leave":
+      return root(user(noticeOf(NESTED_CHILD)))
+    case "call":
+      return root({
+        message: {
+          content: [{ ...back, id: "toolu_back" }],
+          id: "msg_back",
+          model: "claude",
+          role: "assistant",
+        },
+        type: "assistant",
+      })
+    case "back":
+      return root({
+        ...user([{ content: "Resumed.", tool_use_id: "toolu_back", type: "tool_result" }]),
+        toolUseResult: { resumedAgentId: NESTED_CHILD, success: true },
+      })
+    case "g-launch":
+      return grand(launchOf(GREAT_CALL, "great-g", true))
+    default:
+      return grand(
+        answerOf(GREAT_CALL, "Async agent launched successfully.\nagentId: agreat (internal ID)"),
+      )
+  }
+}
+
+function* interleavings(streams: readonly (readonly Step[])[]): Generator<Step[]> {
+  const live = streams.filter((stream) => stream.length > 0)
+  if (live.length === 0) yield []
+  for (const [index, [first, ...rest]] of live.entries())
+    for (const tail of interleavings(live.toSpliced(index, 1, rest)))
+      if (first !== undefined) yield [first, ...tail]
+}
 
 test.each([
-  ["a prompt only quotes its notice", "launch ack quote turn"],
-  ["its end waits in the queue through a turn", "launch ack enqueue turn deliver turn"],
-  ["its end is still queued when the history ends", "launch ack enqueue turn turn"],
   [
-    "its record holds a copy of a notice delivered to it",
-    "launch ack interrupt enqueue copy remove turn turn",
+    "its own record wakes it after its notice, and a copy of that notice comes later",
+    "launch ack enqueue own copy",
+    ["grandchild-g running"],
   ],
-  ["its record holds the only notice", "launch ack copy:failed turn turn"],
-  ["its foreground call answers before a kill", "launch:fg result kill turn turn"],
-  ["its foreground call is denied", "launch:fg interrupt result:denied turn turn"],
-  ["a kill stops it while it runs", "launch ack kill enqueue:killed turn turn"],
-  ["its subagent resumes it", "launch ack remove send sent remove:send turn turn"],
+  ["a kill comes before a resume", "launch ack kill send sent", ["grandchild-g running"]],
+  [
+    "a kill comes after a resume",
+    "launch ack enqueue send sent kill",
+    ["grandchild-g incomplete 5"],
+  ],
+  ["its own record goes on after a kill", "launch ack kill own", ["grandchild-g incomplete 2"]],
+  [
+    "its own record has the time of its notice",
+    "launch ack own enqueue=",
+    ["grandchild-g completed 2"],
+  ],
+  [
+    "its notice names it before its own record wakes it, with no launch answer",
+    "launch enqueue own",
+    ["grandchild-g running"],
+  ],
+  [
+    "a kill has the time of a resume",
+    "launch ack enqueue send sent kill=",
+    ["grandchild-g incomplete 4"],
+  ],
+  ["a kill has the time of its launch", "launch kill=", ["grandchild-g incomplete 0"]],
+  ["its notice names only its task id", "launch ack enqueue::task", ["grandchild-g completed 2"]],
+  [
+    "its notice names only its tool use id",
+    "launch ack enqueue::tool",
+    ["grandchild-g completed 2"],
+  ],
+  ["its notice names no id", "launch ack enqueue::none", ["grandchild-g running"]],
+  [
+    "two notices with different ends have the same time",
+    "launch ack enqueue:failed copy=",
+    ["grandchild-g failed 2"],
+  ],
+  [
+    "its subagent resumes it, and it ends again",
+    "launch ack remove send sent remove::send",
+    ["grandchild-g completed 5"],
+  ],
+  [
+    "its foreground call answers before a kill",
+    "launch:fg result kill",
+    ["grandchild-g completed 1"],
+  ],
+  ["its foreground call is refused", "launch:fg result:denied", ["grandchild-g incomplete 1"]],
+  ["its parent leaves the list", "launch ack leave turn", []],
+  [
+    "its parent comes back, and its own record goes on",
+    "launch ack leave turn call back own",
+    ["grandchild-g running"],
+  ],
+  [
+    "its parent comes back, and its own record stopped before",
+    "launch ack leave turn call back",
+    [],
+  ],
+  [
+    "it launches a subagent",
+    "launch ack g-launch g-ack",
+    ["grandchild-g running", "great-g running"],
+  ],
+  ["it and its subagent leave with its parent", "launch ack g-launch g-ack leave turn", []],
 ] as const)(
-  "a subagent's own subagent shows as a subagent of the session would, in whatever order the records are read, where %s",
-  (_label, script) => {
-    const all = script.split(" ").map(told)
-    const child = all.filter((step) => step.child !== undefined)
-    const grandchild = ({ subagents }: Shown) => {
-      const shown = subagents.find(({ id }) => id === GRANDCHILD_CALL)
-      return shown && { endedAt: shown.endedAt, state: shown.state }
-    }
+  "a subagent's own subagent shows the same list in whatever order the records are read, where %s",
+  (_label, script, expected) => {
+    const base = Date.parse("2026-12-19T18:40:00.000Z")
+    const times: number[] = []
+    const steps = script.split(" ").map((token, index): Step => {
+      times.push(token.endsWith("=") ? (times.at(-1) ?? base) : base + index * 100)
+      const { row, stream } = stepOf(token)
+      return { row: { ...row, timestamp: new Date(times[index] ?? base).toISOString() }, stream }
+    })
+    const nested = ({ subagents }: Shown) =>
+      subagents.flatMap(({ endedAt, id, state, title }) =>
+        id === GRANDCHILD_CALL || id === GREAT_CALL
+          ? [`${title} ${state}${endedAt === undefined ? "" : ` ${(endedAt - base) / 100}`}`]
+          : [],
+      )
     for (const startedAt of [
       Date.parse("2026-12-19T18:00:00.000Z"),
       Date.parse("2026-12-19T20:00:00.000Z"),
     ]) {
-      const direct = (read: readonly Told[]) => {
+      const read = (fed: readonly Step[]) => {
         const view = watching(startedAt)
         view.feed(nestedParent.slice(0, launchedChild + 1))
-        for (const step of [...read].sort((a, b) => a.order - b.order)) {
-          if (step.history) view.work.historyRead()
-          else
-            view.feed([{ ...(step.root ?? step.direct), agentId: undefined, isSidechain: false }])
+        for (const { history, row, stream } of fed) {
+          if (history) view.work.historyRead()
+          else if (stream === "root") view.feed([row])
+          else view.work.child(stream === "child" ? NESTED_CHILD : GRANDCHILD, row)
         }
         view.work.publish()
-        return grandchild(view.last())
+        return view.last()
       }
-      const root = all.filter((step) => step.root !== undefined)
+      const root = steps.filter(({ stream }) => stream === "root")
+      const others = (["child", "grand"] as const).map((name) =>
+        steps.filter(({ stream }) => stream === name),
+      )
       for (const history of [undefined, ...root.keys(), root.length]) {
-        const last = root[(history ?? 0) - 1]?.order ?? -1
-        const rooted =
+        const marked: Step = { history: true, row: {}, stream: "root" }
+        const next = steps.indexOf(root[history ?? 0] ?? marked)
+        const ordered =
           history === undefined
-            ? root
-            : root.toSpliced(history, 0, { history: true, order: last + 0.5 })
-        for (const slots of orders(child.length, rooted.length)) {
-          const read = rooted.flatMap((step, index) => [
-            ...child.filter((_, c) => slots[c] === index),
-            step,
-          ])
-          read.push(...child.filter((_, c) => slots[c] === rooted.length))
-          const view = watching(startedAt)
-          view.feed(nestedParent.slice(0, launchedChild + 1))
-          read.forEach((step, index) => {
-            if (step.history) view.work.historyRead()
-            else if (step.root) view.feed([step.root])
-            else view.work.child("a1086db7cc924ddaf", step.child ?? {})
-            const order = read
-              .slice(0, index + 1)
-              .map((seen) => (seen.history ? "history" : all.indexOf(seen)))
-            expect(grandchild(view.last()), `read ${order}, started ${startedAt}`).toEqual(
-              direct(read.slice(0, index + 1)),
-            )
-          })
+            ? steps
+            : steps.toSpliced(next === -1 ? steps.length : next, 0, marked)
+        const rooted = history === undefined ? root : root.toSpliced(history, 0, marked)
+        const place = (fed: readonly Step[]) => fed.map((step) => ordered.indexOf(step))
+        const inTime = new Map<string, Shown>()
+        const reference = (fed: readonly Step[]) => {
+          const key = place(fed).sort((a, b) => a - b)
+          const shown = inTime.get(key.join()) ?? read(key.map((index) => ordered[index] ?? marked))
+          inTime.set(key.join(), shown)
+          return shown
+        }
+        for (const order of interleavings([rooted, ...others])) {
+          for (const index of order.keys()) {
+            const seen = order.slice(0, index + 1)
+            const label = `read ${place(seen)}, started ${startedAt}`
+            expect(read(seen).subagents, label).toEqual(reference(seen).subagents)
+          }
+          const final = nested(read(order))
+          const late = expected.map((row) => row.replace(/ running$/, " incomplete"))
+          expect(final, `read ${place(order)}`).toEqual(startedAt < base ? [...expected] : late)
         }
       }
     }
@@ -1079,7 +1143,7 @@ test("a subagent's own subagent keeps the place of its launch among the session'
   const message = fields(childLaunch["message"])
   const uses = JSON.stringify(message?.["content"] ?? [])
   const root = [
-    session(childLaunch, 1),
+    session(childLaunch, 2.5),
     session({ ...childAck, toolUseResult: { agentId: "aownlaunch", status: "async_launched" } }, 4),
     { message: { content: "Go on.", role: "user" }, timestamp: time(5), type: "user" },
   ]
@@ -1094,23 +1158,22 @@ test("a subagent's own subagent keeps the place of its launch among the session'
     },
     { ...childAck, timestamp: time(3) },
   ]
-  const launched = ["toolu_01Y7rZgsf4rMUG866nrnTQVK", own, GRANDCHILD_CALL, second]
-  for (const slots of orders(record.length, root.length)) {
+  const launched = ["toolu_01Y7rZgsf4rMUG866nrnTQVK", GRANDCHILD_CALL, second, own]
+  const streams = [
+    root.map((row): Step => ({ row, stream: "root" })),
+    record.map((row): Step => ({ row, stream: "child" })),
+  ]
+  for (const order of interleavings(streams)) {
+    const label = `read ${order.map(({ stream }) => stream)}`
     const view = watching(Date.parse("2026-12-19T18:00:00.000Z"))
     view.feed(nestedParent.slice(0, launchedChild + 1))
-    const read = root.flatMap((row, index) => [
-      ...record.filter((_, c) => slots[c] === index).map((child) => ({ child })),
-      { row },
-    ])
-    read.push(...record.filter((_, c) => slots[c] === root.length).map((child) => ({ child })))
-    for (const step of read) {
+    for (const { row, stream } of order) {
       const published = view.shown.length
-      if ("row" in step) view.feed([step.row])
-      else view.work.child("a1086db7cc924ddaf", step.child)
-      if ("child" in step && step.child === record[1])
-        expect(view.shown.length, `read ${slots}`).toBe(published)
+      if (stream === "root") view.feed([row])
+      else view.work.child(NESTED_CHILD, row)
+      if (row === record[1]) expect(view.shown.length, label).toBe(published)
       const ids = view.last().subagents.map(({ id }) => id)
-      expect(ids, `read ${slots}`).toEqual(launched.filter((id) => ids.includes(id)))
+      expect(ids, label).toEqual(launched.filter((id) => ids.includes(id)))
     }
   }
 })

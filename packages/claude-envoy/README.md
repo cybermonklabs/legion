@@ -1459,17 +1459,21 @@ finds the session's transcript and on each watch or replay message. It writes no
 subagent record.
 
 A subagent's own Agent or Task call adds a row to the same list, read from that subagent's record.
-The row runs until Claude Code's notice of its end, in the session's record or in the subagent's,
-or, for a call that is not in the background, until the call's result in the subagent's record.
-Its agent id comes from the `agentId:` line of the launch result or from its meta file, and its
-own record then gives the row its running state and its cursor. A notice that the session reads
-before the subagent's record names the call still ends the row once that record names the call.
-The plugin sorts the row's records and the session's turns by their timestamps, so the row is the
-same in whatever order the plugin reads the two records. The row stands in the list at the time of
-its launch among the other rows, and a row that comes back stands at the time it comes back. As for
-a subagent of the session, the row stays listed until Claude Code delivers that notice, and leaves
-when a later turn starts. A SendMessage call in the subagent that resumes the row lists it again.
-Words in a prompt that only quote a notice end nothing.
+The plugin keeps what the records tell of the row, each fact with its timestamp: the launch, a
+resume by SendMessage, the rows of the row's own record, the result of the call, the notices of
+its end, and each stop of all the session's agents. Copies of one notice count once, at the
+earliest time. The facts join by the call's tool use id and by the agent id, which comes from the
+`agentId:` line of the launch result, the meta file, a notice that names both ids, or the resume.
+The latest fact gives the state. After the launch, a resume or a row of its own record the row
+runs; after a result or a notice it shows that end; a stop of all agents ends a running row as
+incomplete. At equal times an end wins. After a stop, or a notice that it was killed, only a
+resume runs the row again. A row whose launch or last activity is older than the start of the
+process, with no end, shows incomplete. The row is listed while the row of the subagent that
+launched it is listed, if its latest fact is not older than the start of that row; that row can
+itself be such a row. It stands among the other rows at the time of its launch. So the list is the
+same in whatever order the plugin reads the records, live or after a restart. When the subagent
+that launched the row leaves the list, the row leaves with it, also while it runs. Words in a
+prompt that only quote a notice end nothing.
 
 The plugin keeps a private row-identity index at
 `<Claude config>/projects/.<native session id>.envoy-stream.jsonl`. It records row IDs, display
