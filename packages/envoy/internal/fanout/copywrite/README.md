@@ -62,7 +62,7 @@ A gap that names no number holds nothing back, since it does not say where in th
 A missing word is written whatever numbers stand, so a word can stand behind a higher number.
 Whoever reads the mailbox therefore takes the session's log number from `Floor`, never from the newest entry alone.
 `Floor` goes down from the newest entry, over words and over gaps that name no number, to the next message or numbered gap of the same stay and log.
-It gives the entry with the highest number on that way, and the gaps that stand above it.
+It gives the entry with the highest number on that way.
 The way ends also where the mailbox ends.
 Where an entry cannot be read, or names none of its own mailbox below it, `Floor` gives an error and no number: what lies under it is not known.
 

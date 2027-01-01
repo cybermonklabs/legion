@@ -69,7 +69,6 @@ A `row_lost` gap that stands above the newest copy of the stay is not told again
 A lost row gives the gap `row_lost` before the session's next copy and before its row.
 A former owner's copy that landed first keeps its place below the gap, and the row names that copy's message beside the gap, so the message is not copied again.
 Wherever a source message comes from the mailbox, `copywrite.Floor` gives it, since the newest entry can be a gap that names no message, or a word that was written late behind a higher number.
-It also gives the gaps that stand above that message, so a `row_lost` that the former owner told is not told again.
 Only a first list that names no earlier writing, beside an empty mailbox, is new and gets no gap.
 A list above the place that rests on an entry which the slice never saw gives `list_missing`.
 Messages that ended by their age before the slice read them give each session with a list one `stood_still`.
