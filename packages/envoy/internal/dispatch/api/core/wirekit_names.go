@@ -182,8 +182,8 @@ var (
 	DocumentDeletedRefusal         = wirekit.DocumentDeletedRefusal
 	DocumentMissingRefusal         = wirekit.DocumentMissingRefusal
 	DocumentNewerContentRefusal    = wirekit.DocumentNewerContentRefusal
+	DocumentOutsideSchemaRefusal   = wirekit.DocumentOutsideSchemaRefusal
 	DocumentPastSizeBoundRefusal   = wirekit.DocumentPastSizeBoundRefusal
-	DocumentPointerBrokenRefusal   = wirekit.DocumentPointerBrokenRefusal
 	DocumentServiceDownRefusal     = wirekit.DocumentServiceDownRefusal
 	EditLostRefusal                = wirekit.EditLostRefusal
 	EnvoyUnreachableRefusal        = wirekit.EnvoyUnreachableRefusal
