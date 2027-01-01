@@ -209,7 +209,7 @@ func SignInFlow(getenv func(string) string) (*DeviceFlow, error) {
 		return nil, nil
 	}
 	if clientID == "" || secretFile == "" {
-		return nil, fmt.Errorf("a person's sign-in needs both %s and %s; this machine has one of them", SignInClientIDVar, SignInClientSecretFileVar)
+		return nil, fmt.Errorf("a person's sign-in needs both client settings; this machine has %s alone", SignInClientIDVar)
 	}
 	secret, err := readDispatchFile(secretFile)
 	if err != nil {

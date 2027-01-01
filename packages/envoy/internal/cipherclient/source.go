@@ -78,7 +78,7 @@ func (m *MetadataIdentity) Describe() string {
 	}
 	described := "this machine's Google identity token for " + audience
 	if m.environment()(googleidentity.MetadataHostVar) != "" {
-		described += " (" + googleidentity.MetadataHostVar + " names the metadata server)"
+		described += " (a metadata server)"
 	}
 	return described
 }
