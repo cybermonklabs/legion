@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -87,6 +88,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 		boot.NATSCredential, boot.NATSSeedRead, credentialErr = resolveNATSCredential(env)
 		problems.file(credentialErr)
 	}
+	boot.NativeNATSURLs, err = config.NativeNATSURLs(env.lookup)
+	problems.invalid(config.NativeNATSURLsVariable, err)
 	boot.NATSReplicas, err = natsReplicas(env)
 	problems.invalid(bus.ReplicasEnvVar, err)
 	boot.MachineID = strings.TrimSpace(env.get(machineIDSetting))
