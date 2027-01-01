@@ -1,4 +1,4 @@
-import { DisclosureButton } from "@legion/design/ui";
+import { DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 
@@ -13,7 +13,7 @@ import { ChangeView } from "../doc/ChangeView";
 import { cutDecisionBlocks } from "../doc/decision-blocks";
 import { AskAgent } from "./ask-agent";
 import { ASK_APPROVAL_WORDS } from "./ask-body-words";
-import { type AskPalette, authored, ownPart, type TextMarks } from "./ask-text";
+import { type AskPalette, authored, type TextMarks } from "./ask-text";
 
 const TONES = {
   main: { failed: dangerText, quiet: textMutedOnSurface },
@@ -94,7 +94,6 @@ export function EarlierApproval({
   if (approved === undefined) {
     return null;
   }
-  const label = diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff;
   return (
     <div className={`mt-1 text-xs ${tones.quiet}`}>
       <p {...marks?.pageChrome}>
@@ -111,14 +110,15 @@ export function EarlierApproval({
         {`${ASK_APPROVAL_WORDS.approved.by} `}
         <AskAgent actor={approved.by} agentNames={agentNames} inline marks={marks} />
       </p>
-      {ownPart(
-        marks,
-        <div className="flex min-h-11 items-center text-sm font-medium">
-          <DisclosureButton dense onClick={() => setDiffOpen((open) => !open)} open={diffOpen}>
-            {label}
-          </DisclosureButton>
-        </div>
-      )}
+      <PaletteScope name={palette === "page" ? "page" : null}>
+        <DisclosureButton
+          onClick={() => setDiffOpen((open) => !open)}
+          open={diffOpen}
+          {...marks?.pageChrome}
+        >
+          {diffOpen ? ASK_APPROVAL_WORDS.hide_diff : ASK_APPROVAL_WORDS.show_diff}
+        </DisclosureButton>
+      </PaletteScope>
       {diffOpen ? (
         <ApprovedChangeView
           approvedVersion={approved.version}
