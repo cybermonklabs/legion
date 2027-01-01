@@ -169,11 +169,7 @@ func (j *sightJudge) typesAgentAlone(call apitest.SightCall) bool {
 }
 
 func (w *sightWalk) closedTo(route core.ApiRouteForTest, reader sightCaller) bool {
-	actsFor := reader.login
-	if w.world == sightWhilePublic {
-		actsFor = apitest.SightRestricted
-	}
-	return closedToLimitedMembers(route, actsFor)
+	return reader.limited && closedToLimitedMembers(route, apitest.SightRestricted)
 }
 
 func (w *sightWalk) admitLimited() {
@@ -185,15 +181,15 @@ func (w *sightWalk) admitLimited() {
 	w.tour.BrokerSays(answer.Session, answer)
 	w.member = sightCaller{who: sightMember, login: apitest.SightControl}
 	w.hiddenAgent = sightCaller{who: sightHiddenAgentReader, agent: &w.f.HiddenAgent}
-	w.outsider = sightCaller{who: sightLimitedReader, login: person}
-	w.agent = sightCaller{who: sightLimitedAgentReader, agent: w.agentOf("session-of-limited-1", person, apitest.SightSeen)}
-	w.noList = sightCaller{who: sightLimitedNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}}
+	w.outsider = sightCaller{who: sightLimitedReader, login: person, limited: true}
+	w.agent = sightCaller{who: sightLimitedAgentReader, agent: w.agentOf("session-of-limited-1", person, apitest.SightSeen), limited: true}
+	w.noList = sightCaller{who: sightLimitedNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}, limited: true}
 	w.unseeing = sightCaller{who: sightLimitedUnseeingReader, agent: w.agentOf("session-of-limited-2", person, apitest.SightHidden),
-		nobodys: w.agentOf("session-of-limited-3", person, "ZNOPE"), refusedElsewhere: true}
+		nobodys: w.agentOf("session-of-limited-3", person, "ZNOPE"), refusedElsewhere: true, limited: true}
 	if known := w.send(w.unseeing, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
 		w.t.Errorf("seed the limited member's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
 	}
-	w.token = sightCaller{who: sightLimitedTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson)}
+	w.token = sightCaller{who: sightLimitedTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, person, model.ScopePerson), limited: true}
 }
 
 // TestWhatALimitedMemberMayGetPassesByItsValueAlone holds the passes of the world where no project is

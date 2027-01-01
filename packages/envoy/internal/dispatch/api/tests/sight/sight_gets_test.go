@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -31,6 +32,9 @@ var sightUnshown = []sightLeftOut{
 
 type sightGets struct {
 	words, hidden []string
+	routes        map[string]core.ApiRouteForTest
+	single        *http.ServeMux
+	own           map[string]bool
 	needed        map[sightLeftOut]bool
 	compared      map[string]map[string]bool
 	telling       map[string]bool
@@ -43,9 +47,17 @@ type sightLack struct {
 	call   string
 }
 
-func newSightGets(words, hidden []string) *sightGets {
-	return &sightGets{words: words, hidden: hidden, needed: map[sightLeftOut]bool{}, compared: map[string]map[string]bool{},
-		telling: map[string]bool{}, lacks: map[string]*sightLack{}}
+func newSightGets(words, hidden []string, routes map[string]core.ApiRouteForTest) *sightGets {
+	single := http.NewServeMux()
+	names := slices.Clone(graph.ReferenceReadRoutes)
+	for _, read := range graph.ReferenceReadRoutesV2 {
+		names = append(names, read.Route)
+	}
+	for _, name := range names {
+		single.Handle(name, http.NotFoundHandler())
+	}
+	return &sightGets{words: words, hidden: hidden, routes: routes, single: single, own: map[string]bool{}, needed: map[sightLeftOut]bool{},
+		compared: map[string]map[string]bool{}, telling: map[string]bool{}, lacks: map[string]*sightLack{}}
 }
 
 func (w *sightWalk) openWords() []string {
@@ -117,8 +129,9 @@ func (w *sightWalk) idsOf(project string) (ids []string, counts map[string]int) 
 }
 
 func sightHeld(words []string, call apitest.SightCall, body string) []string {
-	text := apitest.SightText(body)
-	for _, sent := range call.Sent {
+	text, longestFirst := apitest.SightText(body), slices.Clone(call.Sent)
+	slices.SortFunc(longestFirst, func(a, b string) int { return len(b) - len(a) })
+	for _, sent := range longestFirst {
 		if sent != "" && sent != "x" && sent != apitest.SightSeen && sent != apitest.SightHidden {
 			text = apitest.WithoutEcho(apitest.WithoutEcho(text, sent), url.QueryEscape(sent))
 		}
@@ -137,6 +150,11 @@ func (g *sightGets) ofHidden(row any) bool {
 	fields, _ := row.(map[string]any)
 	for name, value := range fields {
 		text, _ := value.(string)
+		if held, _ := value.(map[string]any); name == "payload" {
+			held = maps.Clone(held)
+			delete(held, "session_id")
+			value = held
+		}
 		if slices.Contains(sightRowIsOf, name) && slices.Contains(g.hidden, text) || slices.Contains(sightRowHolds, name) && g.ofHidden(value) {
 			return true
 		}
@@ -144,44 +162,123 @@ func (g *sightGets) ofHidden(row any) bool {
 	return false
 }
 
+func sightHolds(text, word string) bool {
+	return strings.Contains(text, word) && apitest.WithoutEcho(text, word) != text
+}
+
 func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidden bool) (held bool, lacks map[string][]string) {
-	words, text := sightHeld(g.words, call, whole), apitest.SightText(got)
-	if len(words) == 0 {
+	all, text := apitest.SightText(whole), apitest.SightText(got)
+	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(all, word) })
+	if len(present) == 0 {
 		return false, nil
 	}
+	words, given := sightHeld(present, call, whole), sightRowsByList(got)
 	lacks = map[string][]string{}
+	lack := func(word, path string) {
+		if field := sightStableField(path); !slices.Contains(lacks[word], field) {
+			lacks[word] = append(lacks[word], field)
+		}
+	}
+	row := func(path string, value any) {
+		name := sightRowName(value)
+		if text, plain := value.(string); name == "" || plain && !slices.Contains(present, text) {
+			return
+		}
+		held = true
+		if !given[path][name] {
+			lack(name, path)
+		}
+	}
+	var walk func(path string, value any) bool
+	walk = func(path string, value any) (tells bool) {
+		switch value := value.(type) {
+		case map[string]any:
+			for name, inner := range value {
+				if walk(path+"{}", name) {
+					row(path+"{}", name)
+					tells = true
+				}
+				tells = walk(strings.TrimPrefix(path+"."+name, "."), inner) || tells
+			}
+		case []any:
+			for _, inner := range value {
+				if !seesHidden && g.ofHidden(inner) || !walk(path+"[]", inner) {
+					continue
+				}
+				row(path+"[]", inner)
+				tells = true
+			}
+		case string:
+			for _, word := range present {
+				if !sightHolds(value, word) {
+					continue
+				}
+				tells = true
+				if !slices.Contains(words, word) {
+					continue
+				}
+				held = true
+				if !sightHolds(text, word) {
+					lack(word, path)
+				}
+			}
+		}
+		return tells
+	}
+	walk("", sightDecoded(whole))
+	return held, lacks
+}
+
+func sightDecoded(body string) any {
+	var decoded any
+	if json.Unmarshal([]byte(body), &decoded) != nil {
+		return body
+	}
+	return decoded
+}
+
+func sightRowName(row any) string {
+	switch row := row.(type) {
+	case string:
+		return row
+	case float64:
+		return fmt.Sprintf("%.0f", row)
+	case map[string]any:
+		for _, own := range []string{"id", "key"} {
+			if name := sightRowName(row[own]); name != "" {
+				return name
+			}
+		}
+		var names []string
+		for _, held := range slices.Concat(sightRowIsOf, sightRowHolds) {
+			if name := sightRowName(row[held]); name != "" {
+				names = append(names, held+" "+name)
+			}
+		}
+		return strings.Join(names, ", ")
+	}
+	return ""
+}
+
+func sightRowsByList(body string) map[string]map[string]bool {
+	rows := map[string]map[string]bool{}
 	var walk func(path string, value any)
 	walk = func(path string, value any) {
 		switch value := value.(type) {
 		case map[string]any:
 			for name, inner := range value {
-				walk(path+"{}", name)
+				noteSight(rows, path+"{}", name)
 				walk(strings.TrimPrefix(path+"."+name, "."), inner)
 			}
 		case []any:
 			for _, inner := range value {
-				if seesHidden || !g.ofHidden(inner) {
-					walk(path+"[]", inner)
-				}
-			}
-		case string:
-			for _, word := range words {
-				if !strings.Contains(value, word) || apitest.WithoutEcho(value, word) == value {
-					continue
-				}
-				held = true
-				if field := sightStableField(path); apitest.WithoutEcho(text, word) == text && !slices.Contains(lacks[word], field) {
-					lacks[word] = append(lacks[word], field)
-				}
+				noteSight(rows, path+"[]", sightRowName(inner))
+				walk(path+"[]", inner)
 			}
 		}
 	}
-	var decoded any
-	if json.Unmarshal([]byte(whole), &decoded) != nil {
-		decoded = whole
-	}
-	walk("", decoded)
-	return held, lacks
+	walk("", sightDecoded(body))
+	return rows
 }
 
 func sightCallersOwn(call apitest.SightCall) bool {
@@ -189,35 +286,44 @@ func sightCallersOwn(call apitest.SightCall) bool {
 	return strings.Contains(path, "/me/") || strings.HasSuffix(path, "/inbox") || strings.Contains(query, "pinned=true")
 }
 
-func sightReadsClosed(whole, got string) string {
+func (g *sightGets) pastClosedReads(reader sightCaller, whole, got string) (string, string) {
 	type page struct {
 		Items []map[string]json.RawMessage `json:"items"`
 	}
 	var all, given page
 	if json.Unmarshal([]byte(whole), &all) != nil || json.Unmarshal([]byte(got), &given) != nil || len(all.Items) != len(given.Items) {
-		return whole
+		return whole, got
 	}
-	open := page{Items: []map[string]json.RawMessage{}}
+	var open, answered page
 	for at, item := range given.Items {
-		if string(item["status"]) != fmt.Sprint(http.StatusForbidden) || !strings.Contains(string(item["body"]), apicode.RestrictedMember.V1Name()) {
-			open.Items = append(open.Items, all.Items[at])
+		var read string
+		if string(item["status"]) == fmt.Sprint(http.StatusForbidden) && json.Unmarshal(item["read"], &read) == nil {
+			_, name := g.single.Handler(httptest.NewRequest(http.MethodGet, read, nil))
+			if g.mayRefuse(g.routes[name], reader, read, sightAnswerOf(http.StatusForbidden, string(item["body"]))) {
+				continue
+			}
 		}
+		delete(item, "read")
+		delete(all.Items[at], "read")
+		open.Items, answered.Items = append(open.Items, all.Items[at]), append(answered.Items, item)
 	}
 	kept, err := json.Marshal(open)
-	if err != nil {
-		return whole
+	left, unread := json.Marshal(answered)
+	if err != nil || unread != nil {
+		return whole, got
 	}
-	return string(kept)
+	return string(kept), string(left)
 }
 
-func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, response *httptest.ResponseRecorder) bool {
+func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, target string, response *httptest.ResponseRecorder) bool {
 	code := apitest.GateRefusalOf(response).Code
 	switch {
 	case response.Code == http.StatusForbidden && code == apicode.RestrictedMember.V1Name():
 		policy := core.ApiRoutePolicyForTest(route)
-		return policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly
+		return reader.limited && (policy.Sight == routing.SightOpenOnly || policy.FullMembersOnly)
 	case response.Code == http.StatusForbidden && code == apicode.ActorSessionMismatch.V1Name():
-		return reader.agent != nil
+		_, query, _ := strings.Cut(target, "?")
+		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
 		return reader.refusedElsewhere
 	}
@@ -235,18 +341,23 @@ func (g *sightGets) mayLack(route, field string) bool {
 }
 
 func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, member, response *httptest.ResponseRecorder) {
-	if g == nil || !taken(member) || response == nil || reader.who == sightLimitedUnseeingReader || sightCallersOwn(call) {
+	name := sightRouteName(route)
+	if sightCallersOwn(call) {
+		g.own[name] = true
+		return
+	}
+	if !taken(member) || reader.who == sightLimitedUnseeingReader {
 		return
 	}
 	if !reader.seesHidden() && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
 		return
 	}
-	name, whole, got := sightRouteName(route), member.Body.String(), ""
+	whole, got := member.Body.String(), ""
 	if taken(response) {
 		got = response.Body.String()
 	}
 	if strings.HasSuffix(route.Pattern, "/reference-reads") {
-		whole = sightReadsClosed(whole, got)
+		whole, got = g.pastClosedReads(reader, whole, got)
 	}
 	held, lacks := g.missing(call, whole, got, reader.seesHidden())
 	g.telling[name] = g.telling[name] || held
@@ -254,11 +365,11 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		g.compared[name] = map[string]bool{}
 	}
 	g.compared[name][reader.who] = true
-	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, response) {
+	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) {
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field) })
 	})
 	if len(lacks) == 0 {
 		return
@@ -270,14 +381,18 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	g.lacks[key].calls++
 }
 
-func (g *sightGets) report(t *testing.T, world sightWorld, routes map[string]core.ApiRouteForTest, mine map[string]bool, strict bool) {
+func (g *sightGets) report(t *testing.T, world sightWorld, mine map[string]bool, strict bool) {
 	t.Helper()
 	for _, key := range slices.Sorted(maps.Keys(g.lacks)) {
 		one := g.lacks[key]
 		t.Errorf("%s, lacks what the full member gets of SEEN at %d calls, such as %s: %v", key, one.calls, one.call, one.fields)
 	}
 	for _, name := range slices.Sorted(maps.Keys(mine)) {
-		if route, mounted := routes[name]; !mounted || route.Method != http.MethodGet {
+		if route, mounted := g.routes[name]; !mounted || route.Method != http.MethodGet {
+			continue
+		}
+		if !g.telling[name] && g.own[name] {
+			fmt.Println("ABOUT THE CALLER\t" + name)
 			continue
 		}
 		if !g.telling[name] {
@@ -305,15 +420,22 @@ func (g *sightGets) report(t *testing.T, world sightWorld, routes map[string]cor
 
 // TestAReaderWhoLacksAVisibleRowFailsTheWalk judges made-up answers: what the full member gets of SEEN, the reader gets too,
 // but for a row of a hidden thing, a refusal by the class of the route, its FullMembersOnly or the kind of the credential, a
-// list about the caller and what sightUnshown names.
+// list about the caller and what sightUnshown names. The walk compares no limited-agent-for-HIDDEN: its person has SEEN alone and
+// its token names HIDDEN alone, so it may read nothing of either.
 func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 	t.Parallel()
 	const file, closed, refused = "/api/v2/issues", `{"code":"RESTRICTED_MEMBER"}`, `{"code":"ACTOR_SESSION_MISMATCH"}`
 	const seen, blocked, child = `{"key":"SEEN-1","title":"shown"}`, `{"key":"SEEN-2","blocked_by":["HIDDEN-1"]}`, `{"key":"SEEN-3","parent":"HIDDEN-1"}`
 	const quoted, hidden = `{"id":"comment-1","body":"See HIDDEN-1","author":{"id":"hidden-session"}}`, `{"key":"HIDDEN-1","blocked_by":["SEEN-1"]}`
-	person, agent, shared := sightCaller{who: "person", login: "person"}, sightCaller{who: "agent", agent: &testserver.TourCaller{}}, sightCaller{who: "shared", refusedElsewhere: true}
+	person, limited := sightCaller{who: "person", login: "person"}, sightCaller{who: "limited", login: "limited", limited: true}
+	agent, shared := sightCaller{who: "agent", agent: &testserver.TourCaller{}}, sightCaller{who: "shared", refusedElsewhere: true}
 	filtered, openOnly := core.RouteRowForTest{Sight: routing.SightFiltered}, core.RouteRowForTest{Sight: routing.SightOpenOnly}
 	byPath, fullOnly := core.RouteRowForTest{Sight: routing.SightPath}, core.RouteRowForTest{Sight: routing.SightFiltered, FullMembersOnly: true}
+	ownSession := core.RouteRowForTest{Sight: routing.SightFiltered, Caller: core.CallerRuleForTest{Kind: core.CallerOwnSessionForTest}}
+	const event7, event8 = `{"id":7,"payload":{"id":"comment-1"}}`, `{"id":8,"payload":{"comment_id":"comment-1"}}`
+	const toHidden = `{"id":9,"payload":{"comment_id":"comment-1","session_id":"hidden-session"}}`
+	const reply = `{"id":"comment-2","reply_to":"comment-1"}`
+	const run1, run2 = `{"issue_key":"SEEN-1","session_id":"agent-1"}`, `{"issue_key":"SEEN-1","session_id":"agent-2"}`
 	page := func(rows ...string) string { return `{"items":[` + strings.Join(rows, ",") + `]}` }
 	for _, row := range []struct {
 		name, pattern, whole string
@@ -331,22 +453,35 @@ func TestAReaderWhoLacksAVisibleRowFailsTheWalk(t *testing.T) {
 		{"a visible row less, with a hidden parent", file, page(seen, child), person, filtered, 200, page(seen), []string{"SEEN-3"}},
 		{"a visible row less, by a hidden agent and with a hidden key in its text", file, page(quoted), person, filtered, 200, page(), []string{"comment-1"}},
 		{"another issue whose key begins alike", file, page(seen), person, filtered, 200, page(`{"key":"SEEN-12","title":"shown"}`), []string{"SEEN-1"}},
-		{"a route closed to limited members", file, page(seen), person, openOnly, 403, closed, nil},
-		{"a route for full members alone", file, page(seen), person, fullOnly, 403, closed, nil},
-		{"another refusal at a route for full members alone", file, page(seen), person, fullOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
-		{"the same refusal at an open route", file, page(seen), person, filtered, 403, closed, []string{"SEEN-1", "shown"}},
-		{"another refusal at a closed route", file, page(seen), person, openOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
-		{"a person's own route, as an agent", file, page(seen), agent, filtered, 403, refused, nil},
+		{"a route closed to limited members", file, page(seen), limited, openOnly, 403, closed, nil},
+		{"a route for full members alone", file, page(seen), limited, fullOnly, 403, closed, nil},
+		{"another refusal at a route for full members alone", file, page(seen), limited, fullOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
+		{"the refusal of a limited member to a full one", file, page(seen), person, openOnly, 403, closed, []string{"SEEN-1", "shown"}},
+		{"an event less whose words another one holds", file, page(event7, event8), person, filtered, 200, page(event7), []string{"8"}},
+		{"a comment less, which its reply still names", file, page(quoted, reply), person, filtered, 200, page(reply), []string{"comment-1"}},
+		{"a comment less in one list, which another list still holds", file, `{"items":[` + quoted + `],"pinned":[` + quoted + `]}`, person, filtered, 200, `{"items":[],"pinned":[` + quoted + `]}`, []string{"comment-1"}},
+		{"a row less that has no name of its own", file, page(run1, run2), person, filtered, 200, page(run1), []string{"issue_key SEEN-1, session_id agent-2"}},
+		{"a count less in a map, whose issue a row still names", file, `{"items":[` + seen + `],"open":{"SEEN-1":2}}`, person, filtered, 200, `{"items":[` + seen + `],"open":{}}`, []string{"SEEN-1"}},
+		{"a visible event less, about a message to a hidden agent", file, page(toHidden), person, filtered, 200, page(), []string{"9", "comment-1"}},
+		{"a hidden agent less, which works on a visible issue", file, page(`{"session_id":"hidden-session","working_on":"SEEN-1"}`), person, filtered, 200, page(), nil},
+		{"the same refusal at an open route", file, page(seen), limited, filtered, 403, closed, []string{"SEEN-1", "shown"}},
+		{"another refusal at a closed route", file, page(seen), limited, openOnly, 403, `{"code":"FORBIDDEN"}`, []string{"SEEN-1", "shown"}},
+		{"another session's route, as an agent", file, page(seen), agent, ownSession, 403, refused, nil},
+		{"the same refusal to an agent at a plain list", file, page(seen), agent, filtered, 403, refused, []string{"SEEN-1", "shown"}},
 		{"the same refusal to a person", file, page(seen), person, filtered, 403, refused, []string{"SEEN-1", "shown"}},
 		{"a scope that the shared token lacks", file, page(seen), shared, filtered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, nil},
 		{"the same refusal to an agent", file, page(seen), agent, filtered, 403, `{"code":"OAUTH_SCOPE_REQUIRED"}`, []string{"SEEN-1", "shown"}},
 		{"a list about the caller", "/api/v2/me/inbox", page(seen), person, filtered, 200, page(), nil},
 		{"a visible thing that is not found", "/api/v2/issues/{key}", seen, person, byPath, 404, `{"code":"ISSUE_NOT_FOUND"}`, []string{"SEEN-1", "shown"}},
 		{"a field that sightUnshown names, and one that it does not", "/api/v2/search-records", `{"title":"shown","items":[{"id":"comment-1"}]}`, person, byPath, 200, `{}`, []string{"shown"}},
-		{"a closed read among several", "/api/v2/reference-reads", page(`{"status":200,"body":`+seen+`}`, `{"status":200,"body":`+blocked+`}`), person, filtered, 200,
-			page(`{"status":403,"body":`+closed+`}`, `{"status":404,"body":{}}`), []string{"SEEN-2"}},
+		{"a refusal of everything at a route that sightUnshown names", "/api/v2/search-records", page(`{"id":"comment-1"}`), person, byPath, 404, `{}`, []string{"comment-1"}},
+		{"a closed read among several, an open one that is refused alike and one that is not found", "/api/v2/reference-reads",
+			page(`{"status":200,"body":`+seen+`}`, `{"status":200,"body":`+blocked+`}`, `{"status":200,"body":`+child+`}`), limited, filtered, 200,
+			page(`{"read":"/api/v2/references?to=dispatch://SEEN-1","status":403,"body":`+closed+`}`,
+				`{"read":"/api/v2/issues/SEEN-2","status":403,"body":`+closed+`}`, `{"read":"/api/v2/issues/SEEN-3","status":404,"body":{}}`), []string{"SEEN-2", "SEEN-3"}},
 	} {
-		gets := newSightGets([]string{"SEEN-1", "SEEN-2", "SEEN-3", "shown", "comment-1"}, []string{"HIDDEN", "HIDDEN-1", "hidden-session"})
+		gets := newSightGets([]string{"SEEN-1", "SEEN-2", "SEEN-3", "shown", "comment-1"}, []string{"HIDDEN", "HIDDEN-1", "hidden-session"},
+			map[string]core.ApiRouteForTest{"GET /api/v2/references": {RouteRow: openOnly}, "GET /api/v2/issues/{key}": {RouteRow: byPath}})
 		row.declared.Method, row.declared.Pattern = http.MethodGet, row.pattern
 		route := core.ApiRouteForTest{RouteRow: row.declared}
 		gets.gives(route, row.reader, apitest.SightCall{Target: row.pattern}, sightAnswerOf(http.StatusOK, row.whole), sightAnswerOf(row.code, row.got))
