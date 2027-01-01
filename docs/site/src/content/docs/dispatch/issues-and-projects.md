@@ -782,7 +782,7 @@ A task of the issue that needs a task of an issue under it has no expected day u
 
 The **Legion's agents** strip on top shows how many of Legion's agents worked at once.
 If Dispatch could not read the runs of the issues under it, the strip says **not known**;
-if it read only the newest of them, it says **at least**, such as **at least 3 at once**.
+if it read only some of them, or left some of those issues out, it says **at least**, such as **at least 3 at once**.
 If the issue's work began more than 4 days ago and a step ran in the last 4 days, the timeline opens on those days;
 otherwise it opens on the last 2 weeks by the same rule, or else on all of the issue's time.
 **Time shown** changes how much time it shows.

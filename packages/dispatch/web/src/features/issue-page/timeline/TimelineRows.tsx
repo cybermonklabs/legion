@@ -1073,7 +1073,7 @@ export function agentsStrip(
             : TIMELINE_WORDS.agents_strip(
                 agents.most,
                 frame.closed ? undefined : agents.open,
-                hoursWords(agents.hours),
+                hoursWords(agents.hours, atLeast),
                 atLeast
               )
         }

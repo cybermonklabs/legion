@@ -711,8 +711,12 @@ test("All spans from a third of a day before the first time to the last end; a z
 });
 
 test("hours read in minutes under an hour, tenths under ten hours, and whole hours above", () => {
-  expect([45 * 60_000, 7.34 * HOUR, 17.2 * HOUR].map(hoursWords)).toEqual(["45m", "7.3h", "17h"]);
-  expect([HOUR - 1_000, 59.4 * 60_000].map(hoursWords)).toEqual(["1h", "59m"]);
+  expect([45 * 60_000, 7.34 * HOUR, 17.2 * HOUR].map((span) => hoursWords(span))).toEqual([
+    "45m",
+    "7.3h",
+    "17h",
+  ]);
+  expect([HOUR - 1_000, 59.4 * 60_000].map((span) => hoursWords(span))).toEqual(["1h", "59m"]);
 });
 
 test("a task's open needs are its unfinished needs, each once, never itself or a key the read lacks", () => {
@@ -1078,4 +1082,11 @@ test("a due date ends where the next day starts, and an end at that instant fall
   expect([...lateChain(tasks, new Map([["a", { from: at(0), to: due - 1 }]]), due, NOW)]).toEqual(
     []
   );
+});
+
+test("hours words round to the nearest, or down when they follow at least", () => {
+  const spans = [700_000, 9.99 * HOUR, (11 + 2 / 3) * HOUR];
+  const words = (down: boolean) => spans.map((span) => hoursWords(span, down));
+  expect(words(false)).toEqual(["12m", "10h", "12h"]);
+  expect(words(true)).toEqual(["11m", "9.9h", "11h"]);
 });

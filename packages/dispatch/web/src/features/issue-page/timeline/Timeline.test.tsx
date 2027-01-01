@@ -3666,3 +3666,24 @@ test("a fold of earlier runs, more tasks it waits for or more child tasks keeps 
     view.unmount();
   }
 });
+
+test("the agents strip says at least when the read left issues under it out, and its hours after at least are rounded down", () => {
+  const view = renderTimeline(
+    timelineRead([timelineTask("a", { runs: [timelineRun("implement", -(11 + 2 / 3), null)] })], {
+      child_issues: [childIssue("A-1", "in_progress", { runs: [], spans: [] })],
+      omitted_child_issues: 1,
+    })
+  );
+  try {
+    expect(view.container.querySelector("[data-timeline-agents] span + span")?.textContent).toBe(
+      TIMELINE_WORDS.agents_now(1, 1, true)
+    );
+    expect(
+      view.container
+        .querySelector('[data-plan-strip="agents"] [role="img"]')
+        ?.getAttribute("aria-label")
+    ).toBe(TIMELINE_WORDS.agents_strip(1, 1, "11h", true));
+  } finally {
+    view.unmount();
+  }
+});

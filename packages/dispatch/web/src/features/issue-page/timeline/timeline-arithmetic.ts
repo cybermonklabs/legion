@@ -872,10 +872,11 @@ export function timeWindow(
   return { from, to: future + (future - from) * 0.03 };
 }
 
-export function hoursWords(span: number): string {
+export function hoursWords(span: number, down = false): string {
+  const round = down ? Math.floor : Math.round;
   const hours = span / HOUR;
-  const minutes = Math.round(span / MINUTE);
+  const minutes = round(span / MINUTE);
   if (minutes < 60) return `${minutes}m`;
-  if (hours < 10) return `${Math.round(hours * 10) / 10}h`;
-  return `${Math.round(hours)}h`;
+  if (hours < 10) return `${round(hours * 10) / 10}h`;
+  return `${round(hours)}h`;
 }
