@@ -150,6 +150,11 @@ const (
 
 var VariantKeys = []string{"include", "order", "thread", "blocks"}
 
+// VariantNeeds holds, for a variant that its route refuses alone, the query it goes with.
+var VariantNeeds = map[string]string{
+	"include=task_identities": "include=blocks&version=1",
+}
+
 var ShapeVariants = map[string][]ReadVariant{
 	"GET /api/v1/issues": {{Name: "limit=50", Query: "limit=50"}},
 }
@@ -315,7 +320,7 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		return
 	}
 	tree := place.Tree
-	if strings.Contains(read, "/versions/{number}") {
+	if strings.Contains(read, "/versions/{number}") || strings.Contains(read, "&version=") {
 		tree = WithoutBlockIDs(t, tree)
 	}
 	if !bytes.Equal(tree, want) {

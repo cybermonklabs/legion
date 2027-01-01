@@ -49,7 +49,11 @@ func variantsOf(route core.ApiRouteForTest) []apitest.ReadVariant {
 				values = []string{"true"}
 			}
 			for _, value := range values {
-				variants = append(variants, apitest.ReadVariant{Name: key + "=" + value, Query: key + "=" + url.QueryEscape(value)})
+				variant := apitest.ReadVariant{Name: key + "=" + value, Query: key + "=" + url.QueryEscape(value)}
+				if needs, held := apitest.VariantNeeds[variant.Name]; held {
+					variant.Name, variant.Query = variant.Name+"&"+needs, variant.Query+"&"+needs
+				}
+				variants = append(variants, variant)
 			}
 		}
 	}
@@ -286,8 +290,6 @@ func isPiece(path apitest.StoredTextPath, holder map[string]any) bool {
 	return held && rule.Field == path.Entry.Field && rule.Of(holder)
 }
 
-// decodedAnswer decodes an answer's body once, for readStoredTexts to read at each path. Nothing
-// that reads it writes to it.
 func decodedAnswer(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var answer any

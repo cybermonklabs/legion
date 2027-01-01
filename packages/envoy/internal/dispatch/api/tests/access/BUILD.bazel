@@ -91,6 +91,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/files/filestest",
         "//packages/envoy/internal/dispatch/github",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/graphstore/graphseedtest",

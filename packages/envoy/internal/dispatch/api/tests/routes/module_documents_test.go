@@ -15,10 +15,8 @@ import (
 )
 
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
-	// They admit the session that the request names, on its own token, and no other caller.
 	"POST /api/v1/agents/{session_id}/artifacts",
 	"POST /api/v2/agents/{session_id}/artifacts",
-	// A person who is no administrator approves.
 	"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep",
 	"POST /api/v2/artifacts/{id}/reviews",
 })
@@ -57,6 +55,28 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}": {
 		{Name: "a page that names its build and not the capability", Change: refusalHeader(contracts.DispatchWebBuildHeader, apitest.EarlierPageBuild), Code: apicode.EarlierPageRefused},
 		{Name: "the shared token naming the session", Change: refusalUnprovenSession, Code: apicode.OAuthScopeRequired},
+	},
+	"GET /api/v2/artifacts/{id}": {
+		{
+			Name:   "the tasks of no version",
+			Change: refusalQuery("include", "task_identities"),
+			Code:   apicode.InvalidInput,
+		},
+		{
+			Name:   "a version that it does not hold",
+			Change: refusalQuery("version", "999"),
+			Code:   apicode.VersionNotFound,
+		},
+		{
+			Name:   "the blocks of a version holding an element a newer build wrote",
+			Change: refusalStoredFirstVersion(apitest.TourNewerContentVersion),
+			Code:   apicode.DocNewerContent,
+		},
+		{
+			Name:   "the blocks of a version outside the schema",
+			Change: refusalStoredFirstVersion(tourMarkdownRefused),
+			Code:   apicode.DocSchema,
+		},
 	},
 	"GET /api/v2/artifacts/{id}/versions/{number}": {
 		{Name: "the blocks of a version holding an element a newer build wrote", Change: refusalStoredVersion(apitest.TourNewerContentVersion), Code: apicode.DocNewerContent},
@@ -133,6 +153,14 @@ func refusalStoredVersion(markdown string) func(*testing.T, *testserver.RouteTou
 		`, request.Path["id"], request.Path["number"], markdown)
 		request.Query = apitest.WithQueryValue(request.Query, "include", "blocks")
 		return request
+	}
+}
+
+func refusalStoredFirstVersion(markdown string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		t.Helper()
+		refusalStoredVersion(markdown)(t, tour, refusalPath("number", "1")(t, tour, request))
+		return refusalQuery("include", "blocks")(t, tour, refusalQuery("version", "1")(t, tour, request))
 	}
 }
 

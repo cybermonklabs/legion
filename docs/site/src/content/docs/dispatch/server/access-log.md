@@ -288,8 +288,8 @@ So does `GET /api/v2/issues/{key}/close`, which compares the issue's checks with
 | `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes` | 80 s |
 | `GET /api/v1/references` and `GET /api/v2/references` | 80 s |
 | `GET /api/v2/merge-bot/shadow` | 130 s |
-| `GET /api/v1/artifacts/{id}/text` and `GET /api/v2/artifacts/{id}` at a past time | 80 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/artifacts/{id}/text` at a past time, and `GET /api/v2/artifacts/{id}` at a past time with `include=text` or `include=blocks` and no `version=` | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}`, `GET /api/v2/artifacts/{id}/versions/{number}` and `GET /api/v2/artifacts/{id}` with `version=` | 100 s |
 | `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.

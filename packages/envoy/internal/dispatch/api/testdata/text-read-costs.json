@@ -1057,6 +1057,114 @@
       "round_trips": 11
     }
   },
+  "GET /api/v2/artifacts/{id} [one version's blocks and tasks] trees": {
+    "cold": {
+      "statements": 9,
+      "round_trips": 12
+    },
+    "not modified": {
+      "statements": 9,
+      "round_trips": 7
+    },
+    "warm": {
+      "statements": 9,
+      "round_trips": 7
+    }
+  },
+  "GET /api/v2/artifacts/{id} [one version's text and blocks] trees": {
+    "cold": {
+      "statements": 9,
+      "round_trips": 12
+    },
+    "not modified": {
+      "statements": 9,
+      "round_trips": 7
+    },
+    "warm": {
+      "statements": 9,
+      "round_trips": 7
+    }
+  },
+  "GET /api/v2/artifacts/{id} [one version] trees": {
+    "cold": {
+      "statements": 9,
+      "round_trips": 12
+    },
+    "not modified": {
+      "statements": 9,
+      "round_trips": 7
+    },
+    "warm": {
+      "statements": 9,
+      "round_trips": 7
+    }
+  },
+  "GET /api/v2/artifacts/{id} [with its blocks] trees": {
+    "cold": {
+      "statements": 10,
+      "round_trips": 16
+    },
+    "not modified": {
+      "statements": 10,
+      "round_trips": 8
+    },
+    "warm": {
+      "statements": 10,
+      "round_trips": 8
+    }
+  },
+  "GET /api/v2/artifacts/{id} [with its text and blocks at a cut] trees": {
+    "cold": {
+      "statements": 26,
+      "round_trips": 40
+    },
+    "warm": {
+      "statements": 26,
+      "round_trips": 26
+    }
+  },
+  "GET /api/v2/artifacts/{id} [with its text and blocks] trees": {
+    "cold": {
+      "statements": 16,
+      "round_trips": 26
+    },
+    "not modified": {
+      "statements": 16,
+      "round_trips": 14
+    },
+    "warm": {
+      "statements": 16,
+      "round_trips": 14
+    }
+  },
+  "GET /api/v2/artifacts/{id} [with its text] trees": {
+    "cold": {
+      "statements": 14,
+      "round_trips": 22
+    },
+    "not modified": {
+      "statements": 14,
+      "round_trips": 12
+    },
+    "warm": {
+      "statements": 14,
+      "round_trips": 12
+    }
+  },
+  "GET /api/v2/artifacts/{id} trees": {
+    "cold": {
+      "statements": 6,
+      "round_trips": 8
+    },
+    "not modified": {
+      "statements": 6,
+      "round_trips": 4
+    },
+    "warm": {
+      "statements": 6,
+      "round_trips": 4
+    }
+  },
   "GET /api/v2/artifacts/{id}/asks [a short id] trees": {
     "cold": {
       "statements": 3,
@@ -1133,6 +1241,20 @@
     "warm": {
       "statements": 13,
       "round_trips": 8
+    }
+  },
+  "GET /api/v2/artifacts/{id}/versions trees": {
+    "cold": {
+      "statements": 6,
+      "round_trips": 10
+    },
+    "not modified": {
+      "statements": 6,
+      "round_trips": 6
+    },
+    "warm": {
+      "statements": 6,
+      "round_trips": 6
     }
   },
   "GET /api/v2/asks [a short ask source] trees": {
