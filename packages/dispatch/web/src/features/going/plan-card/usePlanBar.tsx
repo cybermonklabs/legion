@@ -19,6 +19,7 @@ import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from ".
 import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
 import { type EndAction, reasonCode } from "../run-states";
 import { valueName } from "./call-values";
+import { closeOpenMarks } from "./open-marks";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import { rowEditors } from "./plan-edits";
 import {
@@ -677,6 +678,11 @@ function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined
   return phase === "question" && asksBack(run.reply ?? "") ? "Waits for your answer" : "Done";
 }
 
+function endedAtOf(run: ChangeRun | undefined): number | undefined {
+  const at = run?.finished_at == null ? Number.NaN : Date.parse(run.finished_at);
+  return Number.isNaN(at) ? undefined : at;
+}
+
 export function restingModel(
   live: Run,
   login: string | undefined,
@@ -695,6 +701,7 @@ export function restingModel(
     editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
+    endedAt: endedAtOf(run),
     enter: live.approve,
     enterApproves:
       live.readable &&
@@ -736,7 +743,7 @@ export function restingModel(
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
     worked: run?.used.working_ms,
-    writing: local.writing,
+    writing: local.writing === undefined ? undefined : closeOpenMarks(local.writing),
   };
 }
 
@@ -1672,6 +1679,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     editValue: live.editValue,
     edits: live.edits,
     ended,
+    endedAt: endedAtOf(run),
     enter: enterOnPlan,
     enterApproves:
       !typedWords &&
@@ -1734,7 +1742,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     waitsForChanges: kept,
     words: said[0] ?? asked,
     worked: run?.used.working_ms,
-    writing: local.writing,
+    writing: local.writing === undefined ? undefined : closeOpenMarks(local.writing),
   };
   const asks = shownPhase === "question" && asksBack(model.status);
   const boxSays: keyof typeof BOX_WORDS = asks
