@@ -62,6 +62,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			{"20261203101732_priority_members", "priority_members_lock"},
 			{"20261206010100_priority_members_fields", "priority_members_lock_shared"},
 			{"20261230193000_command_bar_follows_graph", "going_copies_lock"},
+			{"20270101000100_items_follow_graph", "item_copies_lock"},
 		} {
 			p, err := fs.ReadFile(Migrations, "migrations/"+lock.migration+".up.sql")
 			must(t, err)
@@ -477,6 +478,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
+		must(t, err)
+	case row == &CommentItem, row == &AskItem:
+		_, err = q.Exec(ctx, `select public.item_copies_lock($1, $2::uuid)`, want.input["kind"], want.input["item"])
 		must(t, err)
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
