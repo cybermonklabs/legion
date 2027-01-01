@@ -15,6 +15,7 @@ import {
   planSeen,
   runView,
   showPlan,
+  ticks,
   typeWords,
   writes,
 } from "./plan-bar-fixture";
@@ -470,6 +471,78 @@ test("a value changed while a correction ends the run is the value the corrected
     ]);
   } finally {
     hold.resolve();
+    bar.restore();
+  }
+});
+
+function editors(at: number): HTMLElement | null {
+  return runView().querySelector<HTMLElement>(`[data-plan-editors="${at}"]`);
+}
+
+test("E on a row's tick opens that row's editor and puts the focus in it", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised, assigned]));
+    await focusOn(ticks()[0]);
+    await bar.user.keyboard("e");
+    await flush();
+    const opened = editors(0);
+    expect(opened).not.toBeNull();
+    expect(opened?.contains(document.activeElement)).toBe(true);
+    expect(editors(1)).toBeNull();
+    expect(box().value).toBe("");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a letter on a row's tick puts the focus in the box with that letter", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised, assigned]));
+    await focusOn(ticks()[1]);
+    await bar.user.keyboard("s");
+    await flush();
+    expect(document.activeElement).toBe(box());
+    expect(box().value).toBe("s");
+    expect(editors(1)).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("E and letters with a modifier key on a tick, or typed inside an open editor, neither open an editor nor move the focus", async () => {
+  const moved = planRow(0, {
+    after: { parent: "DEMO-1" },
+    arguments: { issue: "DEMO-15", parent: "DEMO-1" },
+    before: { parent: null },
+    fields: ["parent"],
+    tool: "dispatch_issue_update",
+  });
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([moved, assigned]));
+    for (const keys of [
+      "{Control>}e{/Control}",
+      "{Alt>}e{/Alt}",
+      "{Meta>}s{/Meta}",
+      "{Shift>}E{/Shift}",
+    ]) {
+      await focusOn(ticks()[0]);
+      await bar.user.keyboard(keys);
+      await flush();
+      expect(editors(0)).toBeNull();
+      expect(document.activeElement).toBe(ticks()[0] ?? null);
+    }
+    await openEditors(bar, 0);
+    const parent = row(0).getByRole<HTMLInputElement>("textbox", { name: "Parent" });
+    await bar.user.clear(parent);
+    await bar.user.type(parent, "DEMO-7 e");
+    await flush();
+    expect(document.activeElement).toBe(parent);
+    expect(parent.value).toBe("DEMO-7 e");
+    expect(box().value).toBe("");
+  } finally {
     bar.restore();
   }
 });

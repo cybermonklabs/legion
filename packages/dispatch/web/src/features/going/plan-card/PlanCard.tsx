@@ -27,6 +27,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { usersQuery } from "../../../api/queries";
 import type { GoingBlockData } from "../../../api/types";
 import { StatusMark } from "../../../components/list/status";
@@ -1530,6 +1531,20 @@ function appliedWords(made: number, asked: number): string {
   return made === asked ? `Applied ${made} ${noun}` : `Applied ${made} of ${asked} ${noun}`;
 }
 
+const EDITOR_CONTROLS =
+  "[data-plan-editors] :is(input, textarea, select, button, [tabindex='0']):not([aria-disabled='true'])";
+
+function plainLetter(event: KeyboardEvent<HTMLElement>): boolean {
+  return (
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    event.key.length === 1 &&
+    /\p{L}/u.test(event.key)
+  );
+}
+
 function inPicker(target: EventTarget): boolean {
   return (
     target instanceof HTMLElement &&
@@ -1563,6 +1578,17 @@ export function PlanList({
       event.preventDefault();
       const next = ticks[(at + (event.key === "ArrowDown" ? 1 : -1) + ticks.length) % ticks.length];
       next?.focus();
+    } else if (at !== -1 && plainLetter(event)) {
+      const line = ticks[at]?.closest<HTMLElement>("[data-plan-row]");
+      const edit = line?.querySelector<HTMLElement>("[data-plan-edit]");
+      if (event.key.toLowerCase() !== "e" || line == null || edit == null) {
+        model.toBox();
+        return;
+      }
+      event.preventDefault();
+      if (event.repeat) return;
+      if (edit.getAttribute("aria-expanded") !== "true") flushSync(() => edit.click());
+      line.querySelector<HTMLElement>(EDITOR_CONTROLS)?.focus();
     } else if (
       event.key === "Enter" &&
       (at !== -1 ||
