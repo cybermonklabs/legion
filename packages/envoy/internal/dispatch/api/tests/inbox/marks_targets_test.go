@@ -251,7 +251,7 @@ func TestTheMarksListLeavesOutAnIDOfTheWrongForm(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	issue := rig.issue(t, countsPublicProject)
-	answer := rig.answer(t, countsPublicProject)
+	answer := rig.answerIn(t, countsPublicProject)
 	for kind, ids := range map[string]struct {
 		good  string
 		wrong []string

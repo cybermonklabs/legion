@@ -123,7 +123,7 @@ func (rig seenRig) issue(t *testing.T, project string) string {
 		map[string]any{"project": project, "title": "The " + seenWords[project] + " checklist", "force": true}, "alice")).Key
 }
 
-func (rig seenRig) answer(t *testing.T, project string) string {
+func (rig seenRig) answerIn(t *testing.T, project string) string {
 	t.Helper()
 	ask := apitest.CreateAnswerListAsk(t, rig.handler, rig.issue(t, project), "When do we light the "+seenWords[project]+"?")
 	apitest.AnswerPartAsk(t, rig.handler, ask, "alice", nil, "At noon.")
@@ -500,7 +500,7 @@ func TestTheMarksListLeavesOutEveryKindOfMarkOnWhatItsCallerCannotRead(t *testin
 	}
 	marked["answer"] = map[string]string{}
 	for project := range seenSessions {
-		marked["answer"][project] = rig.answer(t, project)
+		marked["answer"][project] = rig.answerIn(t, project)
 		apitest.RequireTaken(t, "agree with the answer of "+project, rig.send(t, http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{seenMark("answer", marked["answer"][project], map[string]any{"agreed": true})}}), http.StatusOK)
 	}
@@ -744,7 +744,7 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	public, targets := rig.issue(t, countsPublicProject), rig.markTargets(t)
-	answer := rig.answer(t, countsPrivateProject)
+	answer := rig.answerIn(t, countsPrivateProject)
 	rig.makePrivate(t)
 	reader, agent := rig, rig.agent(t)
 	readable := seenMark("issue", public, map[string]any{"pinned": true})
@@ -863,7 +863,7 @@ func newRepeatedMarks(t *testing.T) *repeatedMarks {
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
-	answer := seenMarkTarget{"answer", rig.answer(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
+	answer := seenMarkTarget{"answer", rig.answerIn(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
 	deleted := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID
 	apitest.MarkDeleted(t, rig.database, deleted, 1)
 	version, sequence := map[string]any{"read_version": 1}, map[string]any{"pinned": true, "seq": 1}

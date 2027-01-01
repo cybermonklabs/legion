@@ -164,7 +164,7 @@ func TestATokenOfOneProjectListsNoMarkOnAThingOfAnotherThatItDoesNotReach(t *tes
 	t.Parallel()
 	rig := newSeenRig(t)
 	targets, items := rig.markTargets(t), []map[string]any{}
-	targets["answer"] = seenMarkTarget{"answer", rig.answer(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
+	targets["answer"] = seenMarkTarget{"answer", rig.answerIn(t, countsPrivateProject), "999999999", map[string]any{"agreed": true}}
 	targets["agent"] = seenMarkTarget{"agent", seenSessions[countsPrivateProject], "session-nobody-recorded", map[string]any{"pinned": true}}
 	for name, target := range targets {
 		if name != "thread of a question" {
