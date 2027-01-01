@@ -80,6 +80,12 @@ type handoffRecordsLive struct {
 	testPull, roundsPull                        handoffRecordsPull
 }
 
+// TestHandoffRecordsLive checks that Dispatch preserves handoff bodies, records reports from task
+// launches under the worker's session, and recovers a pending report after Dispatch restarts
+// (scripts/e2e/handoff-records.sh). It runs on Linux with Go, Git, Jujutsu 0.38 or later, awk, Bun,
+// and Python 3. The role that LEGION_TEST_PG_DSN names needs permission to create and drop
+// databases, and the server needs the pgvector extension for Dispatch migrations.
+//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestHandoffRecordsLive(t *testing.T) {
 	fixtureenv.Live(t)
