@@ -122,3 +122,56 @@ func TestWhichBlocksAnOperationReadsBack(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEditOfHalfADocumentKeepsItsReadingOfTheWhole(t *testing.T) {
+	t.Parallel()
+	row := func(number int) string {
+		return fmt.Sprintf("| Entry %d | %s |\n", number, strings.Repeat("words ", 20))
+	}
+	table := func(rows int) string {
+		var text strings.Builder
+		text.WriteString("| Entry | Notes |\n| --- | --- |\n")
+		for number := range rows {
+			text.WriteString(row(number))
+		}
+		return text.String() + "\n"
+	}
+	addRow := func(t *testing.T, doc *Node, at int) {
+		edited := *doc.Children[at]
+		edited.Children = append(slices.Clone(edited.Children), parsedDoc(t, table(1)).Children[0].Children[1])
+		doc.Children[at] = &edited
+	}
+	paragraphs := strings.Repeat("A paragraph that no operation names.\n\n", 2_000)
+	for _, test := range []struct {
+		name, before string
+		edit         func(*testing.T, *Node)
+		whole        bool
+	}{
+		{"a row added to a table that is most of the document", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, true},
+		{"a paragraph added beside that table", "Before.\n\n" + table(400) + "After.\n", func(t *testing.T, doc *Node) {
+			doc.Children = append(doc.Children[:2:2], parsedDoc(t, "Added.\n").Children[0], doc.Children[2])
+		}, true},
+		{"a row added to a small table of a long document", paragraphs + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, len(doc.Children)-1) }, false},
+		{"a row added to the table of a short document", "Before.\n\n" + table(5), func(t *testing.T, doc *Node) { addRow(t, doc, 1) }, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			before := parsedDoc(t, test.before)
+			start, rendered := readWhole(t, test.name, before)
+			if !rendered || !start.Layout.reading.Known() {
+				t.Fatal("the document does not read back as written")
+			}
+			after := &Node{Type: before.Type, Attrs: before.Attrs, Children: slices.Clone(before.Children)}
+			test.edit(t, after)
+			kept := ReadBacksOf(before, func() *RenderedDocument { return start })
+
+			if err := RefuseMisreadWrite(before, after, kept); err != nil {
+				t.Fatal(err)
+			}
+
+			if whole := kept.Tree != nil; whole != test.whole {
+				t.Errorf("the whole document was read and kept: %t, want %t", whole, test.whole)
+			}
+		})
+	}
+}

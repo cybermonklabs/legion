@@ -7,7 +7,9 @@ import "strings"
 // RefuseMisreadWrite and AgreeWithReadBack read only the blocks that the edit changed, each with
 // the next written block on both sides. They read the whole document wherever those blocks do not
 // read back as they were written, so what they answer is what they answer for an edit that knows
-// nothing. rendered is called once at most, and answers nil where there is no rendering.
+// nothing. Where the changed blocks make half of a document or more, a later check of the edit reads
+// the whole text in any case, so the document is read whole at once and that reading is kept for it.
+// rendered is called once at most, and answers nil where there is no rendering.
 func ReadBacksOf(start *Node, rendered func() *RenderedDocument) *WrittenReadBack {
 	return &WrittenReadBack{proven: &provenBlocks{start: start, rendered: rendered}}
 }
@@ -18,8 +20,11 @@ type provenBlocks struct {
 	schema   Schema
 	blocks   []*Node
 	cells    int
+	most     int
 	known    bool
 }
+
+const readTwiceBytes = 16 << 10
 
 func (p *provenBlocks) begin() bool {
 	if p == nil {
@@ -31,6 +36,7 @@ func (p *provenBlocks) begin() bool {
 		if rendered.readsBlockByBlock() && (rendered.Tree == p.start || rendered.Tree.EqualWithBlockIDs(p.start)) {
 			reading := rendered.Layout.reading
 			p.known, p.schema, p.blocks, p.cells = true, reading.schema, p.start.Children, reading.counts.cells
+			p.most = max(len(rendered.Markdown)/2, readTwiceBytes)
 		}
 	}
 	return p.known && p.schema == ServedSchema()
@@ -45,8 +51,12 @@ func (p *provenBlocks) prove(doc *Node) bool {
 	if !p.begin() {
 		return false
 	}
+	windows, few := p.windowsOf(doc)
+	if !few {
+		return false
+	}
 	cells := p.cells
-	for _, window := range readingWindows(p.blocks, doc.Children) {
+	for _, window := range windows {
 		back, padding, ok := readBackPart(doc, window)
 		if !ok || readDifference(asWritten(documentPart(doc, window)), back, skip{}) != "" {
 			return false
@@ -68,8 +78,12 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 		node   *Node
 		spread Attr[bool]
 	}
+	windows, few := p.windowsOf(out)
+	if !few {
+		return false
+	}
 	var settled []settling
-	for _, window := range readingWindows(p.blocks, out.Children) {
+	for _, window := range windows {
 		part := documentPart(out, window)
 		back, _, ok := readBackPart(out, window)
 		if !ok || readDifference(asWritten(part), back, spreadAside) != "" {
@@ -83,6 +97,24 @@ func (p *provenBlocks) agree(before, out *Node, first, last int) bool {
 		setListSpread(list.node, list.spread)
 	}
 	return true
+}
+
+func (p *provenBlocks) windowsOf(doc *Node) (windows []blockSpan, few bool) {
+	const markup = 3
+	windows = readingWindows(p.blocks, doc.Children)
+	left := p.most
+	for _, window := range windows {
+		for _, block := range doc.Children[window.first:window.end] {
+			Walk(block, func(node *Node) bool {
+				left -= len(node.Text) + markup
+				return left > 0
+			})
+			if left <= 0 {
+				return nil, false
+			}
+		}
+	}
+	return windows, true
 }
 
 func documentPart(doc *Node, blocks blockSpan) *Node {
