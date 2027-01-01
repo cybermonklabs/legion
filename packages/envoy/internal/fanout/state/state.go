@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -69,6 +70,9 @@ type State struct {
 	lowered    map[string]uint64
 }
 
+// ErrFormRefused is the answer to a place or a mark that its own form refuses, which was not sent.
+var ErrFormRefused = errors.New("state: the value does not fit its stored form")
+
 // New opens state over an existing fan-out bucket; it creates no store.
 func New(kv bus.KeyValue) *State {
 	return &State{
@@ -123,7 +127,7 @@ func (s *State) WritePlace(ctx context.Context, slice int, place native.FanoutPl
 	w.keyAt = keyAt
 	w.body, err = place.Encode()
 	if err != nil {
-		return Answer{Outcome: Unknown}, err
+		return Answer{Outcome: Unknown}, fmt.Errorf("%w: %w", ErrFormRefused, err)
 	}
 	answer, err := s.writeLocked(ctx, w)
 	if notKnown && answer.Outcome == Stored {
@@ -242,11 +246,15 @@ func sameHeader(got, want nats.Header) bool {
 
 func (s *State) limit() time.Duration { return s.js.Options().DefaultTimeout }
 
+func (s *State) entry(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	return unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
+}
+
 func readKey[T any](ctx context.Context, s *State, key string, keyErr error, decode func([]byte) (T, error)) (value T, revision uint64, err error) {
 	if keyErr != nil {
 		return value, 0, keyErr
 	}
-	entry, err := unanswered.Ask(ctx, s.limit(), func(ctx context.Context) (nats.KeyValueEntry, error) { return s.kv.GetFromLeader(ctx, key) })
+	entry, err := s.entry(ctx, key)
 	if err != nil {
 		return value, 0, err
 	}
@@ -264,4 +272,24 @@ func (s *State) ReadRow(ctx context.Context, slice int, session string) (native.
 func (s *State) ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error) {
 	key, err := native.FanoutPlaceKey(slice)
 	return readKey(ctx, s, key, err, native.DecodeFanoutPlace)
+}
+
+// PlaceWritten is when the bucket stored the slice's place, and the zero time where the bucket leader says that
+// none stands, or where the one that stands cannot be decoded.
+func (s *State) PlaceWritten(ctx context.Context, slice int) (time.Time, error) {
+	key, err := native.FanoutPlaceKey(slice)
+	if err != nil {
+		return time.Time{}, err
+	}
+	entry, err := s.entry(ctx, key)
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return time.Time{}, nil
+	case err != nil:
+		return time.Time{}, err
+	}
+	if _, err := native.DecodeFanoutPlace(entry.Value()); err != nil {
+		return time.Time{}, nil
+	}
+	return entry.Created(), nil
 }

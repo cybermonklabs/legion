@@ -25,9 +25,9 @@ type Mailboxes struct {
 
 // NewMailboxes reads stream through js; each request ends at limit.
 func NewMailboxes(js jetstream.JetStream, stream string, limit time.Duration) (Mailboxes, error) {
-	prefix := js.Options().APIPrefix
-	reads, err := bus.JetStreamOn(js.Conn(), nats.APIPrefix(prefix))
-	return Mailboxes{reads: reads, leader: bus.JetStreamAPI{Requests: js.Conn(), Prefix: prefix}, stream: stream, limit: limit}, err
+	on := present{js: js, prefix: js.Options().APIPrefix}
+	_, err := on.reads()
+	return Mailboxes{reads: on, leader: bus.JetStreamAPI{Requests: on, Prefix: on.prefix}, stream: stream, limit: limit}, err
 }
 
 // At reads the entry at seq. Its error is nats.ErrMsgNotFound only where the leader's state holds no entry

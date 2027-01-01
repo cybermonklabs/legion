@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/followers/sight.go
 +++ b/packages/envoy/internal/fanout/followers/sight.go
-@@ -15,7 +15,7 @@
+@@ -16,7 +16,7 @@
  
  func (s sight) project(project string) bool {
  	switch {
