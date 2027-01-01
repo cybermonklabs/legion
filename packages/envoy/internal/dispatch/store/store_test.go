@@ -1270,7 +1270,21 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
+	stampPhase := ""
+	if maxVersion == 20261229080211 {
+		stampPhase = "historical"
+	} else if after == 20261229080211 && maxVersion == latestVersion {
+		stampPhase = "suffix"
+	}
+	var stampFiles strings.Builder
+	var stampStarted time.Time
+	if stampPhase != "" {
+		stampStarted = time.Now()
+	}
 	recorded, err := store.prepareVersionTable(ctx, migrations)
+	if stampPhase != "" {
+		fmt.Fprintf(&stampFiles, " ledger=%d", time.Since(stampStarted).Nanoseconds())
+	}
 	if err != nil {
 		return fmt.Errorf("prepare schema migrations table: %w", err)
 	}
@@ -1281,9 +1295,18 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		if migration.Version > maxVersion {
 			break
 		}
+		if stampPhase != "" {
+			stampStarted = time.Now()
+		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
+		if stampPhase != "" {
+			fmt.Fprintf(&stampFiles, " %s=%d", migration.Name, time.Since(stampStarted).Nanoseconds())
+		}
+	}
+	if stampPhase != "" {
+		fmt.Printf("stamp-migration-files phase=%s after=%d through=%d%s\n", stampPhase, after, maxVersion, stampFiles.String())
 	}
 	return nil
 }
