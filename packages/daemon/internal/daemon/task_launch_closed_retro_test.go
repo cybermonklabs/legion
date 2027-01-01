@@ -310,7 +310,7 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 		parent, _ := payload["parent"].(string)
 		fact := intake.DispatchIssue{Key: p.issue, Parent: parent, Status: "done", Title: "Build the fixture", Rank: "A", Seq: revision,
 			HandedOver: true, ResolvedRepo: pacedLaunchRepo, Listed: true}
-		if err := p.w.applyUnseenListedStatus(p.ctx, fact); err != nil {
+		if err := p.w.applyUnseenListedStatus(p.ctx, p.w.taskSnapshotOnce(fact.Key), fact); err != nil {
 			p.t.Fatalf("take the listed close: %v", err)
 		}
 	}
@@ -654,15 +654,23 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 	for name, tc := range map[string]struct {
 		root, tree string
 		kind       closeKind
+		bound      bool
 	}{
-		"of a child, stored under its root's key":  {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
-		"of a child, stored under its own key":     {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
-		"of a root whose done was held":            {tree: custodyTestIssue, kind: heldClose},
-		"of a root, stored under the tree it left": {tree: closedRetroRoot, kind: verifiedClose},
+		"of a child, stored under its root's key":                             {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
+		"of a child, stored under its own key":                                {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
+		"of a root whose done was held":                                       {tree: custodyTestIssue, kind: heldClose},
+		"of a root, stored under the tree it left":                            {tree: closedRetroRoot, kind: verifiedClose},
+		"of a root that a task binds and a person closes":                     {tree: custodyTestIssue, kind: personsClose, bound: true},
+		"of a root that a task binds and a person closes, first in a listing": {tree: custodyTestIssue, kind: listedClose, bound: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newRetroRig(t, tc.root)
+			if tc.bound {
+				p.dispatch.change(func() {
+					p.dispatch.snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: closedRetroRoot, TaskKey: "default/child"}
+				})
+			}
 			p.deliverSettled()
 			launch := p.launch()
 			for statement, args := range map[string][]any{

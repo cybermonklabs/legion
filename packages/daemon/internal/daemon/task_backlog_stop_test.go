@@ -1344,7 +1344,7 @@ func TestBacklogStopAChildThatMissedItsStopsEndsAsTheirDeliveryLeavesIt(t *testi
 			t.Fatalf("the listing shows %s at %d with status %s, which the listing pass does not take as a status no delivered event applied (record %+v)",
 				child, fact.Seq, fact.Status, local)
 		}
-		if err := rig.w.applyUnseenListedStatus(t.Context(), fact); err != nil {
+		if err := rig.w.applyUnseenListedStatus(t.Context(), rig.w.taskSnapshotOnce(fact.Key), fact); err != nil {
 			t.Fatal(err)
 		}
 		rig.settle(t)

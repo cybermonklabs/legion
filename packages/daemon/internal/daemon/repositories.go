@@ -1639,11 +1639,27 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 	return w.prepareIssueOn(ctx, issue, recorded, observe)
 }
 
-func (w *workflowRuntime) readTaskBinding(ctx context.Context, issue intake.DispatchIssue, recorded record.Issue) (intake.DispatchIssue, error) {
+func (w *workflowRuntime) taskSnapshotOnce(issue string) taskSnapshotRead {
+	var read *dispatch.WorkflowSnapshot
+	return func(ctx context.Context) (dispatch.WorkflowSnapshot, error) {
+		if read == nil {
+			snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
+			if err != nil {
+				return snapshot, err
+			}
+			read = &snapshot
+		}
+		return *read, nil
+	}
+}
+
+type taskSnapshotRead func(context.Context) (dispatch.WorkflowSnapshot, error)
+
+func (w *workflowRuntime) readTaskBinding(ctx context.Context, read taskSnapshotRead, issue intake.DispatchIssue, recorded record.Issue) (intake.DispatchIssue, error) {
 	if w.taskIssues == nil || w.engine == nil || issue.Parent == "" || !w.engine.LeavesTaskRootStatus(recorded, issue) {
 		return issue, nil
 	}
-	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue.Key)
+	snapshot, err := read(ctx)
 	if err != nil {
 		return issue, fmt.Errorf("read whether a task of its parent binds the root %s: %w", issue.Key, err)
 	}
@@ -1658,7 +1674,7 @@ func (w *workflowRuntime) readTaskBinding(ctx context.Context, issue intake.Disp
 func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.DispatchIssue, recorded *record.Issue, observe bool) (intake.DispatchIssue, error) {
 	var err error
 	if recorded != nil {
-		if issue, err = w.readTaskBinding(ctx, issue, *recorded); err != nil {
+		if issue, err = w.readTaskBinding(ctx, w.taskSnapshotOnce(issue.Key), issue, *recorded); err != nil {
 			return issue, err
 		}
 		if !issue.StatusChanged && issue.FoldedCloseSeq == 0 && canReadFold(*recorded, issue.Status) {
@@ -1760,11 +1776,6 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {
-		bound, err := w.readTaskBinding(ctx, issue, *recorded)
-		if err != nil {
-			w.log.Warn("could not read whether a task binds the listed root; its status waits for the next read", "issue", issue.Key, "error", err)
-		}
-		issue = bound
 		var owesFollow bool
 		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
 			w.requestFollowOf(issue.Key)
