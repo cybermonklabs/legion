@@ -1968,6 +1968,7 @@ test("as in the Inbox, at column width Escape from the open thread gives the foc
 
 interface ViewSeed {
   readonly agents: string;
+  readonly agentsComment: string;
   readonly asks: readonly string[];
   readonly blocking: string;
   readonly bobs: string;
@@ -2062,6 +2063,7 @@ async function seedViews(): Promise<ViewSeed> {
   await resolveAsk(low.id, { kind: "retracted", reason: "Superseded." }, asSession());
   return {
     agents: agents.id,
+    agentsComment: agentsComment.id,
     asks: [blocking.id, low.id],
     blocking: blocking.id,
     bobs: bobs.id,
@@ -2177,7 +2179,7 @@ test("the Threads tab narrows the issue's threads with the Inbox's controls, dra
     await sections.getByRole("button", { name: /^Waiting on me/ }).click();
     await expectRows(page, seeded, [seeded.blocking, seeded.mine], "Waiting on me");
     await sections.getByRole("button", { exact: true, name: "Agents" }).click();
-    await expectRows(page, seeded, [seeded.agents], "Agents");
+    await expectRows(page, seeded, [seeded.agents, seeded.agentsComment], "Agents");
     await expect.poll(() => viewParam(page, "section")).toBe("agents");
     await sections.getByRole("button", { exact: true, name: "All" }).click();
     await expectRows(page, seeded, every, "All again");
@@ -2778,11 +2780,6 @@ async function expectAgentsListBothKinds(
   try {
     const page = await alice.newPage();
     await page.setViewportSize(size);
-    await page.goto(threadsAt(seeded.key));
-    await expect
-      .poll(() => rowKeys(page), `All holds the person's comment and no agent's thread ${at}`)
-      .toEqual([replyRowId(seeded.person)]);
-
     await page.goto(`${threadsAt(seeded.key)}&section=agents`);
     await expect
       .poll(() => rowKeys(page), `the first 20 rows under Agents ${at}`)
@@ -2816,15 +2813,25 @@ async function expectAgentsListBothKinds(
     await page.reload();
     const panel = page.locator("#issue-threads-panel");
     await expect(panel.getByText("Couldn't load some of this issue's threads.")).toBeVisible();
+    const drawnMessages = seeded.messages.slice(0, 20).map(replyRowId);
     await expect
       .poll(() => rowKeys(page), `the agents' messages stay when their comments are refused ${at}`)
-      .toEqual(seeded.messages.slice(0, 20).map(replyRowId));
+      .toEqual(drawnMessages);
     await page.unroute(agentComments);
     await panel.getByRole("button", { exact: true, name: "Retry" }).click();
+    const oldestDrawn = keys.indexOf(drawnMessages[drawnMessages.length - 1] ?? "");
     await expect
-      .poll(() => rowKeys(page), `the first 20 rows under Agents after Retry ${at}`)
-      .toEqual(keys.slice(0, 20));
+      .poll(
+        () => rowKeys(page),
+        `the comments come back among the messages drawn before Retry ${at}`
+      )
+      .toEqual(keys.slice(0, oldestDrawn + 1));
     await expect(panel.getByText("Couldn't load some of this issue's threads.")).toHaveCount(0);
+
+    await page.goto(threadsAt(seeded.key));
+    await expect
+      .poll(() => rowKeys(page), `All holds the person's comment and no agent's thread ${at}`)
+      .toEqual([replyRowId(seeded.person)]);
   } finally {
     await alice.close();
   }
