@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
@@ -1098,7 +1099,7 @@ func (s *scopedExpectations) requireOwnAnswers(t *testing.T, rig *testserver.Liv
 	if gzipped {
 		header.Set("Accept-Encoding", "gzip")
 	}
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warmed := s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, first, header)
 	s.requireAnswer(t, rig, read, second, header)
@@ -1134,7 +1135,7 @@ func (s *scopedExpectations) setScopedReserved(t *testing.T, reserved bool) {
 func (s *scopedExpectations) requireTransitions(t *testing.T, rig *testserver.LiveSocketRig, read scopedRead) {
 	t.Helper()
 	alice, bob := scopedReaders[0], scopedReaders[1]
-	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(rig.Served)), (*api.ServerCommentListsForTest(rig.Served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	defer s.setScopedReserved(t, true)
 	reservedAnswer := s.requireAnswer(t, rig, read, bob, nil)
 	s.requireAnswer(t, rig, read, alice, nil)
@@ -1179,7 +1180,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 		return named
 	}
 	defer s.setScopedReserved(t, true)
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	first := scopedGet(t, handler, target, bob.login, false, nil)
 	if first.Code != http.StatusOK {
 		t.Fatalf("bob's read while the documents are reserved: status=%d body=%s", first.Code, first.Body.String())
@@ -1187,7 +1188,7 @@ func (s *scopedExpectations) requireChangeInsideARead(t *testing.T, handler http
 	firstBody := scopedBody(t, first)
 	s.requireAll(t, read, bob, firstBody)
 
-	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(served)), (*api.ServerCommentListsForTest(served)) = requestkit.NewListAnswerCacheForTest(requestkit.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	gate := newScopedReadGate()
 	defer gate.Open()
 	request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, bob.login)

@@ -382,9 +382,8 @@ module role_epoch {
     },
   }
 
-  // The properties are vals: `quint run` checks each declared invariant by itself, and a planted
-  // fault's run must still write its traces, which TestEachPlantedFaultBreaksTheOneHolderModel
-  // reads. `models run` names each property to Quint itself.
+  // The properties are vals so the Go checks can read full traces, including traces from planted
+  // faults. `models run` names each property to Quint itself.
 
   // For each role and destination, no effect of a former holder commits after the new holder's
   // first effect committed there.

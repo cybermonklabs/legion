@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -650,12 +651,12 @@ func TestTheBacklogLaneRepairsSearchAfterEachRoll(t *testing.T) {
 	run.Release(t)
 	fake.Advance(documents.FileTextRollRetryForTest)
 	failed := run.Next(t, "the lane's wait after a failed owing")
-	if !failed.OK || failed.At.Sub(fake.Now()) != core.SearchItemsWorkerRetryForTest {
-		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, core.SearchItemsWorkerRetryForTest)
+	if !failed.OK || failed.At.Sub(fake.Now()) != searchkit.SearchItemsWorkerRetryForTest {
+		t.Fatalf("after a failed owing the lane waits %+v, want a retry in %v", failed, searchkit.SearchItemsWorkerRetryForTest)
 	}
 	execFileText(t, database, "mend the owing", `alter table file_text_search_owed_gone rename to file_text_search_owed`)
 	run.Release(t)
-	fake.Advance(core.SearchItemsWorkerRetryForTest)
+	fake.Advance(searchkit.SearchItemsWorkerRetryForTest)
 	run.Next(t, "the lane's wait after the owing was tried again")
 	if !queued(taken) {
 		t.Fatal("once the roll ended and the owing was tried again, the taken upload's item is not queued")

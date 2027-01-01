@@ -838,7 +838,7 @@ test("Unsubscribe hands the focus on once its write lands", async () => {
     const opener = view.q.getByRole("button", { name: "Unsubscribe" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     await waitFor(() => expect(unsubscribe).toHaveBeenCalledTimes(1));
@@ -903,7 +903,7 @@ test("Unsubscribe hands the focus on when an earlier read of the subscribers was
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -952,7 +952,7 @@ test("an Unsubscribe the reader stopped is read again, and the read that draws t
     act(() => opener.focus());
     await user.keyboard("{Enter}");
     act(() =>
-      within(view.q.getByRole("dialog", { name: "Unsubscribe" }))
+      within(screen.getByRole("dialog", { name: "Unsubscribe" }))
         .getByRole("button", { name: "Confirm" })
         .focus()
     );
@@ -1002,7 +1002,7 @@ test("the unsubscribe's Retry, walked back onto Unsubscribe, hands the focus on 
     const opener = await openSubscribers(view.user);
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Unsubscribe" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Unsubscribe" }));
     act(() => dialog.getByRole("button", { name: "Confirm" }).focus());
     await view.user.keyboard("{Enter}");
     const retry = await view.q.findByRole("button", { name: "Retry" });
@@ -1079,7 +1079,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1090,7 +1090,7 @@ test("a choice of the parent-status question hands the focus on once its write l
     await act(async () => saved.resolve(answer));
     notifications.tell();
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(document.activeElement).toBe(view.q.getByRole("button", { name: "Details" }));
   } finally {
@@ -1149,7 +1149,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     const opener = view.q.getByRole("button", { name: "Close issue" });
     act(() => opener.focus());
     await view.user.keyboard("{Enter}");
-    const dialog = within(await view.q.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Move CORE-1 to Done?" }));
     const choice = dialog.getByRole("button", { name: "Move them with it" });
     await waitFor(() => expect(choice).not.toHaveAttribute("aria-disabled"));
     act(() => choice.focus());
@@ -1164,7 +1164,7 @@ test("a choice of the parent-status question that lands with no answer hands the
     await afterFrameAndTasks();
     await act(async () => reread.resolve());
     await afterFrameAndTasks();
-    expect(view.q.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(opener).not.toBeInTheDocument();
     expect(
       document.activeElement === view.q.getByRole("button", { name: "Details" }),
@@ -1999,10 +1999,14 @@ test("Details holds Due date directly after Repository, and a closed issue's is 
       });
       if (isClosed) {
         expect(box, "a closed issue's due date box takes a day").toBeDisabled();
-        expect(clear, "a closed issue's due date can be cleared").toBeDisabled();
+        expect(clear, "a closed issue's due date can be cleared").toHaveAttribute(
+          "aria-disabled",
+          "true"
+        );
       } else {
         expect(box).toBeEnabled();
         expect(clear).toBeEnabled();
+        expect(clear).not.toHaveAttribute("aria-disabled");
       }
     } finally {
       view.unmount();

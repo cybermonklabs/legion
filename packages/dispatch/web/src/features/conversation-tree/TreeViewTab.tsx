@@ -1,4 +1,4 @@
-import { memo, type ReactNode, useState } from "react";
+import { memo, type ReactNode, useLayoutEffect, useState } from "react";
 
 import { PageError } from "../../components/PageError";
 import { type AssembledTree, assembleTree } from "./assemble";
@@ -6,7 +6,7 @@ import type { ConversationNode } from "./conversation-wire";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { useConversationTree } from "./useConversationTree";
-import { TreeView, type TreeViewName, type TreeViewProps } from "./views/TreeView";
+import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
 
 const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
 
@@ -34,6 +34,7 @@ const DrawnView = memo(function DrawnView({
   issueKey,
   maySettle,
   onOpen,
+  plan,
   titles,
   tree,
   view,
@@ -45,6 +46,7 @@ const DrawnView = memo(function DrawnView({
         issueKey={issueKey}
         maySettle={maySettle}
         onOpen={onOpen}
+        plan={plan}
         tree={tree}
         view={view}
       />
@@ -59,6 +61,8 @@ export default function TreeViewTab({
   visible,
   onOpen,
   hrefOf,
+  onDrawn,
+  plan,
 }: {
   readonly view: TreeViewName;
   readonly issueKey: string;
@@ -66,6 +70,8 @@ export default function TreeViewTab({
   readonly visible: boolean;
   readonly onOpen: (rowId: string) => void;
   readonly hrefOf: (rowId: string) => string;
+  readonly onDrawn?: (() => void) | undefined;
+  readonly plan?: ViewPlan;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const [held, setHeld] = useState(read.nodes);
@@ -73,6 +79,10 @@ export default function TreeViewTab({
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
+  const drawn = read.first !== undefined;
+  useLayoutEffect(() => {
+    if (drawn) onDrawn?.();
+  }, [drawn, onDrawn]);
   if (read.page.replaced) {
     return <PageError error={read.page.error} message={TREE_WORDS.failed} reads={[read.page]} />;
   }
@@ -83,6 +93,7 @@ export default function TreeViewTab({
       issueKey={issueKey}
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
+      plan={plan}
       titles={titles}
       tree={tree}
       view={view}
