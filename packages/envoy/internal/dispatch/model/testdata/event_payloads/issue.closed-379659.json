@@ -31,18 +31,12 @@
     "number": 463,
     "parent": "ACME-2",
     "status": "done",
-    "changed": [
-      "status",
-      "closed_at",
-      "blocked_by"
-    ],
+    "changed": ["status", "closed_at", "blocked_by"],
     "project": "ACME",
     "assignee": "alice@example.com",
     "last_seq": 23,
     "priority": 1,
-    "ancestors": [
-      "ACME-2"
-    ],
+    "ancestors": ["ACME-2"],
     "closed_at": "2026-11-11T15:31:28.725053Z",
     "blocked_by": [],
     "components": {

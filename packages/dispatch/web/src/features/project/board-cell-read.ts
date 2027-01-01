@@ -1,9 +1,17 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect } from "react";
 
-import { type BoardCellAddress, type BoardFilters, boardPageQuery } from "../../api/board-reads";
-import { continuingRead } from "../../api/continued-read";
+import {
+  type BoardCellAddress,
+  type BoardFilters,
+  type BoardPageParam,
+  boardPageQuery,
+} from "../../api/board-reads";
 import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { queryContinuation } from "../../components/row-paging";
+
+const pageOffset = (param: BoardPageParam): string =>
+  String(typeof param === "number" ? param : param.offset);
 
 export function useBoardCellRead(
   end: RefObject<HTMLElement | null>,
@@ -13,26 +21,7 @@ export function useBoardCellRead(
 ) {
   const queryClient = useQueryClient();
   const query = boardPageQuery(project, filters, cell);
-  const queryKey = useRef(query.queryKey);
-  queryKey.current = query.queryKey;
-  const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = useInfiniteQuery(query);
-
-  useEffect(() => {
-    const node = end.current;
-    if (node === null || !hasNextPage || isFetching || typeof IntersectionObserver === "undefined")
-      return;
-    const next = () => void fetchNextPage({ cancelRefetch: false });
-    let reported = false;
-    const observer = new IntersectionObserver(([entry]) => {
-      const scrolled = reported;
-      reported = true;
-      if (entry?.isIntersecting !== true) return;
-      if (scrolled) next();
-      else continuingRead(queryClient, queryKey.current, next);
-    });
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [end, fetchNextPage, hasNextPage, isFetching, queryClient]);
+  const { data, fetchStatus, isFetching, isFetchingNextPage } = useInfiniteQuery(query);
 
   useEffect(() => {
     const node = end.current;
@@ -56,8 +45,9 @@ export function useBoardCellRead(
       ? "refresh"
       : undefined;
   return {
-    hasMore: hasNextPage,
+    after: queryContinuation(queryClient, query, pageOffset, { data, fetchStatus }, (page) =>
+      page?.claimWarning === undefined ? "claimed" : "unclaimed"
+    ),
     reading,
-    loadMore: fetchNextPage,
   };
 }
