@@ -244,8 +244,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"pull_request_former_heads_close":                      {},
 	"pull_request_former_heads_item_heads":                 {},
 	"pull_request_heads_item_claims":                       {},
-	"pull_request_heads_older_read":                        {},
-	"pull_request_heads_unread_write":                      {},
 	"pull_request_item_heads_row_security_propagate":       {},
 	"pull_request_items_item_heads":                        {},
 	"pull_request_items_row_security_propagate":            {},

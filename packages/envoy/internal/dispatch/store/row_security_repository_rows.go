@@ -192,10 +192,9 @@ func configureRepositoryRows(classes RowSecurityList) {
 		classes[name] = table
 	}
 	for name, more := range map[string]from{
-		"delivery_runs":                  append(from{headTargetOf("t.head_sha", "t.pr_number is null")}, joinsOfCommit("delivery_runs", "t.head_sha")...),
-		"deploys":                        {headTargetOf("t.commit_sha", "")},
-		"merge_window_stack_lending":     {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
-		"pull_request_attribution_moves": {itemOf(pullRequestOf("number"))},
+		"delivery_runs":              append(from{headTargetOf("t.head_sha", "t.pr_number is null")}, joinsOfCommit("delivery_runs", "t.head_sha")...),
+		"deploys":                    {headTargetOf("t.commit_sha", "")},
+		"merge_window_stack_lending": {itemOf(pullRequestOf("lower_pr")), itemOf(pullRequestOf("lender_pr"))},
 	} {
 		table := classes[name]
 		table.Targets = slices.Concat(table.Targets, more)

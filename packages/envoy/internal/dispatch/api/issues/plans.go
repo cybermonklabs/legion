@@ -419,6 +419,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			taskForm: taskForm, trees: dependencies.Trees, reasons: reasons, archives: archives, pullReads: pullReads,
 			carried:           carried,
 			checkAttestations: checkAttestations, priorWorkflow: priorWorkflow,
+			caller: writer.CallerProject, author: actor,
 		}, eligibility)
 	}
 	switch {
@@ -573,6 +574,8 @@ type planSelection struct {
 	carried           *workflowstore.TaskWorkflow
 	checkAttestations bool
 	priorWorkflow     *workflowstore.TaskWorkflow
+	caller            core.ProjectTie
+	author            model.Actor
 }
 
 func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
@@ -617,6 +620,11 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 		}
 		appended = append(appended, written)
 	}
+	settled, err := legionkit.Of(s.Server).SettleHeldCI(ctx, tx, write.issue, write.caller, write.author, "")
+	if err != nil {
+		return nil, nil, err
+	}
+	appended = append(appended, settled...)
 	if write.previous.TaskForm() {
 		if err := endChangedPlanApprovals(ctx, tx, write.issue, write.previous, selected, write.carried); err != nil {
 			return nil, nil, err

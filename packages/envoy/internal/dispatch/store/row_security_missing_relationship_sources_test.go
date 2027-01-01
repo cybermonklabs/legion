@@ -108,8 +108,8 @@ func unstoredRelationshipSources() []unstoredSource {
 	}
 	for _, table := range []string{
 		"ci_merged_head_runs", "delivery_changes", "delivery_runs", "merge_bot_outcomes", "merge_bot_pull_request_claims", "merge_bot_staging_left", "merge_bot_tells",
-		"merge_window_events", "merge_window_label_writes", "pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads",
-		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts", "pull_request_window_files",
+		"merge_window_events", "merge_window_label_writes", "pull_request_event_window_checks", "pull_request_former_heads",
+		"pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts", "pull_request_window_files",
 	} {
 		values := columnValues{"number": unstoredPullRequestNumber}
 		switch table {
@@ -123,8 +123,6 @@ func unstoredRelationshipSources() []unstoredSource {
 			values["body_issue_key"] = ""
 		case "merge_bot_staging_left":
 			values["issue_key"] = "KXA-1"
-		case "pull_request_attribution_moves":
-			values["from_key"], values["to_key"] = "KXA-1", "KXA-1"
 		}
 		repository(table, "its pull request item", values, lateHead)
 	}
@@ -230,12 +228,6 @@ func unstoredRelationshipSources() []unstoredSource {
 		values[column] = unstoredIssue
 		repository("merge_window_stack_lending", column, values, tableRow{"issues", unstoredItems["issues"]}).reason =
 			"the merge window reads both issues' ranks before storing their lending"
-	}
-	for _, column := range []string{"from_key", "to_key"} {
-		values := columnValues{"from_key": "KXA-1", "to_key": "KXA-1"}
-		values[column] = unstoredIssue
-		repository("pull_request_attribution_moves", column, values, tableRow{"issues", unstoredItems["issues"]}).reason =
-			"no production writer stores a row in the retained attribution-moves table"
 	}
 	add("pull_request_item_heads", "its item", columnValues{"repo": unstoredRepository, "number": unstoredPullRequestNumber, "head_sha": "former", "head_ref": "", "read_via": ""}, lateHead, base).settleClaims = true
 	rows[len(rows)-1].reason = "the item settlement stores the item before any of its retained heads"

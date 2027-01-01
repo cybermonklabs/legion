@@ -178,8 +178,6 @@ var relations = map[string]relation{
 		`insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 			select repo, listed[1], lower_issue, lender, lender_issue, n, 'main', at from s`,
 	},
-	"pull_request_attribution_moves": ofPullRequests(`insert into pull_request_attribution_moves (repo, number, from_key, to_key, source)
-		select repo, n, null, nullif(issue, ''), case when issue = '' then 'none' else 'title_body' end from s`),
 	"pull_request_event_window_checks": ofPullRequests(`insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks) select repo, n, commit, '{}', '{}' from s`),
 	"pull_request_former_heads": ofPullRequests(`insert into pull_request_former_heads (repo, number, head_sha, event_at)
 		select repo, n, 'f' || right(commit, 39), at from s where pull and not headless
@@ -191,7 +189,6 @@ var relations = map[string]relation{
 			case when s.merged then s.at end, case when s.merged then 'e' || right(s.commit, 39) else '' end, nullif(s.read_through, '')
 		from s left join lateral public.pull_request_item_pick(s.url, s.title_keys || s.body_keys, s.cites, s.branch_keys, '{}', s.repo, '{}', '{}', s.title_keys) picked on true`).limitedTo(withHead),
 	"pull_request_link_reads":               besideHeads(`insert into pull_request_link_reads (repo, number, generation, due_at) select repo, n, n, at from s`),
-	"pull_request_reads_owed":               ofPullRequests(`insert into pull_request_reads_owed (repo, number, reason, owed_at) select repo, n, 'failure', at from s`),
 	"pull_request_reviews":                  ofPullRequests(`insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at) select repo, n, 'reviewer', n, 'APPROVED', commit, at from s`),
 	"pull_request_window_check_first_reads": ofPullRequests(`insert into pull_request_window_check_first_reads (repo, number, head_sha, records) select repo, n, commit, '{}' from s`),
 	"pull_request_window_checks":            ofPullRequests(`insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) select repo, n, commit, '{}', '{}' from s`),

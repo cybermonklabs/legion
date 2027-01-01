@@ -139,6 +139,8 @@ var writtenAgain = map[string]string{
 	"function issue_filings_row_security_stamp":                        "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_states_owe_project":                                "both mark the same issues, and the later one only searches their links first",
 	"function check_results_row_security_propagate":                    "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
+	"function dispatch_viewer_parties":                                 "the first one gives fewer names of a reader, and no row keeps what it answered",
+	"function messages_row_security_stamp":                             "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 	"function qualified_need_fleet_shares_graph":                       "the first one stands in a release of its own, and no row keeps what it answered",
 	"trigger check_scope_owe_former_head on pull_request_former_heads": "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",
 	"trigger check_scope_owe_head_update on pull_request_heads":        "the first one marks more issues than it needs to, and a mark is gone once its issue is read again",
@@ -158,9 +160,10 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20270101114006_joined_row_security_functions.up.sql": "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
-	"20270101114007_joined_row_security.up.sql":           "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
-	"20261231231143_primary_key_stamp_read.up.sql":        "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20270101114006_joined_row_security_functions.up.sql":  "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
+	"20270101114007_joined_row_security.up.sql":            "the first ones know the tables of the content alone, and a later release adds the rows about repositories and the graph, whose keys the fill gives",
+	"20261231231143_primary_key_stamp_read.up.sql":         "each stamp gives the keys that its first form gave, and only reads a parent by its id",
+	"20261229191607_event_delivery_insert_schedule.up.sql": "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 }
 
 var (

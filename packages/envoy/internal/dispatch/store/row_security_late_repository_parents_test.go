@@ -13,9 +13,9 @@ var judgedRepositoryEdges = []judgedEdge{
 		why:      "a claim names an issue that exists, and the insert of an issue settles the claims of each pull request that names it again",
 	},
 	{
-		children: []string{"merge_bot_staging_left", "merge_window_stack_lending", "pull_request_attribution_moves"},
+		children: []string{"merge_bot_staging_left", "merge_window_stack_lending"},
 		parents:  []string{"issues"},
-		why:      "the merge window and the attribution name only an issue that they have read",
+		why:      "the merge window names only an issue that it has read",
 	},
 	{
 		children: []string{"delivery_changes"},

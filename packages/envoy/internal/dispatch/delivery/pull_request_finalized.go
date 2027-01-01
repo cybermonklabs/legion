@@ -25,7 +25,7 @@ const finalizedColumns = `
 		judged.protected
 `
 
-const finalizedConditions = `
+var finalizedConditions = `
 	` + store.PullRequestDefaultBranchJoins + `
 	cross join lateral (select ` + store.ProtectedPullRequestMerge + ` as protected) judged
 	left join lateral (
@@ -40,11 +40,11 @@ const finalizedConditions = `
 		and not exists (
 			select 1 where previous.protected = judged.protected::text)`
 
-const finalizedRowsQuery = finalizedColumns + ` from pull_request_heads h ` + finalizedConditions
+var finalizedRowsQuery = finalizedColumns + ` from pull_request_heads h ` + finalizedConditions
 
-const predictedFinalizedHead = finalizedColumns + `
-	from (values ($1::text, $2::integer, $3::text, $4::text, $5::text, $6::text, $7::text, $8::boolean))
-		h(repo, number, issue_key, head_sha, merge_commit_sha, state, base_ref, attribution_complete)
+var predictedFinalizedHead = finalizedColumns + `
+	from (values ($1::text, $2::integer, $3::text, $4::text, $5::text, $6::text, $7::text, $8::boolean, $9::bigint))
+		h(repo, number, issue_key, head_sha, merge_commit_sha, state, base_ref, attribution_complete, pull_repository_id)
 	` + finalizedConditions
 
 type finalizationOwnersChanged struct{ owners []store.Owner }
@@ -116,7 +116,7 @@ func predictedFinalizationOwners(ctx context.Context, tx pgx.Tx, head PullReques
 		return nil, nil
 	}
 	finalized, err := readFinalizedEvents(ctx, tx, predictedFinalizedHead,
-		head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, head.AttributionComplete)
+		head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, head.AttributionComplete, head.PullRepositoryID)
 	if err != nil || len(finalized) == 0 {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func predictedStoredFinalizationOwners(ctx context.Context, tx pgx.Tx, judged []
 	}
 	finalized, err := readFinalizedEvents(ctx, tx, finalizedColumns+`
 		from (select stored.repo, stored.number, given.issue_key, stored.head_sha, stored.merge_commit_sha,
-				stored.state, stored.base_ref, stored.attribution_complete
+				stored.state, stored.base_ref, stored.attribution_complete, stored.pull_repository_id
 			from unnest($1::text[], $2::int[], $3::text[]) given(repo, number, issue_key)
 			join pull_request_heads stored using (repo, number)) h `+finalizedConditions, repos, numbers, issues)
 	if err != nil || len(finalized) == 0 {
@@ -164,7 +164,7 @@ func TaskPullFinalizationOwners(ctx context.Context, tx pgx.Tx, issue string, he
 		}
 		finalized, err := readFinalizedEvents(ctx, tx, finalizedColumns+`
 			from (select h.repo, h.number, $3::text as issue_key, h.head_sha, h.merge_commit_sha, h.state, h.base_ref,
-					true as attribution_complete
+					true as attribution_complete, h.pull_repository_id
 				from unnest($1::text[], $2::int[]) given(repo, number)
 				join pull_request_heads h on lower(h.repo) = lower(given.repo) and h.number = given.number) h `+
 			finalizedConditions, repos, numbers, issue)
@@ -177,7 +177,7 @@ func TaskPullFinalizationOwners(ctx context.Context, tx pgx.Tx, issue string, he
 			}
 			head.IssueKey, head.AttributionComplete = &issue, true
 			predicted, err := readFinalizedEvents(ctx, tx, predictedFinalizedHead,
-				head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, true)
+				head.Repo, head.Number, head.IssueKey, head.HeadSHA, head.MergeCommitSHA, head.State, head.BaseRef, true, head.PullRepositoryID)
 			if err != nil {
 				return err
 			}
@@ -195,10 +195,10 @@ func TaskPullFinalizationOwners(ctx context.Context, tx pgx.Tx, issue string, he
 
 const finalizedOrder = ` order by h.repo collate "C", h.number`
 
-const finalizedWrittenHeads = finalizedRowsQuery + `
+var finalizedWrittenHeads = finalizedRowsQuery + `
 	and (h.repo, h.number) in (select * from unnest($1::text[], $2::int[]))` + finalizedOrder
 
-const finalizedCorrections = finalizedRowsQuery + `
+var finalizedCorrections = finalizedRowsQuery + `
 		and lower(h.repo) = lower($1) and h.number > $2 and h.number <= $3 and previous.protected is not null
 	order by h.number`
 

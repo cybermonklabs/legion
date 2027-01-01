@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A project pause that lands while an update round's replacement writes its members' holds no
+  longer lets that replacement end the pod. The replacement's last check under the pod's launch
+  turn read the pause before it wrote each member's hold and ended the outside task scopes in the
+  pod, and those writes could outlast the pause's start, so the pod was replaced just after the
+  pause. The check now reads the pause again after those writes, and a pause it finds then keeps
+  the pod, releases the holds and leaves the round open.
+time: 2027-01-01T10:17:49Z
+custom:
+    Issue: INFRA-9191-pause-sweep-recheck

@@ -72,7 +72,6 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 				{"merge_bot_staging_pushes", "run = 1", want},
 				{"merge_window_merge_groups", "head_sha = 'none'", want},
 				{"merge_window_stack_lending", "lower_issue = 'KEYCASE-1' and lender_issue = 'KEYCASE-2'", history},
-				{"pull_request_attribution_moves", "from_key = 'KEYCASE-1' and to_key = 'KEYCASE-2'", history},
 				{"merge_window_repositories", "true", "{} t f"},
 			} {
 				var held string

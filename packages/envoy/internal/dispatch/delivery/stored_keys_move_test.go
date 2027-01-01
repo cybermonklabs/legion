@@ -68,12 +68,9 @@ insert into merge_window_events (repo, number, kind, source, event_at) values ('
 insert into merge_window_label_writes (repo, number, head, action, outcome) values ('acme/gadgets', <number>, '<commit>', 'add', 'written');
 insert into merge_window_stack_lending (repo, lower_pr, lower_issue, lender_pr, lender_issue, stack_number, stack_trunk, pass_at)
 	values ('acme/gadgets', <number>, 'GDGT-48', <number> + 1, 'GDGT-647', 1, 'main', now());
-insert into pull_request_attribution_moves (repo, number, from_key, to_key, source)
-	values ('acme/gadgets', <number>, 'GDGT-48', 'GDGT-647', 'x') on conflict do nothing;
 insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks) values ('acme/gadgets', <number>, '<commit>', '{}', '{}');
 insert into pull_request_former_heads (repo, number, head_sha) values ('acme/gadgets', <number>, '<commit>') on conflict do nothing;
 insert into pull_request_link_reads (repo, number, generation, due_at) values ('acme/gadgets', <number>, 1, now()) on conflict do nothing;
-insert into pull_request_reads_owed (repo, number, reason) values ('acme/gadgets', <number>, 'failure') on conflict do nothing;
 insert into pull_request_reviews (repo, number, reviewer, review_id, state, commit_sha, submitted_at)
 	values ('acme/gadgets', <number>, 'x', 1, 'APPROVED', '<commit>', now());
 insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ('acme/gadgets', <number>, '<commit>', '{}', '{}');

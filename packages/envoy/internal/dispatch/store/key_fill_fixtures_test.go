@@ -255,13 +255,9 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 	case "pull_request_item_heads":
 		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "head_sha": keyFillCommit("5000000 + n")}
 	case "merge_bot_outcomes", "merge_bot_tells", "merge_window_events", "merge_window_label_writes", "pull_request_event_window_checks", "pull_request_former_heads",
-		"pull_request_reads_owed", "pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
+		"pull_request_reviews", "pull_request_window_check_first_reads", "pull_request_window_checks", "pull_request_window_facts",
 		"pull_request_window_files":
 		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`}
-	case "pull_request_attribution_moves":
-		fixture.row = map[string]string{"repo": keyFillRepository, "number": `n`, "from_key": keyFillIssue, "to_key": `null`}
-		fixture.dearest = map[string]string{"to_key": `'FILL-1'`}
-		fixture.sources = 3
 	case "ci_merged_head_runs":
 		fixture.row = map[string]string{"repo": keyFillRepository, "pull_request": `n`, "head_sha": keyFillCommit("n")}
 	case "branch_commits", "commit_pull_reads":
