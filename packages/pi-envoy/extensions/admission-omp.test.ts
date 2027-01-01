@@ -98,9 +98,11 @@ async function armedAt(session: CardSession, armed: string) {
 }
 
 async function attached(session: CardSession, socket: string): Promise<void> {
-  await session.until("the mailbox to attach", async () =>
-    (await admissionRequest(socket, "status")).mailbox_attached ? true : undefined
-  );
+  await session.until("the mailbox to attach", async () => {
+    // The socket listens once the session has started; until then the path has nothing on it.
+    const status = await admissionRequest(socket, "status").catch(() => undefined);
+    return status?.mailbox_attached === true ? true : undefined;
+  });
 }
 
 const reportsWork = skip ? false : await hostHasPendingWork();

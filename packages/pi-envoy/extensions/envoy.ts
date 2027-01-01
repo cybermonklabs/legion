@@ -372,7 +372,7 @@ import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../sr
 import {
   type ActorWorkWatch,
   joinActorWork,
-  type SessionWork,
+  type SessionWork as ActorSessionWork,
   watchActorWork,
 } from "../src/actor-work";
 import {
@@ -1239,6 +1239,11 @@ interface EnvoyExtensionLater {
   nameDirectSubagent: (route: DirectSubagent) => void;
   subagentInbox: SubagentInbox;
   carriesSession: (reason: SessionSwitchReason | undefined) => boolean;
+  admission: {
+    readonly started: (context: SessionContext, subagent: boolean) => Promise<void>;
+    readonly switched: (context: SessionContext) => void;
+    readonly stopped: () => void;
+  };
   armAskAwarenessForPersonInput: (
     context: SessionContext | undefined,
     expectedSession?: string
@@ -10295,8 +10300,10 @@ function installSessionLifecycle(
         subagentTopicTarget
       );
       vars.parentTopicRelay?.attachDirect(subagentTopicTarget, vars.subagentID);
+      void later.admission.started(context, true);
       return;
     }
+    void later.admission.started(context, false);
     cancelStopAtExit ??= postmortem.register("pi-envoy-session-stop", () => stopSession(context), {
       exitOnly: true,
     });
@@ -10397,6 +10404,7 @@ function installSessionLifecycle(
     await rebind(reason, context, subagent);
   };
   pi.on("session_switch", (event, context) => {
+    later.admission.switched(context);
     if (event.reason === "new") transcriptSources.began(context.sessionManager);
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
@@ -10527,6 +10535,7 @@ function installSessionLifecycle(
 
   pi.on("session_shutdown", async (_event, context) => {
     const stopped = stopSession(context);
+    later.admission.stopped();
     await subagentInbox.close();
     const worker = vars.workerDirectReply;
     vars.workerDirectReply = undefined;
@@ -11027,9 +11036,12 @@ function installAdmissionSocket(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ): void {
-  const { pi, logger, admission, heldSessions, unwritten, askCheckBusy, isSubagent } = scope;
+  const { pi, logger, admission, heldSessions, unwritten, askCheckBusy } = scope;
   const path = process.env.AGENT_ADMISSION_SOCKET ?? "";
-  if (path === "") return;
+  if (path === "") {
+    later.admission = { started: async () => undefined, switched: () => {}, stopped: () => {} };
+    return;
+  }
   admission.watch({
     closed: () => vars.relay?.delivery.hold(),
     opened: () => {
@@ -11106,7 +11118,7 @@ function installAdmissionSocket(
     };
   };
 
-  const childWork = (context: PendingWorkContext): SessionWork | null => {
+  const childWork = (context: PendingWorkContext): ActorSessionWork | null => {
     if (context.pendingWork === undefined) return null;
     const work = context.pendingWork();
     return {
@@ -11117,40 +11129,42 @@ function installAdmissionSocket(
     };
   };
 
-  pi.on("session_start", async (_event, context) => {
-    if (await isSubagent(context)) {
-      leave ??= joinActorWork(context.agent?.id, () => childWork(context));
-      return;
-    }
-    root = context;
-    if (stop !== undefined || vars.shuttingDown) return;
-    children ??= watchActorWork((line) => logger.warn(line));
-    try {
-      stop = await serveAdmissionSocket({
-        path,
-        gate: admission,
-        status,
-        onError: (error) =>
-          logger.warn("envoy: the admission socket could not answer", {
-            error: messageFor(error),
-          }),
-      });
-    } catch (error) {
-      logger.warn("envoy: the admission socket could not listen", { error: messageFor(error) });
-    }
-  });
-  pi.on("session_switch", async (_event, context) => {
-    if (root !== undefined) root = context;
-  });
-  pi.on("session_shutdown", async () => {
-    stop?.();
-    stop = undefined;
-    leave?.();
-    leave = undefined;
-    children?.close();
-    children = undefined;
-    admission.open();
-  });
+  later.admission = {
+    started: async (context, subagent) => {
+      if (subagent) {
+        leave ??= joinActorWork(context.agent?.id, () => childWork(context));
+        return;
+      }
+      root = context;
+      if (stop !== undefined || vars.shuttingDown) return;
+      children ??= watchActorWork((line) => logger.warn(line));
+      try {
+        stop = await serveAdmissionSocket({
+          path,
+          gate: admission,
+          status,
+          onError: (error) =>
+            logger.warn("envoy: the admission socket could not answer", {
+              error: messageFor(error),
+            }),
+        });
+      } catch (error) {
+        logger.warn("envoy: the admission socket could not listen", { error: messageFor(error) });
+      }
+    },
+    switched: (context) => {
+      if (root !== undefined) root = context;
+    },
+    stopped: () => {
+      stop?.();
+      stop = undefined;
+      leave?.();
+      leave = undefined;
+      children?.close();
+      children = undefined;
+      admission.open();
+    },
+  };
 }
 
 const RECORDS_WAIT_MS = 30_000;
