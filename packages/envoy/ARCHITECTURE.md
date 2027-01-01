@@ -863,6 +863,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A route is one route file in package `api`, whose declaration states its policy; its module's defaults fill each policy field the declaration leaves at its zero value.
   A new route is a `/api/v2` row file, and only a test hook is a new `/api/v1` file.
+  Its caller answers stand in `internal/dispatch/api/testdata/caller_answers/<subject>.json`, or in that folder's `frozen.json` for a `v1legacy` route, and a capture with `-capture-caller-module=<subject>` writes that file alone.
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
   A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
@@ -954,7 +955,7 @@ The four share one module, which pins their dependency versions, and one image; 
   So a yes can come with no result named.
 
 - A token that names a private project reaches it only when the person it acts for sees the project: Dispatch judges each write by what that person sees.
-  Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/api/core/sight.go`).
+  Two tokens write for the project they name, whoever their entry's person is: the project's Legion daemon's own token and a CI run's results token (`WritesByItsListAlone`, `internal/dispatch/access/credential.go`).
   The daemon is still held to its person's sight where a write goes by the id of an ask, a comment, a message, a result or a document, and where it creates an issue other than its project's outage issue.
   A token of no person sees the private projects it lists.
 
@@ -1171,7 +1172,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A close of that issue as cancelled stops the attempt's launches only where it came after that event.
   For an attempt with no `team_seq`, which an earlier build made, a workflow import stored, or whose team issue was closed at its start, every such close counts, whatever its number.
 
-- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own; no production call starts it.
+- `envoybus.RoleService` is Dispatch's client of Envoy's role service, on a NATS connection of its own.
+  A process with the `worker` role opens it at `DISPATCH_ROLE_DELIVERY=service`, which is off by default: that role runs the outbox, and every role send leaves from there.
   It takes the `send` and `read` endpoints alone, refuses any other subject before it connects, and reads neither body.
   The role service answers under Dispatch's own reply prefix alone, so the client refuses an empty prefix.
   NATS acknowledges no subscription, so under a refused reply right a request would arrive and its answer never would.
@@ -1179,6 +1181,7 @@ The four share one module, which pins their dependency versions, and one image; 
   It then connects again every 30 seconds, since the server gives a connection its rights at the sign-in.
   It dials another connection where the NATS library closes one for good, which it does on a server error that it does not know.
   It publishes a request at most once: a request whose connection is lost after the publish ends with that loss, and its caller decides whether to ask again.
+  It asks its caller's limit right before that publish, so a request that waited for its connection does not leave after the outbox has lost its hold.
   A request that meets a reconnect can still go out before the new connection's probe, and then reads as one that the service can have taken.
   Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
@@ -1257,6 +1260,8 @@ The four share one module, which pins their dependency versions, and one image; 
   A write of the caller's own things or of the deployment needs no entry there.
   The start of a command run has one, because a run can be about a project: its repeat gets the kept answer only while its caller can read the run (`RequireStartedRun`).
   Where the answer also holds the run's plan, its route judges the kept answer itself (`AuthorizeStoredSuccess`).
+  The removal of a document leaves no row for the gate in front to judge its repeat by, so whoever removed the document under that key passes before the gate (`ownRemovalFirst`, `internal/dispatch/api/sight.go`).
+  The key is read before the row, so that neither the answer nor its time tells a removed document from a hidden one.
   An answer that names no project, and a kept refusal of a write whose path names no row, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
   A repeated write of marks is asked first what a first write is asked about each target, before any of these rules, and whether its kept answer is a success or a refusal; both ask it through one function (`requestedMarks` in `internal/dispatch/api/inbox/v2_me.go`), because any difference between the two would tell a hidden target from a missing one.
   While any project is private, the kept refusal of a broadcast that reaches nobody goes back to nobody, because it lists sessions by title.
@@ -1269,6 +1274,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - A repeat under an `Idempotency-Key` leaves out each related item, near copy and design gate its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
   A kept plan loses each reference to an issue that its caller no longer sees, and a kept approval request on v1 loses `spec_form`, which names the root of the document's tree (`keptAnswerFor`).
+  A kept check result loses `supersession` when its caller no longer sees the issue of the earlier result, and the repeat of the supersession itself is then refused as a new one is.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.
   The related-item check's meaning stage is the exception: it takes the keyword matches of the stage before it, and matches again only where the caller's access has changed since.
@@ -1428,6 +1434,13 @@ The four share one module, which pins their dependency versions, and one image; 
   A hub that starts only marks them as taken, since it reads every view after that.
   Neither waits for the delivery change log's lock, which a write holds until it commits: they only try it, and one mover for each process (`delivery.ChangeMover`) waits at the lock, on a connection of the shared pool that it holds meanwhile.
   The facts worker keeps those ids when another process moves the stored position, since what it wrote for them stands: otherwise two processes that take turns would each read every event above the horizon again on each wake while an open write holds it.
+
+- A PostgreSQL notification says that something changed, and not whose it is, because every login that can connect to the database can `LISTEN` on every channel and no right forbids it.
+  So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
+  A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
+  `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
+  `dispatch_doc_awareness` is the exception: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
+  A server also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
@@ -2614,6 +2627,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It is judged after the claim's transaction has ended, or on that transaction's own connection, because a second connection taken while the first is held can use up the pool.
   A request key keeps the sentence as it was first sent, so a repeat judges the holder again (`withoutHiddenHolder`), and the row of a command bar's plan keeps a fixed sentence instead.
 
+- A reader who may not see the session that holds a claim or a route is told nothing of that session's state (`RouteRoster.hidden`, `internal/dispatch/api/core/issue_route_status.go`).
+  The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
+  While a project is private, a session that Dispatch has no record of counts as one that the reader may not see, also for the person whose pod it runs in.
+  A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
+  The claim keeps the session's id, since an agent can ask that session to release it.
+  Whether a claim can be taken, `claim=takeable` and each delivery go by every session, also by one that the caller does not see.
+
 - The recipients that a write's answer names follow what its caller may see, also when the write is sent again (`recipientsShown`, `internal/dispatch/api/core/write_recipients.go`): an agent or a role that the caller does not see is left out, and one that the caller's own comment or message is addressed to stays, without a `session_id`.
   A notice that Dispatch writes within that write is not the caller's own, so a recipient of it that the caller does not see is left out too.
   Which sessions get a copy does not depend on that answer.
@@ -2797,7 +2817,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The grant of `dispatch-listener` starts from what this listener uses (`natsgrant.DispatchListener`), because a right that is there from the start costs a login level to take back, and one that is missing costs none to add.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.
 
-- `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and no sign-in uses it yet.
+- `natsgrant.NativeSession` holds all the rights at the hub of a session on `native` whose program can run that path, and the auth service gives such a session these rights alone.
   At the read service it publishes the session's heartbeat and the calls `list`, `mail`, `receipt` and `refuse`, each for the session's own id and context alone, so a further call of that service needs its own change of this grant.
   A program that is too old for its session's path may only subscribe there, to the session's deliver subject and Dispatch's control subject, and publishes nothing.
   `natsgrant.NativeSession` does not build on `natsgrant.Session`, which holds the deliver subject of `legacy`, since a session takes its mail by one path alone.
@@ -2941,6 +2961,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.
   The relay names no private origin to an edge listener's socket, which judges such a copy by the project that the record carries.
   The listener's durable, whose filter is every subject, acknowledges a copy stored on a private subject with no fan-out.
+  The stream takes each private family by its own name and never `private.>`, so none is stored before its writers, its readers and its login level are settled; a private project's wake (`bus.PrivateLegionWakeSubjects`) is one that it takes.
+  Two private filters of one session that overlap in part merge token by token and never into `private.>`, so its consumer takes private records alone, and no private project's wake.
   Dispatch reads a name it recorded, on whichever form, through `subjectnames`, the one place that joins these two rules.
   It reads a role's topic by its claim key (`contracts.RoleClaimOf`), as the listener's role lanes read it, so the old-form twin of a free-form role under a project is another role.
   It builds a role's topic there too (`subjectnames.RoleTopic`), under the role's own project or `_` and never under the project of the issue that the message is about, because the listener refuses a Legion role under another project and takes any other role there for a different one.
@@ -3548,6 +3570,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The secrets broker alone knows by which path a session takes its mail, `legacy` or `native` (`internal/cipher/sessionpath`): it stores the path, tells it to the session's program in the token answer, and gives the session's login at the hub the rights of the stored one.
   Where it cannot read the path, or a later release stored a word that it does not know, it refuses the login and tells the program to try again, and never takes the session for one on `legacy`.
+  It gives the same answer to a session on `native` whose token names no authority that it can read, and to one that the hub's layout step places in `CLIENTS`.
   No setting changes a stored path; only the operator's or the move tool's request does, and each change is recorded.
   Each stored path has a random id, its link, and a move names the link that it read at its start: a request that names another one is late and changes nothing, so the operator, who can give a path a new link, needs no record of a move to end it.
   A host behind a listener's relay never signs in at the hub, so a listener can tell the broker that it is about to serve such a session, and the broker then stores the old path for one that has none and that the hub would let in on it.

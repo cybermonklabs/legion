@@ -73,12 +73,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-  useSendFormRef,
-} from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -88,6 +83,7 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
+import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
@@ -403,7 +399,7 @@ export function AskReplyComposer({
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    press(() =>
+    press("reply", () =>
       submit.mutate({
         ask,
         inboxSend: inInbox,
@@ -503,7 +499,7 @@ export function AskReplyComposer({
             onDiscard={submit.kept.discard}
             onRetry={() => {
               const kept = submit.kept;
-              if (kept !== undefined) press(kept.retry);
+              if (kept !== undefined) press("reply", kept.retry);
             }}
           />
         )
@@ -511,7 +507,7 @@ export function AskReplyComposer({
         <QueryError
           message={replyRefusal(submit)}
           onRetry={() => {
-            if (!replyHeld()) press(submit.retry);
+            if (!replyHeld()) press("reply", submit.retry);
           }}
           retrying={sending}
         />
