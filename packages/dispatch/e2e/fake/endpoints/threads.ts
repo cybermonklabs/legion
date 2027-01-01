@@ -61,7 +61,7 @@ const readMarks = new WeakMap<World, Map<string, string>>();
 const posted = new WeakMap<World, Map<string, ThreadReply[]>>();
 const postedReplies = new WeakSet<ThreadReply>();
 
-function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
+export function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
   const added = posted.get(world)?.get(thread.id);
   if (added === undefined) return thread.replies;
   return [...thread.replies, ...added].sort((left, right) => compareTimestamps(left.at, right.at));

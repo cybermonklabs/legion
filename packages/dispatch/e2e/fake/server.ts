@@ -37,8 +37,9 @@ import {
   taken,
 } from "./endpoint";
 import { hiddenEndpoints } from "./hidden";
+import { shareIssueState } from "./issue-state";
 import { FAKE_TOKEN_HEADER } from "./launch";
-import { answerTo } from "./live";
+import { answerTo, type LiveClientFrame } from "./live";
 import {
   fingerprint,
   keyOf,
@@ -84,6 +85,15 @@ interface Sending {
   readonly body?: unknown;
   readonly headers?: HeadersInit;
 }
+
+interface WrittenAnswer {
+  readonly status: number;
+  readonly headers: Headers;
+  readonly payload: string | Uint8Array<ArrayBuffer> | null;
+  readonly read: unknown;
+}
+
+const KEPT_ANSWER_MAX_BYTES = 1 << 20;
 
 const INTERNAL_API_ROOT = "/api/internal";
 const PROBLEM_ROOTS = ["/api/v2", INTERNAL_API_ROOT];
@@ -379,7 +389,7 @@ export function startFake(options: FakeOptions): Fake {
   for (const line of hidden) log(`fake: hidden endpoint ${line}`);
   const worlds = new Map<string, World>();
   const rules = new AnswerRules();
-  const keys = new RequestKeys<Sending>((kept) => storedAnswer(kept.status, codeOf(kept.body)));
+  const keys = new RequestKeys<WrittenAnswer>();
 
   function worldOf(request: Request): World {
     const login = signedInLogin(request);
@@ -387,6 +397,7 @@ export function startFake(options: FakeOptions): Fake {
     let held = worlds.get(login);
     if (held === undefined) {
       held = { ...options.world, signedInAs: person(login) };
+      shareIssueState(options.world, held);
       worlds.set(login, held);
     }
     return held;
@@ -409,7 +420,7 @@ export function startFake(options: FakeOptions): Fake {
     return method;
   }
 
-  function written(sending: Sending, head: boolean): { response: Response; read: unknown } {
+  function written(sending: Sending): WrittenAnswer {
     const bodyless = sending.body === undefined || sending.status === 204 || sending.status === 304;
     const headers = new Headers(sending.headers);
     if (!bodyless && !headers.has("content-type")) headers.set("content-type", "application/json");
@@ -421,23 +432,32 @@ export function startFake(options: FakeOptions): Fake {
       read = sending.body;
     } else if (!bodyless && !json && sending.body instanceof Uint8Array) {
       payload = sending.body.slice();
-      read = sending.body;
+      read = payload;
     } else if (!bodyless) {
       const text = JSON.stringify(sending.body);
       payload = text ?? null;
       read = text === undefined ? undefined : JSON.parse(text);
     }
-    if (head && payload !== null && !headers.has("content-length")) {
-      headers.set("content-length", String(Buffer.byteLength(payload)));
+    return { headers, payload, read, status: sending.status };
+  }
+
+  function responseOf(request: Request, answer: WrittenAnswer): Response {
+    if (request.method !== "HEAD") {
+      return new Response(answer.payload, { headers: answer.headers, status: answer.status });
     }
-    return {
-      read,
-      response: new Response(head ? null : payload, { headers, status: sending.status }),
-    };
+    const headers = new Headers(answer.headers);
+    if (answer.payload !== null && !headers.has("content-length")) {
+      headers.set("content-length", String(Buffer.byteLength(answer.payload)));
+    }
+    return new Response(null, { headers, status: answer.status });
   }
 
   function send(request: Request, path: string, sending: Sending): Response {
-    const { read, response } = written(sending, request.method === "HEAD");
+    return deliver(request, path, written(sending));
+  }
+
+  function deliver(request: Request, path: string, answer: WrittenAnswer): Response {
+    const response = responseOf(request, answer);
     const contractPath = contractPathOf(path);
     const internal =
       contractPath === INTERNAL_API_ROOT || contractPath.startsWith(`${INTERNAL_API_ROOT}/`);
@@ -448,13 +468,13 @@ export function startFake(options: FakeOptions): Fake {
       const off = check(
         endpointMethod(request, path),
         contractPath,
-        sending.status,
-        read,
+        answer.status,
+        answer.read,
         contentType
       );
       if (off !== undefined) note(offContractAnswers, "off contract", off);
     }
-    const lacking = missingHeader(request.method, path, sending.status, response.headers);
+    const lacking = missingHeader(request.method, path, answer.status, response.headers);
     if (lacking !== undefined) note(offContractAnswers, "off contract", lacking);
     return response;
   }
@@ -531,7 +551,8 @@ export function startFake(options: FakeOptions): Fake {
     | Response
     | {
         readonly echo: Record<string, string>;
-        settle(kept: Sending | undefined, landed: boolean): void;
+        readonly route: MountedRoute;
+        settle(kept: WrittenAnswer | undefined, landed: boolean): void;
       }
     | undefined {
     if (Object.hasOwn(SAFE_METHODS, request.method)) return undefined;
@@ -601,14 +622,14 @@ export function startFake(options: FakeOptions): Fake {
           withHeaders(refusalFor(request.method, path, IDEMPOTENCY_KEY_COMMITTED, error, 409), echo)
         );
       }
-      case "replay":
-        return send(
-          request,
-          path,
-          withHeaders(claim.answer, { ...echo, [IDEMPOTENCY_REPLAYED_HEADER]: "?1" })
-        );
+      case "replay": {
+        const headers = new Headers(claim.answer.headers);
+        headers.set(IDEMPOTENCY_KEY_HEADER, key.echo);
+        headers.set(IDEMPOTENCY_REPLAYED_HEADER, "?1");
+        return deliver(request, path, { ...claim.answer, headers });
+      }
       case "run":
-        return { echo, settle: claim.settle };
+        return { echo, route, settle: claim.settle };
     }
   }
 
@@ -660,11 +681,26 @@ export function startFake(options: FakeOptions): Fake {
       const write = checkedWrite(request, path, url, body);
       if (write instanceof Response) return write;
       const echo = write?.echo ?? {};
-      let kept: Sending | undefined;
+      let kept: WrittenAnswer | undefined;
       let landed = false;
       const keep = (sending: Sending): Response => {
-        const response = send(request, path, withHeaders(sending, echo));
-        kept = sending;
+        const answer = written(withHeaders(sending, echo));
+        const response = deliver(request, path, answer);
+        if (write === undefined || !storedAnswer(write.route, answer.status, codeOf(answer.read))) {
+          return response;
+        }
+        const size = answer.payload === null ? 0 : Buffer.byteLength(answer.payload);
+        if (size <= KEPT_ANSWER_MAX_BYTES) {
+          kept = answer;
+          return response;
+        }
+        const cause = `it was larger than the ${KEPT_ANSWER_MAX_BYTES} bytes a key keeps`;
+        const error = landed
+          ? `Dispatch ran this request and answered ${answer.status}, but that answer is not replayed, since ${cause}: read what the request wrote to see it`
+          : `Dispatch answered ${answer.status} to this request, but that answer is not kept, since ${cause}: the request wrote nothing, so it may be sent again under a new ${IDEMPOTENCY_KEY_HEADER}`;
+        kept = written(
+          refusalFor(request.method, path, IDEMPOTENCY_ANSWER_NOT_KEPT, error, answer.status)
+        );
         return response;
       };
       try {
@@ -708,7 +744,7 @@ export function startFake(options: FakeOptions): Fake {
             refusalFor(request.method, path, "FAKE_UNANSWERED", name, 501),
             echo
           );
-          return written(own, request.method === "HEAD").response;
+          return responseOf(request, written(own));
         }
         landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
         return keep(answer);
@@ -725,13 +761,14 @@ export function startFake(options: FakeOptions): Fake {
     websocket: {
       message(socket: ServerWebSocket<undefined>, sent) {
         if (typeof sent !== "string") return;
-        let frame: unknown;
+        let frame: LiveClientFrame;
         try {
-          frame = JSON.parse(sent);
+          const parsed: unknown = JSON.parse(sent);
+          if (!isJsonObject(parsed)) return;
+          frame = parsed as LiveClientFrame;
         } catch {
           return;
         }
-        if (!isJsonObject(frame)) return;
         const reply = answerTo(frame);
         if (reply !== undefined) socket.send(JSON.stringify(reply));
         const frames = options.agentFrames ?? [];

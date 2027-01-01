@@ -27,6 +27,22 @@ export const V1_UNKEYED_WRITES: Readonly<Record<string, true>> = {
   "POST /api/v1/projects/{key}/delivery-rank": true,
 };
 
+const RELEASED_REFUSALS: Readonly<Record<string, true>> = {
+  "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": true,
+  "POST /api/v1/issues/{key}/constraints": true,
+  "POST /api/v1/issues/{key}/nodes/{id}/findings": true,
+  "POST /api/v1/issues/{key}/nodes/{id}/pointers": true,
+  "POST /api/v1/issues/{key}/nodes/{id}/settle": true,
+  "POST /api/v1/issues/{key}/nodes/{id}/state": true,
+  "POST /api/v1/issues/{key}/risks": true,
+  "POST /api/v2/issues/{key}/constraints": true,
+  "POST /api/v2/issues/{key}/lenses": true,
+  "POST /api/v2/issues/{key}/nodes/{id}/findings": true,
+  "POST /api/v2/issues/{key}/nodes/{id}/pointers": true,
+  "POST /api/v2/issues/{key}/risks": true,
+  "PUT /api/v2/issues/{key}/nodes/{id}/state": true,
+};
+
 export const OWN_BODY_LIMITS: Readonly<Record<string, true>> = {
   "POST /api/v1/agents/{session_id}/artifacts": true,
   "POST /api/v1/issues/{key}/artifacts": true,
@@ -203,7 +219,12 @@ export function fingerprint(
   return `${JSON.stringify(fields)}\n${body?.toString("base64") ?? ""}`;
 }
 
-export function storedAnswer(status: number, code: string | undefined): boolean {
+export function storedAnswer(
+  route: MountedRoute,
+  status: number,
+  code: string | undefined
+): boolean {
+  if (status >= 400 && status < 500 && Object.hasOwn(RELEASED_REFUSALS, route.name)) return false;
   if (status === 403) return code !== "ISSUE_CREATE_SCOPE_REQUIRED";
   if (status === 409 && code !== undefined && UNSTORED_CONFLICTS.has(code)) return false;
   if (status === 503) return code === CHECK_STATES_UNSETTLED;
@@ -228,8 +249,6 @@ interface Held<A> {
 export class RequestKeys<A> {
   readonly #held = new Map<string, Held<A>>();
 
-  constructor(private readonly stored: (answer: A) => boolean) {}
-
   claim(owner: string, key: string, digest: string, method: string, path: string): Claim<A> {
     const name = `${owner}\n${key}`;
     const held = this.#held.get(name);
@@ -244,7 +263,7 @@ export class RequestKeys<A> {
     return {
       kind: "run",
       settle: (answer, landed) => {
-        if (answer !== undefined && this.stored(answer)) claimed.answer = answer;
+        if (answer !== undefined) claimed.answer = answer;
         else if (landed) claimed.committed = true;
         else this.#held.delete(name);
       },

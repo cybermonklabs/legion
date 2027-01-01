@@ -572,6 +572,103 @@ test("a refused keyed reply names its key; a 4xx refusal is kept for the key and
   expect(rerun.headers.get("idempotency-replayed")).toBeNull();
 });
 
+test("a keyed graph write releases a 4xx refusal so the next attempt sees the new answer", async () => {
+  const running = fake();
+  for (const version of ["v1", "v2"]) {
+    const path = `/api/${version}/issues/CORE-12/constraints`;
+    const send = () => post(running, path, "{}", { "idempotency-key": `constraint-${version}` });
+    const refuse = (error: string) =>
+      rule(running, {
+        method: "POST",
+        path,
+        refuse: { code: "CONSTRAINT_INPUT", error, status: 400 },
+      });
+    expect((await refuse("First refusal")).status).toBe(201);
+    const first = await send();
+    expect(first.status).toBe(400);
+    expect(first.headers.get("idempotency-key")).toBe(`constraint-${version}`);
+    expect(await first.json()).toMatchObject({ error: "First refusal" });
+
+    expect((await refuse("Second refusal")).status).toBe(201);
+    const second = await send();
+    expect(second.status).toBe(400);
+    expect(second.headers.get("idempotency-replayed")).toBeNull();
+    expect(await second.json()).toMatchObject({ error: "Second refusal" });
+  }
+});
+
+test("a kept refusal over one MiB replays ANSWER_NOT_KEPT at its original status", async () => {
+  const running = fake();
+  const send = () => reply(running, { ask_id: LEASE_ASK, body: "Refusal" }, REPLY_PATH, "large");
+  const payload = "á".repeat(524_288);
+  expect(
+    (
+      await rule(running, {
+        method: "POST",
+        path: REPLY_PATH,
+        refuse: { code: "DECISION_BLOCK_IN_BODY", error: payload, status: 400 },
+      })
+    ).status
+  ).toBe(201);
+
+  const first = await send();
+  expect(first.status).toBe(400);
+  const original = (await first.json()) as { code: string; error: string };
+  expect(original.code).toBe("DECISION_BLOCK_IN_BODY");
+  expect(Buffer.byteLength(original.error)).toBe(1_048_576);
+
+  const second = await send();
+  expect(second.status).toBe(400);
+  expect(second.headers.get("idempotency-key")).toBe("large");
+  expect(second.headers.get("idempotency-replayed")).toBe("?1");
+  const repeated = (await second.json()) as { code: string; error: string };
+  expect(repeated.code).toBe("ANSWER_NOT_KEPT");
+  expect(repeated.error).toContain("the request wrote nothing");
+});
+
+test("a successful answer at one MiB replays, and an answer one byte over preserves only its verdict", async () => {
+  const limit = 1_048_576;
+  let calls = 0;
+  const running = fake(
+    scenarioWith({
+      answer: (_world, request) => {
+        calls += 1;
+        const length = request.query.has("over") ? limit + 1 : limit;
+        return {
+          ...answers("x".repeat(length), 201),
+          headers: { "content-type": "text/plain" },
+        };
+      },
+      method: "POST",
+      path: "/api/v1/issues/{key}/comments",
+      queries: ["over"],
+    })
+  );
+  const body = { ask_id: LEASE_ASK, body: "Wrote once" };
+  for (const [suffix, expected] of [
+    ["", limit],
+    ["?over=1", limit + 1],
+  ] as const) {
+    const sent = () => reply(running, body, `${REPLY_PATH}${suffix}`, `size-${expected}`);
+    const first = await sent();
+    expect(first.status).toBe(201);
+    expect((await first.arrayBuffer()).byteLength).toBe(expected);
+    const second = await sent();
+    expect(second.status).toBe(201);
+    expect(second.headers.get("idempotency-replayed")).toBe("?1");
+    if (expected === limit) {
+      expect((await second.arrayBuffer()).byteLength).toBe(limit);
+    } else {
+      expect(second.headers.get("content-type")).toBe("application/json");
+      expect(await second.json()).toMatchObject({
+        code: "ANSWER_NOT_KEPT",
+        error: expect.stringContaining("read what the request wrote"),
+      });
+    }
+  }
+  expect(calls).toBe(2);
+});
+
 for (const [code, kept] of [
   ["ANCHOR_MISSING", false],
   ["PARENT_CONTENDED", false],
@@ -735,6 +832,28 @@ test("a key is read only on a route Dispatch keys: elsewhere even a malformed ke
     "POST /api/v2/me/capability-checks": ran,
     "PUT /api/v2/settings/new-issue": refused,
   });
+});
+
+test("an unkeyed v2 write runs twice when sent with the same valid key", async () => {
+  const running = fake();
+  const path = "/api/v2/issues/CORE-12/close";
+  const body = JSON.stringify({
+    expected_revision: 0,
+    request_id: "019a2c01-0000-7000-8000-000000000001",
+  });
+  for (const error of ["first request", "second request"]) {
+    const changed = await rule(running, {
+      method: "POST",
+      path,
+      refuse: { code: "EXAMPLE", error, status: 400 },
+    });
+    expect(changed.status).toBe(201);
+    const answer = await post(running, path, body, { "idempotency-key": "ignored-twice" });
+    expect(answer.status).toBe(400);
+    expect(answer.headers.get("idempotency-key")).toBeNull();
+    expect(answer.headers.get("idempotency-replayed")).toBeNull();
+    expect(await answer.json()).toMatchObject({ error });
+  }
 });
 
 test("a v1 key is echoed as Dispatch reads it, and a v2 key as it was sent", async () => {
