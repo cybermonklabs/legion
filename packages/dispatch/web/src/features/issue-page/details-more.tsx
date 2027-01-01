@@ -11,6 +11,7 @@ import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import { keptConversationSwitch } from "../issue/conversation-switch";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { useKeymap } from "../shell/keymap";
@@ -182,6 +183,16 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
   if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
   const showAll = opensHistory || shownWhole === issue.key;
+  const commandDetails = (kind: "activity" | "collaborators"): void => {
+    const address = {
+      pathname: buildIssuePath({ key: issue.key, kind }),
+      search: keptConversationSwitch(search),
+    };
+    commandedAddress.current = { source: location, address: navigator.createHref(address) };
+    if (drawer?.open === false) openedShut.current = true;
+    if (kind === "collaborators") openDetailsAt("collaborators");
+    navigate(address);
+  };
   const showWholeHistory = () => {
     setShownWhole(issue.key);
     requestAnimationFrame(() =>
@@ -198,13 +209,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
         const landing = watchChord((into) =>
           detailsDestination(into, HISTORY_IN_DETAILS, drawer?.open === false)
         );
-        const address = buildIssuePath({ key: issue.key, kind: "activity" });
-        commandedAddress.current = {
-          source: location,
-          address: navigator.createHref(address),
-        };
-        if (drawer?.open === false) openedShut.current = true;
-        navigate(address);
+        commandDetails("activity");
         openDetails?.(true, "reader");
         requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing));
         holdLandedPlace(HISTORY_IN_DETAILS, DRAWING_FRAMES);
@@ -216,14 +221,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       keys: "t o",
       label: CONTROL_LABELS.open_collaborators,
       run: () => {
-        const address = buildIssuePath({ key: issue.key, kind: "collaborators" });
-        commandedAddress.current = {
-          source: location,
-          address: navigator.createHref(address),
-        };
-        if (drawer?.open === false) openedShut.current = true;
-        openDetailsAt("collaborators");
-        navigate(address);
+        commandDetails("collaborators");
         holdLandedPlace(COLLABORATORS_ROW, FOCUS_FRAMES);
       },
     },

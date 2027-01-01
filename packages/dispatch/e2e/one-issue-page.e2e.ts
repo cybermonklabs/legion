@@ -204,6 +204,7 @@ for (const width of [1023, 1024, 1025]) {
     if (one) await expect(tabsMenu(page)).toHaveText("Conversation");
     else await expect(tabsMenu(page), "a menu with nothing in it is drawn").toBeHidden();
     const tabRow = page.getByTestId("issue-tabs");
+    await detailsControl(page).evaluate((control) => control.focus({ preventScroll: true }));
     const place = await tabRow.boundingBox();
     const openTab = one ? tabsMenu(page) : tabRow.getByRole("tab", { selected: true });
 
@@ -589,7 +590,7 @@ test("a panel whose content has no space above it starts below the tabs, and doe
     ["dashboard", page.locator("#issue-dashboard-panel > div")],
     ["verification", page.getByRole("heading", { name: "The checks" })],
     ["decisions", page.getByText("This issue has no decisions yet.")],
-    ["activity", page.getByRole("tabpanel").getByText("Today")],
+    ["artifacts", page.getByRole("tabpanel").getByRole("link", { name: "verification.md" })],
   ] as const) {
     await page.goto(`/issues/${key}/${tab}?issue_page=new`);
     await expect(first).toBeVisible();
@@ -730,9 +731,11 @@ test("Escape shuts the menu that is open, then Details, then the opened document
   page,
 }) => {
   const { key, path } = await seedDocument("notes.md");
-  await page.setViewportSize({ height: 900, width: 1280 });
+  await page.setViewportSize({ height: 900, width: 1024 });
   await page.goto(`${path}?issue_page=new`);
   await expect(page.getByText("Plain paragraph 1.", { exact: true })).toBeVisible();
+  await detailsControl(page).click();
+  await expect(detailsControl(page)).toHaveAttribute("aria-expanded", "true");
   await tabsMenu(page).click();
   await expect(page.getByRole("menuitemradio").first()).toBeVisible();
   await page.keyboard.press("Escape");
