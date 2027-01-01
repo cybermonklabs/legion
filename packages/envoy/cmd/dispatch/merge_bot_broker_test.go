@@ -836,14 +836,10 @@ const (
 	brokerScratchPrefix = "GITHUB_MERGE_BOT_SCRATCH"
 )
 
-// scratchProfile is the scratch repository's name of one of Legion's stage and land profiles.
 func scratchProfile(profile string) string {
 	return brokerScratchPrefix + strings.TrimPrefix(profile, brokertokens.MergeBotPrefix)
 }
 
-// holdsRepository is whether the stand-in broker's profile holds repo, as the broker's profiles
-// file holds them: a scratch stage or land profile the scratch repository alone, Legion's stage and
-// land profiles Legion alone, and the checks and label profiles both.
 func holdsRepository(profile, repo string) bool {
 	switch {
 	case strings.HasPrefix(profile, brokerScratchPrefix+"_"):
@@ -956,9 +952,6 @@ func TestMergeBotTakesEachRepositorysOwnProfiles(t *testing.T) {
 	}
 }
 
-// brokerGitHubByRepo is a stand-in GitHub that answers a repository read, a merge and a check run
-// only for a token of a profile that holds the repository (holdsRepository), as GitHub answers an
-// installation token scoped to other repositories: 404.
 type brokerGitHubByRepo struct {
 	rig   *ciphertest.AccountSessionRig
 	mu    sync.Mutex
