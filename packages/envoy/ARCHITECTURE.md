@@ -899,8 +899,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
-- One thing has one table.
-  `internal/dispatch/store/table_statements.txt` says what each table holds, no two tables hold the same thing, and a table that is to go names its end and the issue that deletes it (`internal/dispatch/store/README.md`, "Rolling releases").
+- One thing has one record, one kind and one command.
+  Each table, each kind of node or link and each command states the one thing that it holds or the one job that it does.
+  No two state the same, a new one names the one that it replaces or the nearest one and why that one cannot do it, and one that is to go names its end and the issue that deletes it.
+  The statement of a table stands in `internal/dispatch/store/table_statements.txt` (`internal/dispatch/store/README.md`, "Rolling releases"), and the statement of a node kind, a node type or a link kind in `internal/dispatch/statements/kinds.txt`.
+  The statement of a command is the first sentence of its `description` in `packages/contracts/src/dispatch-tools`, which `dispatch --help` prints.
+  The rules are `internal/dispatch/statements`, which only tests use, so the running server refuses no kind: a kind that one server does not know can come from another one during a release, and a refusal could cost a person a save.
+  The tests see a kind where the block schema, `GraphEdgeKinds` or the types of a migrated database declare it, and where a test leaves one in its database: each test database is read before it is dropped.
+  So a link kind that stands in no such list is refused before the merge only if a small test writes it.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
   The triggers that stamp a row with these keys and pass its changed keys to the rows below it are made from that list, so a table states where its project comes from once.

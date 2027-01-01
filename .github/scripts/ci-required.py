@@ -127,6 +127,15 @@ API_DOCUMENT_READERS = {
     'packages/pi-legion': {'bun_test_controller_p0_api_fields'},
     'scripts/search-measure': {'unittest_measure_test'},
 }
+STATEMENTS = DISPATCH + '/statements'
+COMMANDS = 'packages/contracts'
+STATEMENT_TESTS = {
+    DISPATCH + '/blockwire': {'blockwire_test'},
+    DISPATCH + '/pmdoc': {'link_kinds_test'},
+    DISPATCH + '/store': {'store_table_classes_test'},
+    DISPATCH + '/toolspec': {'toolspec_test'},
+}
+COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
@@ -138,6 +147,8 @@ RELATED_TESTS = {
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
     CENSUS: {'issue_key_census_test'},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
+    **STATEMENT_TESTS,
+    **COMMAND_TESTS,
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
@@ -417,6 +428,10 @@ def related_targets(changed, definitions, script_tests, census):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
+    if STATEMENTS in changed:
+        targets.update(STATEMENT_TESTS)
+    if COMMANDS in changed:
+        targets.update(COMMAND_TESTS)
     if GRANT in changed:
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]

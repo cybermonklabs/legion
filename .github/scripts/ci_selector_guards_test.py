@@ -501,6 +501,20 @@ class RequiredTest(RequiredFixture):
                           '//packages/envoy:go_vet_linux'],
                          self.select(head, rows).stdout.splitlines())
 
+    def test_a_change_of_the_statements_or_of_the_commands_selects_the_tests_that_compare_them(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        dispatch = 'packages/envoy/internal/dispatch'
+        names = {f'//{dispatch}/blockwire:blockwire_test', f'//{dispatch}/pmdoc:link_kinds_test',
+                 f'//{dispatch}/store:store_table_classes_test', f'//{dispatch}/toolspec:toolspec_test'}
+        client = {'//packages/envoy-client:bun_test_dispatch'}
+        definitions = {label[2:].partition(':')[0]: '100644' for label in names | client}
+        for package, expected in (
+            (dispatch + '/statements', names), (dispatch + '/statements-old', set()), (dispatch + '/store', set()),
+            ('packages/contracts', client), ('packages/contracts-old', set()), (dispatch + '/toolspec', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, definitions, set(), False))
+
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         api = 'packages/envoy/internal/dispatch/api'
