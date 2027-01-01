@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useInsertionEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -1263,22 +1264,24 @@ function InboxBody({
   const snoozeWrites = useInboxWrites(AskSnoozeContext);
   const snoozing = snoozeWrites.out;
   /** The asks the reader wrote to from this list - a snooze, Assign to me, a hand-on, a bulk
-   *  snooze - by the render their write ended after, `null` while it is live: a snooze, an
+   *  snooze - by the commit their write ended in, `null` while it is live: a snooze, an
    *  Assign to me or a hand-on while it is out or failed (`AskWrites.live`), so one Dispatch
    *  refused or the reader stopped is still theirs, and the bar's snooze until it settles,
    *  whatever Dispatch answers. A row such a write takes out of the list is the reader's own
    *  move, and it leaves no later than the render after the write ends: each write moves the
    *  Inbox read itself as it is made, and a row its write held in the list is let go as it ends.
-   *  Once the selection has settled on that render the mark is dropped (the effect after
+   *  Once the selection has settled on the next commit the mark is dropped (the effect after
    *  `usePaneSelection`), so a row the write left in the list that later leaves on its own -
    *  withdrawn, resolved - is said to have left. The writes are this Inbox's own
    *  (`InboxAskWrites`), so the marks are read off them after each commit (below), not told by
    *  each control that pressed. */
   const writtenHere = useRef<Map<string, number | null>>(new Map());
-  /** Which render this is: an ended mark is dropped after the first render made after it ended. */
-  const renders = useRef(0);
-  renders.current += 1;
-  const thisRender = renders.current;
+  /** Which commit of this Inbox's this is, counted as each commit begins: an ended mark is dropped
+   *  after the first commit made after it ended. */
+  const commits = useRef(0);
+  useInsertionEffect(() => {
+    commits.current += 1;
+  });
   // An ended write re-renders the list even where nothing else it holds changes, so the mark
   // never waits on a later read, which might be the one that takes the row away on its own.
   const [, setWritesEnded] = useState(0);
@@ -1584,7 +1587,7 @@ function InboxBody({
   // The marks of the reader's own writes (`writtenHere`), read off this Inbox's writes after each
   // commit: an ask with a snooze, an Assign to me or a hand-on out or failed, or under the bar's
   // snooze while it is pending, is marked while that lasts, and a mark whose write no longer
-  // marks it ends at this render. A layout effect declared before the selection's own, so a
+  // marks it ends at this commit. A layout effect declared before the selection's own, so a
   // commit that takes a row away has its marks before the selection reads them
   // (`usePaneSelection`).
   const markWrites = () => {
@@ -1593,7 +1596,7 @@ function InboxBody({
     let ended = false;
     for (const [id, at] of writtenHere.current) {
       if (at !== null || live.has(id)) continue;
-      writtenHere.current.set(id, thisRender);
+      writtenHere.current.set(id, commits.current);
       ended = true;
     }
     if (ended) setWritesEnded((count) => count + 1);
@@ -1697,12 +1700,12 @@ function InboxBody({
         (row.kind === "thread"
           ? threadReplyWritten(queryClient, row.thread)
           : askReplyWritten(row.answered.id))));
-  // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
-  // write that had ended before this render was made has had its one render to take its row
-  // out of the list as the reader's own move: its mark goes.
+  // After the selection has settled on this commit (`usePaneSelection`'s effect runs first), a
+  // write that had ended before this commit has had its one commit to take its row out of the
+  // list as the reader's own move: its mark goes.
   useEffect(() => {
     for (const [askId, ended] of writtenHere.current) {
-      if (ended !== null && ended < thisRender) writtenHere.current.delete(askId);
+      if (ended !== null && ended < commits.current) writtenHere.current.delete(askId);
     }
   });
   const rowActions = useRef({ mark: markRow });
