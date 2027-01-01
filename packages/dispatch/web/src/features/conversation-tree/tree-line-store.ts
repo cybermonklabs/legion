@@ -1332,7 +1332,6 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line.stored === undefined && line.failed !== TREE_WORDS.notes.savedElsewhere) {
         patch(key, { refused: undefined });
       }
-      save(key);
     },
     login,
     move: (key, place) => {
