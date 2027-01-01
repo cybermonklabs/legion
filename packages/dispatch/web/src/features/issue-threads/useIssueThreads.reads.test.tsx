@@ -3282,10 +3282,12 @@ test("beside the list, the Inbox's keys walk the threads, enter the open one and
     const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
     expect(document.activeElement).toBe(box);
     await user.keyboard("{Escape}");
-    expect(document.activeElement, "Escape in an empty reply box").toBe(box);
+    expect(page.focused(), "Escape in an empty reply box").toBe("reply:c-4");
+    await user.keyboard("r");
+    expect(document.activeElement).toBe(box);
     await user.keyboard("jkrolfy{Escape}");
     expect(box.value).toBe("jkrolfy");
-    expect(document.activeElement).toBe(box);
+    expect(page.focused()).toBe("reply:c-4");
     expect(page.opened()).toEqual(openThread("c-4"));
   } finally {
     page.restore();

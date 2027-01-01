@@ -453,7 +453,7 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("Escape"),
-    inbox: at("message", "reply box", { reply: TYPED }),
+    inbox: at("message", "row message", { reply: TYPED }),
     name: "Escape in the reply box",
   },
   {
