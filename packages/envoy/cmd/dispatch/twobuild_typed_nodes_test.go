@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const typedNodesSession = "ses_two_builds_typed_nodes"
@@ -101,31 +99,19 @@ func (r typedNodesReads) requireTies(what, kind, id, tuple string, want ...strin
 	}
 }
 
-func decisionsFormsOwed(t *testing.T, builds *twoBuilds, artifactID string) (owed, marked bool) {
-	t.Helper()
-	if err := builds.database.Pool.QueryRow(context.Background(), `
-		select exists (select 1 from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid),
-		       coalesce((select store_owed_at is not null from document_block_versions where artifact_id = $1::uuid), false)
-	`, artifactID).Scan(&owed, &marked); err != nil {
-		t.Fatalf("read what the live queue and the block index owe %s: %v", artifactID, err)
-	}
-	return owed, marked
-}
-
-func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick(t *testing.T) {
+func TestADecisionBlockThePreviousBuildAddsIsADecisionNode(t *testing.T) {
 	t.Parallel()
 	build := openPreviousBuild(t)
 	manifest := readManifest(t, build.path("pmdoc", "schema", "blocks.json"))
-	reads, creates := true, true
+	creates := true
 	declared := manifest.declared()
 	for _, element := range []string{"decision", "reading", "ask.shaped", "decision.shaped", "decision.from_ask", "decision.uncertainty", "decision.uncertainty_reason"} {
 		versions, held := declared[element]
-		since, creatableSince := versions.numbers()
-		reads = reads && held && since <= manifest.Version
+		_, creatableSince := versions.numbers()
 		creates = creates && held && creatableSince <= manifest.Version
 	}
-	if !reads {
-		t.Skipf("the previous build (%s) reads block schema version %d, which does not declare decision, reading and ask's shaped readable: it refuses every write of this test",
+	if !creates {
+		t.Fatalf("the previous build (%s) holds block schema version %d, which does not create decision, reading and ask's shaped",
 			shortCommit(build.commit), manifest.Version)
 	}
 	builds := newTwoBuildsOf(t, build)
@@ -161,7 +147,6 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	builds.startPrevious(t, nil)
 	previous := builds.previous()
 	stop(t, current)
-	t.Logf("the %s, at block schema version %d, creates decision, reading and ask's shaped: %t", builds.previousName(), manifest.Version, creates)
 	uploadTypedSpec(t, previous, issue.Key, typedNodesMarkdown(issue.Key, transportAsk, true))
 	waitForSettlementOwed(t, builds.database, issue.PrimaryArtifactID, false)
 	var version int
@@ -174,51 +159,7 @@ func TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuil
 	session := graphstore.KindSession + ":" + typedNodesSession
 	decision, reading, store := address("d2"), address("g2"), address("a2")
 
-	when := "after this build's drain"
-	if creates {
-		when = "after the previous build's own write"
-	} else {
-		if supertag := read.supertag(decision); supertag != refs.BlockSupertag {
-			t.Fatalf("the %s left the decision block %s it added with the supertag %s, want block: a build without the typed-node pass tags every block's node block, so this row proves nothing",
-				builds.previousName(), decision, supertag)
-		}
-		for _, attribute := range []string{refs.ValueUncertainty, refs.ValueUncertaintyReason} {
-			if value := read.value(decision, attribute); value != "" {
-				t.Errorf("the %s's write left %s of %s at %q, want none", builds.previousName(), attribute, decision, value)
-			}
-		}
-		read.requireTies("the previous build's write", refs.BlockNodeKind, decision, graphstore.TupleDecidedBy)
-		read.requireTies("the previous build's write", refs.BlockNodeKind, decision, refs.TupleFromAsk)
-		if supertag := read.supertag(reading); supertag != refs.BlockSupertag {
-			t.Errorf("the %s left the reading block %s it added with the supertag %s, want block", builds.previousName(), reading, supertag)
-		}
-		read.requireTies("the previous build's write", refs.BlockNodeKind, reading, graphstore.TupleAuthoredBy)
-		read.requireTies("the previous build's write", refs.BlockNodeKind, store, refs.TupleShaped, refs.BlockNodeKind+":"+address("r2"))
-		read.requireTies("the previous build's write", graphstore.KindAsk, storeAsk, refs.TupleShaped)
-		if owed, _ := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID); !owed {
-			t.Errorf("the %s's write of version %d left no row of the live queue for the spec, which its settle of refs_forms_owed relays: this row proves nothing", builds.previousName(), version)
-		}
-		if t.Failed() {
-			t.FailNow()
-		}
-
-		builds.startCurrent(t, nil)
-		stop(t, previous)
-		testwait.Until(t, fmt.Sprintf("this build's drain of the live queue to index version %d of the spec", version), func() (string, bool) {
-			owed, marked := decisionsFormsOwed(t, builds, issue.PrimaryArtifactID)
-			return fmt.Sprintf("the live queue owes the spec %t, the spec marked %t", owed, marked), !owed && !marked
-		})
-		var latest int
-		if err := builds.database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1::uuid`,
-			issue.PrimaryArtifactID).Scan(&latest); err != nil {
-			t.Fatalf("read the spec's latest version: %v", err)
-		}
-		if latest != version {
-			t.Fatalf("this build wrote version %d of the spec after the previous build's version %d: its own write states the typed facts, so this row proves nothing of the catch-up",
-				latest, version)
-		}
-	}
-
+	const when = "after the previous build's own write"
 	if supertag := read.supertag(decision); supertag != refs.DecisionSupertag {
 		t.Fatalf("the decision block %s that the previous build added is not a decision node %s: its supertag is %s", decision, when, supertag)
 	}

@@ -540,7 +540,7 @@ func TestRepliesWrittenBeforeThisChangeStillShow(t *testing.T) {
 	reply := insert("reply_to", x.ID, "On the comment.")
 	askReply := insert("ask_id", askID, "On the ask.")
 	for _, id := range []string{reply, askReply} {
-		owed := apitest.OweBlockGrammar(t, database, "comment", id)
+		owed := apitest.OweRefsForms(t, database, "comment", id)
 		if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 			t.Fatalf("reindex comment %s = %v (%v), want it indexed", id, indexed, err)
 		}

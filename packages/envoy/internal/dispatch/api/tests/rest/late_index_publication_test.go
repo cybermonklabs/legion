@@ -150,7 +150,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						t.Fatalf("cursor %d does not cover all preceding fixture events: head %d, %v", cursor, head, err)
 					}
 					if arm == "forms-drain" {
-						tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
+						tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("forms pass = %+v, %v", tick, err)
 						}
@@ -356,7 +356,7 @@ func TestALateIndexThatLeavesNoMentionUnpublishedAppendsOneEventThatMovesNone(t 
 					}
 					head := apitest.EventHead(t, database)
 					if arm == "forms-drain" {
-						tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
+						tick, err := service.ReconcileRefsForms(ctx, refs.Owed{}, apitest.ZeroFormsMemo(service.ReconcileRefsForms))
 						if err != nil || tick.Documents < 1 {
 							t.Fatalf("forms pass = %+v, %v", tick, err)
 						}

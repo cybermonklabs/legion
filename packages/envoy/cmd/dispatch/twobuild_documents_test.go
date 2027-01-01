@@ -1373,11 +1373,11 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 		var queued, indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
-			select exists (select 1 from refs_grammar_owed where id = $1::uuid),
+			select exists (select 1 from refs_forms_owed where id = $1::uuid),
 			       coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
 			                   and b.store_owed_at is null
 			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
-			       coalesce((select string_agg(kind, ', ' order by kind) from refs_grammar_owed where id = $1::uuid), '')
+			       coalesce((select string_agg(kind, ', ' order by kind) from refs_forms_owed where id = $1::uuid), '')
 		`, artifactID).Scan(&queued, &indexed, &owed); err != nil {
 			return fmt.Sprintf("read what the document %s owes: %v", artifactID, err), false
 		}

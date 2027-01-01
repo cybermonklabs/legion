@@ -805,9 +805,9 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 		t.Fatalf("index the comment with the old grammar: %v", err)
 	}
 
-	tick := reconcileBlockIndex(t, service, "")
-	if tick.Items != 2 || tick.OwedItems != 0 {
-		t.Fatalf("tick = %#v, want both items indexed and none owed", tick)
+	tick := reconcileRefsForms(t, service)
+	if tick.Texts != 2 || tick.OwedTexts != 0 {
+		t.Fatalf("pass = %#v, want both items indexed and none owed", tick)
 	}
 	for _, item := range []struct {
 		kind, id string
@@ -820,14 +820,14 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	}
 	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "message", message)
 
-	if again := reconcileBlockIndex(t, service, ""); again.Items != 0 || again.OwedItems != 0 {
-		t.Fatalf("second tick = %#v, want nothing owed", again)
+	if again := reconcileBlockIndex(t, service, ""); again.ItemBlocks != 0 {
+		t.Fatalf("the block index's tick = %#v, want no item owed", again)
 	}
 	if got := refsFrom(t, database, "comment", comment); !reflect.DeepEqual(got, commentRefs) {
-		t.Fatalf("the second tick changed the comment's refs: %#v -> %#v", commentRefs, got)
+		t.Fatalf("the block index's tick changed the comment's refs: %#v -> %#v", commentRefs, got)
 	}
 	if got := refsFrom(t, database, "message", message); !reflect.DeepEqual(got, messageRefs) {
-		t.Fatalf("the second tick changed the message's refs: %#v -> %#v", messageRefs, got)
+		t.Fatalf("the block index's tick changed the message's refs: %#v -> %#v", messageRefs, got)
 	}
 }
 
@@ -859,10 +859,10 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	}
 
 	ticked := make(chan error, 1)
-	var tick BlockIndexTick
+	var tick RefsFormsTick
 	go func() {
 		var err error
-		tick, err = service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err = service.reconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
 		ticked <- err
 	}()
 	waitForLockWait(t, ctx, database, "%owner_lock%", ticked)
@@ -877,21 +877,21 @@ func TestADrainedItemKeepsAConcurrentEdit(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the tick never finished after the edit committed")
 	}
-	if tick.Items != 0 || tick.OwedItems != 1 {
+	if tick.Texts != 0 || tick.OwedTexts != 1 {
 		t.Fatalf("tick beside the edit = %#v, want nothing written and the comment still owed", tick)
 	}
-	next, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+	next, err := service.reconcileRefsForms(ctx, refs.Owed{}, newFormsLiveAhead())
 	if err != nil {
 		t.Fatalf("second tick: %v", err)
 	}
-	if next.Items != 1 || next.OwedItems != 0 {
+	if next.Texts != 1 || next.OwedTexts != 0 {
 		t.Fatalf("second tick = %#v, want the comment indexed and nothing owed", next)
 	}
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToKind != "block" || got[0].ToID != "CORE-1/spec#other" {
 		t.Fatalf("refs from the comment = %#v, want the edited text's one edge to block CORE-1/spec#other", got)
 	}
 	var stillOwed bool
-	err = database.Pool.QueryRow(ctx, `select true from block_grammar_owed where id = $1::uuid`, comment).Scan(&stillOwed)
+	err = database.Pool.QueryRow(ctx, `select true from refs_forms_owed where id = $1::uuid`, comment).Scan(&stillOwed)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("the comment is still owed (%v), want its owed row gone", err)
 	}
@@ -1002,7 +1002,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', E'Alpha.\n\nBeta.\n\nGamma.', $1)
 		returning id::text`, editedFirstAt)
 
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 4 || tick.OwedItemBlocks != 0 || tick.Items != 0 {
+	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 4 || tick.OwedItemBlocks != 0 {
 		t.Fatalf("first tick = %#v, want the four items' blocks indexed and none owed", tick)
 	}
 	blocks := itemBlocksOf(t, database, "comment", comment)

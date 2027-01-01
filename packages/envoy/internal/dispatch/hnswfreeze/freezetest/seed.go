@@ -56,21 +56,17 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			probes[probe.name] = done
 			ready = ready && done
 		}
-		var cursors, queues, tree bool
+		var queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
-			not exists(select from refs_one_source_seed_cursor where done_at is null),
-			not exists(select from refs_forms_owed) and not exists(select from refs_decisions_forms_owed)
-			and not exists(select from refs_decisions_forms_seed_owed) and not exists(select from refs_store_forms_owed)
-			and not exists(select from refs_result_forms_owed)
-			and not exists(select from refs_one_source_owed) and not exists(select from refs_one_source_seed_owed)
+			not exists(select from refs_forms_owed)
 			and not exists(select from search_items_queue)
 			and not (public.search_upkeep_kept_triggers_stand() and exists(select from search_coverage_deltas)),
-			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&cursors, &queues, &tree); err != nil {
+			exists(select from text_tree_rebuild where version=$1 and done)`, pmdoc.DisplayTreeVersionNow()).Scan(&queues, &tree); err != nil {
 			return err
 		}
-		probes["boot_cursors_empty"], probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = cursors, queues, tree
+		probes["refs_and_search_queues_empty"], probes["current_display_tree_done"] = queues, tree
 		probes["display_tree_version"] = pmdoc.DisplayTreeVersionNow()
-		ready = ready && cursors && queues && tree
+		ready = ready && queues && tree
 		var hasMembershipRepair bool
 		if err := h.DB.Pool.QueryRow(ctx, `select to_regclass('public.embedding_window_membership_repair') is not null`).Scan(&hasMembershipRepair); err != nil {
 			return err
@@ -84,21 +80,18 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			probes["window_membership_repaired"] = repaired
 			ready = ready && repaired
 		}
-		var documentsEmpty, blockGrammarEmpty, refsGrammarEmpty, itemBlocksEmpty, settlementsEmpty bool
+		var documentsEmpty, itemBlocksEmpty, settlementsEmpty bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(`+refs.OwedBlockIndexDebts+`),
-			not exists(select from block_grammar_owed),
-			not exists(select from refs_grammar_owed),
 			not exists(select from comment_block_state where owed_at is not null)
 			and not exists(select from message_block_state where owed_at is not null)
 			and not exists(select from ask_block_state where owed_at is not null),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
-			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
+			&documentsEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
 			return err
 		}
-		probes["block_index_documents_empty"], probes["block_grammar_owed_empty"], probes["refs_grammar_owed_empty"] = documentsEmpty, blockGrammarEmpty, refsGrammarEmpty
-		probes["item_block_index_owed_empty"], probes["doc_settlements_pending_empty"] = itemBlocksEmpty, settlementsEmpty
-		ready = ready && documentsEmpty && blockGrammarEmpty && refsGrammarEmpty && itemBlocksEmpty && settlementsEmpty
+		probes["block_index_documents_empty"], probes["item_block_index_owed_empty"], probes["doc_settlements_pending_empty"] = documentsEmpty, itemBlocksEmpty, settlementsEmpty
+		ready = ready && documentsEmpty && itemBlocksEmpty && settlementsEmpty
 		documents, err := refs.DocumentsOwedWindows(ctx, h.DB.Pool, "", 1)
 		if err != nil {
 			return err

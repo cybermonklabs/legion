@@ -233,7 +233,6 @@ func awaitKeywordReachPast(t *testing.T, database *store.Store, cut asof.Cut) {
 const owedWork = `
 	select (select count(*) from doc_settlements_pending),
 	       (select count(*) from document_block_versions where version is null),
-	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
 	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
@@ -250,12 +249,12 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	wakeTwoBuildBlockIndexUntil(t, database, "every pass the writes started to have run (what is still owed)", func() (string, bool) {
-		var counts [9]int
+		var counts [8]int
 		if err := database.Pool.QueryRow(ctx, owedWork).Scan(&counts[0], &counts[1], &counts[2], &counts[3], &counts[4],
-			&counts[5], &counts[6], &counts[7], &counts[8]); err != nil {
+			&counts[5], &counts[6], &counts[7]); err != nil {
 			t.Fatalf("count the owed work: %v", err)
 		}
-		if counts[8] != 0 {
+		if counts[7] != 0 {
 			if _, err := database.Pool.Exec(ctx, `
 				update document_edit_notices set due_at = now() where due_at > now()
 			`); err != nil {
@@ -274,11 +273,11 @@ func awaitNothingOwed(t *testing.T, database *store.Store) {
 			}
 			windows += len(items)
 		}
-		reading := fmt.Sprintf("%d settlements, %d documents' block indexes, %d bodies' grammar passes, %d items' block indexes, "+
-			"%d mentions' excerpts, %d stale excerpts, %d search table rows, %d documents' reference forms, "+
+		reading := fmt.Sprintf("%d settlements, %d documents' block indexes, %d items' block indexes, "+
+			"%d mentions' excerpts, %d stale excerpts, %d search table rows, %d texts' reference forms, "+
 			"%d edit notices due, and windows of at least %d owners", counts[0], counts[1], counts[2], counts[3], counts[4],
-			counts[5], counts[6], counts[7], counts[8], windows)
-		return reading, counts == [9]int{} && windows == 0
+			counts[5], counts[6], counts[7], windows)
+		return reading, counts == [8]int{} && windows == 0
 	})
 }
 

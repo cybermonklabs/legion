@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -14,14 +13,12 @@ import (
 
 const queueTriggerOwners = 20261229080241
 
-var queueTables = []string{
-	"refs_forms_owed", "refs_grammar_owed", "refs_decisions_forms_owed",
-}
+var queueTables = []string{"refs_forms_owed", "refs_grammar_owed", "block_grammar_owed"}
 
 const queueRowsSQL = `select coalesce(string_agg(entry, ' ' order by entry collate "C"), '') from (
 	select 'forms:' || kind || ':' || right(id::text, 2) as entry from refs_forms_owed
 	union all select 'grammar:' || kind || ':' || right(id::text, 2) from refs_grammar_owed
-	union all select 'decisions:' || kind || ':' || right(id::text, 2) from refs_decisions_forms_owed) stored`
+	union all select 'block:' || kind || ':' || right(id::text, 2) from block_grammar_owed) stored`
 
 type queueWrite struct {
 	name, function, before, write, stored string
@@ -30,43 +27,25 @@ type queueWrite struct {
 var queueWrites = []queueWrite{
 	{name: "a comment queues its forms", function: "refs_forms_owe()",
 		write:  `insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'See CORE-2')`,
-		stored: "forms:comment:c2 grammar:comment:c2"},
-	{name: "an edited comment queues its grammar", function: "refs_grammar_owe()",
-		write:  `update comments set body = 'See CORE-2' where id = '@c1'`,
-		stored: "forms:comment:c1 grammar:comment:c1"},
-	{name: "a message queues both", function: "refs_forms_owe()",
-		write:  `insert into messages (id, issue_key, author, body) values ('@e1', 'CORE-1', '@alice', 'See CORE-2')`,
-		stored: "forms:message:e1 grammar:message:e1"},
+		stored: "forms:comment:c2"},
 	{name: "a document version queues its forms", function: "refs_forms_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
-		stored: "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1"},
-	{name: "a document version queues its grammar and scope", function: "refs_grammar_owe_version()",
+		stored: "forms:artifact:d1 forms:scope:d1 grammar:scope:d1"},
+	{name: "a document version queues its scope", function: "refs_grammar_owe_version()",
 		write:  `insert into artifact_versions (artifact_id, number, markdown) values ('@d1', 1, 'See CORE-2')`,
-		stored: "forms:artifact:d1 grammar:artifact:d1 grammar:scope:d1"},
+		stored: "forms:artifact:d1 forms:scope:d1 grammar:scope:d1"},
 	{name: "an ask that moves queues both documents", function: "refs_grammar_owe_ask_scope()",
 		write:  `update asks set block_artifact_id = '@d2', block_id = 'q2' where id = '@a1'`,
-		stored: "forms:ask:a1 grammar:ask:a1 grammar:scope:d1 grammar:scope:d2"},
+		stored: "forms:ask:a1 forms:scope:d1 forms:scope:d2 grammar:scope:d1 grammar:scope:d2"},
+	{name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
+		before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
+			('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
+		write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
+		stored: "forms:ask:a1 forms:comment:c3 forms:comment:c4 forms:comment:c5 forms:scope:d1 forms:scope:d2 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2"},
 	{name: "deleted references queue their sources", function: "refs_forms_owe_deleted()",
 		before: `insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', '@c1', 'issue', 'CORE-2'), ('ask', '@a1', 'issue', 'CORE-2')`,
 		write:  `delete from refs where to_kind = 'issue' and to_id = 'CORE-2'`,
 		stored: "forms:ask:a1 forms:comment:c1"},
-	{name: "a document's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_block_refs()",
-		write:  `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version) values ('@d1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md', 1)`,
-		stored: "decisions:artifact:d1"},
-	{name: "a comment's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_comment_block_refs()",
-		write:  `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id) values ('@c1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
-		stored: "decisions:comment:c1"},
-	{name: "an ask's link to decisions is queued", function: "refs_decisions_forms_owe_inserted_ask_block_refs()",
-		write:  `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id) values ('@a1', 'b1', 'node#b1', 'artifact', 'CORE-1/decisions-md')`,
-		stored: "decisions:ask:a1"},
-}
-
-var movedAskThread = queueWrite{
-	name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
-	before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values
-		('@c3', 'CORE-1', '@alice', 'On it', '@a1', null), ('@c4', 'CORE-1', '@alice', 'Yes', null, '@c3'), ('@c5', 'CORE-1', '@alice', 'No', null, '@c4')`,
-	write:  `update asks set block_artifact_id = '@d2' where id = '@a1'`,
-	stored: "forms:ask:a1 grammar:ask:a1 grammar:comment:c3 grammar:comment:c4 grammar:comment:c5 grammar:scope:d1 grammar:scope:d2",
 }
 
 func queueSQL(statement string) string {
@@ -147,7 +126,7 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedQueueRows(t, database)
-	for _, test := range append(slices.Clone(queueWrites), movedAskThread) {
+	for _, test := range queueWrites {
 		t.Run(test.name, func(t *testing.T) {
 			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
 				closeQueueTables(t, tx)
@@ -169,26 +148,6 @@ func TestARequestsWriteQueuesInTablesClosedToIt(t *testing.T) {
 				wantInsufficientPrivilege(t, "the write while "+test.function+" has the rights of its caller", err)
 			})
 		})
-	}
-}
-
-func TestTheServersOwnWritesQueueTheRowsOfTheReleaseBefore(t *testing.T) {
-	t.Parallel()
-	earlier, current := openMigratedTestStore(t, queueTriggerOwners-1), openTestStore(t)
-	facts.LoadHandWrittenRows(t, current.Pool)
-	seedQueueRows(t, earlier)
-	seedQueueRows(t, current)
-	for _, test := range queueWrites {
-		stored := map[*Store]string{}
-		for _, database := range []*Store{earlier, current} {
-			inQueueTx(t, database, test.before, func(tx pgx.Tx) {
-				queueExec(t, tx, test.write)
-				stored[database] = queueRows(t, tx)
-			})
-		}
-		if stored[earlier] != test.stored || stored[current] != test.stored {
-			t.Errorf("%s: stored %q before the migration and %q after it, want %q both times", test.name, stored[earlier], stored[current], test.stored)
-		}
 	}
 }
 
@@ -218,7 +177,7 @@ func TestTheQueueTriggersChangeOwnerBesideHeldTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
+	queueExec(t, holder, `lock table comments, asks, messages, artifact_versions, refs, block_refs, comment_block_refs, ask_block_refs, refs_decisions_forms_owed, `+strings.Join(queueTables, ", ")+` in access exclusive mode`)
 	migrateThrough(t, database, queueTriggerOwners)
 	var owners int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from pg_proc where prosecdef and proname = 'refs_forms_owe'`).Scan(&owners); err != nil || owners != 1 {

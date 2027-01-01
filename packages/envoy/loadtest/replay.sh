@@ -103,8 +103,8 @@ owed_work() {
     n=$(sql "$db" "select count(*) from public.document_block_versions where version is null${BLOCK_INDEX_SKIP:-}")
     owe "unversioned document blocks" "$n"
   fi
-  if has_table "$db" block_grammar_owed; then
-    owe "block-grammar entries owed" "$(sql "$db" 'select count(*) from public.block_grammar_owed')"
+  if has_table "$db" refs_forms_owed; then
+    owe "texts whose references are owed an index" "$(sql "$db" "select count(*) from public.refs_forms_owed where kind <> 'artifact'")"
   fi
 }
 
@@ -560,7 +560,7 @@ wait_block_index_backfill() {
   local db=$1 seed=$2 log=$3 bound=$4 started=$SECONDS logged=$SECONDS pending deadline
   BLOCK_INDEX_SKIP=""
   BLOCK_INDEX_EXCLUDED=null
-  { has_table "$db" document_block_versions && has_table "$db" block_grammar_owed; } || return 0
+  { has_table "$db" document_block_versions && has_table "$db" refs_forms_owed; } || return 0
   BLOCK_INDEX_SKIP=$(replay_block_index_skip "$seed")
   if [ -n "$BLOCK_INDEX_SKIP" ]; then
     BLOCK_INDEX_EXCLUDED=$(jq -cn --arg seed "$seed" '{seed_dump_sha256: $seed, artifact_ids: $ARGS.positional}' \
@@ -570,7 +570,7 @@ wait_block_index_backfill() {
   note "waiting for Dispatch's block-index backfill in $db (at most $bound s)"
   deadline=$((SECONDS + bound))
   while :; do
-    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.block_grammar_owed)")
+    pending=$(sql "$db" "select (select count(*) from public.document_block_versions where version is null$BLOCK_INDEX_SKIP) + (select count(*) from public.refs_forms_owed where kind <> 'artifact')")
     [ "$pending" = 0 ] && break
     running dispatch || die "Dispatch exited while the block index still owed $pending entries; see $log"
     ((SECONDS < deadline)) || die "Dispatch still owes $pending block-index entries after $bound s; see $log"
@@ -587,8 +587,8 @@ block_index_owed() {
   if has_table "$1" document_block_versions; then
     n=$((n + $(sql "$1" 'select count(*) from public.document_block_versions where version is null')))
   fi
-  if has_table "$1" block_grammar_owed; then
-    n=$((n + $(sql "$1" 'select count(*) from public.block_grammar_owed')))
+  if has_table "$1" refs_forms_owed; then
+    n=$((n + $(sql "$1" "select count(*) from public.refs_forms_owed where kind <> 'artifact'")))
   fi
   printf '%s\n' "$n"
 }

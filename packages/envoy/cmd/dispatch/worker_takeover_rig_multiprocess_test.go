@@ -503,7 +503,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into document_block_versions (artifact_id) values (` + takeoverBlockDoc + `)
 			on conflict (artifact_id) do update set version = null, store_owed_at = now()`,
 		`insert into refs_forms_owed (kind, id) values ('artifact', ` + takeoverFormsDoc + `)
-			on conflict (kind, id) do update set enqueued_at = now()`,
+			on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()`,
 		`update issues set status = 'done', closed_at = now(), updated_at = now() where key = 'TAKE-3'`,
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,

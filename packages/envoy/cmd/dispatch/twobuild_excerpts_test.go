@@ -30,7 +30,8 @@ import (
 
 const (
 	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
+	previousRefsFormsLease        = "refs-forms-one-source"
+	resultRefsFormsLease          = "refs-forms-result"
 	storeRefsFormsLease           = "refs-forms-store"
 	decisionsRefsFormsLease       = "refs-forms-decisions"
 	legacyRefsFormsLease          = "refs-forms"
@@ -164,7 +165,7 @@ func (o processOutputs) String() string {
 
 const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
-var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
+var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, resultRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
 func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, processes ...*dispatchProcess) func() {
 	t.Helper()
@@ -1433,13 +1434,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 		var owedQueues []string
 		for _, queue := range []string{
 			"refs_forms_owed",
-			// kept for one release: decisions-ref-repair
 			"refs_decisions_forms_owed",
-			// kept for one release: store-forms-ref-repair
 			"refs_store_forms_owed",
-			// kept for one release: result-forms-ref-repair
 			"refs_result_forms_owed",
-			// kept for one release: one-source-ref-repair
 			"refs_one_source_owed",
 		} {
 			if hasTable(t, side.database, queue) {

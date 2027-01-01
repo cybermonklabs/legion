@@ -86,7 +86,7 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	owed := apitest.OweBlockGrammar(t, database, "comment", comment.ID)
+	owed := apitest.OweRefsForms(t, database, "comment", comment.ID)
 	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the comment = %v (%v), want it indexed", indexed, err)
 	}
@@ -134,7 +134,7 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 		}
 	}
 
-	owed := apitest.OweBlockGrammar(t, database, "message", message.ID)
+	owed := apitest.OweRefsForms(t, database, "message", message.ID)
 	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the message = %v (%v), want it indexed", indexed, err)
 	}

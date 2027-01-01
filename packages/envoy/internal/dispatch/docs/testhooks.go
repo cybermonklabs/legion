@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -1177,17 +1176,6 @@ func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied b
 		outcome = roundTripApplied
 	}
 	seams.roundTripped(received, returned, outcome)
-}
-
-// kept for one release: one-source-ref-repair
-type oneSourceSeams struct {
-	held func(refs.OneSourceSeedBatch) time.Duration
-}
-
-func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
-	if seams.held != nil {
-		*held = seams.held(batch)
-	}
 }
 
 type awarenessWindows struct {

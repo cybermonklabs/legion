@@ -56,28 +56,28 @@ func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store,
 	return written
 }
 
-func decisionsFormsOwed(t *testing.T, database *store.Store, artifactID string) bool {
+func formsOwed(t *testing.T, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var owed bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from refs_decisions_forms_owed where kind = 'artifact' and id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
-		t.Fatalf("read the decisions forms queue's row of %s: %v", artifactID, err)
+		`select exists (select 1 from refs_forms_owed where kind = 'artifact' and id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
+		t.Fatalf("read the forms queue's row of %s: %v", artifactID, err)
 	}
 	return owed
 }
 
-func drainDecisionsForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
+func drainForms(t *testing.T, database *store.Store, documents *docs.Service, artifactID string) int {
 	t.Helper()
 	indexed := 0
-	testwait.Until(t, "the decisions forms drain to index the spec", func() (int, bool) {
-		tick, err := documents.ReconcileRefsForms(context.Background(), refs.RefsDecisionsFormsOwed, refs.Owed{}, apitest.ZeroFormsMemo(documents.ReconcileRefsForms))
+	testwait.Until(t, "the forms drain to index the spec", func() (int, bool) {
+		tick, err := documents.ReconcileRefsForms(context.Background(), refs.Owed{}, apitest.ZeroFormsMemo(documents.ReconcileRefsForms))
 		if err != nil {
-			t.Fatalf("one pass of the decisions forms drain: %v", err)
+			t.Fatalf("one pass of the forms drain: %v", err)
 		}
 		indexed += tick.Documents
-		owed := decisionsFormsOwed(t, database, artifactID)
+		owed := formsOwed(t, database, artifactID)
 		if owed && !tick.Full && tick.Documents+tick.Gone+tick.LiveAhead+tick.Unindexed == 0 {
-			t.Fatalf("a pass of the decisions forms drain left %s owed and counted no document indexed, gone, live ahead or unindexed: its index of the document failed, which the document service logs as a document it could not index", artifactID)
+			t.Fatalf("a pass of the forms drain left %s owed and counted no document indexed, gone, live ahead or unindexed: its index of the document failed, which the document service logs as a document it could not index", artifactID)
 		}
 		return indexed, !owed
 	})
@@ -143,9 +143,6 @@ func withoutTheTypedNodePass(t *testing.T, database *store.Store, spec apitest.D
 	if _, err := seed.Exec(ctx, `insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid) on conflict do nothing`, spec.Id); err != nil {
 		t.Fatalf("owe the spec's forms as that build's version does: %v", err)
 	}
-	if _, err := seed.Exec(ctx, `delete from refs_forms_owed where kind = 'artifact' and id = $1::uuid`, spec.Id); err != nil {
-		t.Fatalf("settle the spec's forms as that build's index does: %v", err)
-	}
 	if err := seed.Commit(ctx); err != nil {
 		t.Fatalf("commit the seed: %v", err)
 	}
@@ -181,8 +178,8 @@ func seedTheCatchUp(t *testing.T, firstAuthors string) catchUpSeed {
 	var stands bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select store_version = $2 and version = $2 and store_owed_at is null from document_block_versions where artifact_id = $1
-	`, seeded.spec.Id, seeded.written).Scan(&stands); err != nil || !stands || !decisionsFormsOwed(t, database, seeded.spec.Id) {
-		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark and its row of the live queue, as a build without the typed-node pass leaves it: this test proves nothing", err, seeded.written)
+	`, seeded.spec.Id, seeded.written).Scan(&stands); err != nil || !stands || !formsOwed(t, database, seeded.spec.Id) {
+		t.Fatalf("the spec's block index (%v) does not stand at version %d with no mark and its row of the forms queue, as a build without the typed-node pass leaves it: this test proves nothing", err, seeded.written)
 	}
 	if firstAuthors == "" {
 		return seeded
@@ -210,7 +207,7 @@ func TestATypedFactABuildWithoutTheTypedNodePassLeftOutIsStatedByTheDrain(t *tes
 	seeded := seedTheCatchUp(t, "")
 	database, spec, transportAsk, storeAsk := seeded.database, seeded.spec, seeded.transportAsk, seeded.storeAsk
 
-	indexed := drainDecisionsForms(t, database, seeded.documents, spec.Id)
+	indexed := drainForms(t, database, seeded.documents, spec.Id)
 	decision, reading := spec.Address("d2"), spec.Address("g2")
 	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](context.Background(), database.Pool, refs.BlockNodeKind, decision); err != nil || !held || node.Supertag != refs.DecisionSupertag {
 		t.Fatalf("the decision block %s that a build without the typed-node pass added is not a decision node after this build's drain: its supertag is %s (held %t, %v); the drain indexed %d document(s)",
@@ -263,7 +260,7 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			seeded := seedTheCatchUp(t, row.authors)
 			database, spec := seeded.database, seeded.spec
 
-			if indexed := drainDecisionsForms(t, database, seeded.documents, spec.Id); indexed != 1 {
+			if indexed := drainForms(t, database, seeded.documents, spec.Id); indexed != 1 {
 				t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
 			}
 			decision, reading := spec.Address("d2"), spec.Address("g2")
@@ -323,7 +320,7 @@ func TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock(t *testi
 			earliest, first, latest, seeded.written, err)
 	}
 
-	if indexed := drainDecisionsForms(t, database, seeded.documents, spec.Id); indexed != 1 {
+	if indexed := drainForms(t, database, seeded.documents, spec.Id); indexed != 1 {
 		t.Errorf("the drain's passes indexed %d document(s), want the spec once", indexed)
 	}
 	for _, block := range []struct{ id, kind string }{{"d2", graphstore.TupleDecidedBy}, {"g2", graphstore.TupleAuthoredBy}} {

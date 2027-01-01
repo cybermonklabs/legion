@@ -622,7 +622,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	}
 	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
-	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions", "block_grammar_owed")
+	blockGate := lockTables(t, pair.database, "access exclusive", "document_block_versions")
 	pair.start(t, githubAppEnv(t, fake.URL()))
 
 	waitForPassBehind(t, pair, excerptGate, "a process to take the lease and its reference-excerpt pass to reach the reference_excerpt_freshness lock", referenceExcerptPassStatement)
@@ -670,7 +670,7 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "search-coverage-report")
 	requireLeasedOncePerPeriod(t, pair, "search-coverage-report")
 	for _, unobserved := range []struct{ lease, why string }{
-		{"refs-forms-one-source", "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
+		{docs.RefsFormsLease, "the duty takes the lease for short passes on an empty database, so forcing two passes to overlap needs owed work"},
 		{"issue-ask-repair", "each process takes the lease for a full startup sweep, but this fixture holds no repair work to make the sweeps overlap"},
 		{"suggestion-outcomes", "only the keyed writes' maintenance sweep holds it, which no longer touches write_suggestions; api.TestTheMaintenanceLoopSweepsOncePerPeriodAcrossTwoRunners holds its lease"},
 		{"architecture-import", "its first pass is jittered over SyncInterval (5 min) and each process draws its own"},

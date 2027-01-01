@@ -527,9 +527,8 @@ type ItemIndexing struct {
 	// carries forward into what it leaves.
 	index ItemIndex
 	// settleForms says the statement that records the item indexed settles what the forms queue
-	// holds for the item too (SettlingForms), and settleGrammar what the whole grammar's queue
-	// holds for it (SettlingGrammar).
-	settleForms, settleGrammar bool
+	// holds for the item too (SettlingForms).
+	settleForms bool
 }
 
 // PlanItemIndex plans the index of body, written at `at`, of comment or message itemID against
@@ -806,30 +805,17 @@ func (i ItemIndexing) BlockText(blockID string) (text string, found bool) {
 	return "", false
 }
 
-// SettlingForms is the index settling what the forms queues hold for the item (RefsFormsOwed, and
-// RefsOneSourceOwed, RefsResultFormsOwed, RefsStoreFormsOwed and RefsDecisionsFormsOwed, which a
-// delete from it relays into) in the statement that records it indexed (queueRecordIndexed) and
-// the one after it, so the settle costs the write one statement beyond its own. A writer asks for
-// it where this index is the last of the writes that index the item's whole text, queued after the
-// reconciliation of the
-// item's own references: an ask's parts after its question's (Replacement.SettlingForms is the other order).
-// That statement is the index's last, so the settle follows every delete of its block edges and
-// the references' delete before it, each of which owes the first queue the item (migrations
-// 20261117025906-20261117025910).
+// SettlingForms is the index settling what refs_forms_owed holds for the item in the statement that
+// records it indexed (queueRecordIndexed), so the settle adds no statement to the write. A writer asks
+// for it where this index is the last of the writes that index the item's whole text, queued after the
+// reconciliation of the item's own references: an ask's parts after its question's
+// (Replacement.SettlingForms is the other order). A writer that queues no such reconciliation, because
+// it would change none of the references that the write's read of the item found, asks for it too: an
+// answer to an ask whose question still cites what it cited (asks' planAnswer). That statement is the
+// index's last, so the settle follows every delete of its block edges and the references' delete before
+// it, each of which owes the queue the item (migrations 20261117025906-20261117025910).
 func (i ItemIndexing) SettlingForms() ItemIndexing {
 	i.settleForms = true
-	return i
-}
-
-// SettlingGrammar is the index settling what the whole grammar's queue holds for the item
-// (RefsGrammarOwed) in the statement that records it indexed (queueRecordIndexed), as the
-// reconciliation of the item's own references settles it there (queueSettleSourceOwed). A writer
-// asks for it, with SettlingForms, where it queues no such reconciliation because it would change
-// none of the references the write's read of the item found: an answer to an ask whose question
-// still cites what it cited (asks' queueAnswer). The index's settle is then the write's,
-// and a row an older build left in that queue is settled as that reconciliation would settle it.
-func (i ItemIndexing) SettlingGrammar() ItemIndexing {
-	i.settleGrammar = true
 	return i
 }
 
@@ -924,11 +910,7 @@ func replyListsRaiseStatement(values []any) (string, string, []any) {
 // revisions, clears the block index's marker and leaves the window arm's standing. With
 // settleForms it also deletes the item's row of refs_forms_owed, in the same statement
 // (SettlingForms): the statement is the index's last, so the delete follows every delete of its
-// block edges. With settleGrammar it deletes the item's row of refs_grammar_owed there too
-// (SettlingGrammar), which relays nothing. The item's rows of refs_one_source_owed,
-// refs_result_forms_owed, refs_store_forms_owed and refs_decisions_forms_owed, which the forms
-// delete relays at the end of its statement, and its rows of the two bootstrap queues are deleted
-// by a statement after it (settleRelayedFormsStatement), never by the one that relays them.
+// block edges.
 //
 // The windows of these blocks are not written by this index. The block-index tick's window arm
 // writes them in a transaction of its own (docs.windowItem, WriteItemWindows), so a write holds
@@ -977,26 +959,11 @@ func (i ItemIndexing) queueRecordIndexed(b *store.WriteBatch) {
 		`
 		args = []any{i.itemID, i.revision, i.nextBlock, i.bodySHA256}
 	}
-	if i.settleForms || i.settleGrammar {
+	if i.settleForms {
 		args = append(args, string(i.kind))
-		var settles []string
-		if i.settleGrammar {
-			settles = append(settles, fmt.Sprintf(`grammar as (delete from refs_grammar_owed where kind = $%d and id = $1::uuid)`, len(args)))
-		}
-		if i.settleForms {
-			settles = append(settles, fmt.Sprintf(`settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid)`, len(args)))
-		}
-		statement = `with ` + strings.Join(settles, ", ") + ` ` + statement
+		statement = fmt.Sprintf(`with settled as (delete from refs_forms_owed where kind = $%d and id = $1::uuid and `+formsRuleKnown+`) `, len(args)) + statement
 	}
 	b.Queue(what, statement, args...)
-	// kept for one release: decisions-ref-repair
-	// kept for one release: store-forms-ref-repair
-	// kept for one release: result-forms-ref-repair
-	// kept for one release: one-source-ref-repair
-	if i.settleForms {
-		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", i.kind, i.itemID),
-			settleRelayedFormsStatement, string(i.kind), i.itemID)
-	}
 }
 
 func itemWindows(context string, blocks []itemblocks.Block, ids []string) []itemblocks.Window {
@@ -1434,7 +1401,7 @@ func OwedItemBlocks(ctx context.Context, q store.Queryer, limit int) ([]OwedItem
 // (PlanItemIndex) and none otherwise, and no ?since= read lists a row with none until a later
 // write of the item stamps it (Stamp). Its index is the item's whole text - the blocks, then the
 // item's own references, an ask's question's after its parts - so it settles what the forms queue
-// holds for the item after every delete it made (RefsFormsOwed), which rebuild-refs leaves owed
+// holds for the item after every delete it made (refs_forms_owed), which rebuild-refs leaves owed
 // until this index runs.
 func IndexOwedItemBlocks(ctx context.Context, begin func(context.Context) (pgx.Tx, error), item OwedItemBlock, origins text.Origins) (bool, error) {
 	tables, err := item.Kind.tables()

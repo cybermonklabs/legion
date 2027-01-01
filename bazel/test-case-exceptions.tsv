@@ -9741,7 +9741,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWriteRebuildRefsReport"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestWriteRebuildRefsReport"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestADecisionBlockThePreviousBuildAddsIsADecisionNode"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test","go",["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAMainProcessLoadsWhatTheHeadStoredWithAMarker"]	120	-
@@ -9789,7 +9789,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestTwoEqualMovesOfThisBuildWhoseRunsCrossTwoProjectsBothFinish"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestACloseWithItsChildrenLeavesItsReasonOnlyWhereTheIssueClosed"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionBlockThePreviousBuildAddsIsADecisionNode"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test","go",["TestADecisionBlockABuildWithoutTheTypedNodePassAddedGetsItsNodeFromThisBuildsTick"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestADecisionWhoseWordsHoldAByteOrderMarkKeptOnOneBuildReadsAsKeptOnTheOther"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	go	["TestAMainProcessLoadsWhatTheHeadStoredWithAMarker"]	120	-
@@ -12361,7 +12361,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAgreeMarkRecordsWhetherAPersonalTokenMadeIt"]]
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAgreeMarkStaysOnTheAnswerItEndorsedWhenTheAnswerChanges"]]
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField"]]
-//packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAnswerKeepsAnUnchangedQuestionsReferencesAndSettlesItsQueues"]]
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAnswerLinksTheIssueItsQuestionNamedBeforeTheIssueExisted"]]
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAnswerRecordsTheAgentsAndRolesItsTextNames"]]
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test	go	["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk"]]
@@ -16926,7 +16925,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestADocumentWithNoVersionIsDatedByItsOwnCreation"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_55","go",["TestADocumentWithNoVersionIsDatedByItsOwnCreation"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestADrainedItemKeepsAConcurrentEdit"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_18","go",["TestADrainedItemKeepsAConcurrentEdit"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFailedCatchUpReadIsTriedAgainWithBackoff"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_8","go",["TestAFailedCatchUpReadIsTriedAgainWithBackoff"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_44","go",["TestAFailedFormsPassDoesNotHoldBackTheDecisionsQueue"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_50","go",["TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_49","go",["TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_59","go",["TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt"]]
@@ -16950,7 +16948,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAForkPairsItsStateWithItsCommitPosition"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_19","go",["TestAForkPairsItsStateWithItsCommitPosition"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFragmentedAwarenessFrameIsHeldToTheSameBound"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_11","go",["TestAFragmentedAwarenessFrameIsHeldToTheSameBound"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_14","go",["TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_43","go",["TestAFullFormsQueueDoesNotHoldBackTheDecisionsQueue"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_19","go",["TestAGateRefusalOrFailedCommitStoresNothingOfTheBatchAndEachUpdateEndsOnce"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_34","go",["TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_44","go",["TestAGuardedAppendOrderedAfterARefusalStoresNoRefusedSuffix"]]
@@ -17778,7 +17775,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestNoPassReadsEveryIssueWhileNothingIsOwed"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_11","go",["TestNoPassReadsEveryIssueWhileNothingIsOwed"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestOlderItemTextCitingABlockIsReindexed"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_17","go",["TestOlderItemTextCitingABlockIsReindexed"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_39","go",["TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesTheApproval"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestOneTickOfTheFormsDutyDrainsBothQueues"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_42","go",["TestOneTickOfTheFormsDutyDrainsBothQueues"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestOpeningLegacyTableCellPipeDocumentDoesNotSettle"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_30","go",["TestOpeningLegacyTableCellPipeDocumentDoesNotSettle"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_6","go",["TestOrdinaryEditsInEveryTypedBlockKindAreStoredAndRelayed"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestOutsideReviewColdAgentVersionLastHuman"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_31","go",["TestOutsideReviewColdAgentVersionLastHuman"]]
@@ -18050,7 +18046,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_62","go",["TestTheBlockIndexTickRechecksAResetBeforeCapturingItsCursor"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_54","go",["TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBlockParentCensusReachesZeroAfterTheBackfill"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_57","go",["TestTheBlockParentCensusReachesZeroAfterTheBackfill"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_45","go",["TestTheBootstrapQueueRestoresTextStoredBeforeTheReleaseAndClearsTheLiveRowToo"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_11","go",["TestTheCensusExcusesNoDifferenceOfARetiredDocumentThatHoldsDebtMarks"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_62","go",["TestTheCensusHoldsTheShapedTieOfAnAskWhoseBlockIsPastTheBound"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheCheckJudgesOnlyWhatTheUpdateInserts"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_54","go",["TestTheCheckJudgesOnlyWhatTheUpdateInserts"]]
@@ -18077,14 +18072,9 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheCopiesOfABlockOfEachWaitingTypeAreFound"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_12","go",["TestTheCopiesOfABlockOfEachWaitingTypeAreFound"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_11","go",["TestTheCopiesOfAnAskAreFoundByItsBlockIDAsWritten"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_40","go",["TestTheDecisionTypesServerAttributesAreReadOnceForEachManifest"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_40","go",["TestTheDecisionsFormsDrainRestoresWhatTheReleaseBeforeIndexedAway"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDecisionsFormsDrainSettlesAGoneDocument"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_41","go",["TestTheDecisionsFormsDrainSettlesAGoneDocument"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDocsReconciliationsReadServedAndFormerLinks"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_48","go",["TestTheDocsReconciliationsReadServedAndFormerLinks"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_41","go",["TestTheDocumentAnUploadReplacedGoesWhenItsRequestEnds"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDocumentWebsocketUpgradeNamesItsProcess"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_38","go",["TestTheDocumentWebsocketUpgradeNamesItsProcess"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDrainIndexesTextStoredWithoutTheWholeGrammar"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_58","go",["TestTheDrainIndexesTextStoredWithoutTheWholeGrammar"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDrainOwesADocumentIndexedByAnEarlierGrammar"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_60","go",["TestTheDrainOwesADocumentIndexedByAnEarlierGrammar"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_59","go",["TestTheDrainResolvesAnIDWrittenBeforeItsQuestionSettles"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_33","go",["TestTheExcerptLeaseHolderPassesOverDocumentsHoldingNewerContent"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheExcerptReconciliationRecordsUnderTheOwnersLock"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_39","go",["TestTheExcerptReconciliationRecordsUnderTheOwnersLock"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_23","go",["TestTheFirstKeystrokeOfARoomLoadedOnAStrandedPruneFinishesIt"]]
@@ -18098,9 +18088,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDrainSettlesAGoneDocument"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_51","go",["TestTheFormsDrainSettlesAGoneDocument"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_55","go",["TestTheFormsDrainSettlesTheRowOfADocumentRetiredAfterItWasRememberedLiveAhead"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDrainsIndexSettlesAfterItsOwnDelete"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_52","go",["TestTheFormsDrainsIndexSettlesAfterItsOwnDelete"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_8","go",["TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheResultFormsQueue"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQueue"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_9","go",["TestTheFormsDutyRestoresWhatTheReleaseBeforeIndexedAwayFromTheStoreFormsQueue"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_46","go",["TestTheFormsDutyStopsReadingTheBootstrapQueueOnceItIsEmpty"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheIndexPassesAreStoreWritersAndNoRepairExists"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_29","go",["TestTheIndexPassesAreStoreWritersAndNoRepairExists"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_4","go",["TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_30","go",["TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock"]]
@@ -21318,7 +21305,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestACachedVersionsQuestionBlocksHoldNoByteOfItsMarkdown"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestACommentIndexedAtNoBlockIsListedAndWindowed"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestACompleteIndexOfASourceOwedInBothDecisionsQueuesClearsBothDebts"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestACountFromAnOlderSnapshotNeverReplacesANewerOne"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADataOnlyRestoreOfTheKeptCountsOwnTablesEmptiesTheStorageIdentity"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADeferralAfterARuleOneSkipAnswersAsMainWithoutItsRace"]	900	-
@@ -21330,7 +21316,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADelayedPassRecordsTheLiveTextItReadsUntilTheNextVersionWrite"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADelayedRecordOfAnOlderReadHoldsItsCutUntilTheNextVersionWrite"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADeletedBlockTakesItsWindowRow"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestADocumentVersionLeavesItsScopeOwed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADocumentWhoseVersionHoldsNoBlockIsListedAndWindowed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestADrainOfACommentWaitsForItsOwnerLock"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAFailedPrefixReadQuotesNothingAReferenceWrote"]	900	-
@@ -21390,7 +21375,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAViewerThatSeesNoProjectReadsNoItemOfOne"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAWindowRecordsTheBlocksItCovers"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestAWriteLeavesNothingOwed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAWriteLeavesNothingOwedInTheFormsQueue"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAWriteMarksTheAskWhereverItChangesItsCount"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAWriteOfANodeAgainKeepsTheValuesItDoesNotOwn"]	900	-
@@ -21403,10 +21387,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnItemBlocksLinkReachesItsItem"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildSkipsItemBlockRows"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildsAnswerLeavesTheAskOwed"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildsInsertOfTheRetiredDocumentsEdgeIsOwedWithNothingDeleted"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildsSettleLeavesTheTextOwedInTheResultFormsQueue"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildsSettleLeavesTheTextOwedInTheStoreFormsQueue"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOlderBuildsSettleOfTheFormsQueueIsRelayedAndTheDecisionsDrainRestoresTheEdge"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOptionWhoseTextIsTheQuestionsTakesItsOwnPartID"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnOwedDocumentIsReadAsOwedUntilARecordOfEitherBuildEndsIt"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestAnsweringAnAskAddsAPartMadeByTheAnswerer"]	900	-
@@ -21519,7 +21499,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheClosureAnswersWhatMainsStatementDid"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheClosureProbesDocumentBlocksThroughItsNodeIndex"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheCommentScopeStatementAgreesWithTheWalk"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheDrainSortsEachQueueByItsTablesID"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheDriftQueryAtAMomentReadsRefsThroughItsIndexesAlone"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheDriftQueryReadsTheOwedRowsAndRefsThroughAnIndex"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheExcerptStatementsAnswerAsMainOverEveryState"]	900	-
@@ -21568,7 +21547,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheWorkerWaitsAfterAUnitThatStoresNothing"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestThisBuildsAskWritesSettleAfterTheirParts"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestThisBuildsDocumentWriteRestoresTheResultBlockEdge"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestThisBuildsReconciliationLeavesTheRowsItCheckedAsMainAloneDoes"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTwoValuesOfOneBaseAttributeUnderOneEventAreBothHeld"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestUniqueBlocksKeepsTheFirstHolderOfEachID"]	900	-
@@ -22142,7 +22120,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABaselineHoldsMigrateThroughTargets"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestABaselineHoldsMigrateThroughTargets"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABaselineProofKeepsTheSourceRunnersAppliedTexts"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_13","go",["TestABaselineProofKeepsTheSourceRunnersAppliedTexts"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABaselineRunsOnlyOnAnEmptyTable"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_7","go",["TestABaselineRunsOnlyOnAnEmptyTable"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_10","go",["TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestABootAlreadyWaitingForTheKeyDoesNotDeadlockTheConcurrentBuild"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestABootCancelledWaitingForTheKeyClosesItsConnectionOutOfThePool"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded"]]
@@ -22151,7 +22128,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_4","go",["TestACancelAfterTheRunnersLockWaitEndedIsNoLockTimeout"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_7","go",["TestACancelledMigrationEndsTheKeyWithItsSessionAndLogsNoError"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestACheckResultTakesNoRoleOnlyAfter20261128161114"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_25","go",["TestACheckResultTakesNoRoleOnlyAfter20261128161114"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_9","go",["TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestAConcurrentDetachBehindAReaderPastItsLockTimeoutEndsWithIt"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAConcurrentDetachWaitsOutAReaderOfTextTrees"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_22","go",["TestAConcurrentDetachWaitsOutAReaderOfTextTrees"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAConcurrentWorkerKeepsAMarkOfItsOwn"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_17","go",["TestAConcurrentWorkerKeepsAMarkOfItsOwn"]]
@@ -22210,7 +22186,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_27","go",["TestATimedOutHealthRoundTripLeavesTheNextProbeAFreeSlot"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAVersionRowAnswersItsWholeVector"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_26","go",["TestAVersionRowAnswersItsWholeVector"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_6","go",["TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_22","go",["TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAfterMergeStatesRollbackDropsObjectsAndReapplies"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_2","go",["TestAfterMergeStatesRollbackDropsObjectsAndReapplies"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_4","go",["TestAfterMergeStatesRollbackGivesUpOnALockWaitAndChangesNothing"]]
@@ -22473,7 +22448,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_6","go",["TestTheAnyRoleMigrationKeepsTheStoredHoldersAndTakesTheRoleGrammar"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheAskBlockMigrationsOweEveryStoredAsk"]	1800	-
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheBlockEmbeddingMigrationsLockOneTableEach"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestTheBlockEmbeddingMigrationsLockOneTableEach"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheBlockGrammarSeedOwesOlderText"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_17","go",["TestTheBlockGrammarSeedOwesOlderText"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheBlockIndexTriggersOweWhatAnyBuildWrites"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestTheBlockIndexTriggersOweWhatAnyBuildWrites"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestTheBlockRefProbeRestatementAnswersWhatTheRestatementBeforeItAnswered"]]
@@ -22549,21 +22523,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_2","go",["TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_24","go",["TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_26","go",["TestTheReadTheOwnerLockGuardsDoesNotWaitOnTheOwnerRow"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_11","go",["TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_5","go",["TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_4","go",["TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_7","go",["TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_8","go",["TestTheRefsFormsDeleteRelaysToTheDecisionsQueue"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_23","go",["TestTheRefsFormsDeleteRelaysToTheStoreFormsQueue"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_15","go",["TestTheRefsFormsDeleteTriggerOwesEverySourceADeleteTouches"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsDrainReadsItsIndexInOrder"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_16","go",["TestTheRefsFormsDrainReadsItsIndexInOrder"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_13","go",["TestTheRefsFormsSeedKeepsWhatATriggerAlreadyOwed"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsSeedOwesTextStoredBeforeIt"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_12","go",["TestTheRefsFormsSeedOwesTextStoredBeforeIt"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsFormsTriggersOweWhatAnyBuildWrites"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_14","go",["TestTheRefsFormsTriggersOweWhatAnyBuildWrites"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_18","go",["TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsGrammarSeedOwesTextStoredBeforeIt"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_17","go",["TestTheRefsGrammarSeedOwesTextStoredBeforeIt"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsGrammarTriggersOweWhatAnyBuildWrites"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_19","go",["TestTheRefsGrammarTriggersOweWhatAnyBuildWrites"]]
-//packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefsStoreFormsDrainReadsItsIndexInOrder"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_24","go",["TestTheRefsStoreFormsDrainReadsItsIndexInOrder"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitions"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_14","go",["TestTheRefusalAfterAPartRollbackPrintsACommandAfterWhichTheNextBootPartitions"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_6","go",["TestTheRetiredGraphsDefinitionIsTheOneMigration0072Builds"]]
 //packages/envoy/internal/dispatch/store:store_test	go	["TestTheRevisionOfADeletedKeyKeepsRising"]	1800	["//packages/envoy/internal/dispatch/store:store_test_shard_2","go",["TestTheRevisionOfADeletedKeyKeepsRising"]]

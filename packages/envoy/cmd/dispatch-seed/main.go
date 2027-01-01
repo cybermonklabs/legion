@@ -65,6 +65,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -204,8 +205,8 @@ type Options struct {
 // measurement needs: the "before" side migrates from the release before this one and seeds with
 // this tool, and that release's schema may hold no search_items or none of the indexes this
 // release builds on it (TestSeedWithoutMigratingBuildsNoSearchIndex). What this release's writers
-// need and such a schema lacks (laterObjects), the seed makes and drops again. Of a function's
-// migration it runs that function's own statements alone, since the rest can refuse an older schema.
+// need and such a schema lacks (laterObjects), the seed makes and drops again. Of the migration of a
+// function or a column it runs the object's own statements alone, since the rest can refuse an older schema.
 //
 // The refusal comes before the migration, so a --database-url that names a database in use by
 // mistake is refused with that database as it was found. Migrating it first would apply this
@@ -255,13 +256,21 @@ var laterObjects = []laterObject{
 	{"view", "public.document_block_text_store", "", 20261229010500},
 	{"function", "public.embedding_windows_dequeue", "(text, text, text[])", 20261230112931},
 	{"function", "public.embedding_queue_windows", "(text, text)", 20261230225300},
+	{"column", "refs_forms_owed", "rule", 20270101050000},
 }
 
 func (o laterObject) held(ctx context.Context, database *store.Store) (bool, error) {
-	if o.kind == "view" {
-		return schemaCarriesTable(ctx, database, o.name)
-	}
 	var held bool
+	switch o.kind {
+	case "view":
+		return schemaCarriesTable(ctx, database, o.name)
+	case "column":
+		if err := database.Pool.QueryRow(ctx, `select exists (select from pg_attribute
+			where attrelid = to_regclass($1) and attname = $2 and not attisdropped)`, o.name, o.arguments).Scan(&held); err != nil {
+			return false, fmt.Errorf("look for the column %s of %s: %w", o.arguments, o.name, err)
+		}
+		return held, nil
+	}
 	if err := database.Pool.QueryRow(ctx, `select to_regprocedure($1) is not null`, o.name+o.arguments).Scan(&held); err != nil {
 		return false, fmt.Errorf("look for the function %s: %w", o.name, err)
 	}
@@ -273,16 +282,27 @@ func (o laterObject) statements() (string, error) {
 	if err != nil || o.kind == "view" {
 		return text, err
 	}
+	prefixes := []string{"create function " + o.name + "(", "revoke execute on function " + o.name + "("}
+	if o.kind == "column" {
+		prefixes = []string{"alter table " + o.name + " add column " + o.arguments + " "}
+	}
 	var own []string
 	for _, statement := range pgmigrate.Statements(text) {
-		if strings.HasPrefix(statement, "create function "+o.name+"(") || strings.HasPrefix(statement, "revoke execute on function "+o.name+"(") {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(statement, prefix) }) {
 			own = append(own, statement)
 		}
 	}
-	if len(own) != 2 {
-		return "", fmt.Errorf("migration %d makes %s and takes it from PUBLIC in %d statements, want 2", o.migration, o.name, len(own))
+	if len(own) != len(prefixes) {
+		return "", fmt.Errorf("migration %d holds %d statements that make the %s %s, want %d", o.migration, len(own), o.kind, o.name, len(prefixes))
 	}
 	return strings.Join(own, ";\n"), nil
+}
+
+func (o laterObject) drop() string {
+	if o.kind == "column" {
+		return "alter table " + o.name + " drop column " + o.arguments
+	}
+	return "drop " + o.kind + " " + o.name + o.arguments
 }
 
 func withLaterObjects(ctx context.Context, database *store.Store, fill func() error) (err error) {
@@ -291,7 +311,7 @@ func withLaterObjects(ctx context.Context, database *store.Store, fill func() er
 		dropping, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
 		for _, object := range made {
-			if _, dropErr := database.Pool.Exec(dropping, `drop `+object.kind+` `+object.name+object.arguments); dropErr != nil {
+			if _, dropErr := database.Pool.Exec(dropping, object.drop()); dropErr != nil {
 				err = errors.Join(err, fmt.Errorf("drop the seed's %s %s: %w", object.kind, object.name, dropErr))
 			}
 		}
