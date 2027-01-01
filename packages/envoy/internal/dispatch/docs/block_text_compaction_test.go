@@ -490,7 +490,7 @@ func TestASlowlyFailingListOfChangedDocumentsLeavesTheWholeTablePassRunning(t *t
 	loop.c.Advance(2 * time.Minute)
 	var cancelled bool
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(bool_and(pg_cancel_backend(pid)), false) from pg_stat_activity
-		where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, holder.Conn().PgConn().PID()).Scan(&cancelled); err != nil || !cancelled {
+		where datname = current_database() and $1::int = any(pg_blocking_pids(pid))`, store.BackendPID(holder)).Scan(&cancelled); err != nil || !cancelled {
 		t.Fatalf("cancel the list that waits behind the lock: cancelled=%t, %v", cancelled, err)
 	}
 	whole := loop.until("the whole-table pass", func() bool { return isShortened(t, database, document, "block-0001") })

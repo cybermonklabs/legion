@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func TestBlockTextRangeMigrationsCanBeReversedWithoutLosingText(t *testing.T) {
@@ -17,10 +15,7 @@ func TestBlockTextRangeMigrationsCanBeReversedWithoutLosingText(t *testing.T) {
 		t.Helper()
 		for _, migration := range shippedMigrations(t) {
 			if migration.Version == version {
-				return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-					_, err := tx.Exec(ctx, migration.Down)
-					return err
-				})
+				return runScript(ctx, s, "begin;\n"+migration.Down+"\ncommit;")
 			}
 		}
 		t.Fatalf("migration %d is missing", version)

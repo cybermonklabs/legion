@@ -59,12 +59,12 @@ func TestAReadOfTheHistoryThatStartsInsideTheBlockTextRenameAnswersRight(t *test
 	if !found {
 		t.Fatalf("the migration holds no %q", lock)
 	}
-	tx, err := s.Pool.Begin(ctx)
+	rename, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, first+lock); err != nil {
+	defer rename.Release()
+	if _, err := rename.Exec(ctx, "begin;\n"+first+lock); err != nil {
 		t.Fatalf("take the rename's first lock: %v", err)
 	}
 	type answer struct {
@@ -78,11 +78,9 @@ func TestAReadOfTheHistoryThatStartsInsideTheBlockTextRenameAnswersRight(t *test
 		read <- a
 	}()
 	waitsForBlockTexts(t, s, "the read", "select text from document_block_history%")
-	if _, err := tx.Exec(ctx, rest); err != nil {
+	if _, err := rename.Exec(ctx, rest+"\ncommit;"); err != nil {
 		t.Errorf("the statements after the rename's first lock: %v", err)
-		_ = tx.Rollback(ctx)
-	} else if err := tx.Commit(ctx); err != nil {
-		t.Errorf("commit the rename: %v", err)
+		_, _ = rename.Exec(ctx, "rollback")
 	}
 	if a := testwait.Receive(t, "the read's answer", read); a.err != nil || a.text != "original" {
 		t.Errorf("the read answers %q, %v, want %q", a.text, a.err, "original")
@@ -142,7 +140,7 @@ func TestTheBlockTextRenameIsRefusedBesideAReadAndHoldsUpNoReadOrSave(t *testing
 	if err := s.Pool.QueryRow(ctx, `select coalesce(string_agg(format('%s granted=%s', mode, granted), ', '), '') from pg_locks
 		where database = (select oid from pg_database where datname = current_database())
 		and relation = 'document_block_texts'::regclass and pid <> $1`,
-		holder.Conn().PgConn().PID()).Scan(&left); err != nil || left != "" {
+		BackendPID(holder)).Scan(&left); err != nil || left != "" {
 		t.Fatalf("in the pause the refused rename leaves %q on the table, %v, want no lock", left, err)
 	}
 	save("saved in the pause")
@@ -180,13 +178,7 @@ func TestBlockTextTimestampMigrationRefusesAReadWithoutWaiting(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select version from document_block_versions`); err != nil {
 		t.Fatal(err)
 	}
-	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local lock_timeout = '100ms'`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, migration.SQL)
-		return err
-	})
+	err = runScript(ctx, s, "begin;\nset local lock_timeout = '100ms';\n"+migration.SQL+"\ncommit;")
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable || pgErr.Message != "could not obtain lock on relation \"public.document_block_versions\"" {
 		t.Fatalf("timestamp migration beside reader: %v, want NOWAIT refusal", err)

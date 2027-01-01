@@ -337,7 +337,7 @@ func TestBlockTextCompactionChecksAShortenedVersionBeforeItsCommit(t *testing.T)
 	testwait.Until(t, "the batch to end beside the held version", func() (string, bool) {
 		var waits string
 		if err := database.Pool.QueryRow(ctx, `select coalesce(string_agg(query, '; '), '') from pg_stat_activity
-			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, holder.Conn().PgConn().PID()).Scan(&waits); err != nil {
+			where datname = current_database() and $1::integer = any(pg_blocking_pids(pid))`, store.BackendPID(holder)).Scan(&waits); err != nil {
 			t.Fatal(err)
 		}
 		if strings.HasPrefix(strings.ToLower(waits), "commit") {
