@@ -1412,7 +1412,7 @@ function ReadersTree({
                     onClick={onClick}
                     onFocus={onFocus}
                     onPointerDown={onPointerDown}
-                    className="@container/list [overflow-anchor:none]"
+                    className="[overflow-anchor:none]"
                     ref={setList}
                     role="tree"
                   >

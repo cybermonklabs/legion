@@ -104,7 +104,7 @@ export function TreeAnswer({
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: Escape from the answer's own field or option hands the focus back to the question's row
     <div
-      className={`pt-1 pb-2 md:pb-1 ${answering ? "" : "[&_[data-control=split-button]]:invisible"}`}
+      className={answering ? undefined : "[&_[data-control=split-button]]:invisible"}
       onKeyDown={keyDown}
       ref={box}
       {...{ [ANSWERING]: ask.id }}

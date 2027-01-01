@@ -102,14 +102,8 @@ export function rowDomId(id: string): string {
 const GUIDES =
   "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))";
 
-/** How far a row at `depth` stands in: a step for each level, up to the cap, and no more than
- *  `most`, which is 40% of the tree's list written as the place that uses it reads it. */
-function indentAt(depth: number, most: string): string {
-  return `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), ${most})`;
-}
-
 export function depthStyle(depth: number): CSSProperties {
-  const indent = indentAt(depth, "40%");
+  const indent = `min(calc(var(--tree-step) * min(${depth}, var(--tree-cap))), 40%)`;
   return {
     backgroundImage: depth === 0 ? undefined : GUIDES,
     backgroundRepeat: "no-repeat",
@@ -120,12 +114,12 @@ export function depthStyle(depth: number): CSSProperties {
 
 /**
  * An open question's answer field stands one level deeper than the question, where the words of
- * the answer it becomes will stand (styles.css). The tree's list is a container, so 40cqw is the
- * rows' 40% there too; `--tree-answer-shift` is a length, so it is worked out here, in the list.
+ * the answer it becomes will stand (styles.css): a step, or none where the levels stop at the cap.
+ * It leaves out depthStyle's 40% limit, which only a tree some ten levels deep reaches.
  */
 function answerShift(depth: number): CSSProperties {
   return {
-    "--tree-answer-shift": `calc(${indentAt(depth + 1, "40cqw")} - ${indentAt(depth, "40cqw")})`,
+    "--tree-answer-shift": `calc(var(--tree-step) * (min(${depth + 1}, var(--tree-cap)) - min(${depth}, var(--tree-cap))))`,
   } as CSSProperties;
 }
 
@@ -160,7 +154,10 @@ export const SELECTED_FILL = "bg-page-selected";
 
 export const READING_PAPER = "bg-page-paper";
 
-export const ROW_SPACE = "py-2 md:py-1.5";
+/** A row's room above and below its words; an open question's answer field stands two of them
+ *  under its choices (styles.css), where its answer's words will stand once it is sent. */
+export const ROW_SPACE =
+  "[--tree-row-space:--spacing(2)] py-(--tree-row-space) md:[--tree-row-space:--spacing(1.5)]";
 
 export const ROW_GRID =
   "grid grid-cols-[14px_20px_minmax(0,1fr)] gap-x-1 @min-[600px]/tree:grid-cols-[14px_20px_minmax(0,1fr)_fit-content(40%)]";
@@ -700,7 +697,7 @@ function TreeRowView({
         // label's line, whose words it covers while the person answers; in a wide one under the
         // state, on the field's last line.
         <span
-          className={`col-start-1 -col-end-1 row-start-2 flex h-0 w-0 items-center justify-end self-center justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:mb-1 @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
+          className={`col-start-1 -col-end-1 row-start-2 flex h-0 w-0 items-center justify-end self-center justify-self-end @min-[300px]/tab:col-start-3 @min-[600px]/tree:col-start-4 @min-[600px]/tree:col-end-auto @min-[600px]/tree:items-end @min-[600px]/tree:self-end ${answering ? "" : "invisible"}`}
           ref={setActionsSlot}
           {...{ [ANSWER_ACTIONS]: row.node.id }}
         />
