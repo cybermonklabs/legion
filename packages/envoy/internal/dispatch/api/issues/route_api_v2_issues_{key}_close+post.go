@@ -108,7 +108,9 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
 	if err != nil {
-		failed(err)
+		// The read resolves the issue's repository before the write loads the issue, so a stored parent
+		// chain past the limit is refused here, as LoadIssue would refuse it.
+		failed(core.RefuseChainPastLimit(s.Log(), key, err))
 		return
 	}
 	request.Inclusions = inclusions
