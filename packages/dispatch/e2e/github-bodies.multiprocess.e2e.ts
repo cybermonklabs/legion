@@ -76,9 +76,6 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
     expect(projected.repository).not.toHaveProperty("url");
-    // ctx-memory v0.5.7 reads an issue's created_at, and of an edit which of the title and the
-    // body it changed, without the old text: an issue's own envelope and a pull request's body copy
-    // carry them.
     if (delivery.event === "issues") {
       expect(projected.issue.created_at, `${subject}'s issue.created_at`).toBe(
         raw.issue.created_at

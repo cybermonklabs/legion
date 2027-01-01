@@ -54,9 +54,6 @@ func githubRequestsOfADelivery(t *testing.T, event string, body map[string]any, 
 	return requests, topics
 }
 
-// githubRequestsAndEnvelopes serves the delivery to a listener made with opts, and answers the
-// GitHub requests it sent through http.DefaultTransport and the envelopes it published on GitHub's
-// subjects.
 func githubRequestsAndEnvelopes(t *testing.T, event string, body map[string]any, plant func(), opts ...GitHubOption) ([]githubtest.Request, []contracts.Envelope) {
 	t.Helper()
 	fake := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
@@ -157,8 +154,6 @@ type bodyRequestCase struct {
 	body        map[string]any
 }
 
-// bodyRequestCases are deliveries whose envelopes carry the body projections that ctx-memory reads,
-// with an issue's created_at and an edit's changed fields.
 func bodyRequestCases(t *testing.T) []bodyRequestCase {
 	t.Helper()
 	decoded := func(raw []byte) map[string]any {

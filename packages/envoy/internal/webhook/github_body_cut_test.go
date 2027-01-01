@@ -51,8 +51,6 @@ func cutDeliveries(t *testing.T) []cutDelivery {
 	)
 }
 
-// pullRequestEdited is octokit's recorded pull request opened as GitHub sends its edited delivery,
-// with changes: octokit/webhooks holds no pull_request edited example.
 func pullRequestEdited(t *testing.T, changes map[string]any) []byte {
 	t.Helper()
 	return ctxVariant(t, githubFixtureBody(t, "recorded/pull_request-opened.json"), func(body map[string]any) {
@@ -60,8 +58,6 @@ func pullRequestEdited(t *testing.T, changes map[string]any) []byte {
 	})
 }
 
-// oldText is what GitHub sends in an edited delivery's changes of a field: its value before the
-// edit.
 func oldText(text string) map[string]any {
 	return map[string]any{"from": text}
 }
@@ -188,8 +184,7 @@ func TestCtxBuildsNoRecordFromAnOwnEnvelopeAndItsRecordsFromTheCopy(t *testing.T
 //     476-525), an issue's pull_request only for being there. Of a sub_issues delivery ctx reads the
 //     issue of the delivery's own repository: the parent (sub_issues), or the sub-issue of a
 //     parent_issue_* action (sub_issues/sub_issue);
-//   - from v0.5.7 (sjawhar/ctx-memory#331, merged as 2ec0f485), to tell an item's old text from
-//     new: an issue's or pull request's created_at, without which Omitted::partial
+//   - an issue's or pull request's created_at, without which Omitted::partial
 //     (src/source/github/bus.rs:612-633) reads the item from GitHub, and whether an edited delivery
 //     holds changes and its changes the title or the body (edits_text,
 //     src/source/github/bus/changes.rs:397-403).
