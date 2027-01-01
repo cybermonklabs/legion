@@ -31,6 +31,7 @@ type Program struct {
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
 	showAll     bool
+	helpFailure error
 }
 
 // Declare registers metadata for a command already in the tree or about to be added to it.
@@ -404,6 +405,9 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 	}
 	p.Root.SetArgs(append([]string{}, args...))
 	cmd, err := p.Root.ExecuteContextC(ctx)
+	if err == nil {
+		err = p.helpFailure
+	}
 	if err != nil {
 		if slices.ContainsFunc([]string{"required flag(s)", "if any flags in the group", "none of the flags in the group"}, func(prefix string) bool {
 			return strings.HasPrefix(err.Error(), prefix)

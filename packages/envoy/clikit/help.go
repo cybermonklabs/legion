@@ -95,7 +95,10 @@ func (p *Program) helpCommand() *cobra.Command {
 			return p.printCatalogue(cmd.OutOrStdout(), args)
 		}
 		p.showAll = *all
-		return target.Help()
+		if err := target.Help(); err != nil {
+			return err
+		}
+		return p.helpFailure
 	}
 	cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		commands, _ := p.Paths()
@@ -114,10 +117,17 @@ func (p *Program) helpCommand() *cobra.Command {
 }
 
 func (p *Program) help(cmd *cobra.Command, _ []string) {
+	var out strings.Builder
+	p.writeHelp(&out, cmd)
+	if _, err := io.WriteString(cmd.OutOrStdout(), out.String()); err != nil {
+		p.helpFailure = Failure(Problem{Code: "FAILED", Detail: fmt.Sprintf("The help could not be written: %v.", err)})
+	}
+}
+
+func (p *Program) writeHelp(out io.Writer, cmd *cobra.Command) {
 	p.Settings.endParsing()
 	d, declared := p.decls[cmd]
 	if !declared {
-		out := cmd.OutOrStdout()
 		left := p.leftOut(cmd)
 		restore := hide(left)
 		fmt.Fprint(out, cmd.UsageString())
@@ -132,7 +142,6 @@ func (p *Program) help(cmd *cobra.Command, _ []string) {
 		return
 	}
 	row := contractOf(cmd, d)
-	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "%s\n\nUsage:\n  %s\n\nDescription:\n  %s\n\nArguments:\n", row.Summary, row.Usage, row.Description)
 	if len(row.Arguments) == 0 {
 		fmt.Fprintln(out, "  None.")
