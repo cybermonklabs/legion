@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { ClassifiedInterval, Sources, TranscriptSpan } from "../sources/types";
-import { openModel } from "./index";
+import { migratedModelImage, openModel } from "./index";
 import {
   readWork,
   verifiedWorkCoverage,
@@ -17,7 +18,7 @@ import {
 const H = workHourMs;
 const origin = Date.UTC(2026, 11, 23);
 const signal = () => new AbortController().signal;
-// The migration row runs every migration on a SQLite file, so a busy shared disk would set its time.
+// The migration row runs migrations on a SQLite file, so a busy shared disk would set its time.
 const temp = temporaryDirectories("activity-work-sums", {
   root: memoryRoot({ need: 2 * 1024 * 1024 }),
 });
@@ -577,7 +578,8 @@ test("a publish clears the tables and proof column an earlier artifact reads", a
 
 test("the work-sums migration leaves an earlier reader no certified raw rows to read as zero", async () => {
   const path = join(await temp(), "earlier.sqlite");
-  openModel(path).close();
+  // The file starts as the database every migration gives, without running them here.
+  writeFileSync(path, migratedModelImage());
   // Return the file to its state before core.012: an earlier writer's certified raw rows.
   using earlier = new Database(path, { strict: true });
   earlier.exec(`
