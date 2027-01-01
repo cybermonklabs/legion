@@ -274,7 +274,17 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 // the checks of a run, by its ID.
 func writeWindowChecksRecord(t *testing.T, edit func(checks map[int64]map[string]any)) string {
 	t.Helper()
+	return writeWindowChecksRecordOf(t, nil, edit)
+}
+
+// writeWindowChecksRecordOf is writeWindowChecksRecord whose editRecord changes the record first:
+// its runs and journal.
+func writeWindowChecksRecordOf(t *testing.T, editRecord func(record map[string]any), edit func(checks map[int64]map[string]any)) string {
+	t.Helper()
 	record := readFixture[map[string]any](t, "staging", "window-pass")
+	if editRecord != nil {
+		editRecord(record)
+	}
 	checks := map[int64]map[string]any{}
 	for _, rawPush := range record["pushes"].([]any) {
 		for _, rawRun := range rawPush.(map[string]any)["runs"].([]any) {
@@ -343,6 +353,120 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			path := writeWindowChecksRecord(t, tc.edit)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// windowRunMap is the run id's entry of a window record read as JSON: the run, its jobs and its
+// checks.
+func windowRunMap(t *testing.T, record map[string]any, id float64) map[string]any {
+	t.Helper()
+	for _, rawPush := range record["pushes"].([]any) {
+		for _, rawRun := range rawPush.(map[string]any)["runs"].([]any) {
+			if r := rawRun.(map[string]any); r["run"].(map[string]any)["id"] == id {
+				return r
+			}
+		}
+	}
+	t.Fatalf("the window record holds no run %v", id)
+	return nil
+}
+
+// windowJournalOf is staging id's row in a window record's journal.
+func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]any {
+	t.Helper()
+	for _, raw := range record["journal"].([]any) {
+		if s := raw.(map[string]any); s["id"] == id {
+			return s
+		}
+	}
+	t.Fatalf("the window record's journal holds no staging %s", id)
+	return nil
+}
+
+// TestStagingWindowFailedVerdictNeedsAFailedListedCheck: in a window, a verdict of a failed group
+// (lands, leaves, splits or unknown) needs a listed check that failed at the commit of the run the
+// staging ended on. A listed check that is absent or ended with no result, or a list none of whose
+// checks ended with success, is no failure: the bot gives such a run no result (#20564
+// mergebot.judgeStagingChecks), and no result does not send a pull request out of its group or
+// split it. Such a verdict is a FAIL, and UNKNOWN while a listed check still runs. The bot's one
+// failure without a failed check is a run that ended at a job's time limit: cancelled, with a job
+// timed_out, where no listed check still runs and not every one passed (mergebot
+// judgeStagingChecksRun's stored timeout). Staging S2 ended on run 9003, and the rules require ci
+// and lint from GitHub Actions at its commit.
+func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
+	t.Parallel()
+	at := " at staging commit " + windowRedSHA
+	noFailure := func(verdict string) string {
+		return "the journal records staging " + windowS2 + "'s verdict " + verdict + ", but no listed check failed at run 9003's commit " + windowRedSHA + ": "
+	}
+	// checksAt9003 sets the ci and lint check runs at S2's commit; an empty conclusion leaves the
+	// check out, and "in_progress" leaves it running.
+	checksAt9003 := func(ci, lint string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			checks[9003]["rules"] = stagingRules("ci", 15368, "lint", 15368)
+			runs := []any{}
+			for _, check := range []struct {
+				id               int
+				name, conclusion string
+			}{{79003, "ci", ci}, {93, "lint", lint}} {
+				switch check.conclusion {
+				case "":
+				case "in_progress":
+					runs = append(runs, map[string]any{"id": check.id, "name": check.name, "head_sha": windowRedSHA, "status": "in_progress",
+						"app": map[string]any{"id": 15368}})
+				default:
+					runs = append(runs, map[string]any{"id": check.id, "name": check.name, "head_sha": windowRedSHA, "status": "completed",
+						"conclusion": check.conclusion, "app": map[string]any{"id": 15368}})
+				}
+			}
+			checks[9003]["check_runs"] = runs
+		}
+	}
+	verdict := func(v string) func(record map[string]any) {
+		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"ci failed and lint passed", nil, checksAt9003("failure", "success"), 0, "verdicts: passed 1, splits 1"},
+		{"both passed", nil, checksAt9003("success", "success"), 1,
+			"the journal records staging " + windowS2 + "'s verdict splits, but every listed check passed at run 9003's commit " + windowRedSHA},
+		{"ci passed and lint absent", nil, checksAt9003("success", ""), 1, noFailure("splits") + "listed check lint is absent" + at},
+		{"ci passed and lint cancelled", nil, checksAt9003("success", "cancelled"), 1, noFailure("splits") + "listed check lint ended with no result" + at},
+		{"ci and lint both skipped", nil, checksAt9003("skipped", "skipped"), 1, noFailure("splits") + "no listed check ended with success" + at},
+		{"a group that lands with lint absent", verdict("lands"), checksAt9003("success", ""), 1, noFailure("lands") + "listed check lint is absent" + at},
+		{"a group that leaves with lint cancelled", verdict("leaves"), checksAt9003("success", "cancelled"), 1, noFailure("leaves") + "listed check lint ended with no result" + at},
+		{"an unknown cause with both skipped", verdict("unknown"), checksAt9003("skipped", "skipped"), 1, noFailure("unknown") + "no listed check ended with success" + at},
+		{"ci passed and lint still runs", nil, checksAt9003("success", "in_progress"), 3,
+			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: listed check lint still runs" + at},
+		{"the run ended at a job's time limit", func(record map[string]any) {
+			r := windowRunMap(t, record, 9003)
+			r["run"].(map[string]any)["conclusion"] = "cancelled"
+			r["jobs"].([]any)[0].(map[string]any)["conclusion"] = "timed_out"
+		}, func(checks map[int64]map[string]any) {
+			checksAt9003("timed_out", "cancelled")(checks)
+			checks[9003]["rules"] = stagingRules("lint", 15368)
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"a job's time limit does not explain a pass of every listed check", func(record map[string]any) {
+			r := windowRunMap(t, record, 9003)
+			r["run"].(map[string]any)["conclusion"] = "cancelled"
+			r["jobs"].([]any)[0].(map[string]any)["conclusion"] = "timed_out"
+		}, func(checks map[int64]map[string]any) {
+			checksAt9003("timed_out", "success")(checks)
+			checks[9003]["rules"] = stagingRules("lint", 15368)
+		}, 1, "the journal records staging " + windowS2 + "'s verdict splits, but every listed check passed at run 9003's commit " + windowRedSHA},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
 			var stdout, stderr bytes.Buffer
 			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
