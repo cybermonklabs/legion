@@ -808,7 +808,12 @@ case_seed_record() (
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
   stop_one() {
-    if [ "$1" = postgres ]; then printf 'stop postgres\n' >>"$trace"; else [ ! -f "$ROOT/disk-full" ]; fi
+    [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"
+    set_pid "$1" 0
+  }
+  jq() {
+    if [ -f "$ROOT/disk-full" ] && [ -f /dev/stdout ]; then return 2; fi
+    command jq "$@"
   }
   local checkpoints=taken refused_starts=0
   start_postgres() {
@@ -860,7 +865,7 @@ case_seed_record() (
   failed_seed() {
     : >"$trace"
     set +e
-    (set -e; cmd_seed --corpus issue-lists) 2>"$ROOT/notes"
+    (set -e; cmd_seed --corpus issue-lists) 2>"${2:-$ROOT/notes}"
     status=$?
     set -e
     [ "$status" -ne 0 ] || fail "seed passed although $1 failed"
@@ -870,9 +875,13 @@ case_seed_record() (
     failed_seed "loadgen seed-refs, with its checkpoints $checkpoints,"
     expect_trace "$raised$lowered"
   done
+  failed_seed 'loadgen seed-refs, with a standard error that takes nothing,' /dev/full
+  expect_trace "$raised$lowered"
   broken=disk checkpoints=taken
   failed_seed 'loadgen seed-refs, on a disk that it filled,'
-  expect_trace "$raised$lowered"
+  expect_trace "$raised"$'\ncheckpoint\nstop postgres'
+  grep -qF 'Dispatch did not stop cleanly' "$ROOT/notes" || fail 'a seed on a full disk did not say that it could not record the stop of Dispatch'
+  command jq -e '.ports.postgres == 10001' "$STACK" >/dev/null || fail 'a full disk cost the stack its record of the ports'
   rm -- "$ROOT/disk-full"
   broken=none refused_starts=1
   failed_seed 'the last start of Postgres'

@@ -547,11 +547,7 @@ func TestTheV1TenfoldRenderRefusesAPartItsSideDoesNotRun(t *testing.T) {
 		{"load", "head", "", "tenth", "ISSUE_LIST_PROFILE is v1-tenfold's alone"},
 	} {
 		t.Run(c.mode+" "+c.side+" "+c.part+" "+c.profile, func(t *testing.T) {
-			cmd := exec.Command("bash", heapOnlyScript, "render", c.mode)
-			cmd.Env = append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
-				"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
-				"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40), "ISSUE_LIST_RUN=v1-tenfold-1",
-				"ISSUE_LIST_SIDE="+c.side, "ISSUE_LIST_V1_PART="+c.part, "ISSUE_LIST_PROFILE="+c.profile, "ISSUE_LIST_V2_START_STATE=", "ISSUE_LIST_QUALITY_REPORT=")
+			cmd := renderIssueListJob(c.mode, c.side, "ISSUE_LIST_V1_PART="+c.part, "ISSUE_LIST_PROFILE="+c.profile)
 			output, _ := cmd.CombinedOutput()
 			refused := strings.Contains(string(output), "issue-list-run: render: ISSUE_LIST_") && cmd.ProcessState.ExitCode() == 2
 			if refused != (c.refusal != "") || !strings.Contains(string(output), c.refusal) {

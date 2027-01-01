@@ -24,7 +24,8 @@ begin
            coalesce((report.result_pull_request->>'number')::int, nullif((launch.placement->>'pull_request')::int, 0)) as reported_number
       from workflow_task_slots slot
       left join lateral (
-        select run.* from workflow_run_reports run
+        select run.id, run.run_id, run.task_decision, run.commit_id, run.result_pull_request, run.pull_repository_id, run.pull_request_id
+          from workflow_run_reports run
          where run.issue_key = slot.issue_key and run.run_id = coalesce(slot.attempt, slot.result_attempt)
            and run.state in ('accepted', 'applied')
          order by run.seq desc limit 1

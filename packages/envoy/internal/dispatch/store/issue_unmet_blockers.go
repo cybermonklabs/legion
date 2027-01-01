@@ -22,9 +22,10 @@ func IssueBlockerFact(target, delivery, dependent string) string {
 // is the alias target, which IssueBlockerFact reads. The database judges the delivery, in
 // issue_blocker_deliveries (migration 20261231222745). targets is the SQL text[] of the keys of every
 // blocker of the read, in terms that do not name target: PostgreSQL then calls that function once for
-// the read, and not once for each blocker. While issue_planned_blocker_delivery_enabled() answers
-// false, the decision uses only the blocker's status, and the join scans no delivery table, calls no
-// function and answers no row.
+// the read, and not once for each blocker. A blocker that targets leaves out reads as one with no
+// planned merge, so its waiter waits until it is done. While
+// issue_planned_blocker_delivery_enabled() answers false, the decision uses only the blocker's
+// status, and the join scans no delivery table, calls no function and answers no row.
 //
 // A planned merge is a slot of the issue's selected plan that separately merges and is not
 // cancelled: workflowstore.SyncTaskPlan stamps each slot with workflowstore.Plan.SeparatelyMerges

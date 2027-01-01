@@ -954,13 +954,15 @@ func TestPlanDependencyRequiresCurrentVerifiedClose(t *testing.T) {
 // dispatch://<producer>. The cutover from the done-only blocker rule is on from the start, so
 // whole's admission is judged by the planned-merge rule (store.IssueBlockerDecisionJoin) at every
 // read, and each hold can fail for the evidence it names. newMergeWaiters with no branch builds the
-// same issues before any read has recorded the default branch of protectedDeliveryRepo.
+// same issues before any read has recorded the default branch of protectedDeliveryRepo. repo is
+// protectedDeliveryRepo in the letter case that the pull requests and the reports give it.
 type protectedMergeWaiters struct {
 	tour      *testserver.RouteTour
 	producer  testserver.DependencyPlanIssue
 	whole     testserver.DependencyPlanIssue
 	qualified testserver.DependencyPlanIssue
 	team      string
+	repo      string
 	worker    testserver.TourCaller
 }
 
@@ -998,7 +1000,7 @@ func newMergingProducer(t *testing.T, tour *testserver.RouteTour, windowBranch s
 	apitest.UseQualifiedPlanWriter(t)
 	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
 	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
-	w := protectedMergeWaiters{tour: tour, team: uuid.NewString()}
+	w := protectedMergeWaiters{tour: tour, team: uuid.NewString(), repo: apitest.ProtectedDeliveryRepo}
 	w.producer = testserver.NewDependencyPlanIssue(t, tour, tasks...)
 	w.producer.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, 70)
 	testserver.SetDefaultRepository(t, tour.Handler, core.LegionProjectOfForTest(w.producer.Issue.Key), apitest.ProtectedDeliveryRepo)
@@ -1024,7 +1026,7 @@ func (w protectedMergeWaiters) report(t *testing.T, task string, number int, hea
 	binding := w.producer.Confirm(t, attempt.Attempt, w.team, w.worker)
 	apitest.WantStatus(t, "report exact pull request for "+task, w.producer.Submit(t, attempt.Attempt, binding, w.worker,
 		report.Facts{Summary: "Finished the source task", Commit: head, Body: "{}",
-			PullRequest: &report.ResultPullRequest{Repository: apitest.ProtectedDeliveryRepo, Number: number}}), http.StatusOK)
+			PullRequest: &report.ResultPullRequest{Repository: w.repo, Number: number}}), http.StatusOK)
 }
 
 // record stores the producer's attributed pull request number at head, merged into base at merge
@@ -1046,12 +1048,24 @@ func (w protectedMergeWaiters) land(t *testing.T, number int, head, base, merge 
 
 func (w protectedMergeWaiters) WriteHead(t *testing.T, judged, attributed bool, number int, head, base, merge string) {
 	t.Helper()
+	w.writeHeadOf(t, w.producer.Issue.Key, "legion/work", judged, attributed, number, head, base, merge)
+}
+
+// writeContaining stores the pull request #72 of the issue containing at head, merged into main at
+// merge unless merge is empty. A pull request of the producer that merged at head landed through it.
+// Dispatch records the outcome that it owes that merge only where judged is true.
+func (w protectedMergeWaiters) writeContaining(t *testing.T, containing, head, merge string, judged bool) {
+	t.Helper()
+	w.writeHeadOf(t, containing, "legion/containing", judged, true, 72, head, "main", merge)
+}
+
+func (w protectedMergeWaiters) writeHeadOf(t *testing.T, issue, ref string, judged, attributed bool, number int, head, base, merge string) {
+	t.Helper()
 	now := time.Now().UTC()
-	issue := w.producer.Issue.Key
 	pull := delivery.PullRequestHead{
-		Repo: apitest.ProtectedDeliveryRepo, Number: number, HeadSHA: head, HeadRef: "legion/work", BaseRef: base,
+		Repo: w.repo, Number: number, HeadSHA: head, HeadRef: ref, BaseRef: base,
 		State: "open", IssueKey: &issue, AttributionComplete: attributed, AttributionSource: "title",
-		VerifiedHeadRepository: apitest.ProtectedDeliveryRepo,
+		VerifiedHeadRepository: w.repo,
 		EventAt:                &now, CheckedAt: &now,
 	}
 	if merge != "" {
@@ -1239,9 +1253,7 @@ func TestPlanDependencyWaitsForEachProtectedMerge(t *testing.T) {
 	w.requireWaiting(t)
 	secondEvidence := w.finalize(t, producer.Issue.Key, 71, secondHead, "main", secondMerge, true)
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
-	apitest.SeedExec(t, tour.Database, "restore the done-only blocker rule of before the cutover", `
-		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
-		language sql immutable parallel safe as $$ select false $$`)
+	apitest.DisablePlannedBlockerDelivery(t, tour.Database)
 	testserver.RequireListedEligibility(t, tour.Handler, "before cutover, delivery without done holds admission", whole.Issue.Key, false, []string{producer.Issue.Key})
 	apitest.EnablePlannedBlockerDelivery(t, tour.Database)
 	w.requireReleased(t, []string{firstMerge, secondMerge}, []string{firstEvidence, secondEvidence})
@@ -1338,41 +1350,22 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 	containing := tour.Issue(t).Key
 	firstHead, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
 	joinedHead, joinedMerge, secondMerge := strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40)
-	writeContaining := func(merge string, recordEvent bool) {
-		t.Helper()
-		at := time.Now().UTC()
-		pull := delivery.PullRequestHead{
-			Repo: apitest.ProtectedDeliveryRepo, Number: 72, HeadSHA: joinedHead, HeadRef: "legion/containing",
-			BaseRef: "main", State: "open", IssueKey: &containing, AttributionComplete: true, AttributionSource: "title",
-			VerifiedHeadRepository: apitest.ProtectedDeliveryRepo, EventAt: &at, CheckedAt: &at,
-		}
-		if merge != "" {
-			pull.State, pull.MergeCommitSHA, pull.MergedAt = "merged", merge, &at
-		}
-		broker := api.ServerDepsForTest(tour.Served).Events
-		if !recordEvent {
-			broker = nil
-		}
-		if err := delivery.UpsertPullRequestHead(t.Context(), tour.Database.Pool, broker, apitest.WithTestPullIDs(pull)); err != nil {
-			t.Fatal(err)
-		}
-	}
 	w.report(t, "first", 70, firstHead)
 	w.report(t, "second", 71, secondHead)
 	w.land(t, 71, secondHead, "main", secondMerge, true)
 	secondEvidence := w.requireOutcome(t, 71, true)
-	writeContaining("", false)
+	w.writeContaining(t, containing, joinedHead, "", false)
 	w.land(t, 70, firstHead, "main", joinedHead, true)
 	w.requireOutcome(t, 70, false)
 	w.requireWaiting(t)
 
-	writeContaining(joinedMerge, false)
+	w.writeContaining(t, containing, joinedHead, joinedMerge, false)
 	w.finalize(t, w.producer.Issue.Key, 72, joinedHead, "main", joinedMerge, true)
 	w.requireWaiting(t)
 	w.Check(t, named)
 
 	beforeFinalization, rank := apitest.LastEventID(t, tour.Database), w.rankRevision(t)
-	writeContaining(joinedMerge, true)
+	w.writeContaining(t, containing, joinedHead, joinedMerge, true)
 	w.Check(t, w.qualified, joinedMerge, secondMerge)
 	var containingEvidence string
 	if err := tour.Database.Pool.QueryRow(t.Context(), `
@@ -1454,6 +1447,75 @@ func TestPlanDependencyUsesTheContainingIssuesProtectedFinalization(t *testing.T
 			t.Fatal("the containing project's owner lost the retained delivery evidence")
 		}
 	})
+}
+
+// A pull request whose head moved after its task's report delivers the task only with a recorded
+// proof that the merged head holds the reported commit: a comparison of the two, or a carry of the
+// report onto that head. Here it lands through a pull request of another issue, so no outcome of
+// its own ends the wait first. A row that differs from the proof in one column proves nothing. The
+// repository has capital letters in the report and the recorded heads, and none in the proofs.
+func TestPlanDependencyNeedsProofThatAMovedHeadHoldsTheReport(t *testing.T) {
+	const (
+		comparison = `insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
+				accepted_report, repository_id, pull_number, pull_request_id, included)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			on conflict on constraint workflow_merge_inclusions_pkey do update set included = excluded.included`
+		carry = `insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref,
+				head_sha, joined_withdrawn, landed_sha, base_sha)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			on conflict on constraint workflow_task_carried_heads_pkey do update
+			set joined_withdrawn = excluded.joined_withdrawn, landed_sha = excluded.landed_sha`
+	)
+	reported, secondHead := apitest.DeliveryHeadSHA(70), apitest.DeliveryHeadSHA(71)
+	moved, base, joined, joinedMerge := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
+	secondMerge, other := strings.Repeat("e", 40), strings.Repeat("9", 40)
+	repositoryID, pullID := apitest.TestPullIDs(apitest.ProtectedDeliveryRepo, 70)
+	for _, proof := range []struct {
+		name, insert string
+		rows         func(w protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any)
+	}{
+		{"comparison", comparison, func(_ protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{apitest.ProtectedDeliveryRepo, reported, moved, joinedMerge, first.ID, first.Report.ID, repositoryID, 70, pullID, true},
+				[]any{"acme/gadgets", other, other, other, second.ID, second.Report.ID, repositoryID + 1, 71, pullID + 1, false}
+		}},
+		{"carry", carry, func(w protectedMergeWaiters, first, second workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{w.producer.Issue.Key, first.Report.ID, apitest.ProtectedDeliveryRepo, 70, "main", moved, false, nil, base},
+				[]any{w.whole.Issue.Key, second.Report.ID, "acme/gadgets", 71, "release", other, true}
+		}},
+		{"withdrawn carry that landed", carry, func(w protectedMergeWaiters, first, _ workflowstore.TaskAttempt) (proves, differs []any) {
+			return []any{w.producer.Issue.Key, first.Report.ID, apitest.ProtectedDeliveryRepo, 70, "main", moved, true, joined, base},
+				[]any{7: other}
+		}},
+	} {
+		t.Run(proof.name, func(t *testing.T) {
+			tour := testserver.NewRouteTour(t)
+			w := newProtectedMergeWaiters(t, tour)
+			w.repo = "Acme/Widgets"
+			w.report(t, "first", 70, reported)
+			w.report(t, "second", 71, secondHead)
+			w.land(t, 71, secondHead, "main", secondMerge, true)
+			containing := tour.Issue(t).Key
+			w.writeContaining(t, containing, joined, "", false)
+			w.land(t, 70, moved, "main", joined, true)
+			w.writeContaining(t, containing, joined, joinedMerge, true)
+			current := *testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).TaskWorkflow
+			attempt := func(task string) workflowstore.TaskAttempt {
+				return apitest.TaskAttemptIn(t, current, apitest.TaskSlotIn(t, current, task).Attempt)
+			}
+			proves, differs := proof.rows(w, attempt("first"), attempt("second"))
+			for column, value := range differs {
+				if value != nil {
+					row := slices.Clone(proves)
+					row[column] = value
+					apitest.SeedExec(t, tour.Database, "record a row that differs from the proof", proof.insert, row...)
+				}
+			}
+			w.requireWaiting(t)
+			apitest.SeedExec(t, tour.Database, "record the proof", proof.insert, proves...)
+			w.Check(t, w.whole, joinedMerge, secondMerge)
+			w.Check(t, w.qualified, joinedMerge, secondMerge)
+		})
+	}
 }
 
 // R40 and R51: a merge whose attribution is pending is no delivery. The second planned merge lands

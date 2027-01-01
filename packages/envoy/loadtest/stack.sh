@@ -386,14 +386,15 @@ json_set() {
   local file=$1 filter=$2
   shift 2
   local tmp
-  tmp=$(mktemp "$file.XXXXXX")
-  jq "$@" "$filter" "$file" >"$tmp"
-  mv -f -- "$tmp" "$file"
+  tmp=$(mktemp "$file.XXXXXX") || return
+  if ! { jq "$@" "$filter" "$file" >"$tmp" && mv -f -- "$tmp" "$file"; }; then
+    rm -f -- "$tmp"
+    return 1
+  fi
 }
 
 stack_set() {
-  json_set "$STACK" "$@"
-  chmod 600 "$STACK"
+  json_set "$STACK" "$@" && chmod 600 "$STACK"
 }
 
 # shellcheck disable=SC2016 # jq expands the filter's variables.

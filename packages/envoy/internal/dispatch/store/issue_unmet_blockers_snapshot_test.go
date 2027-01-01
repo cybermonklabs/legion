@@ -62,18 +62,28 @@ func TestTheUnmetBlockersAreJudgedInOneSnapshot(t *testing.T) {
 // TestTheDeliveryFunctionJudgesByTheSharedMergeTarget: issue_blocker_deliveries holds a copy of
 // AttributedPullRequestMergeTargetJoin, which task readiness and the finalized writer read in Go. A
 // blocker and a task that waits on it would settle at different merges where the two differ. The
-// function is stable: it reads tables, so an immutable one could answer from an earlier state.
+// function is stable: it reads tables, so an immutable one could answer from an earlier state. Its
+// two settings count too, since `create or replace` drops a SET clause that the new text leaves out:
+// without the plan setting PostgreSQL plans the rule again for the first calls of each connection, and
+// without the path the function reads whatever table of that name its caller's path finds first.
 func TestTheDeliveryFunctionJudgesByTheSharedMergeTarget(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	var stable bool
 	var body string
-	if err := database.Pool.QueryRow(t.Context(), `select provolatile = 's', prosrc from pg_proc where oid = 'issue_blocker_deliveries(text[])'::regprocedure`).
-		Scan(&stable, &body); err != nil {
+	var settings []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select provolatile = 's', prosrc, coalesce(proconfig, '{}')
+		from pg_proc where oid = 'issue_blocker_deliveries(text[])'::regprocedure`).Scan(&stable, &body, &settings); err != nil {
 		t.Fatal(err)
 	}
 	if !stable {
 		t.Error("issue_blocker_deliveries is not STABLE")
+	}
+	for _, setting := range []string{"plan_cache_mode=force_generic_plan", "search_path=pg_catalog, public, pg_temp"} {
+		if !slices.Contains(settings, setting) {
+			t.Errorf("issue_blocker_deliveries has the settings %q, want %s among them", settings, setting)
+		}
 	}
 	words := func(text string) string { return strings.Join(strings.Fields(text), " ") }
 	if !strings.Contains(words(body), words(AttributedPullRequestMergeTargetJoin)) {

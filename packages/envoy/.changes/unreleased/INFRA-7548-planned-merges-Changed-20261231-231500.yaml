@@ -4,7 +4,8 @@ body: |-
   measured on 17,502 issues. PostgreSQL planned the rule for what a blocker has delivered again for each
   page, also while that rule is off. The rule is now the database function `issue_blocker_deliveries`,
   which PostgreSQL plans once for each connection. A page calls it once for all its blockers, and not
-  at all while the rule is off. No answer changes.
+  at all while the rule is off. Planning takes about 9 ms less at both sizes. At 250 issues, PostgreSQL
+  also runs the page about 15 ms faster. No answer changes.
 time: 2026-12-31T23:15:00Z
 custom:
   Issue: INFRA-7548

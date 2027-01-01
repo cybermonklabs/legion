@@ -443,9 +443,7 @@ func TestAPageJudgesItsBlockersInOneCallAndNeverAtAPastTime(t *testing.T) {
 		t.Errorf("at a past time %s waits on %v, want %s: no record says what a blocker had delivered then", released, unmet, delivered)
 	}
 
-	apitest.SeedExec(t, rig.Database, "the rule off", `
-		create or replace function issue_planned_blocker_delivery_enabled() returns boolean
-		language sql immutable parallel safe as $$ select false $$`)
+	apitest.DisablePlannedBlockerDelivery(t, rig.Database)
 	if called := calls("with the rule off"); called != 0 {
 		t.Errorf("a page judged its blockers' delivery in %d calls while the rule is off, want none", called)
 	}

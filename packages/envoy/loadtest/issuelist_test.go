@@ -2688,10 +2688,7 @@ load_step
 					t.Errorf("a load that is %s lost its %s: %v\n%s", tc.name, name, err, output)
 				}
 			}
-			if tc.refused == "start-state.json" {
-				return
-			}
-			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil {
+			if _, err := os.Stat(filepath.Join(work, "upload", "start-state.json")); err != nil && tc.refused != "start-state.json" {
 				t.Fatalf("start state was lost on %s: %v\n%s", tc.name, err, output)
 			}
 			var rep issueListReport
