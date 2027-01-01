@@ -18,8 +18,8 @@ import (
 // release 1 writes them, in broadcasts and messages: a person's broadcast has no project of its own. It reads under the row
 // policy, because the answers of the broadcast's own routes say nothing about the row. They refuse a limited member
 // (api/access/sight.go), and for a full member, as the outsider is, the server itself leaves out each copy that they may not
-// see (broadcasts_access_test.go). The control takes away the trigger by which a message passes its receiver's project on
-// to its broadcast.
+// see (broadcasts_access_test.go). The control takes away the triggers by which a message, and the comment that it becomes,
+// pass their receiver's project on to their broadcast.
 func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"
@@ -74,8 +74,10 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T
 		t.Error("a member of the private project does not find the broadcast to its agent")
 	}
 
-	apitest.SeedExec(t, f.Database, "take the insert's trigger away", `drop trigger zz_row_security_propagate_insert on messages`)
+	for _, posts := range []string{"messages", "comments"} {
+		apitest.SeedExec(t, f.Database, "take the insert's trigger away from "+posts, `drop trigger zz_row_security_propagate_insert on `+posts)
+	}
 	if !finds(send(), outsider) {
-		t.Error("control: without the insert's trigger an outsider still does not find the broadcast, so another rule hides it")
+		t.Error("control: without the inserts' triggers an outsider still does not find the broadcast, so another rule hides it")
 	}
 }
