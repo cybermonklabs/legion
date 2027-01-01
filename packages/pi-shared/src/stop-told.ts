@@ -1,4 +1,5 @@
 import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
+import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
@@ -14,7 +15,13 @@ import {
   type PersonIdentity,
   wordsKey,
 } from "@legion/envoy-client/host/identity";
-import type { NoDisplayOutcome, RecordView } from "@legion/envoy-client/host/records";
+import type {
+  ConfirmedOutcome,
+  DispatchAnswer,
+  NoDisplayOutcome,
+  RecordView,
+} from "@legion/envoy-client/host/records";
+import type { StoppedMessage } from "@legion/envoy-client/host/session-mail-host";
 import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
@@ -143,6 +150,19 @@ export async function readAttempt(
   }
 }
 
+export async function attemptShown(
+  dispatch: DispatchSource,
+  sessionId: string,
+  post: Attempt
+): Promise<ShownAttempt | undefined> {
+  try {
+    return await readAttempt(dispatch, sessionId, post);
+  } catch (error) {
+    if (error instanceof StopUnreadError && error.refused) return undefined;
+    throw error;
+  }
+}
+
 export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
   kind: "withdrawn",
   shown: false,
@@ -187,6 +207,20 @@ export async function readStopOutcome(
   return shown === undefined ? undefined : stopOutcome(shown, sessionId, attempt);
 }
 
+export async function findAnswer(
+  dispatch: DispatchSource,
+  sessionId: string,
+  delivery: DispatchDelivery,
+  answered: () => DispatchAnswer
+): Promise<ConfirmedOutcome | undefined> {
+  const shown = await attemptShown(dispatch, sessionId, delivery);
+  if (shown === undefined) return undefined;
+  const stopped = stopOutcome(shown, sessionId, delivery);
+  if (stopped !== undefined) return stopped;
+  if (shown.delivery.reply_id == null) return undefined;
+  return { kind: "answered-command", shown: false, answer: answered() };
+}
+
 const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_ALREADY_ACCEPTED: true,
   ACCEPT_FAILED: true,
@@ -200,6 +234,7 @@ export interface StoppedUserTurn {
 interface StopAwareAcceptOptions extends UserTurnAcceptOptions {
   readonly frame: (UserTurnAcceptFrame & Pick<ConsumerFrame, "late">) | undefined;
   readonly stoppedAt: () => number | undefined;
+  readonly resumesTake?: () => Promise<boolean>;
 }
 
 export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | undefined): boolean {
@@ -236,8 +271,14 @@ export async function acceptUnlessStopped(
     if (client === undefined) throw new Error("the session no longer has Dispatch settings");
     return client;
   };
-  const stopped = await readStopOutcome(dispatch, options.actorId, refused.delivery);
+  const { delivery } = refused;
+  const shown = await readAttempt(dispatch, options.actorId, delivery);
+  const stopped = shown && stopOutcome(shown, options.actorId, delivery);
   if (stopped !== undefined) return { stopped };
+  if (shown?.delivery.accepted_at != null && (await options.resumesTake?.()) === true) {
+    const mode = delivery.mode === "aside" ? "aside" : "steer";
+    return { delivery, turn: { body: shown.body, messageId: delivery.id, mode } };
+  }
   options.warn(refused);
   return undefined;
 }
@@ -249,6 +290,21 @@ export interface UntoldWithdrawalsHost {
   readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
   readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
   readonly failed: (messageId: string, error: unknown) => void;
+}
+
+export interface WithdrawnAttempts {
+  readonly attempts: readonly DispatchDelivery[];
+  readonly names: string[];
+}
+
+export function withdrawnNatively(messages: readonly StoppedMessage[]): WithdrawnAttempts {
+  const isUnsure = (id: string): boolean =>
+    messages.some(({ delivery, end }) => delivery.id === id && end === "not-known");
+  const attempts = messages.flatMap(({ delivery, end }) =>
+    end === "not-run" && !isUnsure(delivery.id) ? [delivery] : []
+  );
+  const names = [...new Set(attempts.map(({ id }) => id))];
+  return { attempts, names: names.slice(0, AGENT_STREAM_LIMITS.withdrawnMessages) };
 }
 
 export async function tellUnmarkedWithdrawn(
