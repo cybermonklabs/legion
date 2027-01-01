@@ -993,7 +993,7 @@ func TestTwoReplicaRig(t *testing.T) {
 		for _, down := range servers {
 			p := newPhase(t, "rig: "+down+" "+way.name, rigBudget)
 			up := other(servers, down)
-			way.takeDown(t, down)
+			way.takeDown(t, up)
 			if _, err := store.ServerClient(t, down, telemetrytest.Admin).Query(t.Context(), "SELECT 1"); err == nil {
 				t.Errorf("control: %s answered a query after it was %s", down, way.name)
 			}
