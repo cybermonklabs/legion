@@ -36,10 +36,9 @@ import { drawer } from "./inbox-drawer";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
-import { readPresses } from "./press-areas";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { refPicker } from "./ref-picker";
-import { holdPosts, navigateInApp } from "./sends";
+import { expectRoomOfLateLine, holdPosts, navigateInApp } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
 import { expect, type Locator, type Page, type Request, type Response, test } from "./test";
@@ -1376,27 +1375,6 @@ test("Compose keeps a stopped issue comment through recipient changes until Disc
   }
 });
 
-async function expectRoomOfLateLine(dialog: Locator, room: number, where: string): Promise<void> {
-  const stop = dialog.getByRole("button", { exact: true, name: "Stop trying" });
-  await expect(stop, where).toBeVisible();
-  const [read] = await readPresses(stop);
-  expect.soft(read?.press.height, `the press of ${where}`).toBeGreaterThanOrEqual(44);
-  expect.soft(read?.faults, `what the press of ${where} lies over`).toEqual([]);
-  const { above, below } = await stop.evaluate((button) => {
-    const line = button.parentElement;
-    if (line === null) throw new Error("Stop trying stands in no line");
-    const boxes = [...line.children].map((part) => part.getBoundingClientRect());
-    const own = line.getBoundingClientRect();
-    return {
-      above: Math.min(...boxes.map(({ top }) => top)) - own.top,
-      below: own.bottom - Math.max(...boxes.map(({ bottom }) => bottom)),
-    };
-  });
-  expect
-    .soft([above, below], `the room above and below the line of ${where}`)
-    .toEqual([room, room]);
-}
-
 for (const width of [1280, 390]) {
   // SLOW(>=2s): a send is held past its deadline in the live view, then two more from the dialog.
   test(`by touch at ${width} px, Stop trying in the New message dialog takes a 44 px press clear of its neighbours, and its line takes room only where its box is lower than the press`, async ({
@@ -1415,6 +1393,7 @@ for (const width of [1280, 390]) {
       const broadcasts = await holdPosts(page, "**/api/v2/broadcasts");
       try {
         const dialog = composeDialog(page);
+        const stopTrying = dialog.getByRole("button", { exact: true, name: "Stop trying" });
         await page.goto(`/agents/${builder.session_id}/live`);
         await page.getByTestId("agent-composer").locator("textarea").fill("The first message");
         await page.getByRole("button", { exact: true, name: "Send" }).tap();
@@ -1430,7 +1409,7 @@ for (const width of [1280, 390]) {
         await expect(
           dialog.getByText("Waiting for an earlier message to this agent.")
         ).toBeVisible();
-        await expectRoomOfLateLine(dialog, room, "Stop trying under a waiting message");
+        await expectRoomOfLateLine(stopTrying, room, "Stop trying under a waiting message");
 
         await page.goto("/");
         await newMessage(page).tap();
@@ -1439,7 +1418,7 @@ for (const width of [1280, 390]) {
         await dialog.getByRole("button", { exact: true, name: "Send to 2" }).tap();
         await expect.poll(broadcasts.posts).toBeGreaterThan(0);
         await page.clock.fastForward(SEND_DEADLINE_MS);
-        await expectRoomOfLateLine(dialog, room, "Stop trying under a late broadcast");
+        await expectRoomOfLateLine(stopTrying, room, "Stop trying under a late broadcast");
       } finally {
         messages.release();
         broadcasts.release();

@@ -62,6 +62,7 @@ import {
 } from "./issue-page-threads";
 import { runClockUntil } from "./keyed-writes";
 import { readPresses } from "./press-areas";
+import { expectRoomOfLateLine } from "./sends";
 import { expect, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser, withAlice } from "./users";
@@ -732,6 +733,32 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart"
   });
 });
 
+// SLOW(>=2s): an answer is refused on the page's clock until Dashboard offers to stop it.
+test("on a touch screen the line of a late answer in Dashboard takes room only where Stop trying is lower than its press", async ({
+  browser,
+}) => {
+  const { key } = await seedTalk();
+  const ask = await createAsk(key, { question: "Which release?" });
+  await touchPage(browser, async (page) => {
+    await page.route(`**/api/v1/asks/${ask.id}/answer`, (route) => route.abort());
+    await page.clock.install();
+    await gotoIssue(page, presetPath(key, "dashboard"));
+    await expectIssuePageDrawn(page);
+    const card = page.locator(`[data-ask-card="${ask.id}"]`).filter({ visible: true });
+    await card.locator("[data-ask-answer]").fill("The next one");
+    await card.locator("[data-ask-answer]").press("ControlOrMeta+Enter");
+    const stop = card.getByRole("button", { exact: true, name: "Stop trying" });
+    await runClockUntil(page, expect(stop).toBeVisible({ timeout: 60_000 }));
+    for (const [width, room] of [
+      [1280, 12],
+      [1000, 0],
+    ] as const) {
+      await page.setViewportSize({ height: 900, width });
+      await expectRoomOfLateLine(stop, room, `Stop trying under an answer at ${width} px`);
+    }
+  });
+});
+
 // SLOW(>=2s): a comment is refused on the page's clock until the page offers to stop it.
 test("on a touch screen a late comment's Stop trying covers no control of the box, and its held words keep the page's colour", async ({
   browser,
@@ -766,6 +793,7 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
         `Stop trying at ${width} px`,
         "[data-issue-composer] :is(button, textarea)"
       );
+      await expectRoomOfLateLine(stop, 12, `Stop trying under a comment at ${width} px`);
     }
 
     holds = true;

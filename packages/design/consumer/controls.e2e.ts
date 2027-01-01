@@ -353,7 +353,7 @@ test.describe("with a touch screen", () => {
       column.style.rowGap = "4px";
     });
     expect(await targetsKeepOff(page)).toContain(
-      "Stop: its press area lies over a box that scrolls"
+      "Stop: its press area lies over a scroll box beside it"
     );
   });
 
