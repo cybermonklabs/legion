@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -83,6 +84,47 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 	prepareActors(cfg, overrides{runtime: override}, reads, quietLogger(), overridden)
 	if _, _ = overridden.newRuntime(context.Background(), nil, "", nil, appauth.RoleApps{}, nil, nil, nil, nil); !called {
 		t.Fatal("the plan did not take the runtime override")
+	}
+}
+
+// The actor runtime that the daemon builds answers SuspendHold from the daemon's one read of own-job
+// waits, the read the task reconcile updates: an actor is held while an agent in it waits for its own
+// job, and free once the read finds the wait ended.
+//
+// Control: a factory that gives the runtime no read holds the actor after the wait ended.
+func TestTheActorRuntimeHoldsASuspendByTheDaemonsOwnJobRead(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13372, WorkerStopTimeout: 45 * time.Second,
+		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+	}
+	reads, err := readActors(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &plan{project: "legion", ownJobPods: &ownJobPods{}}
+	factory := prepareActors(cfg, overrides{}, reads, quietLogger(), p)
+	if factory == nil || factory.ownJob != p.ownJobPods {
+		t.Fatal("the actor factory does not take the plan's read of own-job waits")
+	}
+	rt, err := factory.runtime(substrate.New(nil), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	yes := true
+	launch := ownJobLaunch("LEGION-404")
+	if got := rt.SuspendHold(launch.Issue); got != actors.HoldOwnJob {
+		t.Fatalf("SuspendHold of an issue the task reconcile has not read = %q, want %q", got, actors.HoldOwnJob)
+	}
+	p.ownJobPods.read(waitsOn(launch, openWaitOf(launch, &yes)), []store.SavedTaskLaunch{launch})
+	if got := rt.SuspendHold(launch.Issue); got != actors.HoldOwnJob {
+		t.Fatalf("SuspendHold while the agent waits for its own job = %q, want %q", got, actors.HoldOwnJob)
+	}
+	ended := openWaitOf(launch, &yes)
+	ended.Current = false
+	p.ownJobPods.read(waitsOn(launch, ended), []store.SavedTaskLaunch{launch})
+	if got := rt.SuspendHold(launch.Issue); got != "" {
+		t.Fatalf("SuspendHold after the wait ended = %q, want none", got)
 	}
 }
 

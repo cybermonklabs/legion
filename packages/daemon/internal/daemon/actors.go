@@ -72,15 +72,16 @@ func actorWorkerStream(block *config.Actors) string {
 }
 
 // prepareActors makes the plan run the actor runtime: the factory dials Agent Substrate when the
-// supervision opens, and the runtime verifies each launcher's hello on the worker stream.
-func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.Logger, p *plan) {
+// supervision opens, and the runtime verifies each launcher's hello on the worker stream. It returns
+// the factory, or nil when an override builds the runtime.
+func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.Logger, p *plan) *actorFactory {
 	p.stream = "tcp://" + net.JoinHostPort(cfg.Bind, strconv.Itoa(cfg.WorkerStreamPort))
 	p.launchMarks = &launchMarks{}
 	if o.runtime != nil {
 		p.newRuntime, p.probe = o.runtime, o.probe
-		return
+		return nil
 	}
-	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log}
+	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -88,6 +89,7 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		}
 	}
 	p.newRuntime = factory.build
+	return factory
 }
 
 // actorFactory builds the actor runtime when the supervision opens.
@@ -97,6 +99,7 @@ type actorFactory struct {
 	project   string // the daemon's project token, which MergedHeads reads the project by
 	log       *slog.Logger
 	agentRuns *taskwayRuns
+	ownJob    *ownJobPods // the daemon's one read of own-job waits, which holds an actor from a suspend
 }
 
 func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ string, _ appauth.Source, _ appauth.RoleApps,
@@ -114,6 +117,16 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if err != nil {
 		return nil, err
 	}
+	rt, err := f.runtime(client, st, alerts)
+	if err != nil {
+		return nil, err
+	}
+	listener.SetLauncherResolver(rt.LauncherResolver())
+	return rt, nil
+}
+
+// runtime is the actor runtime over the Agent Substrate client and the daemon's store.
+func (f *actorFactory) runtime(client substrate.Client, st *store.Store, alerts actors.AlertSender) (*actors.Runtime, error) {
 	opts := actors.Options{
 		Project:   f.cfg.Project,
 		Substrate: client,
@@ -125,6 +138,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		MergedHeads: func(ctx context.Context, issue string) ([]string, error) {
 			return st.MergedHeads(ctx, f.project, issue)
 		},
+		OwnJobWaits:   f.ownJob.holds,
 		Alerts:        alerts,
 		ProbeInterval: f.cfg.ProbeInterval,
 		Log:           f.log,
@@ -132,12 +146,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	if f.agentRuns != nil {
 		opts.AgentRuns = f.agentRuns
 	}
-	rt, err := actors.New(opts)
-	if err != nil {
-		return nil, err
-	}
-	listener.SetLauncherResolver(rt.LauncherResolver())
-	return rt, nil
+	return actors.New(opts)
 }
 
 // actorOwners is the actor runtime's owner store over the daemon's store: the records of the

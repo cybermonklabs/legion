@@ -86,6 +86,7 @@ type workflowRuntime struct {
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
+	ownJobPods                                              *ownJobPods
 	unprovedEnds                                            sync.Map
 	formerWaits                                             sync.Map
 	stateDir                                                string

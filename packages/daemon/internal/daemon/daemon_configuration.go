@@ -176,6 +176,7 @@ type plan struct {
 	podFailures             *podFailures
 	agentRuns               *taskwayRuns
 	taskEnds                *taskEnds
+	ownJobPods              *ownJobPods
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
@@ -347,8 +348,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
-		release:    &projectRelease{},
-		taskEnds:   &taskEnds{},
+		release:  &projectRelease{},
+		taskEnds: &taskEnds{}, ownJobPods: &ownJobPods{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,
