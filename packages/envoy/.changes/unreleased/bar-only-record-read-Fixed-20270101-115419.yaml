@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A read in the command bar takes the one record in sight that its record question chooses, as it did before, and no longer asks which one because the words do not clearly fit it'
+time: 2027-01-01T11:54:19.000000000Z
+custom:
+  Issue: INFRA-1588
