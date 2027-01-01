@@ -5,10 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
@@ -32,18 +34,22 @@ type envoyRun struct {
 // carries, so the handlers' own checks (taskSubagentRegistered, sessionNotBound, the publish
 // families) decide.
 type envoyCommandRig struct {
-	t       *testing.T
-	urls    map[string]string
-	callers map[string]*listenerclient.Caller
-	bin     string
-	broker  *listenerclienttest.Broker
+	t        *testing.T
+	urls     map[string]string
+	requests map[string]*atomic.Int64
+	callers  map[string]*listenerclient.Caller
+	bin      string
+	broker   *listenerclienttest.Broker
 }
 
 func newEnvoyCommandRig(t *testing.T, rig *edgeRig, token func(session string) string, sessions ...string) *envoyCommandRig {
 	t.Helper()
-	r := &envoyCommandRig{t: t, urls: map[string]string{}, callers: map[string]*listenerclient.Caller{}}
+	r := &envoyCommandRig{t: t, urls: map[string]string{}, requests: map[string]*atomic.Int64{}, callers: map[string]*listenerclient.Caller{}}
 	for _, session := range sessions {
+		counted := &atomic.Int64{}
+		r.requests[session] = counted
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			counted.Add(1)
 			signed := rig.caller.Signed(t, req.Method, listenerBrokerOrigin+req.URL.EscapedPath(), token(session))
 			req.Host = strings.TrimPrefix(listenerBrokerOrigin, "http://")
 			for _, key := range []string{"Authorization", "DPoP"} {
@@ -162,15 +168,37 @@ func TestEnvoyCommandReplyAddressWithTheHeadsListener(t *testing.T) {
 		t.Fatalf("part (2): the owner's relay got %+v; want the reply %s on notifications.agent.%s", got, reply.Value.EventID, child)
 	}
 
-	// Parts (3) and (4): an alias its owner did not register, and another owner's alias sent with
-	// this owner's credential, are each refused with 403, exit 1 and no delivery.
-	for _, tc := range []struct{ part, source string }{{"part (3)", unregistered}, {"part (4)", othersChild}} {
-		r := send(`,"reply_address":"`+tc.source+`"`, peer)
-		if r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, `"status":403`) {
-			t.Fatalf("%s: exit %d, stdout %q, stderr %q; want exit 1 with the listener's 403", tc.part, r.exit, r.stdout, r.stderr)
-		}
-		marker(tc.part)
+	// Part (3): an alias of this owner that the owner did not register: the listener answers 403
+	// from taskSubagentRegistered, the command exits 1, and nothing is delivered.
+	r := send(`,"reply_address":"`+unregistered+`"`, peer)
+	if r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, `"status":403`) || !strings.Contains(strings.ToLower(r.stderr), "has not registered this task subagent address") {
+		t.Fatalf("part (3): exit %d, stdout %q, stderr %q; want exit 1 with the listener's 403 from taskSubagentRegistered", r.exit, r.stdout, r.stderr)
 	}
+	marker("part (3)")
+
+	// Part (4): an alias that another owner registered, with this owner's credential. The command
+	// refuses it before any request (the owner check of listenerclient, CREDENTIAL_SESSION_MISMATCH),
+	// exits 1 and sends nothing. The listener's own check, sessionNotBound, refuses the same send
+	// with 403 when a request carries it.
+	before := env.requests[owner].Load()
+	r = send(`,"reply_address":"`+othersChild+`"`, peer)
+	if sent := env.requests[owner].Load() - before; r.exit != 1 || r.stdout != "" || !strings.Contains(r.stderr, `"code":"CREDENTIAL_SESSION_MISMATCH"`) || sent != 0 {
+		t.Fatalf("part (4): exit %d, stdout %q, stderr %q, %d listener requests; want exit 1, CREDENTIAL_SESSION_MISMATCH and no request", r.exit, r.stdout, r.stderr, sent)
+	}
+	body, err := json.Marshal(listenerwire.SendRequest{TargetSession: peer, MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: othersChild, Message: "from another owner's alias", IdempotencyKey: "another-owners-alias"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, err := http.Post(env.urls[owner]+"/v1/messages/send", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("part (4): the send with another owner's alias: %v", err)
+	}
+	said, _ := io.ReadAll(answer.Body)
+	_ = answer.Body.Close()
+	if answer.StatusCode != http.StatusForbidden || !strings.Contains(string(said), "may not act as "+other) {
+		t.Fatalf("part (4): the listener answered %d %s to another owner's alias with this owner's credential; want 403 from sessionNotBound", answer.StatusCode, said)
+	}
+	marker("part (4)")
 }
 
 // c-writes part (9) and c-reply part (9) of INFRA-3469, at a listener in the house, where a session publishes to any
@@ -182,6 +210,7 @@ func TestEnvoyCommandPublishFamiliesWithTheHeadsListener(t *testing.T) {
 	const (
 		publisher = "5d0c3f8e-6a1b-4c2d-9e7f-0a1b2c3d4e5f"
 		peer      = "7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"
+		other     = "0e9d8c7b-6a59-4847-a635-241302f1e0d9"
 		team      = "notifications.team.example"
 	)
 	rig := newEdgeRigServing(t, nil)
@@ -205,9 +234,11 @@ func TestEnvoyCommandPublishFamiliesWithTheHeadsListener(t *testing.T) {
 	if got := peerRelay.receive(t, 1)[0].item; got.EventID != aliased || got.SourceSession != publisher {
 		t.Fatalf("c-reply (9): the peer got %+v; want the publication %s from %s, not from the alias", got, aliased, publisher)
 	}
+	// Each probe's marker goes to the probed subject itself, so the agent subject probed is that of
+	// a session with no relay here: a marker on the peer's subject would reach the peer's relay.
 	conn := testnats.Connect(t, rig.url)
 	for _, tc := range []struct{ topic, reason string }{
-		{"notifications.agent." + peer, "cannot publish to agent topics"},
+		{"notifications.agent." + other, "cannot publish to agent topics"},
 		{"notifications.envoy.example", "cannot publish to notifications.envoy. topics"},
 		{"notifications.dispatch.example", "cannot publish to notifications.dispatch. topics"},
 		{"notifications.teamx.deploy", "no stream subject captures notifications.teamx.deploy"},
