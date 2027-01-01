@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 )
 
-var mixReadable = `(select readable.key from public.projects readable where ` + access.ProjectClause("readable.key", mixSharedTokenViewer) + `)`
+var mixReadable = `(select readable.key from public.projects readable where ` + "true" + `)`
 
 type mixListText func(list string) string
 
