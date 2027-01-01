@@ -873,6 +873,7 @@ function PaletteDialog({
           ) : readFailed(search) && search.data === undefined ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={search.error}
                 message="Search failed."
                 onRetry={() => {
                   void search.refetch();
@@ -893,6 +894,7 @@ function PaletteDialog({
           ) : readFailed(projects) && needle !== "" ? (
             <div className="shrink-0 p-3">
               <QueryError
+                error={projects.error}
                 message="Could not load projects."
                 onRetry={() => {
                   void projects.refetch();

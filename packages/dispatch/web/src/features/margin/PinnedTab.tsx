@@ -97,6 +97,7 @@ export function PinnedTab({
       ))}
       {refused.length > 0 ? (
         <QueryError
+          errorControl={control}
           message={
             refused.every(({ hash }) => hash === asks?.hash)
               ? "Could not load this issue's asks."
@@ -106,7 +107,6 @@ export function PinnedTab({
             for (const read of refused) void read.refetch();
           }}
           reads={refused}
-          retryRef={control}
         />
       ) : !loading &&
         (asks === undefined || asks.kind === "current") &&

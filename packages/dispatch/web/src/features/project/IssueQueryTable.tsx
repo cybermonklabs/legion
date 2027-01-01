@@ -273,11 +273,11 @@ export function IssueQueryTable({
         <div className="any-pointer-coarse:[&_button]:min-h-11">
           <QueryError
             error={read.error}
+            errorControl={errorControl}
             message="Could not load issues."
             onRetry={() => void read.refetch()}
             reads={[read]}
             retryLabel="Retry loading issues"
-            retryRef={errorControl}
           />
         </div>
       ) : null}

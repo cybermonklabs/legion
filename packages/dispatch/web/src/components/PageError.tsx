@@ -62,12 +62,12 @@ export function PageError({
   return (
     <QueryError
       error={error}
+      errorControl={control}
       message={message}
       onRetry={() => {
         for (const read of refused) void read.refetch();
       }}
       reads={refused}
-      retryRef={control}
     />
   );
 }

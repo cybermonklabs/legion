@@ -20,12 +20,12 @@ export function SectionError({
   return (
     <QueryError
       error={error}
+      errorControl={control}
       message={message}
       onRetry={() => {
         for (const read of again) void read.refetch();
       }}
       reads={again}
-      retryRef={control}
     />
   );
 }

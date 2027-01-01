@@ -206,6 +206,7 @@ export function CreateIssueDialog({
           ) : null}
           {readFailed(projects) ? (
             <QueryError
+              error={projects.error}
               message="Could not load projects."
               onRetry={() => void projects.refetch()}
               reads={[projects]}

@@ -9,6 +9,7 @@ import { noAnswer, refusal } from "../__tests__/kept-page";
 import { watchScrolls } from "../__tests__/scroll-box";
 import { seeded } from "../__tests__/seeded";
 import { userOnFakeClock } from "../__tests__/user";
+import { notOfferedYetError } from "../api/client";
 import { usePageRead } from "../api/page-error";
 import { DispatchQueryClient } from "../api/query-client";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
@@ -103,6 +104,7 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
         await user.pointer({ keys: "[MouseLeft]", target: screen.getByRole("main") });
         act(() => control.focus());
         pressed = step.startsWith("presses") ? step : undefined;
+        given = false;
         saved ||= pressed === "presses Save";
         if (pressed !== undefined) await user.keyboard("{Enter}");
         await tick(300, 100);
@@ -121,12 +123,12 @@ async function wrongAfter(seed: number): Promise<string | undefined> {
       const after = document.activeElement;
       const stays = before?.isConnected === true;
       const landed = after !== document.body;
-      const replaced = screen.queryByRole("button", { name: /^Retry/ });
-      const handsOn = pressed !== undefined || (replaced !== null ? saved : given);
+      const error = screen.queryByText("Could not load this page.");
+      const handsOn = pressed !== undefined || given || (error !== null && saved);
       if (stays ? after !== before : landed !== handsOn) {
         return `seed ${seed}: ${taken.join(", ")}: ${before?.textContent} ${stays ? "stays" : "goes"}, ${JSON.stringify({ given, pressed, saved })}, and the focus is on ${focused()}`;
       }
-      if (!stays) given = landed && after === replaced;
+      if (!stays) given = landed && error?.parentElement?.contains(after) === true;
       const answered = step === "the read answers" || step === "the read is refused";
       if (answered && out === undefined) pressed = undefined;
     }
@@ -167,7 +169,7 @@ async function errorAfterSave() {
   act(() => screen.getByRole("button", { name: "Save" }).focus());
   await user.keyboard("{Enter}");
   await tick(300, 100);
-  await end(1, (read) => read.reject(refusal()));
+  await end(1, (read) => read.reject(notOfferedYetError()));
   expect(focused()).toBe("Retry");
   await act(async () => void client.invalidateQueries({ queryKey: KEY }));
   await tick(300, 100);
@@ -306,3 +308,154 @@ test("Retry that gets no answer keeps the press for the read that the page start
     realClock();
   }
 });
+
+const PLACES: Record<string, readonly [string, (error: ReactNode) => ReactNode]> = {
+  "the error's own link": [
+    "Back to inbox",
+    (error) => (
+      <main aria-label="Main content">
+        <section aria-label="Tokens">
+          <button type="button">New token</button>
+          {error}
+          <a data-error-link="" href="/">
+            Back to inbox
+          </a>
+        </section>
+      </main>
+    ),
+  ],
+  "the nearest control before it in its own part": [
+    "New token",
+    (error) => (
+      <main aria-label="Main content">
+        <button type="button">Pin</button>
+        <section aria-label="Tokens">
+          <button type="button">Help</button>
+          <button type="button">New token</button>
+          <input aria-label="Name" />
+          <input aria-label="Expires" type="checkbox" />
+          <button data-acts-at-once="" type="button">
+            Delete
+          </button>
+          {error}
+          <button type="button">Show more</button>
+        </section>
+      </main>
+    ),
+  ],
+  "its own part, where no control stands before it": [
+    "Tokens",
+    (error) => (
+      <main aria-label="Main content">
+        <button type="button">Pin</button>
+        <section aria-label="Tokens">
+          <input aria-label="Name" />
+          {error}
+          <button type="button">Show more</button>
+        </section>
+      </main>
+    ),
+  ],
+  "the nearest control before it in the main part": [
+    "Pin",
+    (error) => (
+      <main aria-label="Main content">
+        <button type="button">Pin</button>
+        {error}
+      </main>
+    ),
+  ],
+  "the main part, and never the sidebar": [
+    "Main content",
+    (error) => (
+      <>
+        <nav>
+          <a href="/agents">Agents</a>
+        </nav>
+        <main aria-label="Main content">{error}</main>
+      </>
+    ),
+  ],
+};
+
+function PlacedPage({
+  place,
+  read,
+}: {
+  readonly place: (error: ReactNode) => ReactNode;
+  readonly read: () => Promise<string>;
+}): ReactNode {
+  const client = useQueryClient();
+  const query = useQuery({ queryFn: read, queryKey: KEY });
+  const page = usePageRead(KEY, query);
+  const save = useKeyedWrite({
+    inline: true,
+    label: () => "Save",
+    method: "POST",
+    onSuccess: () => void client.invalidateQueries({ queryKey: KEY }),
+    write: async () => ({ id: "saved" }),
+  });
+  return place(
+    page.replaced ? (
+      <PageError message="Could not load this page." reads={[page]} />
+    ) : (
+      <button {...heldPress(save.isPending, () => save.mutate())} type="button">
+        Save
+      </button>
+    )
+  );
+}
+
+test.each(
+  Object.entries(PLACES).flatMap(([where, [name, place]]) =>
+    (["Save", "Retry"] as const).map((press) => [press, where, name, place] as const)
+  )
+)(
+  "once the read after %s is refused, the error draws no Retry and the focus goes to %s",
+  async (press, _where, name, place) => {
+    jest.useFakeTimers();
+    const stopFixup = emulateChromiumFocusFixup();
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const reads: ReturnType<typeof Promise.withResolvers<string>>[] = [];
+    const read = (): Promise<string> => {
+      const out = Promise.withResolvers<string>();
+      reads.push(out);
+      return out.promise;
+    };
+    const end = async (how: (out: (typeof reads)[number] | undefined) => void) => {
+      await act(async () => how(reads.at(-1)));
+      await tick(300, 100);
+    };
+    const view = render(
+      <QueryClientProvider client={client}>
+        <PlacedPage place={place} read={read} />
+      </QueryClientProvider>
+    );
+    const scrolled: unknown[] = [];
+    const stopWatching = watchScrolls(() => scrolled.push("scrolled"));
+    try {
+      await tick(0);
+      await end((out) => (press === "Retry" ? out?.reject(noAnswer()) : out?.resolve("Loaded")));
+      act(() => screen.getByRole("button", { name: press }).focus());
+      await userOnFakeClock().keyboard("{Enter}");
+      await tick(300, 100);
+      expect(reads).toHaveLength(2);
+      await end((out) => out?.reject(refusal()));
+      expect(screen.getByRole("alert")).toHaveTextContent("Could not load this page.");
+      expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+      const { activeElement: landing } = document;
+      expect(landing?.getAttribute("aria-label") ?? landing?.textContent).toBe(name);
+      expect(scrolled).toEqual([]);
+    } finally {
+      stopWatching();
+      disarm();
+      endPressOnLeaving();
+      endSavesOfPage();
+      view.unmount();
+      client.clear();
+      stopFixup();
+      realClock();
+    }
+  }
+);

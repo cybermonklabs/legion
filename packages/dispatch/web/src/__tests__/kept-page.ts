@@ -26,11 +26,26 @@ export function expectKept(what: string, control: Element, name: string): void {
 
 export const refusal = (): ApiError => new ApiError(403, { error: "You cannot read this" });
 
-export function expectReplaced(message: string): void {
+export function expectReplaced(message: string, { again = false } = {}): void {
   const alert = screen.getByText(message).closest<HTMLElement>('[role="alert"]');
   if (alert === null) throw new Error(`"${message}" stands in no alert`);
-  const retry = within(alert).getByRole("button", { name: "Retry" });
-  expect(focusedName(retry, "the error's Retry")).toBe("the error's Retry");
+  if (again) {
+    const retry = within(alert).getByRole("button", { name: "Retry" });
+    expect(focusedName(retry, "the error's Retry")).toBe("the error's Retry");
+    return;
+  }
+  expect(within(alert).queryByRole("button", { name: /^Retr/ })).toBeNull();
+  expectNothingActsAtOnce();
+  const { activeElement: focused } = document;
+  const region = alert.closest("[role='dialog'], main") ?? document.body;
+  const before =
+    focused !== null &&
+    (focused.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  expect(
+    before && region.contains(focused)
+      ? "before the error or around it"
+      : (focused?.outerHTML ?? "nothing").slice(0, 300)
+  ).toBe("before the error or around it");
 }
 
 export function expectNothingActsAtOnce(): void {

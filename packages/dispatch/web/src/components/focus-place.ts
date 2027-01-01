@@ -183,6 +183,7 @@ function walkBackInRegion(
   accept: (control: HTMLElement) => boolean = () => true
 ): HTMLElement | null {
   const { region, spots } = around;
+  if (way instanceof HTMLElement) return landAtError(way, region);
   if (!present(region)) return null;
   const drawn = drawnIn(region);
   const index = placeLeft({ ...around, element }, region, drawn);
@@ -194,10 +195,40 @@ function walkBackInRegion(
     const inPart = [...back, ...drawn.slice(index)].filter((control) => part.contains(control));
     landed = landFirstInSight(inPart.filter(isIdle)) ?? landFirstInSight(back.filter(isIdle));
   }
-  if (landed !== null) return landed;
+  return landed ?? stopOn(part, region);
+}
+
+function stopOn(part: HTMLElement, region: HTMLElement): HTMLElement | null {
   if (part === region) focusOwnStop(region);
   else stopAt(part);
   return document.activeElement === part ? part : null;
+}
+
+const ERROR_LINK = "[data-error-link]";
+
+function landAtError(line: HTMLElement, region: HTMLElement): HTMLElement | null {
+  if (!present(region) || !rendered(line)) return null;
+  const own = line.closest<HTMLElement>(PART);
+  const part = own !== null && region.contains(own) ? own : region;
+  const link = part.querySelector<HTMLElement>(ERROR_LINK);
+  if (link !== null && handTo(link)) return link;
+  const drawn = drawnIn(region);
+  const before = drawn.slice(0, countBefore(drawn, line)).reverse();
+  const clips = new Map<Element, boolean>();
+  return (
+    before.find(
+      (control) =>
+        part.contains(control) && isIdle(control) && inSightNow(control, clips) && handTo(control)
+    ) ?? stopOn(part, region)
+  );
+}
+
+function regionAround(element: Element): HTMLElement | null {
+  return (
+    element.closest<HTMLElement>(PRESS_REGION) ??
+    element.closest("main") ??
+    element.closest<HTMLElement>(SIDE_LANDMARK)
+  );
 }
 
 export function returnFromPlaceOf(
@@ -1074,10 +1105,11 @@ interface FocusGiven {
 }
 
 let focusGiven: FocusGiven | null = null;
-const wayBackOfError = new WeakMap<Element, "part" | "search">();
+const wayBackOfError = new WeakMap<Element, "part" | "search" | HTMLElement>();
 
-export function errorGoes(control: Element): void {
-  if (!wayBackOfError.has(control)) wayBackOfError.set(control, "search");
+export function errorGoes(control: Element, line: HTMLElement | null = null): void {
+  if (line !== null) wayBackOfError.set(control, line);
+  else if (!wayBackOfError.has(control)) wayBackOfError.set(control, "search");
 }
 
 function dropFocusGiven(): void {
@@ -1500,11 +1532,7 @@ function watchHeldControl(pressed: Element) {
     if (!active) return false;
     if (document.activeElement === control && control.isConnected) {
       if (control.matches(":disabled")) return place !== null || loss?.result === "pending";
-      const region =
-        control.closest<HTMLElement>(PRESS_REGION) ??
-        control.closest("main") ??
-        control.closest<HTMLElement>(SIDE_LANDMARK);
-      place = regionPlaceOf(region, control);
+      place = regionPlaceOf(regionAround(control), control);
       readOwner = focusLossOwnerOf(control);
       loss = null;
       return false;
@@ -2148,20 +2176,29 @@ function pressOfLostFocus(): ArmedPress | null {
   return causedByReader(lost) ? armed : null;
 }
 
+function landOnError(control: HTMLElement, outOfSight = false): HTMLElement | null {
+  if (!control.matches(FOCUSABLE)) {
+    const region = regionAround(control);
+    return region === null ? null : landAtError(control, region);
+  }
+  return (outOfSight ? focusNoScroll : landWhole)(control) ? control : null;
+}
+
 export function takeFocusOfReplaced(control: HTMLElement, replaced: FocusOfReplaced): void {
   if (lastFocused !== null && typedSinceSave.has(lastFocused.control)) {
     if (focusLost()) armed?.end();
     return;
   }
-  const landOn = replaced.outOfSight ? focusNoScroll : landWhole;
   const press = pressOfLostFocus();
   if (press !== null) {
-    if (landOn(control)) press.follow(control);
+    const landing = landOnError(control, replaced.outOfSight);
+    if (landing !== null) press.follow(landing);
     return;
   }
   const saves = savesOfPage;
   if (!(replaced.goes || focusOwed()) || !focusLost() || Date.now() > savesHoldUntil(saves)) return;
-  if (landOn(control)) noteFocusGiven(control, () => savesHoldUntil(saves));
+  const landing = landOnError(control, replaced.outOfSight);
+  if (landing !== null) noteFocusGiven(landing, () => savesHoldUntil(saves));
 }
 
 export function handFocusOn(
@@ -2208,7 +2245,8 @@ export function giveFocusBack(control: HTMLElement, answered: () => boolean): vo
   if (from?.control !== control) return;
   dropFocusGiven();
   if (document.activeElement !== control) return;
-  if (Date.now() > from.until() || !answered()) return;
+  const keepsLine = wayBackOfError.get(control) instanceof HTMLElement;
+  if (Date.now() > from.until() || !(keepsLine || answered())) return;
   readSight(from.sight);
   const unseen = from.sight.scrolls === null || !from.sight.seen;
   if (unseen && wayBackOfError.has(control)) wayBackOfError.set(control, "part");

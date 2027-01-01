@@ -28,6 +28,7 @@ import {
 import {
   ApiError,
   apiErrorMessage,
+  canReadAgain,
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
@@ -1649,7 +1650,7 @@ function ComposerSendStateSection({
     ) : (
       <OutlineRefusal
         message={readFailureText}
-        onRetry={rereadComment}
+        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
         reads={[ownRead(readFailure?.retrying === true, readFailure?.error, readFailure?.stateNow)]}
         retryLabel={outline.retry}
       />

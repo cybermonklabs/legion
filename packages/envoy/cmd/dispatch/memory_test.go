@@ -111,7 +111,7 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 }
 
 // coldReadShapeName names the admitted shape whose copies fill the cold-read cache in
-// TestColdReadCacheEvictionPlateaus. TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound
+// TestColdReadCacheEvictionPlateaus. TestStoredHeadingsStayWithinTheMemoryBound
 // uploads the same shape and checks the copies against that upload (requireSeededCopyIsTheUpload).
 const coldReadShapeName = "headings"
 
@@ -978,14 +978,7 @@ func requireFullMarginMemoryBound(t *testing.T, part fullMarginPart, want int) {
 			if part == fullMarginDelimiters {
 				requireLiveUploadSettles(t)
 			}
-			markdown, units, err := heaviestAdmitted(build)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if units != build.units {
-				t.Logf("the heaviest %s the limit admits: its count %d is stale, the search found %d; update the count in memory_shapes_test.go", build.name, build.units, units)
-			}
-			shape := admittedShape{name: build.name, markdown: markdown}
+			shape := requireAdmittedShape(t, build)
 			stored := fullMarginStoredCopy(t, shape)
 			noMarginDB, artifactID := stored.open(t)
 			dispatchSlots.reserve(t, 2)

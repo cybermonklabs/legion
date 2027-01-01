@@ -52,6 +52,7 @@ export function IssueLoadError({
       )}
       <Link
         className={`mt-4 inline-block text-sm font-medium underline ${linkText} ${linkHoverText}`}
+        data-error-link=""
         ref={control}
         to="/"
       >

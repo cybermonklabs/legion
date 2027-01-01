@@ -874,12 +874,12 @@ function ListReadFailed({
       tabIndex={focus ? -1 : undefined}
     >
       <QueryError
+        errorControl={control}
         message={message}
         onRetry={() => {
           for (const read of failed) void read.refetch();
         }}
         reads={failed}
-        retryRef={control}
       />
     </div>
   );

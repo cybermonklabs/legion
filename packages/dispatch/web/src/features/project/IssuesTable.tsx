@@ -451,17 +451,6 @@ export function IssuesTable({
     return drawn === null ? null : firstFocusableIn(drawn, () => true);
   });
   const errorControl = useErrorControl(replaced);
-  const retryRef = useCallback(
-    (retry: HTMLButtonElement | null) => {
-      const giveBack = errorControl(retry);
-      const handOn = retryLeft(retry);
-      return () => {
-        handOn?.();
-        giveBack?.();
-      };
-    },
-    [errorControl, retryLeft]
-  );
   // The bar gone with the focus (`SelectionBar`): the hand-off above (`landAtPlace`) puts the
   // focus itself, including where the table lists the issue marked last and its window has not
   // drawn that row (`drawRow` above, through `focusRow`), each landing against the box `fit`
@@ -751,11 +740,12 @@ export function IssuesTable({
         <div className={ERROR_LINE}>
           <QueryError
             error={replaced[0]?.error}
+            errorControl={errorControl}
             message={ISSUES_NOT_LOADED}
             onRetry={() => {
               for (const read of replaced) void read.refetch();
             }}
-            retryRef={retryRef}
+            retryRef={retryLeft}
             {...retryLoading("issues", replaced)}
           />
         </div>

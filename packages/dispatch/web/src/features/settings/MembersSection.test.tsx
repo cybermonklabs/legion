@@ -237,7 +237,7 @@ test("Next members keeps the focus through a read that is out for more than a mi
   await act(async () => page.reject(noAnswer()));
   await screen.findByRole("button", { name: "Retry" });
   await afterFrameAndTasks();
-  expectReplaced("Dispatch is starting");
+  expectReplaced("Dispatch is starting", { again: true });
   expect(button).not.toBeInTheDocument();
 });
 

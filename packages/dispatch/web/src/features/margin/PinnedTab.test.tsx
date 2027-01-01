@@ -7,11 +7,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { currentRead, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { accessSensitiveReads } from "../../api/event-refresh";
+import type { PageRead, ReadState } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -139,6 +140,35 @@ test("a pinned lifecycle event remains removable", async () => {
   try {
     await user.click(await screen.findByRole("button", { name: "Unpin" }));
     expect(removed).toEqual([2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  { offers: false, status: 422 },
+  { offers: true, status: 503 },
+])("Pinned asks that Dispatch answers with $status offer Retry: $offers", ({ offers, status }) => {
+  const failed: ReadState = {
+    error: new ApiError(status, { code: "TEST", error: "no" }),
+    kind: offers ? "failed" : "refused",
+    replaced: true,
+  };
+  const asks: PageRead = { ...currentRead, ...failed, stateNow: () => failed };
+  const view = render(
+    <PinnedTab
+      asks={asks}
+      conversations={[]}
+      events={[]}
+      onUnpin={() => {}}
+      onUnpinConversation={() => {}}
+      pinnedIds={[]}
+      reads={[asks]}
+    />
+  );
+  try {
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not load this issue's asks.");
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(offers ? 1 : 0);
   } finally {
     view.unmount();
   }

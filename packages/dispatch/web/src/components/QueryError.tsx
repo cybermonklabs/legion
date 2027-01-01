@@ -1,7 +1,19 @@
-import type { ReactNode, Ref } from "react";
+import {
+  type ReactNode,
+  type Ref,
+  type RefCallback,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { AGENT_LIST_REFILLING, isAgentListRefilling } from "../api/client";
-import { attach, type ButtonRead, ownRead, useReadButton } from "../hooks/read-button";
+import {
+  AGENT_LIST_REFILLING,
+  canReadAgain,
+  errorWorthRetry,
+  isAgentListRefilling,
+} from "../api/client";
+import { attach, type ButtonRead, ownRead, readOut, useReadButton } from "../hooks/read-button";
 import { useLastError } from "../hooks/useLastError";
 import { dangerText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { errorGoes } from "./focus-place";
@@ -12,6 +24,7 @@ export interface QueryErrorProps {
   children?: ReactNode;
   compact?: boolean;
   error?: unknown;
+  errorControl?: RefCallback<HTMLElement>;
   message: string;
   onRetry?: () => void;
   reads?: readonly ButtonRead[];
@@ -38,6 +51,7 @@ export function QueryError({
   children,
   compact = false,
   error,
+  errorControl,
   message,
   onRetry,
   reads,
@@ -50,23 +64,40 @@ export function QueryError({
 }: QueryErrorProps): ReactNode {
   const refilling = isAgentListRefilling(useLastError(error));
   const { props: reason, words } = useRefusal(refusal);
+  const sent = reads ?? [ownRead(retrying)];
+  const errors = [error, ...sent.map((read) => read.error)].filter((each) => each != null);
+  const helps = canReadAgain(errorWorthRetry(errors));
+  const [helped, setHelped] = useState(helps);
+  if (helped !== helps && !sent.some(readOut)) setHelped(helps);
+  const offersRetry = onRetry !== undefined && helped;
+  const line = useRef<HTMLDivElement>(null);
+  const withheld = useRef(false);
+  withheld.current = !helped;
   const retry = useReadButton({
     held: refusal !== null,
-    reads: reads ?? [ownRead(retrying)],
+    reads: sent,
     ref: (control) => {
       if (control === null) return undefined;
-      const detach = attach(retryRef, control);
+      const detachRetry = attach(retryRef, control);
+      const detachError = attach(errorControl, control);
       return () => {
-        if (reads !== undefined) errorGoes(control);
-        detach();
+        if (withheld.current) errorGoes(control, line.current);
+        else if (reads !== undefined) errorGoes(control);
+        detachRetry();
+        detachError();
       };
     },
     start: () => onRetry?.(),
     words: { busy: reads === undefined ? retryLabel : RETRYING, idle: retryLabel },
   });
+  useLayoutEffect(
+    () => (offersRetry || line.current === null ? undefined : attach(errorControl, line.current)),
+    [errorControl, offersRetry]
+  );
   return (
     <div
       className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${refilling ? textSecondaryOnSurface : tone}`}
+      ref={line}
       role={refilling || !alert ? undefined : "alert"}
     >
       {}
@@ -75,9 +106,9 @@ export function QueryError({
       ) : (
         <p className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""}`}>{message}</p>
       )}
-      {onRetry === undefined && children == null ? null : (
+      {!offersRetry && children == null ? null : (
         <span className="flex shrink-0 items-center gap-3">
-          {onRetry === undefined ? null : (
+          {!offersRetry ? null : (
             // biome-ignore lint/plugin/native-control: main's Retry, moved into a row with the caller's Discard; the shared Button is a 44 px link or a bordered control, which would change every write note
             <button
               aria-label={

@@ -365,6 +365,7 @@ export function AgentTokensSection(): ReactNode {
         );
   const callerRefusal = rights.replaced
     ? {
+        error: me.error,
         message: CALLER_UNREAD,
         onRetry: () => void me.refetch(),
         reads: [me],

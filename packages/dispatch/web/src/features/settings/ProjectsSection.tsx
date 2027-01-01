@@ -173,6 +173,7 @@ export function ProjectsSection(): ReactNode {
           {defaultsUnread ? (
             <div className="mt-4">
               <QueryError
+                error={defaults.error}
                 message="Couldn't load the default assignees."
                 onRetry={() => void defaults.refetch()}
                 reads={[defaultsRead]}
