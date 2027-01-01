@@ -978,7 +978,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     # Where the wait cannot list the template replay's Go closure, it takes the run's plan for that job
     # (ran_jobs): a cause outside the merge, such as Go's module proxy, fails no pull request whose run
     # skipped the job.
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], unknown=None)
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, rollback check or "
               "Go closure of the template replay.")
