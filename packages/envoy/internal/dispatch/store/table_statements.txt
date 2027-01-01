@@ -306,7 +306,7 @@ near_copy_checks event | each answer to the question whether a new issue is near
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then | until one table holds every delivery of a post, then INFRA-10496 deletes it
-outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it
+outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10496 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership
 person_answers view | each answer and each reply that a person gave to a question, with the time, for the list of a person's answers | from events, asks, comments, artifacts, issues
 podview_metric_cache observation | the last spend and the last turn of each session, as BigQuery answered them for the pod view
@@ -371,7 +371,7 @@ request_invocations event | each run of a command that named itself, so that its
 request_key_steps duty | the status changes that one request with a repeat key has already made, so that a later try goes on from them
 request_keys event | each request that carried a repeat key, and the answer that a repeat gets
 route_roster observation | the listener's last answer about which sessions are live
-route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster | until agent_sessions says it, then INFRA-10496 deletes it | into agent_sessions
+route_roster_session_projects view | the projects of the sessions in the listener's last answer | from route_roster
 schema_migrations event | the migrations that ran on this database
 search_coverage_counts view | how many items of each kind there are, with and without meaning numbers, by the first count | from embeddings, search_coverage_issues, artifact_versions, check_results, handoffs, components | until every reader uses search_upkeep_counts, then INFRA-10496 deletes it | into search_upkeep_counts
 search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-10496 deletes it | into search_upkeep_marks
@@ -412,10 +412,10 @@ server_process_version_forms actor | which short forms of older versions a proce
 server_processes actor | the server processes that run: build, start, last sign of life and what each can do
 session_history_complete duty | from which time on every person who used a session was recorded
 session_moves duty | each move of a session from one machine to another that is reserved or done
-session_owners link | each person whose broker token proved a session, and since when; the newest one is its owner | until agent_sessions says it, then INFRA-10496 deletes it | into agent_sessions
-session_projects view | the projects in which an act of a session was recorded | from events, artifacts, issue_sessions | until agent_sessions says it, then INFRA-10496 deletes it | into agent_sessions
-session_projects_filled duty | that the first filling of session_projects is done | until session_projects goes, then INFRA-10496 deletes it
-session_reached_projects link | the projects whose content a session can still hold, because its person lost the project or the listener named it while it was private | until agent_sessions says it, then INFRA-10496 deletes it | into agent_sessions
+session_owners link | each person whose broker token proved a session, and since when; the newest one is its owner
+session_projects view | the projects in which an act of a session was recorded | from events, artifacts, issue_sessions
+session_projects_filled duty | that the first filling of session_projects is done | until that filling is done in every database, then INFRA-10496 deletes it
+session_reached_projects link | the projects whose content a session can still hold, because its person lost the project or the listener named it while it was private
 session_titles view | the newest title of a session | from events | until agent_sessions says it, then INFRA-10496 deletes it | into agent_sessions
 session_tuple_marks duty | the sessions named by more than 200 links whose links still wait for the session's projects, and how far each is
 spec_check_results observation | the results of tests that CI reported for the checks of a repository's specification | until check_results holds its rows, then INFRA-10496 deletes it | into check_results
