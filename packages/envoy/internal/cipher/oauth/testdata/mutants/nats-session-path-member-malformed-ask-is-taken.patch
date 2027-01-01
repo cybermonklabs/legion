@@ -11,9 +11,9 @@
 @@ -22,7 +22,7 @@
  	switch {
  	case !asked:
- 		return "", nil
+ 		return "", "", nil
 -	case len(values) != 1 || values[0] != "true":
 +	case len(values) == 0:
- 		return "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
+ 		return "", "", oauth2.ErrInvalidRequest.WithHintf("Send %s=true exactly once to ask for the word member of the token's rights.", oauthwire.FormMember)
  	case decided.BindingID != "":
- 		logNoWord(ctx, decided.Session, "it is an actor's token, whose renewal cannot ask for the word")
+ 		return "", "it is an actor's token, whose renewal cannot ask for the word", nil

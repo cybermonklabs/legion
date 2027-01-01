@@ -1098,9 +1098,55 @@ var fetchBackoff = []time.Duration{5 * time.Second, 15 * time.Second, 30 * time.
 const gitFatalExit = 128
 
 var (
-	causeLine     = regexp.MustCompile(`(?:RPC failed; |unable to access '[^']*': )(.*)`)
+	rpcFailure    = regexp.MustCompile(`^error: RPC failed; (.*)`)
+	httpRefusal   = regexp.MustCompile(`^fatal: (?:repository '.*' not found|Authentication failed for '.*')$`)
+	streamCut     = regexp.MustCompile(`^(?:fatal: (?:early EOF|the remote end hung up unexpectedly|protocol error: bad pack header)|[a-z-]+: unexpected disconnect while reading sideband packet)$`)
 	statusFailure = regexp.MustCompile(`(?:^HTTP |The requested URL returned error: )(\d+)`)
 )
+
+func gitsOwnParts(stderr string) (own []string, fatal string) {
+	for line := range strings.SplitSeq(stderr, "\n") {
+		afterServer := false
+		for part := range strings.SplitSeq(line, "\r") {
+			if strings.HasPrefix(part, "remote:") {
+				afterServer = true
+				continue
+			}
+			if own = append(own, part); !afterServer && strings.HasPrefix(part, "fatal: ") {
+				return own, part
+			}
+		}
+	}
+	return own, ""
+}
+
+type gitReport struct {
+	cause                          string
+	caused, accessed, refused, cut bool
+}
+
+func readGitsReport(result Result) gitReport {
+	if result.trace != nil {
+		return result.trace.report(result.Stderr)
+	}
+	report := gitReport{refused: containsAny(result.Stderr, gitHubRefusals)}
+	own, fatal := gitsOwnParts(result.Stderr)
+	if httpRefusal.MatchString(fatal) {
+		return report
+	}
+	report.cut = slices.ContainsFunc(own, streamCut.MatchString)
+	if access := accessReport.FindStringSubmatch(fatal); access != nil {
+		report.cause, report.caused, report.accessed = access[1], true, true
+		return report
+	}
+	for _, part := range own {
+		if rpc := rpcFailure.FindStringSubmatch(part); rpc != nil {
+			report.cause, report.caused = rpc[1], true
+			return report
+		}
+	}
+	return report
+}
 
 var curlNetworkFailures = []string{
 	"Failed to connect to",
@@ -1121,25 +1167,18 @@ var curlNetworkFailures = []string{
 	"Error in the push function",
 }
 
-var streamCuts = []string{
-	"early EOF",
-	"unexpected disconnect while reading sideband packet",
-	"the remote end hung up unexpectedly",
-	"protocol error: bad pack header",
-}
-
 func transientCloneFailure(result Result) bool {
 	if result.TimedOut || result.ExitCode != gitFatalExit {
 		return false
 	}
-	cause := causeLine.FindStringSubmatch(result.Stderr)
-	if cause == nil {
-		return containsAny(result.Stderr, streamCuts)
+	report := readGitsReport(result)
+	if !report.caused {
+		return report.cut
 	}
-	if status := statusFailure.FindStringSubmatch(cause[1]); status != nil {
+	if status := statusFailure.FindStringSubmatch(report.cause); status != nil {
 		return transientStatus(status[1])
 	}
-	return containsAny(cause[1], curlNetworkFailures)
+	return containsAny(report.cause, curlNetworkFailures)
 }
 
 func transientStatus(status string) bool {
@@ -1147,21 +1186,23 @@ func transientStatus(status string) bool {
 	return err == nil && code <= 599 && httpoutage.Is(code)
 }
 
-var gitHubRefusals = []string{"Authentication failed", "Repository not found"}
+const gitHubNotFound = "Repository not found"
+
+var gitHubRefusals = []string{"Authentication failed", gitHubNotFound}
 
 func outsideVolumeFailure(result Result) bool {
-	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result.Stderr)
+	return result.TimedOut || result.ExitCode == gitFatalExit && gitOriginFailure(result)
 }
 
-func gitOriginFailure(stderr string) bool {
-	if containsAny(stderr, gitHubRefusals) {
+func gitOriginFailure(result Result) bool {
+	report := readGitsReport(result)
+	if report.refused {
 		return true
 	}
-	cause := causeLine.FindStringSubmatch(stderr)
-	if cause == nil {
-		return containsAny(stderr, streamCuts)
+	if !report.caused {
+		return report.cut
 	}
-	return statusFailure.MatchString(cause[1]) || containsAny(cause[1], curlNetworkFailures)
+	return statusFailure.MatchString(report.cause) || containsAny(report.cause, curlNetworkFailures)
 }
 
 func containsAny(text string, needles []string) bool {

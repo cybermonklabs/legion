@@ -1,9 +1,7 @@
 // Package topology declares JetStream stores of Envoy's hub, each with its consumers and the
-// source of its settings (Declared). A serving program makes four of them for itself where the
-// hub lacks them and its ENVOY_STREAMS_OPERATOR_MADE is unset: the listener its state bucket, the
-// webhook listener the CI events stream with ClickHouse's durable and the merge-state bucket, and
-// Dispatch the webhook redelivery bucket. Each call to Declared returns fresh values that callers
-// may change.
+// source of its settings (Declared). Where ENVOY_STREAMS_OPERATOR_MADE is unset, serving programs
+// can make their own stores if the hub lacks them. Each call to Declared returns fresh values that
+// callers may change.
 //
 // The hub grant is built from this table; keep the stream declarations independent of bus and
 // natsgrant.
@@ -18,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // The names of the stores the table declares.
@@ -55,6 +54,8 @@ const (
 	// WebhookRedeliveryBucket holds the cursor and records of Dispatch's sweep of the GitHub App
 	// webhook's failed deliveries (internal/dispatch/redeliver), for GitHub's three-day horizon.
 	WebhookRedeliveryBucket = "envoy_webhook_redelivery"
+	// WebhookHandledBucket retains delivery digests, handling state and pending CI publication IDs.
+	WebhookHandledBucket = "envoy_webhook_handled"
 	// PresenceBucket holds each session instance's presence under the key <sid>.<instance>, removed
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
@@ -68,6 +69,24 @@ const RecoveryMetadataPrefix = "envoy_recovery."
 // ListenerStateMaxAge is how long ListenerStateBucket keeps a record after its last write. The
 // listener opens the bucket with it too (cmd/listener), whichever of the two makes the bucket.
 const ListenerStateMaxAge = 20 * time.Minute
+
+// WebhookHandledMaxAge is the interval in which HTTP and queue readers share completed delivery IDs.
+const WebhookHandledMaxAge = 72 * time.Hour
+
+// WebhookHandledMaxBytes bounds each file replica of WebhookHandledBucket.
+const WebhookHandledMaxBytes = 25 << 30
+
+// WebhookHandledConfig returns the bucket settings for both operator and listener provisioning.
+func WebhookHandledConfig(replicas int) *nats.KeyValueConfig {
+	return &nats.KeyValueConfig{
+		Bucket:   WebhookHandledBucket,
+		History:  1,
+		TTL:      WebhookHandledMaxAge,
+		Storage:  nats.FileStorage,
+		Replicas: replicas,
+		MaxBytes: WebhookHandledMaxBytes,
+	}
+}
 
 const measureSubjects = "envoy-measure.>"
 
@@ -83,7 +102,22 @@ type Store struct {
 	Owner     string
 	Source    string
 	Limit     *ByteLimit
+	Global    Global
 }
+
+// Global is the store's place in $G, the one account of a hub that has no accounts of its own yet.
+type Global int
+
+const (
+	// NotInGlobal is a store that waits for the hub's accounts. A topology run whose login is in $G makes
+	// none of it, unless its deployment names it, since a store made there stays there.
+	NotInGlobal Global = iota
+	// NewInGlobal is a store that a program in $G needs and that no hub has held yet: every topology run
+	// makes it.
+	NewInGlobal
+	// StandsInGlobal is a store that hubs hold in $G: every topology run makes it where it is missing.
+	StandsInGlobal
+)
 
 type Consumer struct {
 	Config nats.ConsumerConfig
@@ -121,6 +155,43 @@ type Reading struct {
 	Source      string
 	Query       string
 	EvaluatedAt time.Time
+}
+
+func webhookHandledLimit() *ByteLimit {
+	rate := Reading{
+		Value:       "123.322",
+		Source:      FromModel,
+		Query:       "(71 hours at 395,451 deliveries/hour across both relays plus one hour at 1,080 deliveries/s) / 259,200 s, rounded up. The measured peak is Cloud Monitoring run.googleapis.com/request_count (successful responses), dispatch://INFRA-7179/comment/1d02d612-c25f-4f7f-ba5f-afab8c96bd36. Charge both record types for every delivery.",
+		EvaluatedAt: time.Unix(1798688790, 0).UTC(),
+	}
+	return &ByteLimit{
+		Loads: []Load{
+			{
+				Kind: "GitHub or Slack delivery",
+				Size: Reading{
+					Value:       "362",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on a three-member NATS 2.15.4 cluster using the repeat guard: GitHub retryable record with both CI publication IDs and a 19-digit compare-and-set revision. The largest Slack record measured 209 bytes.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+			{
+				Kind: "GitHub check_run readiness claim",
+				Size: Reading{
+					Value:       "220",
+					Source:      FromModel,
+					Query:       "Change in JetStream stream state bytes on the same cluster: retryable readiness record with a 19-digit compare-and-set revision.",
+					EvaluatedAt: rate.EvaluatedAt,
+				},
+				Rate: rate,
+			},
+		},
+		Multiplier: 1,
+		Budget:     WebhookHandledMaxAge,
+		Fill:       0.7,
+		Source:     "dispatch://INFRA-7056/spec@v40, R3 and the one-hour flood; 18,603,642,222 bytes per replica at the modeled load fit below 70% of 25 GiB. Discard new keeps existing records until they age out.",
+	}
 }
 
 func ciEventsLimit() *ByteLimit {
@@ -166,7 +237,7 @@ func ciEventsLimit() *ByteLimit {
 
 func Declared() []Store {
 	intake := Intake(IntakeCopies)
-	return []Store{
+	return append([]Store{
 		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   ListenerStateBucket,
@@ -177,6 +248,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-557",
 			Source: "cybermonklabs/legion#2404 at 27931d48, cmd/listener/lease_bucket.go, ensureAgedBucket and listenerStateMaxAge",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -189,6 +261,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -199,6 +272,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8492",
 			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -209,6 +283,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-6179",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -219,6 +294,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-10021",
 			Source: "internal/bus/privacy_answer.go, Dispatch's stored privacy answer",
+			Global: NewInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -249,6 +325,7 @@ func Declared() []Store {
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/artifact/github-design-md, 5.4 item 2; the byte limit is Limit's",
 			Limit:  ciEventsLimit(),
+			Global: StandsInGlobal,
 		},
 		intake[0],
 		intake[1],
@@ -261,6 +338,7 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-8494",
 			Source: "internal/mergestate/bound.go, Open: file storage, no age, and an age the hub holds set back to none",
+			Global: StandsInGlobal,
 		},
 		{
 			Bucket: &nats.KeyValueConfig{
@@ -272,18 +350,22 @@ func Declared() []Store {
 			},
 			Owner:  "dispatch://INFRA-7173",
 			Source: "internal/dispatch/redeliver/sweep.go, OpenState and its retention of 72 hours",
+			Global: StandsInGlobal,
+		},
+		{
+			Bucket: WebhookHandledConfig(3),
+			Owner:  "dispatch://INFRA-7056",
+			Source: "cmd/listener/intake_repeats.go, completed webhook IDs shared by HTTP and queue replay",
+			Limit:  webhookHandledLimit(),
+			Global: NewInGlobal,
 		},
 		{
 			Stream: presenceStream(),
 			Owner:  "dispatch://INFRA-7053",
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
+			Global: StandsInGlobal,
 		},
 		SessionRecords(),
-		{
-			Stream: waitingItemsStream(),
-			Owner:  "dispatch://INFRA-10021",
-			Source: "WaitingItemsBucket's comment; the byte limit is about three days of everything that the notification stream takes, at the 16,823 bytes a second of deploy/README.md, Waiting-items store",
-		},
 		{
 			Stream: &nats.StreamConfig{
 				Name:       CICopiesStream,
@@ -313,6 +395,7 @@ func Declared() []Store {
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-3663/ask/b4cc56c7-e2ce-4ac4-ab23-bcf38799cb13; capacity based on the measured peak 12-hour mix and public fixtures",
+			Global: StandsInGlobal,
 		},
 		{
 			Stream: &nats.StreamConfig{
@@ -343,8 +426,9 @@ func Declared() []Store {
 			}},
 			Owner:  "dispatch://INFRA-3663",
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
+			Global: StandsInGlobal,
 		},
-	}
+	}, fanoutStores()...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -379,7 +463,8 @@ func (s Store) Config() nats.StreamConfig {
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
 	case "KV_" + PrivateProjectsBucket,
-		"KV_" + SessionRecordsBucket:
+		"KV_" + SessionRecordsBucket,
+		"KV_" + native.FanoutBucket:
 		return true
 	}
 	return false

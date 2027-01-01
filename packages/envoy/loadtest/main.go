@@ -106,8 +106,7 @@ func init() {
 			name:     "accesslog",
 			synopsis: "[flags]",
 			description: "each route's offered and completed counts, p50, p95 and p99 of its lines' judged\n" +
-				"time (first_byte_ms where present, else elapsed_ms, with GET /api/v1/projects/{key}/artifacts\n" +
-				"always using elapsed_ms), the count of 1 s or more and the 5xx\n" +
+				"time (first_byte_ms where present, else elapsed_ms), the count of 1 s or more and the 5xx\n" +
 				"count (status 500 or more, or aborted=true) from Dispatch's\n" +
 				"access log, or under -issue-list or a mix of its forms the issue list's report;\n" +
 				"-judge holds each to the read limits and exits 1 on a route that fails",
@@ -155,7 +154,7 @@ func init() {
 		{
 			name:        "refs-fetch",
 			synopsis:    "[flags]",
-			description: "write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)",
+			description: "write a TSV of each page of every seeded issue's references (status, ETag, sha256, bytes)",
 			run:         runRefsFetch,
 		},
 		{
@@ -167,7 +166,7 @@ func init() {
 		},
 		{
 			name: "read-limits-verdict",
-			synopsis: "-summary FILE -latency FILE -mix FILE -readers FILE -routes-v1 FILE -routes-v2 FILE " +
+			synopsis: "-summary FILE -latency FILE -mix FILE -readers FILE -routes-v2 FILE " +
 				"[-subscribers judged|reported]",
 			description: "check delivered request counts and server latency against the read limits",
 			detail:      readLimitsVerdictHelp,

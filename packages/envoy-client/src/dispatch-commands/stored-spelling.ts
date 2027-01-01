@@ -5,6 +5,7 @@ import {
   runOf,
   typedFenceBrace,
 } from "@legion/contracts";
+import { cutText } from "@legion/contracts/text-cut";
 import { sameAttributeValue, type TypedOpener, typedOpenerAt } from "../typed-block-opener";
 
 interface HeadedOpener extends TypedOpener {
@@ -515,7 +516,7 @@ const STORED_TEXT_PRINTED = 2000;
 
 function storedTextPrinted(stored: string): { readonly text: string; readonly cut: string } {
   if (stored.length <= STORED_TEXT_PRINTED) return { text: stored, cut: "" };
-  const head = stored.slice(0, STORED_TEXT_PRINTED);
+  const head = cutText(stored, STORED_TEXT_PRINTED);
   const lastLineFeed = head.lastIndexOf("\n");
   const text = lastLineFeed === -1 ? head : head.slice(0, lastLineFeed + 1);
   return {

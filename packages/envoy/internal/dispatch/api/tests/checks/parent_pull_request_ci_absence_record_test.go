@@ -19,7 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -31,8 +31,8 @@ var parentAbsenceNoRepoChecks = apitest.CheckStatesBlock("na", apitest.CiCheckOr
 // parentAbsenceAbsent is a check whose CI record proves its job absent and holds no fallback it
 // counts there, at every reader.
 var parentAbsenceAbsent = matrixAnswers{
-	route:   "subject " + stateLine(stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseAbsent}),
-	settler: "state " + stateLine(stateAt{state: "no", reason: "no_result", ciCase: core.CiCaseAbsent}),
+	route:   "subject " + stateLine(stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseAbsent}),
+	settler: "state " + stateLine(stateAt{state: "no", reason: "no_result", ciCase: checkkit.CiCaseAbsent}),
 	gate:    "failing",
 }
 
@@ -211,7 +211,7 @@ func TestTheResultsRouteFindsAFallbackSupersededUnderTheParentsKeyThroughItsLook
 			r.records.armBeforeRead(func(ctx context.Context) {
 				once.Do(func() {
 					if _, err := r.Database.Pool.Exec(ctx, `update check_results set ci_superseded = $3, ci_superseding_run_id = 912
-						where id in ($1::uuid, $2::uuid)`, id, control, int16(core.CiSupersededFailureForTest)); err != nil {
+						where id in ($1::uuid, $2::uuid)`, id, control, int16(checkkit.CiSupersededFailureForTest)); err != nil {
 						t.Errorf("mark the results superseded: %v", err)
 					}
 				})

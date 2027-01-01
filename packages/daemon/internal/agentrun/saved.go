@@ -19,51 +19,65 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
 const lateReceipt = "historical"
 
 type savedRequest struct {
-	key      string
-	path     string
-	content  json.RawMessage
-	request  launcherwire.SavedRequest
-	savedAt  time.Time
-	answered bool
-	refused  bool
-	answer   launcherwire.SavedAnswer
-	receipt  string
+	key        string
+	path       string
+	request    launcherwire.SavedRequest
+	savedAt    time.Time
+	earlier    bool
+	unreadable error
+	failure    error
+	kept       bool
+	answered   bool
+	refused    bool
+	answer     launcherwire.SavedAnswer
+	receipt    string
 }
 
-func (s savedRequest) unsentReport() bool {
-	_, wait := s.request.(launcherwire.SavedWait)
-	return !wait && !s.answered
+func (s savedRequest) unsent() bool {
+	_, report := s.request.(launcherwire.SavedReport)
+	return report && !s.answered && !s.earlier && !errors.Is(s.failure, ErrNoLogin)
 }
 
-// UnsentReports counts the reports in a directory of saved requests that have no final answer. It
-// counts a file that cannot be read too. answered has the keys of those whose answer the caller knows,
-// also when it is not on the disk. A directory that is not there holds none.
-func UnsentReports(directory string, answered map[string]bool) (unsent int, err error) {
+func (s savedRequest) undecided() bool { return s.unsent() && !errors.Is(s.failure, ErrNotYet) }
+
+func (s savedRequest) countsNot() bool {
+	return s.receipt == lateReceipt || s.refused || s.earlier && !s.answered
+}
+
+// UnsentReports names the reports in a directory of saved requests that the run whose login was made at
+// loginMade saved, and that have no final answer. A file that cannot be read is no report, because nobody can
+// send it. A directory that is not there holds none.
+func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire.SavedReport, err error) {
 	keys, err := savedKeys(directory)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	for _, key := range keys {
-		if answered[key] {
-			continue
-		}
 		if _, err := readSaved(directory, key+launcherwire.SavedAnswerSuffix); err == nil {
 			continue
 		}
-		data, _ := readSaved(directory, key+launcherwire.SavedRequestSuffix)
+		data, err := readSaved(directory, key+launcherwire.SavedRequestSuffix)
+		if OutOfReach(err) {
+			return nil, fmt.Errorf("read the saved request %s: %w", key, err)
+		}
 		request, _ := launcherwire.DecodeSavedRequest(data)
-		if _, wait := request.(launcherwire.SavedWait); !wait {
-			unsent++
+		if report, is := request.(launcherwire.SavedReport); is && !report.SavedAt.Before(loginMade) {
+			report.Key = key
+			unsent = append(unsent, report)
 		}
 	}
 	return unsent, nil
+}
+
+// OutOfReach says that a file could not be read now, which says nothing about the file.
+func OutOfReach(err error) bool {
+	return errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
 }
 
 func (r *runner) savedKeys() ([]string, error) { return savedKeys(r.settings.Saved) }
@@ -94,20 +108,17 @@ func (r *runner) savedRequests() (requests []savedRequest, all bool) {
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM) {
+		if OutOfReach(err) {
 			r.log.Error("a saved request cannot be read now", "key", key, "error", err)
 			all = false
 			continue
 		}
 		if err != nil {
-			if request, err = r.unreadable(key, err); err != nil {
-				r.log.Error("nobody can hear of a saved request that cannot be read", "key", key, "error", err)
-				all = false
-				continue
-			}
+			request = r.notReadable(key, err)
 		}
 		requests = append(requests, request)
 	}
+	slices.SortStableFunc(requests, func(a, b savedRequest) int { return a.savedAt.Compare(b.savedAt) })
 	return requests, all
 }
 
@@ -121,10 +132,10 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	if err != nil {
 		return savedRequest{}, err
 	}
-	saved := savedRequest{key: key, path: path, content: data, request: request}
+	saved := savedRequest{key: key, path: path, request: request}
 	switch request := request.(type) {
 	case launcherwire.SavedReport:
-		saved.savedAt = request.SavedAt
+		saved.savedAt, saved.earlier = request.SavedAt, request.SavedAt.Before(r.settings.LoginMade)
 	case launcherwire.SavedWait:
 		saved.savedAt = request.SavedAt
 	}
@@ -132,19 +143,29 @@ func (r *runner) savedRequest(key string) (savedRequest, error) {
 	return saved, nil
 }
 
-func (r *runner) unreadable(key string, cause error) (savedRequest, error) {
-	saved := savedRequest{key: key, path: filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix)}
-	var err error
-	saved.content, err = json.Marshal(shimwire.UnreadableReport{File: saved.path, Error: cause.Error()})
+func (r *runner) notReadable(key string, cause error) savedRequest {
+	saved := savedRequest{key: key, path: filepath.Join(r.settings.Saved, key+launcherwire.SavedRequestSuffix), unreadable: cause}
 	r.readAnswer(&saved)
 	if !saved.answered {
 		r.log.Error("a saved request cannot be read", "key", key, "error", cause)
 	}
-	return saved, err
+	return saved
+}
+
+// try is what came of the last send of a report. The answer counts from here on, also while the disk does not
+// take it.
+type try struct {
+	answer launcherwire.SavedAnswer
+	err    error
 }
 
 func (r *runner) readAnswer(saved *savedRequest) {
 	answer, err := r.savedAnswer(saved.key)
+	saved.kept = err == nil
+	if last, tried := r.tries.Load(saved.key); tried && !saved.kept {
+		answer, saved.failure = last.(try).answer, last.(try).err
+		err = saved.failure
+	}
 	if err != nil {
 		return
 	}
@@ -216,17 +237,19 @@ func (r *runner) holdsBack(key string) bool {
 	if err != nil {
 		return !errors.Is(err, os.ErrNotExist)
 	}
-	_, wait := request.request.(launcherwire.SavedWait)
+	if _, wait := request.request.(launcherwire.SavedWait); !wait {
+		return request.undecided()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !wait || !r.untaken[key]
+	return !r.untaken[key]
 }
 
 func (r *runner) forwardSaved(ctx context.Context, waits bool) (left bool) {
 	requests, all := r.savedRequests()
 	left = !all
 	for _, request := range requests {
-		if _, wait := request.request.(launcherwire.SavedWait); wait != waits || request.answered {
+		if _, wait := request.request.(launcherwire.SavedWait); wait != waits || request.kept || request.earlier {
 			continue
 		}
 		if _, err := r.forward(ctx, request); err != nil {
@@ -244,21 +267,31 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 	}
 	var status int
 	var body string
-	saved, wait := request.request.(launcherwire.SavedWait)
-	if wait {
+	wait := false
+	switch saved := request.request.(type) {
+	case launcherwire.SavedReport:
+		if !request.answered {
+			request.answer, request.failure = r.sendReport(ctx, request.key, saved)
+		}
+		status, body, err = request.answer.Status, request.answer.Body, request.failure
+	case launcherwire.SavedWait:
+		wait = true
 		status, body, err = r.daemon.DeclareWait(ctx, saved)
 		if untaken := errors.Is(err, ErrWaitNotTaken); untaken || ctx.Err() == nil {
 			r.mu.Lock()
 			r.untaken[request.key] = untaken
 			r.mu.Unlock()
 		}
-	} else {
-		status, body, err = r.daemon.SendReport(ctx, request.key, request.content)
+	default:
+		status, body, err = unreadableAnswer(request)
 	}
 	refused := err == nil && !wait && status/100 != 2
 	if refused {
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
+		}
+		if r.journal == nil { // Only a journal can owe it to the agent, so the disk gets no answer yet.
+			return request.answer, nil
 		}
 		err = r.failure(r.journal.Owe(refusalMessage(request.key), legionacp.ActorLegion))
 	}
@@ -266,6 +299,9 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 		return launcherwire.SavedAnswer{}, err
 	}
 	answer = launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}
+	if !request.answer.At.IsZero() {
+		answer.At = request.answer.At
+	}
 	first, err := r.saveAnswer(request.key, answer)
 	if err == nil && !first {
 		return r.savedAnswer(request.key)
@@ -277,6 +313,26 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 		r.mu.Unlock()
 	}
 	return answer, err
+}
+
+func (r *runner) sendReport(ctx context.Context, key string, report launcherwire.SavedReport) (launcherwire.SavedAnswer, error) {
+	status, body, err := r.dispatch.Send(ctx, key, report)
+	if errors.Is(err, ErrNoLogin) && !r.isClosing() {
+		err = errors.New(err.Error())
+	}
+	answer := launcherwire.SavedAnswer{Status: status, Body: body, At: time.Now().UTC().Truncate(time.Second)}
+	r.tries.Store(key, try{answer, err})
+	if err == nil {
+		r.log.Info("a saved report has its final answer", "key", key, "issue", report.Issue, "attempt", report.Attempt, "launch", report.Launch, "status", status)
+	}
+	return answer, err
+}
+
+func unreadableAnswer(request savedRequest) (status int, body string, err error) {
+	said, err := json.Marshal(map[string]string{
+		"code": "SAVED_REPORT_NOT_READABLE", "error": fmt.Sprintf("the launcher cannot read this file: %v", request.unreadable),
+	})
+	return http.StatusBadRequest, string(said), err
 }
 
 func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first bool, err error) {
@@ -315,12 +371,12 @@ func (r *runner) saveAnswer(key string, answer launcherwire.SavedAnswer) (first 
 	return true, dir.Sync()
 }
 
-func (r *runner) lateReport(launch journal.Launch) (path string) {
+func (r *runner) earlierReport(launch journal.Launch) (path string) {
 	requests, _ := r.savedRequests()
 	var newest time.Time
 	for _, request := range requests {
 		report, _ := request.request.(launcherwire.SavedReport)
-		if request.receipt == lateReceipt && report.Attempt == launch.Attempt && report.Launch < launch.Number && !request.savedAt.Before(newest) {
+		if request.countsNot() && report.Attempt == launch.Attempt && report.Launch < launch.Number && !request.savedAt.Before(newest) {
 			path, newest = request.path, request.savedAt
 		}
 	}
@@ -334,9 +390,12 @@ func (r *runner) dropSaved() {
 	counts[""] = len(counts) > 0
 	for _, request := range requests {
 		report, _ := request.request.(launcherwire.SavedReport)
-		stays := (request.receipt == lateReceipt || request.refused) && !counts[report.Attempt] &&
+		stays := request.countsNot() && !counts[report.Attempt] &&
 			(launch.Attempt == "" || report.Attempt == "" || launch.Attempt == report.Attempt)
-		if stays || !request.answered || r.unheard(request, counts) || !r.journal.Given(request.key) {
+		if _, wait := request.request.(launcherwire.SavedWait); wait && !request.answered {
+			continue
+		}
+		if stays || !request.earlier && (!request.answered || !r.journal.Given(request.key)) {
 			continue
 		}
 		answer := strings.TrimSuffix(request.path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix

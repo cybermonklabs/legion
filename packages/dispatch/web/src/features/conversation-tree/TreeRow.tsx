@@ -34,6 +34,7 @@ import {
 } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
+import { ROW_ATTRIBUTE } from "./row-name";
 import { TreeAnswer, TreeOptions } from "./TreeAnswer";
 import { type BulletAct, type BulletItem, TreeBulletMenu } from "./TreeBulletMenu";
 import { TreeMentionFailures } from "./TreeMentionFailures";
@@ -108,8 +109,6 @@ export interface TreeRowProps {
   readonly menuOpen: boolean;
   readonly menuItems: readonly BulletItem[];
 }
-
-export const ROW_ATTRIBUTE = "data-tree-row";
 
 export function rowDomId(id: string): string {
   return `tree-row-${id.replaceAll("/", "-")}`;

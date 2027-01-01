@@ -61,7 +61,10 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA,BETA}"},
 		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, true}, "- - - {ALPHA}"},
 		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA}"},
-		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: true, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA}"},
+		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: []string{"BETA"}, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA,BETA}"},
+		{"a limited member's token that lost its only project", []SessionUse{{Person: "carol", Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "- - carol {ALPHA}"},
+		{"a limited member's token that lost one of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "BETA broker carol {ALPHA,BETA}"},
+		{"a full member's token whose lost project the row lacks", []SessionUse{dave, {Person: "dave", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}}}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
 		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
 		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
 		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
@@ -283,7 +286,7 @@ func TestAFirstUseHeldOpenIsEndedByItsTransactionLimit(t *testing.T) {
 			if limits != row.want {
 				t.Errorf("the transaction of the use runs under the limits %q, want %q", limits, row.want)
 			}
-			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is("25P04") || ctx.Err() != nil || !conn.IsClosed() {
+			if _, err := held.Exec(ctx, `select pg_sleep(10)`); !ReadSQLState(err).Is(TransactionTimeout) || ctx.Err() != nil || !conn.IsClosed() {
 				t.Fatalf("the held transaction ended with %v (caller's context: %v, connection closed: %t), want its transaction_timeout (25P04) under a live context to close it", err, ctx.Err(), conn.IsClosed())
 			}
 			_ = held.Rollback(ctx)
@@ -384,23 +387,23 @@ func TestTheRowKeepsWhoUsedTheSessionWithoutAList(t *testing.T) {
 	listed := []string{"SEEDA", "SEEDB"}
 	for _, step := range []struct {
 		session, person string
-		projects        []string
-		lost, broker    bool
+		projects, lost  []string
+		broker          bool
 		want            string
 	}{
-		{"new", "dave", listed, false, true, "{}"},
-		{"new", "dave", nil, false, true, "{dave}"},
-		{"new", "erin", listed, false, false, "{dave}"},
-		{"new", "erin", nil, true, true, "{dave}"},
-		{"new", "erin", nil, false, false, "{dave,erin}"},
-		{"new", "", nil, false, false, `{"",dave,erin}`},
-		{"new", "dave", nil, false, false, `{"",dave,erin}`},
-		{"new-by-nobody", "", nil, false, false, `{""}`},
-		{"new-by-a-lost-list", "dave", nil, true, true, "{}"},
-		{"new-by-a-lost-list", "erin", nil, true, true, "{}"},
-		{"from-before", "dave", listed, false, false, "nothing recorded"},
-		{"from-before", "dave", nil, true, true, "nothing recorded"},
-		{"from-before", "dave", nil, false, false, "{dave}"},
+		{"new", "dave", listed, nil, true, "{}"},
+		{"new", "dave", nil, nil, true, "{dave}"},
+		{"new", "erin", listed, nil, false, "{dave}"},
+		{"new", "erin", nil, listed, true, "{dave}"},
+		{"new", "erin", nil, nil, false, "{dave,erin}"},
+		{"new", "", nil, nil, false, `{"",dave,erin}`},
+		{"new", "dave", nil, nil, false, `{"",dave,erin}`},
+		{"new-by-nobody", "", nil, nil, false, `{""}`},
+		{"new-by-a-lost-list", "dave", nil, listed, true, "{}"},
+		{"new-by-a-lost-list", "erin", nil, listed, true, "{}"},
+		{"from-before", "dave", listed, nil, false, "nothing recorded"},
+		{"from-before", "dave", nil, listed, true, "nothing recorded"},
+		{"from-before", "dave", nil, nil, false, "{dave}"},
 	} {
 		if _, err := RecordSessionUse(t.Context(), database.Pool, SessionUse{Session: step.session, Person: step.person, Projects: step.projects, Lost: step.lost, Broker: step.broker}); err != nil {
 			t.Fatal(err)

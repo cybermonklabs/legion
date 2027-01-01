@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import dedupeKeys from "../fixtures/dedupe-keys.json";
 import { dedupeKeyNamesItsEvent, EnvelopeSchema } from "./envelope";
+import { isSubjectToken } from "./envoy-native-subjects";
 import {
   dispatchDocumentSubject,
   ghostWisprSubject,
@@ -201,6 +202,30 @@ describe("sanitizeSubjectSegment", () => {
     expect(sanitizeSubjectSegment("my ci.yml")).toBe("my_ci_yml");
     expect(sanitizeSubjectSegment("a\tb\rc\nd")).toBe("a_b_c_d");
     expect(sanitizeSubjectSegment("feat/*>")).toBe("feat/__");
+  });
+
+  test("writes each character no subject token holds as an underscore, and every other as it is", () => {
+    const wrong: string[] = [];
+    for (let code = 0; code <= 0x10ffff; code++) {
+      const character = String.fromCodePoint(code);
+      const segment = sanitizeSubjectSegment(`a${character}b`);
+      const want = isSubjectToken(character) ? `a${character}b` : "a_b";
+      if (segment !== want || !isSubjectToken(segment)) wrong.push(`U+${code.toString(16)}`);
+    }
+    expect(wrong).toEqual([]);
+    for (const character of [
+      "\u0000",
+      "\u007f",
+      "\u0085",
+      "\u00a0",
+      "\u2028",
+      "\u3000",
+      "\ud800",
+    ]) {
+      expect(sanitizeSubjectSegment(character)).toBe("_");
+    }
+    expect(sanitizeSubjectSegment("\ufffd𝔸é")).toBe("\ufffd𝔸é");
+    expect(sanitizeSubjectSegment("")).toBe("");
   });
 });
 

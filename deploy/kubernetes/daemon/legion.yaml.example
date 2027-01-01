@@ -69,7 +69,6 @@ dispatch_token_broker: true           # required beside dispatch_url: the daemon
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
-# private_name_rules_file: ./private-name-rules.toml  # the gitleaks rule file every role's leak guard runs
 
 projects:
   WIDGETS: {}                          # each Dispatch project the daemon runs; it names no
@@ -77,11 +76,8 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   production_check: tester         # optional: who works the production check a merge closing
-  #                                    # one of this project's issues opens: tester (the default,
-  #                                    # and what a project that names no key gets) runs the check
-  #                                    # as the tester; off opens none. The key decides the checks
-  #                                    # opened after a load, never one already open
+  #   production_check: tester         # legacy key accepted and ignored. Define post-merge
+  #                                    # checks in the issue's Verification document.
   #   review_on_github: approve         # optional: approve (default) submits APPROVE or REQUEST_CHANGES.
   #                                    # comment submits COMMENT. In both modes the Dispatch task
   #                                    # report supplies the verdict for the reviewed revision.
@@ -216,20 +212,6 @@ projects:
 #                                      # refuses acme/a -> acme/b beside acme/c -> d/c.
 #                                      # legion config check prints one line
 #                                      # per pair, to read the equivalence back before a transfer.
-# prepush_repositories:                # optional: the repositories whose pushes from a pod run
-#   - https://github.com/acme/widgets.git # the push step, each a repository URL. A file
-#                                      # that names no key trusts none, as
-#                                      # prepush_repositories: [] does, so no push runs the
-#                                      # step until a repository is listed. A github.com URL
-#                                      # matches a push to that owner and name, compared without
-#                                      # case, in any spelling git writes it in (https, ssh or
-#                                      # git@github.com:<owner>/<name>); another host's URL
-#                                      # matches a push to that exact URL alone. The daemon
-#                                      # writes the list into every role's gh bundle as the
-#                                      # read-only prepush-repositories.txt; a pod made before
-#                                      # the key reads none, and trusts none until its next pod.
-#                                      # The loader refuses an entry that is no repository URL,
-#                                      # naming the key and the entry's index.
 # hooks:                               # optional: the words the daemon puts in front of an
 #   - name: work-back                  # issue's workers when its work keeps going back to an
 #     on: work_back                    # earlier phase. A file that names no hooks key runs this

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 )
 
@@ -240,7 +241,7 @@ func matrixHeldState(shape matrixShape, holder matrixHolder, result matrixResult
 		case shape.installed() && scope.ciRepo == matrixFork:
 			return stateAt{state: "no", reason: "fail", ciCase: apiMoveDelivery.CiCaseFailureForTest}
 		case !shape.installed() && scope.ciRepo == matrixParent:
-			return stateAt{state: "unknown", reason: "read_failed", ciCase: string(core.CiCaseReadFailed)}
+			return stateAt{state: "unknown", reason: "read_failed", ciCase: string(checkkit.CiCaseReadFailed)}
 		}
 		return stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}}
 	}

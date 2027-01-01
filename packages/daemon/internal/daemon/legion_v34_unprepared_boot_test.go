@@ -1323,8 +1323,9 @@ func TestTheJoinedPullFakeRecordsEveryRequestACaseDoesNotExpect(t *testing.T) {
 	}
 }
 
-// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL.
-const v34OutboxSnapshot = `jsonb_build_object('row', to_jsonb(o), 'first_publish_is_sql_null', o.first_publish is null)::text`
+// JSON renders a SQL NULL and a JSONB null alike; a retry replaces only SQL NULL. The earlier release's
+// outbox has no first_reading, which the kept and the restored rows have as null.
+const v34OutboxSnapshot = `jsonb_build_object('row', jsonb_strip_nulls(jsonb_build_object('first_reading', to_jsonb(o)->'first_reading')) || (to_jsonb(o) - 'first_reading'), 'first_publish_is_sql_null', o.first_publish is null)::text`
 
 // joinedWayBack rolls back the two branch-removal migrations and the later changes
 // to refusal keys, outbox send faults and retained task history.

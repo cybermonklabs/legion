@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -262,7 +263,7 @@ func TestTheGatesReadAtAPriorCommitKeepsTheBranchFilter(t *testing.T) {
 	if control == nil || control.State != model.CIStateFail || control.Result != "ci-run:901" {
 		t.Fatalf("the named results route answers CI %+v, want the parent's failed run 901", control)
 	}
-	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, &core.CiGate{}, nil)
+	body, _, err := api.ServerReadIssueChecksForTest(r.served, t.Context(), r.Issue, apitest.EachHeadH1, false, &checkkit.CiGate{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,11 +286,11 @@ func TestScopedCIRecordDoesNotFallBackToAnotherRepository(t *testing.T) {
 		{matrixFork, matrixFork},
 		{"", matrixFork},
 	} {
-		got, err := core.CiRecordHeadsOfForTest(t.Context(), head, tc.scope, displaymodel.CheckBlock{})
+		got, err := checkkit.CiRecordHeadsOfForTest(t.Context(), head, tc.scope, displaymodel.CheckBlock{})
 		if err != nil || got.Repo != tc.want {
 			t.Errorf("no candidate with ci_repo %q: repository %q, err=%v, want %q", tc.scope, got.Repo, err, tc.want)
 		}
-		choices := core.SelectCIRecords(head, tc.scope, []delivery.NewestHead{head}, nil, nil, nil)
+		choices := checkkit.SelectCIRecords(head, tc.scope, []delivery.NewestHead{head}, nil, nil, nil)
 		if tc.want == "" {
 			if len(choices) != 0 {
 				t.Errorf("nonmatching candidate with ci_repo %q: chose %+v, want no record", tc.scope, choices)
@@ -324,7 +325,7 @@ func TestSelectCIRecordsPrefersApplyingCurrentRowsThenLowestNumber(t *testing.T)
 		{"none applicable", []delivery.NewestHead{fork, parent}, "", func(delivery.NewestHead) bool { return false }, nil, delivery.NewestHead{}},
 		{"none in scope", []delivery.NewestHead{fork}, other.Repo, nil, nil, delivery.NewestHead{}},
 	} {
-		choices := core.SelectCIRecords(tc.rows[0], tc.scope, tc.rows, tc.applies, tc.current, nil)
+		choices := checkkit.SelectCIRecords(tc.rows[0], tc.scope, tc.rows, tc.applies, tc.current, nil)
 		var first delivery.NewestHead
 		if len(choices) > 0 && len(choices[0].Rows) > 0 {
 			first = choices[0].Rows[0]

@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -426,8 +427,8 @@ func TestAnUnscopedChecksFallbackIsVerifiedInAndSupersededByTheInstalledParentsL
 					Scan(&superseded, &run); err != nil {
 					t.Fatalf("read the CI authority of result %s: %v", result, err)
 				}
-				if superseded != int16(core.CiSupersededFailureForTest) || run != 912 {
-					t.Errorf("result %s is superseded %d by run %d, want %d by the parent's run 912", result, superseded, run, core.CiSupersededFailureForTest)
+				if superseded != int16(checkkit.CiSupersededFailureForTest) || run != 912 {
+					t.Errorf("result %s is superseded %d by run %d, want %d by the parent's run 912", result, superseded, run, checkkit.CiSupersededFailureForTest)
 				}
 			}
 			response = r.recordFallback(t)

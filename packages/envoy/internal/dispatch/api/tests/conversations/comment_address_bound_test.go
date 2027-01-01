@@ -4,13 +4,13 @@ package conversations_test
 
 import (
 	"context"
-	crand "crypto/rand"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +26,7 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		`insert into projects (key, name, default_assignee) values ('CB', 'CB project', 'alice')`); err != nil {
 		t.Fatalf("create the project: %v", err)
 	}
-	slug := randText(graphstore.MaxAddressBytes)
+	slug := apitest.RandText(graphstore.MaxAddressBytes)
 	var artifactID, refKey string
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -47,24 +47,24 @@ func TestACommentOwnedByALongRefKeyLeavesOutItsTuple(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, time.Now().UTC(), graphstore.VisibilityProject, nil, &artifactID, "CB", nil)
+	stored, err := conversationkit.CommentStoredForTest(ctx, tx, commentID, author, time.Now().UTC(), graphstore.VisibilityProject, nil, &artifactID, "CB", nil)
 	if err != nil {
 		t.Fatalf("read what the comment states: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, core.CommentStoreWriteWrittenForTest(&stored))
+		graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
 		return nil
 	}); err != nil {
 		t.Fatalf("write the comment's node: %v", err)
 	}
-	nodeKind, nodeAddress := core.CommentStoreWriteRowNodeForTest(stored)
+	nodeKind, nodeAddress := conversationkit.CommentStoreWriteRowNodeForTest(stored)
 	if _, err := tx.Exec(ctx, `
 		insert into comments (id, artifact_id, author, body, node_kind, node_address)
 		values ($1::uuid, $2::uuid, '{"kind":"user","id":"alice"}', 'A remark on a long-keyed document.', $3, $4)
 	`, commentID, artifactID, nodeKind, nodeAddress); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
-	if err := graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
+	if err := graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -93,7 +93,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	apitest.CreateReferenceAPIProject(t, handler, "CA")
 	issue := apitest.CreateSpecIssue(t, handler, "CA", "A paragraph of the spec.\n")
 
-	pastSession := randText(3000)
+	pastSession := apitest.RandText(3000)
 	author := model.Actor{Kind: "session", ID: pastSession}
 	commentID := "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f41"
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -103,12 +103,12 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	stored, err := core.CommentStoredForTest(ctx, tx, commentID, author, at, graphstore.VisibilityProject, nil, nil, "CA", nil)
+	stored, err := conversationkit.CommentStoredForTest(ctx, tx, commentID, author, at, graphstore.VisibilityProject, nil, nil, "CA", nil)
 	if err != nil {
 		t.Fatalf("read what the comment states: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		graphstore.QueueNodes(b, core.CommentStoreWriteWrittenForTest(&stored))
+		graphstore.QueueNodes(b, conversationkit.CommentStoreWriteWrittenForTest(&stored))
 		return nil
 	}); err != nil {
 		t.Fatalf("write the comment's node: %v", err)
@@ -119,7 +119,7 @@ func TestACommentWhoseAuthorIsASessionPastTheBoundLeavesOutItsNode(t *testing.T)
 	`, commentID, issue.Key, `{"kind":"session","id":"`+pastSession+`"}`, graphstore.KindComment, at); err != nil {
 		t.Fatalf("insert the comment row: %v", err)
 	}
-	if err := graphstore.Caused(ctx, tx, core.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
+	if err := graphstore.Caused(ctx, tx, conversationkit.CommentStoreWriteWrittenForTest(&stored), graphstore.NoEvent); err != nil {
 		t.Fatalf("state what the comment is: %v", err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -186,16 +186,4 @@ func requireNoAddressPastTheBound(t *testing.T, database *store.Store) {
 	if longTuples != 0 {
 		t.Errorf("the store holds %d tuple(s) with an end past the %d-byte bound, want none", longTuples, graphstore.MaxAddressBytes)
 	}
-}
-
-func randText(n int) string {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	b := make([]byte, n)
-	if _, err := crand.Read(b); err != nil {
-		panic(err)
-	}
-	for i := range b {
-		b[i] = alphabet[int(b[i])%len(alphabet)]
-	}
-	return string(b)
 }

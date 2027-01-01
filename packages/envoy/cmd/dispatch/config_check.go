@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -294,7 +295,7 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 				}
 			}
 			reader := strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""
-			problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, reader))
+			problems.add(gitHubReadProfileSetting, "conflict", github.RefuseMixedGitHubCredentials(app, reader))
 			_, err := githubapp.New(app, "")
 			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
 			return app

@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -138,22 +137,6 @@ func (s *excerptSide) startIndexDrain(t *testing.T, release func(), sameSource b
 	s.launch(t)
 }
 
-func (s *excerptSide) rebuildRefs(t *testing.T) string {
-	t.Helper()
-	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
-		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
-	}
-	output, err := runTwoBuildCommand(t, s.binary, cmd)
-	if err != nil {
-		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
-	}
-	return string(output)
-}
-
 func hasTable(t *testing.T, database *store.Store, table string) bool {
 	t.Helper()
 	var exists bool
@@ -194,9 +177,27 @@ func holdExcerptWorkerLeases(t *testing.T, label string, database *store.Store, 
 
 func wakeTwoBuildBlockIndex(t *testing.T, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_notify('dispatch_test_block_index', '')`); err != nil {
+	notifyTwoBuildBlockIndex(testwait.Context(t), t, database)
+}
+
+func notifyTwoBuildBlockIndex(ctx context.Context, t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(ctx, `select pg_notify('dispatch_test_block_index', '')`); err != nil {
 		t.Fatalf("wake the block-index pass: %v", err)
 	}
+}
+
+func wakeTwoBuildBlockIndexUntil(t *testing.T, database *store.Store, what string, read func() (string, bool)) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var woken time.Time
+	testwait.Until(t, what, func() (string, bool) {
+		if time.Since(woken) >= 100*time.Millisecond {
+			notifyTwoBuildBlockIndex(reading, t, database)
+			woken = time.Now()
+		}
+		return read()
+	})
 }
 
 func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases []string, processes ...*dispatchProcess) func() {
@@ -1260,8 +1261,8 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	if createdFuture != futureKey {
 		t.Fatalf("created future target key = %q, want %q", createdFuture, futureKey)
 	}
-	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(prev.rebuildRefs(t)))
-	t.Logf("current rebuild-refs: %s", strings.TrimSpace(curr.rebuildRefs(t)))
+	t.Logf("previous rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, prev.binary, prev.databaseURL)))
+	t.Logf("current rebuild-refs: %s", strings.TrimSpace(runRebuildRefs(t, curr.binary, curr.databaseURL)))
 	for _, s := range []struct {
 		side *excerptSide
 		doc  uploadedExcerptDoc

@@ -5,7 +5,7 @@ package issues
 import (
 	"context"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
@@ -16,8 +16,6 @@ var BoundIssueReadAtCutForTest = boundIssueReadAtCut
 
 const EventFeedRouteForTest = eventFeedRoute
 
-var FindEndUnderIssueForTest = findEndUnderIssue
-
 const IssueReadAtCutStatementTimeoutForTest = issueReadAtCutStatementTimeout
 
 type ResolvedCheckForTest = ResolvedCheck
@@ -25,7 +23,7 @@ type ResolvedCheckForTest = ResolvedCheck
 // RequireCIAbsenceForTest is main's RequireCIAbsence(ctx, check, tested) on this branch's path, as
 // resolveResultCommit takes it once tested is known: the serving mode's reader, the CI records of
 // tested's commit (resultCIRecords), then requireCIAbsence over them.
-func (s *Server) RequireCIAbsenceForTest(ctx context.Context, check ResolvedCheck, tested core.CheckStateSubject) error {
+func (s *Server) RequireCIAbsenceForTest(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
 	q := s.Deps.Store.Pool
 	event, err := s.Deps.EventCIServing(ctx, q)
 	if err != nil {
@@ -35,7 +33,7 @@ func (s *Server) RequireCIAbsenceForTest(ctx context.Context, check ResolvedChec
 	if event {
 		evidence = s.Deps.CiEvidence()
 	}
-	selected, err := s.resultCIRecords(ctx, check, CIResultSubject{CheckStateSubject: tested, candidates: []core.CheckStateSubject{tested}}, evidence)
+	selected, err := s.resultCIRecords(ctx, check, CIResultSubject{CheckStateSubject: tested, candidates: []checkkit.CheckStateSubject{tested}}, evidence)
 	if err != nil {
 		return err
 	}

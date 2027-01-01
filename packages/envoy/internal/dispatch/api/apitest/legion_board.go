@@ -60,6 +60,15 @@ func SeedLegionRead(t *testing.T, database *store.Store, project string, at time
 		values ($1, $2, $3, $4, 1024)`, project, at, failure == "", message)
 }
 
+// AnnounceLegionRead announces the project's newest legion_reads row as the intake does, and
+// nothing where the project has none.
+func AnnounceLegionRead(t *testing.T, database *store.Store, project string) {
+	t.Helper()
+	LegionExec(t, database, `
+		select pg_notify($2, newest.id::text)
+		from (select id from legion_reads where project = $1 order by id desc limit 1) newest`, project, legion.StateChannel)
+}
+
 func SeedLegionBoard(t *testing.T, database *store.Store, project string, now time.Time) {
 	t.Helper()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }

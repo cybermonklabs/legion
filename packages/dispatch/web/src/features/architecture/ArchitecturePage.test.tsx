@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 
 import { pressArms } from "../../__tests__/armed-press";
@@ -16,7 +17,9 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
+import { issueSummary } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -410,6 +413,54 @@ test("the details list open work first by status then activity, fold the done is
     expect(within(screen.getByTestId("component-details")).getAllByText("in web")).toHaveLength(2);
   } finally {
     pane.restore();
+  }
+});
+
+test("a component note replaces a standalone issue query and keeps an inline query literal", async () => {
+  const standalone = "dispatch://issues?label=triage";
+  const sentence = "See dispatch://issues?label=example in the examples.";
+  const prose = `The **SPA**.\n\n${standalone}\n\n${sentence}`;
+  answerRequests(
+    http.get("/api/v1/me/state", () => Response.json({})),
+    http.get("/api/v2/issues", ({ request }) => {
+      const params = new URL(request.url).searchParams;
+      const items =
+        params.get("label") === "triage" ? [{ ...issueSummary, labels: ["triage"] }] : [];
+      return Response.json({
+        items,
+        limit: Number(params.get("limit")),
+        offset: Number(params.get("offset")),
+        total: items.length,
+      });
+    })
+  );
+  const tree = fixture({
+    components: [component({ id: "web", prose, prose_tree: displayTree(prose) })],
+  });
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+    configurable: true,
+    get() {
+      return this.dataset.testid === "list1-scroll" ? 600 : (height?.get?.call(this) ?? 0);
+    },
+  });
+  const pane = renderPane(tree, "?component=web");
+  try {
+    const details = await screen.findByTestId("component-details");
+    const body = within(details);
+    const table = await body.findByRole("table");
+    const link = await within(table).findByRole("link", {
+      name: `${issueSummary.key} ${issueSummary.title}`,
+    });
+    expect(link).toBeVisible();
+    expect(link.closest("[data-issue-row]")).toHaveAttribute("data-issue-row", issueSummary.key);
+    expect(details).toHaveTextContent(sentence);
+    expect(details).not.toHaveTextContent(standalone);
+    expect(body.getAllByRole("table")).toHaveLength(1);
+  } finally {
+    pane.restore();
+    if (height === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientHeight");
+    else Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
   }
 });
 

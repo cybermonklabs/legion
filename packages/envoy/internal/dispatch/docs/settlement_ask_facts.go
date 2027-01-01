@@ -18,7 +18,6 @@ func (st *settlement) stateCopiesAndReadability(ctx context.Context, at time.Tim
 	if err != nil {
 		return err
 	}
-	// kept for one release: decisions-step
 	removals, err := st.reconciliation.planRemovalRetractions(ctx, st.tx, who, at)
 	if err != nil || copies == nil && readability == nil && removals == nil {
 		return err

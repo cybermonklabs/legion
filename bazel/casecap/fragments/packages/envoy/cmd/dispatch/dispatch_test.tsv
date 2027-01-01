@@ -12,7 +12,6 @@
 ["TestACommandBarGroupOfAnotherKindIsRefused"]	120
 ["TestAConfiguredPeerIsReadSecondFromTheRight"]	120
 ["TestACredentialPageWithAnUnreadableAccountTokenDoesNotBlameTheBroker"]	120
-["TestADecisionsRecordOfAnotherBuildReleasesNoWait"]	120
 ["TestADefaultDispatchStartCreatesOnlyTheRedeliveryBucket"]	120
 ["TestADevSignInServerRestartedAfterAKillStarts"]	120
 ["TestAFailedInstallationBetweenTwoGoodOnesLogsItsOwnFailure"]	120
@@ -72,9 +71,7 @@
 ["TestAStepOnProcessStartsTheDisplayTreeFillOnceReady"]	120
 ["TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady"]	120
 ["TestAStepOnProcessTimesItsRequestsUnderTheirMethods"]	120
-["TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers"]	120
 ["TestAStepOnProcessWhoseRegistrationConnectionDropsRegistersOnceTheDatabaseIsBack"]	120
-["TestAStepOnProcessWithoutADashboardKeepsTheDatabaseDiagnosticUntilItsRegistrationConnectionRecovers"]	120
 ["TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass"]	120
 ["TestAStepOnServerRunsNoReleaseWorkAfterItIsReady"]	120
 ["TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow"]	120
@@ -87,6 +84,7 @@
 ["TestATestModelNamedWithAnEffortAsksForIt"]	120
 ["TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema"]	120
 ["TestAVerifiedSignInAfterAnOldBuildSignInResurrectsNoOldPrincipal"]	120
+["TestAVersionCountReceiptForAnotherBuildReleasesNoWait"]	120
 ["TestAWholeModelGroupParses"]	120
 ["TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey"]	120
 ["TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster"]	120
@@ -141,8 +139,6 @@
 ["TestConfigCheckWeighsBesideARefusedSettingWhatItsFixCannotChange"]	120
 ["TestConfigCheckWeighsBesideRefusedRulesAgainstTheLeastChargeUnderAnyRuleSets"]	120
 ["TestConversationFrameOriginsAreRefusedAtBoot"]	120
-["TestConvertDecisionsNamesAnIssueItLeavesForItsBlockIndexAndExitsOne"]	120
-["TestDecisionDryRunCommandsLeaveDocumentStorageUnchanged"]	120
 ["TestDeclareSettingGroupRefusesAnOrderAnotherGroupHas"]	120
 ["TestDeliveryAuditAnswersHelpAndRefusesBadArguments"]	120
 ["TestDevSignInLoadedFenceRefusesAPublicOrigin"]	120
@@ -184,10 +180,8 @@
 ["TestEveryGitHubCallerCountsUnderItsOwnKind"]	120
 ["TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial"]	120
 ["TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure"]	120
-["TestFreezeWarmWaitsForBlockIndexAndWindowDebt"]	120
 ["TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL"]	120
 ["TestHNSWFreezeLogsNoRunWhenNoHeapQualifies"]	120
-["TestHealthzAnswersWhatTheDecisionsStepOwes"]	120
 ["TestHealthzAnswersWhileEveryPooledConnectionIsHeld"]	120
 ["TestHealthzNamesAFailedGitHubReadAndItsCause"]	120
 ["TestHealthzNamesAMissingStream"]	120
@@ -356,8 +350,6 @@
 ["TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository"]	120
 ["TestTheCoverageRouteAnswersFoldBehindPastTheBound"]	120
 ["TestTheCoverageRouteAnswersItsTimeoutAt503"]	120
-["TestTheDecisionsPassRecordsItsEndWhenNothingIsOwed"]	120
-["TestTheDecisionsStepCommandsRefuseAnUnknownProjectAndSayWhenNothingWasOwed"]	120
 ["TestTheDevEmbedderNeedsDevSignIn"]	120
 ["TestTheDocumentSubcommandsInstallTheStoresSchema"]	120
 ["TestTheFirstLeasedIssueAskRepairLogsNoDocumentText"]	120
@@ -394,7 +386,6 @@
 ["TestTheStartCheckDecidesByTheStreamsAnswer"]	120
 ["TestTheStartedServersRepairPassJudgesTheFormOfTheSpec"]	120
 ["TestTheStartedServersRepairPassLeavesASecondDefinitionResolved"]	120
-["TestTheStoreCensusAnswersADeclaredNewerSpecVersionAsUnknownContent"]	120
 ["TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase"]	120
 ["TestTheStreamMetricFollowsPresence"]	120
 ["TestTheTestModelHeaderPicksAVariantByItsWholeName"]	120

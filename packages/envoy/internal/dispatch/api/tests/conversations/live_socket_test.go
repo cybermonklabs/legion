@@ -178,7 +178,7 @@ func TestABearerMayReadTheSocket(t *testing.T) {
 
 // A bearer revoked while its socket is open loses the socket at the next check's resolution, as
 // the document socket does: the request's context ends, and the socket closes with 1008. The
-// resolutions run on the server's clock (whileCallerResolves), a fake the row moves to each one
+// resolutions run on the server's clock (WhileCallerResolves), a fake the row moves to each one
 // once the socket has armed it, so a resolution comes when the row moves there and at no other
 // moment. The socket's read deadline runs on a fake no one moves (liveSocketClock), so no pong the
 // runner holds back ends the socket before the revocation. The revoke runs on the socket's own
@@ -399,15 +399,14 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 			t.Errorf("%s socket closed with %d, want 1012", name, code)
 		}
 	}
-	testwait.Returns(t, "every live socket's handler, and the subscriptions it ran, to return once the server stopped", core.LiveSocketSetWaitFuncForTest(api.ServerLiveSocketsForTest(rig.Served)))
-	testwait.Returns(t, "the delivery hub's generation to return once the server stopped", core.DeliveryHubWaitFuncForTest(api.ServerDeliveryHubForTest(rig.Served)))
+	testwait.Returns(t, "every live socket's handler, the subscriptions it ran and the delivery hub's generation to return once the server stopped", testserver.JoinOf(rig.Served))
 	if held := hubConnCount(api.ServerDeliveryHubForTest(rig.Served)); held != 0 {
 		t.Fatalf("the hub holds subscriptions of %d closed sockets", held)
 	}
 	select {
 	case <-running.Done:
 	default:
-		t.Fatal("the socket's wait returned with its events subscription still running")
+		t.Fatal("the server's join returned with the socket's events subscription still running")
 	}
 	if stops := running.Stops.Load(); stops != 1 {
 		t.Fatalf("the events subscription was stopped %d times, want once", stops)

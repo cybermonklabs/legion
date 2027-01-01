@@ -191,6 +191,9 @@ func readHalf(ctx context.Context, q store.Queryer, built statement) (Page, erro
 	if err != nil {
 		return Page{}, err
 	}
+	if !built.counting {
+		access.KeepReader(ctx, page.Viewer)
+	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return Page{}, fmt.Errorf("read the inbox: %w", err)

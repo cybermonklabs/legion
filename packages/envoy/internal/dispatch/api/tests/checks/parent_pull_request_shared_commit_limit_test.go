@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -261,7 +261,7 @@ func TestAForksCountedFailureSupersedesAFallbackStoredUnderItsParent(t *testing.
 		Scan(&repo, &superseded, &run); err != nil {
 		t.Fatalf("read the stored authority of fallback %s: %v", id, err)
 	}
-	if repo != matrixParent || superseded != int16(core.CiSupersededFailureForTest) || run != 922 {
+	if repo != matrixParent || superseded != int16(checkkit.CiSupersededFailureForTest) || run != 922 {
 		t.Errorf("fallback %s is stored under %q with supersession %d from run %d, want %s with failure from run 922",
 			id, repo, superseded, run, matrixParent)
 	}

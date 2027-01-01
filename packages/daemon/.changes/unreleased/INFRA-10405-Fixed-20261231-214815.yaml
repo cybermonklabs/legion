@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The daemon's notices to an architect that waits on its children, and its refusal of the removed
+  `release_children` route, tell the architect to add a child's own `legion` label when it sets the
+  child to `todo`. Admission needs the child's own label, so a child started as these texts said
+  before, with `todo` alone, never took a slot. The refusals of the removed `release_children` and
+  `rerun_child` routes also say that the proven session that parked a child can move it back to
+  `todo` while its parent is unchanged and it can run; Dispatch takes that move from that session.
+time: 2026-12-31T21:48:15Z
+custom:
+    Issue: INFRA-10405

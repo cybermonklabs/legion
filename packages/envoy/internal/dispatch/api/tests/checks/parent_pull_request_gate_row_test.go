@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -209,7 +209,7 @@ func TestTheGateKeepsALegacyListenerAliasSeparateFromTheRepositoryRecord(t *test
 		{"aggregate", matrixThird, model.CIStatePass, "ci-run:903"},
 		{"fallback", matrixFork, model.CIStateFail, "ci-run:912"},
 	} {
-		ci := core.ComparisonReaderHeadCIForTest(reader, want.check, want.repo, apitest.EachHeadH1)
+		ci := checkkit.ComparisonReaderHeadCIForTest(reader, want.check, want.repo, apitest.EachHeadH1)
 		if ci == nil || ci.State != want.state || ci.Result != want.result {
 			t.Errorf("%s at %s answers %+v, want %s from %s", want.check, want.repo, ci, want.state, want.result)
 		}
@@ -242,7 +242,7 @@ func TestTheGateKeepsAMergedListenerRecordHistoricalWhenAnotherRepositoryUsesIts
 	if err != nil {
 		t.Fatal(err)
 	}
-	ci := core.ComparisonReaderHeadCIForTest(reader, "build", matrixThird, apitest.EachHeadH1)
+	ci := checkkit.ComparisonReaderHeadCIForTest(reader, "build", matrixThird, apitest.EachHeadH1)
 	if ci == nil || ci.State != model.CIStatePass || ci.Result != "ci-run:902" {
 		t.Errorf("the merged pull request's listener record answers %+v, want its historical run 902 to pass", ci)
 	}

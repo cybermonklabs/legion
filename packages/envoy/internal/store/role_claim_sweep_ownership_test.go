@@ -66,7 +66,7 @@ func TestTheDeregistrationSweepLeavesEveryClaimAnotherSessionHolds(t *testing.T)
 		if holder := holderOf(reg, role); holder != session {
 			t.Fatalf("the view names %q the holder of %s after %s's own claim write, want %s", holder, role, session, session)
 		}
-		if err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
+		if _, err := reg.removeInterestTopics(context.Background(), session, []string{contracts.RoleTopicPrefix + role}, nil); err != nil {
 			t.Fatalf("take %s's topic off %s's record: %v", role, session, err)
 		}
 	}
@@ -325,7 +325,7 @@ func TestTheFallbackJudgesAnAbsentStatedRoleInClaimKeyOrder(t *testing.T) {
 			reg, _ := unreadableRoleBucketRegistry(t, holder, []string{before, after})
 			claimRoleAs(t, reg, holder, "m1", hidden, roleClaimInstance)
 			if !row.keepLane {
-				if err := reg.removeInterestTopics(t.Context(), holder, []string{contracts.RoleTopicPrefix + hidden}, nil); err != nil {
+				if _, err := reg.removeInterestTopics(t.Context(), holder, []string{contracts.RoleTopicPrefix + hidden}, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

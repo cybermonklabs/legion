@@ -13,7 +13,6 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
-	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,16 +70,7 @@ func startHeldRedeliveryProxy(t *testing.T, upstream string) *heldRedeliveryProx
 
 func startRedeliverWebhooks(t *testing.T, binary string, env map[string]string) *cmdtest.Process {
 	t.Helper()
-	home := t.TempDir()
-	cmd := exec.Command(binary, "redeliver-webhooks", "--since", "1h")
-	cmd.Dir = home
-	environment := map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
-	maps.Copy(environment, env)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
-	slices.Sort(cmd.Env)
-	return cmdtest.Start(t, "redeliver-webhooks", cmd)
+	return cmdtest.Start(t, "redeliver-webhooks", dispatchCommand(t, binary, env, "redeliver-webhooks", "--since", "1h"))
 }
 
 func backDateRedeliveryClaim(t *testing.T, natsURL, guid string, by time.Duration) {

@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -143,6 +144,9 @@ type Server struct {
 	client  *bus.Client
 	process *cmdtest.Process
 	http    *http.Client
+
+	standMu sync.Mutex
+	stands  map[string][]*Session
 }
 
 // Start provisions the operator-managed buckets on a NATS server of its own (or WithNATSURL's),
@@ -208,9 +212,24 @@ func Start(t *testing.T, options ...Option) *Server {
 		StartedAt: time.Now(),
 		process:   cmdtest.Start(t, "the listener", cmd),
 		http:      &http.Client{Transport: transport},
+		stands:    map[string][]*Session{},
 	}
 	s.awaitHealthy(t)
 	return s
+}
+
+// Restart kills the listener without a warning, starts it again at the same address and on the same
+// NATS server, and returns once it is healthy.
+func (s *Server) Restart(t *testing.T) {
+	t.Helper()
+	if err := s.process.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the listener: %v", err)
+	}
+	s.process.WaitExit(t, "SIGKILL")
+	cmd := exec.Command(s.process.Cmd.Path)
+	cmd.Env = slices.DeleteFunc(slices.Clone(s.process.Cmd.Env), func(set string) bool { return strings.HasPrefix(set, "ENVOY_LISTEN_FD=") })
+	s.process = cmdtest.Start(t, "the listener", cmd)
+	s.awaitHealthy(t)
 }
 
 // Output is what the listener has written to its standard output and error so far.
@@ -389,9 +408,27 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket and waits until
-// the listener's registry lookup no longer finds it among live or unresponsive sessions.
+// EndSession stops sessionID as its plugin does when the agent stops: the relay subscription of each
+// stand-in Register made for it goes with its connection, and its registration leaves the session
+// bucket, so nothing answers the listener's probe of its relay subject and the listener reads the
+// session stopped. It waits until the listener's registry lookup no longer finds it among live or
+// unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
+	t.Helper()
+	s.standMu.Lock()
+	stands := s.stands[sessionID]
+	delete(s.stands, sessionID)
+	s.standMu.Unlock()
+	for _, stand := range stands {
+		stand.closed.Store(true)
+		stand.conn.Close()
+	}
+	s.RemoveRegistration(t, sessionID)
+}
+
+// RemoveRegistration removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
+func (s *Server) RemoveRegistration(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
 	if err != nil {
@@ -537,6 +574,9 @@ func (s *Server) standIn(t *testing.T, sessionID string) *Session {
 		stand.closed.Store(true)
 		stand.conn.Close()
 	})
+	s.standMu.Lock()
+	s.stands[sessionID] = append(s.stands[sessionID], stand)
+	s.standMu.Unlock()
 	if _, err := stand.conn.Subscribe(bus.DeliverSubject(sessionID), func(msg *natsgo.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			stand.reply(t, msg.Reply, replyDone)

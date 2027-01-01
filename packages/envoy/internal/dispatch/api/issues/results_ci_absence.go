@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -63,13 +64,13 @@ type ciResultRecords struct {
 }
 
 type ciResultRecord struct {
-	core.CheckStateSubject
-	siblings []core.CiListenerSibling
+	checkkit.CheckStateSubject
+	siblings []checkkit.CiListenerSibling
 }
 
 type CIResultSubject struct {
-	core.CheckStateSubject
-	candidates []core.CheckStateSubject
+	checkkit.CheckStateSubject
+	candidates []checkkit.CheckStateSubject
 }
 
 func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) (CIResultSubject, error) {
@@ -80,14 +81,14 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 	if err != nil {
 		return CIResultSubject{}, err
 	}
-	subjects, err := core.CheckStateSubjects(ctx, q, heads)
+	subjects, err := checkkit.CheckStateSubjects(ctx, q, heads)
 	if err != nil {
 		return CIResultSubject{}, err
 	}
-	scope := core.CiRepoScopeOf(check.Attributes.CIRepo)
-	var candidates []core.CheckStateSubject
+	scope := checkkit.CiRepoScopeOf(check.Attributes.CIRepo)
+	var candidates []checkkit.CheckStateSubject
 	for _, subject := range subjects {
-		if subject.Head != sha || scope != "" && scope != subject.Repo && core.CiScopedRowRepo(subject, scope) == "" {
+		if subject.Head != sha || scope != "" && scope != subject.Repo && checkkit.CiScopedRowRepo(subject, scope) == "" {
 			continue
 		}
 		if scope == "" && len(candidates) > 0 {
@@ -102,13 +103,13 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 }
 
 func (s *Server) resultCIRecords(ctx context.Context, check ResolvedCheck, tested CIResultSubject, evidence cievents.Reader) (ciResultRecords, error) {
-	sha, scope := tested.Head, core.CiRepoScopeOf(check.Attributes.CIRepo)
+	sha, scope := tested.Head, checkkit.CiRepoScopeOf(check.Attributes.CIRepo)
 	refused := func(detail string) error {
 		return ciResultRefusal(check.BlockID, check.Attributes.CICheck, detail)
 	}
 	var result ciResultRecords
 	for _, subject := range tested.candidates {
-		candidates, current := core.CiRecordCandidates(core.CheckStateHead{Repo: subject.Repo, Sha: sha, PullRequests: subject.PullRequests})
+		candidates, current := checkkit.CiRecordCandidates(checkkit.CheckStateHead{Repo: subject.Repo, Sha: sha, PullRequests: subject.PullRequests})
 		var hasFact func(string) (bool, error)
 		var readErr error
 		if evidence != nil {
@@ -116,16 +117,16 @@ func (s *Server) resultCIRecords(ctx context.Context, check ResolvedCheck, teste
 				if readErr != nil {
 					return false, readErr
 				}
-				held, err := core.ParentCheckEvidence(ctx, evidence, repo, sha)
+				held, err := checkkit.ParentCheckEvidence(ctx, evidence, repo, sha)
 				if err != nil {
 					readErr = s.refuseUnreadCIRecord(ctx, refused, false, repo, sha, err)
 				}
 				return held, err
 			}
 		} else {
-			hasFact = core.ListenerCIFacts(ctx, s.Deps.Store.Pool, candidates)
+			hasFact = checkkit.ListenerCIFacts(ctx, s.Deps.Store.Pool, candidates)
 		}
-		choices := core.SelectCIRecords(delivery.NewestHead{Repo: subject.Repo, HeadSHA: sha}, scope, candidates, nil, current, hasFact)
+		choices := checkkit.SelectCIRecords(delivery.NewestHead{Repo: subject.Repo, HeadSHA: sha}, scope, candidates, nil, current, hasFact)
 		if readErr != nil {
 			return ciResultRecords{}, readErr
 		}
@@ -135,7 +136,7 @@ func (s *Server) resultCIRecords(ctx context.Context, check ResolvedCheck, teste
 			})
 			if index < 0 {
 				index = len(result.records)
-				result.records = append(result.records, ciResultRecord{CheckStateSubject: core.CheckStateSubject{Repo: choice.Repo, Head: sha}})
+				result.records = append(result.records, ciResultRecord{CheckStateSubject: checkkit.CheckStateSubject{Repo: choice.Repo, Head: sha}})
 			}
 			record := &result.records[index]
 			record.siblings = append(record.siblings, choice.Siblings...)
@@ -145,7 +146,7 @@ func (s *Server) resultCIRecords(ctx context.Context, check ResolvedCheck, teste
 					record.Current = record.Current || !pr.IsFormer
 				}
 			}
-			for _, key := range core.CiAbsenceRepos(subject.Repo, record.Repo) {
+			for _, key := range checkkit.CiAbsenceRepos(subject.Repo, record.Repo) {
 				if !slices.Contains(result.keys, key) {
 					result.keys = append(result.keys, key)
 				}
@@ -154,7 +155,7 @@ func (s *Server) resultCIRecords(ctx context.Context, check ResolvedCheck, teste
 	}
 	switch {
 	case len(result.records) == 0:
-		return ciResultRecords{}, refused(core.CiScopedRecordMissing)
+		return ciResultRecords{}, refused(checkkit.CiScopedRecordMissing)
 	case len(tested.candidates) == 1:
 		result.repo = tested.Repo
 	case len(result.records) == 1:
@@ -175,7 +176,7 @@ func (s *Server) requireCIAbsence(ctx context.Context, q core.Queryer, check Res
 			recorded, readErr := evidence.Read(ctx, record.Repo, record.Head)
 			absentRecord, err = s.RequireEventCIAbsence(ctx, q, check, record.CheckStateSubject, recorded, readErr)
 		} else {
-			bucket := core.ReadHeadCIRecords(ctx, s.Deps.CIRecords, core.CheckStateHead{Repo: record.Repo, Sha: record.Head, PullRequests: record.PullRequests})
+			bucket := checkkit.ReadHeadCIRecords(ctx, s.Deps.CIRecords, checkkit.CheckStateHead{Repo: record.Repo, Sha: record.Head, PullRequests: record.PullRequests})
 			absentRecord, err = s.verifyListenerCIAbsence(ctx, q, check, record, bucket)
 		}
 		switch {
@@ -206,38 +207,38 @@ func (s *Server) RequireStoredCIAbsence(ctx context.Context, q core.Queryer, che
 	return RefuseSupersededCIResult(ctx, q, check, otherKeys, tested.Head)
 }
 
-func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested core.CheckStateSubject, recorded cievents.Head, readErr error) (missing bool, err error) {
+func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) (missing bool, err error) {
 	name, sha := check.Attributes.CICheck, tested.Head
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	if readErr != nil {
 		return false, s.refuseUnreadCIRecord(ctx, refused, false, tested.Repo, sha, readErr)
 	}
 	if !recorded.Known {
-		return true, refused(core.EventAbsenceDetail(cichecks.Answer{}))
+		return true, refused(checkkit.EventAbsenceDetail(cichecks.Answer{}))
 	}
 	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
 	if err != nil {
 		return false, err
 	}
 	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: sha, Number: tested.PullRequests[0].Number}
-	answers, _ := core.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
+	answers, _ := checkkit.CiSelect(recorded, s.Deps.DispatchChecks, maps[refs.RepoKey(tested.Repo)], []string{name}, tested.Current, head)
 	selected := answers[name]
 	ignored := cichecks.IsWholeSuiteJob(name)
-	if !ignored && core.EventBridgeMarker(selected).Id != 0 {
+	if !ignored && checkkit.EventBridgeMarker(selected).Id != 0 {
 		return false, refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.Repo))
 	}
-	if !core.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return false, refused(core.EventAbsenceDetail(selected))
+	if !checkkit.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
+		return false, refused(checkkit.EventAbsenceDetail(selected))
 	}
 	return false, nil
 }
 
-func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested CIResultSubject, bucket core.HeadCIRecords) error {
+func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested CIResultSubject, bucket checkkit.HeadCIRecords) error {
 	_, err := s.verifyListenerCIAbsence(ctx, q, check, ciResultRecord{CheckStateSubject: tested.CheckStateSubject}, bucket)
 	return err
 }
 
-func (s *Server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested ciResultRecord, bucket core.HeadCIRecords) (missing bool, err error) {
+func (s *Server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested ciResultRecord, bucket checkkit.HeadCIRecords) (missing bool, err error) {
 	name := check.Attributes.CICheck
 	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
 	problemRefusal := func() error {
@@ -258,7 +259,7 @@ func (s *Server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, ch
 		return false, err
 	}
 	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
-	failures, _, err := core.ReadListenerSiblingFailures(ctx, s.Deps.CIRecords, head, tested.siblings, maps[refs.RepoKey(tested.Repo)], []string{name})
+	failures, _, err := checkkit.ReadListenerSiblingFailures(ctx, s.Deps.CIRecords, head, tested.siblings, maps[refs.RepoKey(tested.Repo)], []string{name})
 	if _, failed := failures[name]; failed {
 		return false, refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", tested.Head, tested.Repo))
 	}
@@ -273,7 +274,7 @@ func (s *Server) verifyListenerCIAbsence(ctx context.Context, q core.Queryer, ch
 		return false, refused(problem)
 	}
 	if !selected.AbsenceEligible {
-		return false, refused(core.EventAbsenceDetail(selected))
+		return false, refused(checkkit.EventAbsenceDetail(selected))
 	}
 	return false, nil
 }
@@ -306,11 +307,11 @@ func RefuseSupersededCIResult[R string | []string](ctx context.Context, q core.Q
 	}
 	words := resultCheckWords(check)
 	for _, key := range keys {
-		state, err := core.ReadCISupersession(ctx, q, &words, key, sha)
+		state, err := checkkit.ReadCISupersession(ctx, q, &words, key, sha)
 		if err != nil {
 			return err
 		}
-		if state != core.CiNeverSuperseded {
+		if state != checkkit.CiNeverSuperseded {
 			return ciResultRefusal(check.BlockID, check.Attributes.CICheck, "Dispatch already observed a counted CI run here")
 		}
 	}

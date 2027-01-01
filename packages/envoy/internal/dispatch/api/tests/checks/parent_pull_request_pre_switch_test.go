@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -162,7 +163,7 @@ func TestAPreSwitchResultsReadOfAParentsHeadListsItsOrdinaryRepository(t *testin
 			})
 			r.seedParentHead(t, shape, matrixHolders[0])
 			r.Listener.Webhook("acme", "widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "failure", apitest.CiRunCompletedAt)
-			parent := stateAt{state: "unknown", reason: "read_failed", ciCase: string(core.CiCaseReadFailed)}
+			parent := stateAt{state: "unknown", reason: "read_failed", ciCase: string(checkkit.CiCaseReadFailed)}
 			if shape.installed() {
 				r.Listener.Webhook("acme-upstream", "widgets", 70, apitest.EachHeadH1, apitest.CheckStatesJob, 901, "completed", "success", apitest.CiRunCompletedAt)
 				parent = preSwitchPass

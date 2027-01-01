@@ -929,7 +929,7 @@ func TestADeletedForkEditKeepsCreditFromCommitTrailers(t *testing.T) {
 				row.headRepo != forkRepo || row.headRepoID != writerForkID || !row.read || !row.complete {
 				t.Fatalf("after refresh, %s = %+v; want a complete read crediting %s by its commit trailer with repository ID %d", p.key(), row, r.issue, writerForkID)
 			}
-			keys, err := storedCommitKeys(r.ctx, r.pool, p.repo, p.number, p.sha(), "main")
+			keys, err := storedCommitKeys(r.ctx, r.pool, p.repo, p.number, p.sha(), "main", p.githubID())
 			if err != nil || keys == nil || len(keys.trailerKeys) != 1 || keys.trailerKeys[0] != r.issue {
 				t.Fatalf("after refresh, %s's stored commit keys for main = %+v, %v; want the trailer for %s", p.key(), keys, err, r.issue)
 			}

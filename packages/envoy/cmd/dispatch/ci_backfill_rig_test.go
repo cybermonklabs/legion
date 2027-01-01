@@ -594,9 +594,8 @@ func (r *backfillRig) awaitCIAck(stream, durable string, seq uint64) {
 	})
 }
 
-func (r *backfillRig) recordLaneGap() time.Time {
+func (r *backfillRig) recordLaneGap(now time.Time) time.Time {
 	r.t.Helper()
-	now := time.Now().UTC()
 	var to time.Time
 	if err := r.db.Pool.QueryRow(context.Background(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
 		select stream_epoch, last_applied_seq + 1, last_applied_seq + 5, $1, $2 from ci_event_positions where durable = $3 and worker = 0
@@ -639,8 +638,8 @@ func (r *backfillRig) storeStatusAt(sha, name, state string, id int64, created t
 func (r *backfillRig) storeRepositoryStatusAt(repo string, repositoryID int64, sha, name, state string, id int64, created time.Time) {
 	r.t.Helper()
 	r.exec(`insert into ci_commit_statuses (repo, repository_id, head_sha, context, status_id, state, created_at,
-			first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, 1, 1, $9)`,
+			first_stored_at, last_delivery_at, last_message_at, newer_at, stream_seq, stream_epoch, delivery)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $8, $8, $8, 1, 1, $9)`,
 		repo, repositoryID, sha, name, id, state, created, time.Now().UTC(), "seeded-"+name)
 }
 

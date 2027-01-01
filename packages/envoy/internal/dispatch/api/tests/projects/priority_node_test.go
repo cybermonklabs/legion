@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -292,7 +292,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 	once("a delete", model.PriorityEventPayload{ID: "fix-the-rail", Change: model.PriorityDeleted})
 
 	none("a create of the id none", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-		map[string]any{"id": core.NoAdvancesFilterForTest, "title": "Whatever is left"}, "alice"))
+		map[string]any{"id": issues.NoAdvancesFilterForTest, "title": "Whatever is left"}, "alice"))
 	none("a create of an id already written", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
 		map[string]any{"id": "ship-the-daemon", "title": "Ship it twice"}, "alice"))
 	none("a rename of a gone priority", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/priorities/fix-the-rail",
@@ -306,7 +306,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 
 func TestPriorityIDRefusesTheNoneKeyword(t *testing.T) {
 	t.Parallel()
-	assertPriorityKeywordID(t, core.NoAdvancesFilterForTest, "Whatever is left", map[string]string{
+	assertPriorityKeywordID(t, issues.NoAdvancesFilterForTest, "Whatever is left", map[string]string{
 		"None":     "priority-dc937b598926",
 		"  NONE  ": "priority-c627c09c14e5",
 	}, "None left behind", "none-left-behind")
@@ -314,7 +314,7 @@ func TestPriorityIDRefusesTheNoneKeyword(t *testing.T) {
 
 func TestPriorityIDRefusesTheAnyKeyword(t *testing.T) {
 	t.Parallel()
-	assertPriorityKeywordID(t, core.AnyAdvancesFilterForTest, "Whatever matters", map[string]string{
+	assertPriorityKeywordID(t, issues.AnyAdvancesFilterForTest, "Whatever matters", map[string]string{
 		"Any":     "priority-2b505597daa7",
 		"  ANY  ": "priority-618c79503a3d",
 	}, "Any other business", "any-other-business")

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -67,10 +68,10 @@ func TestAnIncompleteParentListenerRecordAsksAWholeReadOfTheParentsPullRequest(t
 			}
 			check := apitest.StateCheckBlock("k3", apitest.CheckStatesJob)
 			check.CIRepo = row.scope
-			pull := core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, RowRepo: matrixParent})
-			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, core.CheckStateHead{
+			pull := checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: 70, RowRepo: matrixParent})
+			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
 				Repo: matrixFork, Sha: apitest.EachHeadH1, Checks: []displaymodel.CheckBlock{check},
-				PullRequests: []core.CheckStatePullRequestForTest{*pull},
+				PullRequests: []checkkit.CheckStatePullRequestForTest{*pull},
 			})
 			if err != nil {
 				t.Fatalf("the settler's read at %.7s: %v", apitest.EachHeadH1, err)
@@ -113,12 +114,12 @@ func TestASecondSettleKeepsAStandingWholeReadRequestOfAnIncompleteParentRecord(t
 			forkScoped.CIRepo = matrixFork
 			// OrdinaryRepo is the repository the row's own whole read repairs, as the subject read
 			// fills it (ciOrdinaryRepo): the parent, for a row kept under it with no read_via.
-			pull := core.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{
+			pull := checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{
 				Number: 70, RowRepo: matrixParent, WholeRead: apitest.EachHeadH1, OrdinaryRepo: matrixParent,
 			})
-			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, core.CheckStateHead{
+			_, _, whole, err := apiMoveDelivery.CheckStatesListenerCIAtForTest(t.Context(), records, checkkit.CheckStateHead{
 				Repo: matrixFork, Sha: apitest.EachHeadH1, Checks: []displaymodel.CheckBlock{parentScoped, forkScoped},
-				PullRequests: []core.CheckStatePullRequestForTest{*pull},
+				PullRequests: []checkkit.CheckStatePullRequestForTest{*pull},
 			})
 			if err != nil {
 				t.Fatalf("the second settle's read at %.7s: %v", apitest.EachHeadH1, err)

@@ -37,7 +37,7 @@ var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
-	config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
+	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
 	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSStepDown, config.NATSTopology, config.NATSWebhookListener,
 }
@@ -237,18 +237,18 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 		}
 	}
 	r.deps.LoginDraw = func() float64 { panic("the size guard must not draw a login's length") }
-	var measured map[answerSubject]int
 	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
-		measured = r.measured(t, settings)
+		measured := r.measured(t, settings)
 		for subject, bytes := range measured {
 			require.Equal(t, sent[subject], bytes, "%s with the streams made by the operator %t", subject, r.deps.StreamsOperatorMade)
 		}
+		require.Equal(t, atAnyStep(sent), atAnyStep(measured), "the streams made by the operator %t", r.deps.StreamsOperatorMade)
 	}
 	r.deps.LoginDraw = func() float64 { return 0 }
+	r.deps.StreamsOperatorMade = false
 	for _, subject := range sizedSubjects(t) {
 		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
 	}
-	require.Equal(t, atAnyStep(sent), atAnyStep(measured))
 	require.Equal(t, slices.Max(slices.Collect(maps.Values(sent))), sent[largestSubject], "another answer is the largest")
 }
 
@@ -382,15 +382,17 @@ func TestLoginSizeCountsASessionsNativeGrant(t *testing.T) {
 	settings := r.listing(t, 1)
 	native := answerSubject{kind: "session", path: sessionpath.Native}
 	require.NotContains(t, atAnyStep(r.measured(t, settings)), native)
-	r.deps.NativeGrant = fixtureNativeGrant
+	r.deps.NativeGrant = natsgrant.NativeSession
 	r.deps.Paths = pathAnswer(sessionpath.Admission{Path: sessionpath.Native, Link: linkOf("ses_a")}, nil, nil)
 	r.deps.Lists = listAnswer("example-list", nil, nil)
-	longest := 0
-	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
-		longest = max(longest, r.sent(t, settings, answerSubject{kind: "session", step: step}))
+	measured := r.measured(t, settings)
+	require.Equal(t, r.sent(t, settings, answerSubject{kind: "session"}), measured[native])
+	for _, step := range []natslayout.Step{"first-hold", "containment"} {
+		require.NotContains(t, measured, answerSubject{kind: "session", path: sessionpath.Native, step: step}, "an answer that the service does not give")
+		_, err := Decide(t.Context(), r.deps, settings.Services, r.request(t, natslayout.Occupant{Kind: natslayout.KindSession}, []string{stepTags[string(step)]}))
+		requirePathRefusal(t, err, r.session.id, labelPathTryAgain)
 	}
-	require.Equal(t, longest, atAnyStep(r.measured(t, settings))[native])
-	r.deps.NativeGrant = func(string) (natsgrant.Permissions, error) {
+	r.deps.NativeGrant = func(string, string) (natsgrant.Permissions, error) {
 		return natsgrant.Permissions{Publish: numbered("example.%0100d", 6000), Subscribe: []string{"example.>"}}, nil
 	}
 	require.ErrorContains(t, r.check(settings), "kind session (path native")

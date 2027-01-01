@@ -96,10 +96,9 @@ func migrateRelease(ctx context.Context, boot bootConfig, serverURL string, stdo
 	if err != nil {
 		return err
 	}
-	broker := events.NewBroker()
+	broker := newBroker(boot)
 	env := releasePassEnv{
 		Database: database, Build: build,
-		DecisionsStepHold: boot.DecisionsStepHold, DecisionStep: docs.NewDecisionStep(database, buildCommit, nil),
 		ProjectOwnerFallback: boot.ProjectOwnerFallback,
 		Events:               broker,
 		DashboardTimeout:     dashboardPublishTimeout, FailOnPruneError: true,

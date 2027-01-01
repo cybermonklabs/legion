@@ -234,8 +234,11 @@ const PX_PER_REM = 16;
 
 const WIDTH_CLAUSE = /^\(\s*(?:(min|max)-width\s*:|width\s*(<=?|>=?))\s*(\d*\.?\d+)(px|rem)\s*\)$/;
 
+const REDUCED_MOTION_CLAUSE = "(prefers-reduced-motion: reduce)";
+
 function viewportMatches(widthPx: number, remPx: number, query: string): boolean {
   return query.split(/\s+and\s+/i).every((clause) => {
+    if (clause.trim() === REDUCED_MOTION_CLAUSE) return false;
     const match = WIDTH_CLAUSE.exec(clause.trim());
     if (match === null) throw new Error(`stubViewport cannot read the media query "${query}"`);
     const [, bound, range, value, unit] = match;

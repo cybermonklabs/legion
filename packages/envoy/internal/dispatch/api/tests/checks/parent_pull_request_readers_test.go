@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -291,7 +292,7 @@ func TestAFailedIssueRepositoryReadLeavesTheGatesEvidenceUnread(t *testing.T) {
 				r.Exec(t, `update issues set parent_key = key where key = $1`, r.Issue)
 			default:
 				var once sync.Once
-				*core.ServerNamedBasisHeadsFaultForTest(api.GateReaderSForTest(r.gate).Server) = func() error {
+				*checkkit.ServerNamedBasisHeadsFaultForTest(api.GateReaderSForTest(r.gate).Server) = func() error {
 					failed := false
 					once.Do(func() { failed = true })
 					if failed {
