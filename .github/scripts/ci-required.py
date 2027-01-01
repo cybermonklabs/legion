@@ -191,6 +191,9 @@ COMMAND_TESTS = {'packages/envoy-client': {'bun_test_dispatch'}}
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
 MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, COMMAND: COMMAND_TESTS, MIGRATION: MIGRATION_READERS}
+# What the server's operations are declared in, and the versions of the modules that render them.
+PATH_READERS[re.compile(ENVOY + r'/go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
+    ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = ':(glob)packages/envoy/**/testdata/mutants/*.patch'
 # A pattern, so that the BUILD file alone holds the number of parts.

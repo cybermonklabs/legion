@@ -47,6 +47,8 @@ _TABLE_CLASSES = [
     "TestACommentBlockWithoutItsStampLockKeepsTheFormerProject",
     "TestAForeignKeyHoldsTheItemOfEachEntryThatSaysSo",
     "TestARestampTakesRowsInTheOrderOfTheServersStatements",
+    "TestCheckInRowSecurityHidesTheIssueFromAnOutsider",
+    "TestCheckInRowSecurityStampsInsertsFromBothRequestRoles",
     "TestEveryKindOfTheViewSaysWhatItIs",
     "TestEveryNodeTypeSaysWhatItIs",
     "TestEveryTableIsClassedForRowSecurity",
@@ -57,6 +59,7 @@ _TABLE_CLASSES = [
     "TestTheKeyOfEveryTableCanBeReadFromItsParents",
     "TestTheReadOfTheKindsTakesEveryTableThatHasOne",
     "TestTheRegistryKnowsEveryTableThatStoresSecondProjects",
+    "TestTheReleasedSwitchNamesWhatTheReleaseLeavesOpen",
 ]
 
 # keep

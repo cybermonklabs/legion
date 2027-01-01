@@ -419,7 +419,9 @@ function answerFor(
         201
       );
     }
-    if (rest === "") return response(messageBody());
+    if (rest === "") {
+      return response(method === "GET" ? { message: messageBody(), replies: [] } : messageBody());
+    }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
