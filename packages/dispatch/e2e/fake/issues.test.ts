@@ -51,11 +51,14 @@ function keysOf(value: unknown): string[] {
 }
 
 async function report(running: Fake) {
-  return (await (await fetch(`${running.url}/__fake/report`)).json()) as {
+  const { hidden, ...rest } = (await (await fetch(`${running.url}/__fake/report`)).json()) as {
     checked: number;
+    hidden: string[];
     offContract: string[];
     unanswered: string[];
   };
+  expect(hidden).toEqual([]);
+  return rest;
 }
 
 async function readIssue(running: Fake, key: string, login?: string) {
