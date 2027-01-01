@@ -30,7 +30,8 @@ var (
 
 // CommentWriteRefusals adds the refusals of a comment that can anchor to a document's text.
 func CommentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal)...)...)
+	return core.AnchorRefusals(UnanchoredCommentRefusals(append(more, core.AnchorInvalidRefusal, core.ArtifactNotDocumentRefusal,
+		apicode.Refusal{Condition: apicode.CommentVisibilityInvalid, Code: apicode.InvalidAttributeValue})...)...)
 }
 
 // UnanchoredCommentRefusals adds the refusals of a comment that reads no document.

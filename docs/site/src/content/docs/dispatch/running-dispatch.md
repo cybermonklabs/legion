@@ -980,24 +980,32 @@ more, so each such start logs the ERROR again until this statement gives those c
 update comment_fallback_copies set settled_at = now() where settled_at is null;
 ```
 
+Two counters count writes that met another write in Postgres, labelled `route`, the method and the pattern.
+`envoy_dispatch_write_attempts_retried_total` counts each time that Dispatch ran such a write again by itself, which its caller does not see.
+`envoy_dispatch_write_conflicts_total` counts the writes that Dispatch answered `503 WRITE_CONFLICT`, because the third run met another write too, or because no new run could start: an earlier step of the write was already stored, a document that the last run failed did not come back, the request's body could not be kept, the caller had left or the time for the request had ended.
+A route whose second counter rises has writes that keep each other from finishing.
+`envoy_dispatch_tree_lock_conflicts_total`, which has no label, counts the writes that got the same answer for another reason: the parents or dependencies that they lock changed in each of three rounds, or an issue was created that they had looked for and not found.
+
 `envoy_dispatch_event_wake_read_failures_total` counts the reads of how far the event log has come that failed. Each process makes one every 125 ms, and it is [what wakes the process's readers of the log](/legion/dispatch/server/background-loops/#notifications-and-timers), so while this counter rises, every one of them can lag: the outbox, live pages, push messages, the merge window, the search worker, the file text extractor, the keyword fill, the suggestion outcomes, the private-projects list and the event store's projects. The first failure logs at WARN and the read that ends them at INFO.
 
 `envoy_dispatch_search_queue_wake_read_failures_total` counts the reads of whether the search queue holds a row that failed or ran past 400 ms. Each process makes one every 500 ms, after it has read the event log, unless an event has woken the readers of that queue meanwhile. While this counter rises, look for a session that locks `search_items_queue`, or for dead rows in it that no vacuum could remove. After each failed read the process wakes the search worker and the file text extractor, which then look for themselves. It logs as the counter above does.
 
-`envoy_dispatch_delivery_changes_waiting_oldest_seconds` is how long the oldest row of `delivery_changes_pending` has waited for its [move into the delivery change log](/legion/dispatch/server/background-loops/#the-delivery-change-log), 0 when none waits. Only a process of an earlier release, during a roll, adds such rows. Each process whose roles include `worker` reads it every ten seconds, and leaves it out before its first read and after one that failed. It rises while a write of a pull request or a CI run stays open. Live pages do not wait for that move.
-
-Three more counters count events worth watching.
+Two more counters count events worth watching.
 `envoy_dispatch_file_replacements_unguarded_total` counts the uploads that replaced a file or a
 picture without naming the version they replace, which Dispatch takes unchecked until every client
 names one, the dashboard's own uploads included.
-`envoy_dispatch_result_roles_named_total` counts the result writes whose body
-named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
-not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+`envoy_dispatch_search_record_failures_total` counts the search records that could not be
 stored; the loss changes no search's answer. The first logs the artifact's id, not the
 caller: match the upload's path and the line's time with the access log, which names the caller.
 
 Dispatch refuses an upload that replaces a document and names no version of it, and no counter counts those.
 Each logs at INFO as `dispatch: refused an upload that names no version of the document it replaces`, with the document's id as `artifact`, and the caller as `caller_kind` and `caller`.
+
+Dispatch returns `400 RESULT_INPUT` for a result request with a top-level `role` field.
+Each such refusal logs `dispatch: refused a result write that named its role` with the issue or project, session or actor, and route.
+To roll back the refusal, deploy the previous Dispatch build.
+That build accepts the field and stores the role that the recording session holds.
+The rollback needs no data migration.
 
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
@@ -1092,6 +1100,22 @@ labelled `api` (`v1` or `v2`), `form` (`summary` or `full`, the read that the ha
 `code`. A read that fails counts under the form that it tried, and one refused before a form was
 chosen is not counted.
 
+`envoy_dispatch_db_pool_acquire_seconds` is a histogram of how long each statement or transaction waited for a Postgres connection, labelled `pool`.
+A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at `dispatch_db_pool_max_conns` means that requests queue for the shared pool.
+
+`envoy_dispatch_live_delivery_seconds` is a histogram of the time from an event's commit to its live delivery, labelled `path`: `socket`, a new event written to the live socket of a page that was subscribed when it was committed, or `bus`, an event that Envoy's bus took.
+It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
+A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
+Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
+The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
+`envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
+No live-delivery series counts an event that a page got no frame for because its subscription ended too far behind.
+During a rolling update from a version without this series, the old servers send no commit times, so read the series after the last old server has stopped.
+`envoy_dispatch_live_delivery_before_start_total` counts the deliveries of events older than the server's start whose commit time did not arrive, which are timed from the event's creation.
+`envoy_dispatch_live_delivery_commit_stamps_abandoned_total` counts the commit times that a server could not send, labelled `reason`: `backlog_full` or `shutdown`.
+A scrape can miss a `shutdown` count, because the server counts it just before it exits: the log line `dispatch: stopped with commit times unsent` always reports it.
+A server that exits because its database stopped answering reports nothing.
+
 `envoy_dispatch_overload_refusals_total` counts each `EDIT_QUEUE_FULL` and each `REQUEST_BODIES_BUSY` that the web server answers, labelled `method`, `route` and `code` as the histogram above, and `error`, the refusal's code.
 An answer counts once, however many of its parts were refused.
 `EDIT_QUEUE_FULL` is a write that found too many others waiting for its issue, document or project, and the server sets no limit on them.
@@ -1107,7 +1131,7 @@ No request has a limit, in time or in number, but the write of an approved Going
 
 Two series show how document writes leave their block index to the background pass.
 `envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
-The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
+The reasons are `large_document` for a version of over 2,000 blocks, `many_changes` for one that changes or moves more blocks and links than its write indexes itself, `already_owed` for an edit of a large document whose index was owed, and `unrendered` for a text that Dispatch could not read as a document.
 `envoy_dispatch_block_index_owed_seconds` is a histogram, with no label, of the time from the first version that no pass had indexed to the commit that completed the index.
 
 Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
@@ -1501,7 +1525,6 @@ which it renews at the [registry heartbeat interval](/legion/dispatch/reference/
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for publishing notifications,
 and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
-Their limit counts one more, which only a server of the previous release opens, for the live socket's event-feed relay.
 While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
@@ -1691,14 +1714,10 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; each index build's session sets `dispatch-index-build`, or `dispatch-search-bm25-build` for a `bm25` build, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
-| Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
-No process of this release opens the event relay listener.
-Its row stays in the count for a process of the previous release, which can hold one during a rolling update.
-
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
-Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
+Each other pool, and the outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
@@ -1723,10 +1742,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 77 | 0 |
+| `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
 | `worker` or `rooms,worker` | 141 | 51 |
-| `api,worker` or `all` | 142 | 51 |
+| `api,worker` or `all` | 141 | 51 |
 
 All 51 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, and one for the search coverage report.
@@ -1880,7 +1899,7 @@ files and configuration that its servers will use:
    It waits for every prerequisite before it builds the application.
    To check the database prerequisites without starting a server, run
    `envoy-dispatch migrate wait` with the same image and configuration. It reads the
-   prerequisites every two seconds without running them, exits 0 once they are complete, and
+   prerequisites without running them, waits two seconds after each read, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
    When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
@@ -2469,6 +2488,12 @@ Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the roll
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
 A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
+From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
+A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
+Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
+Where you must, stop every process of this version first.
+Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
+Start the earlier build once they have succeeded.
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -2570,8 +2595,8 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `GET` and `PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
 `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
-lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`.
+lists no refusal codes for their reads and only `WRITE_CONFLICT` for their writes, a query key they
+do not declare is not refused, and their `PUT` and `DELETE` take no `Idempotency-Key`.
 The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built

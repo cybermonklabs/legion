@@ -1,12 +1,11 @@
 import { afterEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { Artifact } from "@legion/contracts";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import { specArtifact } from "../margin/margin-fixture";
 import { type MarginOwner, type MarkPlacement, useMarginItems } from "../margin/useMarginItems";
 import { IssueReferencedBy } from "../refs/IssueReferencedBy";

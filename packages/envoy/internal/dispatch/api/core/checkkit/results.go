@@ -35,8 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
 
-var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
-
 var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
 
 const (
@@ -49,7 +47,6 @@ const CheckResultReadingRunes = 80
 type CheckResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
-	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
 	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
@@ -197,11 +194,9 @@ func (s *Server) DiscoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
-		if err != nil {
+		if err := reader.PrepareAnswers(ctx, issueKey, checks, gate); err != nil {
 			return IssueCheckResults{}, nil, err
 		}
-		reader.HeadCI = headCI
 		for index := range checks {
 			if compared[index], err = reader.Answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
@@ -358,10 +353,6 @@ func keepStandingResults(check *displaymodel.CheckBlock) {
 func (input CheckResultInput) Refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
 		return core.InputErrorf("check", apicode.ResultInput, "check names the check block the result proves")
-	}
-	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
-		return core.Errorf(apicode.ResultInput,
-			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
 	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return core.InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")

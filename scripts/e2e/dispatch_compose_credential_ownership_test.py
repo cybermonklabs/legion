@@ -267,6 +267,14 @@ class CredentialOwnershipTest(unittest.TestCase):
         self.backend = DockerTransport(self.root)
         self.backend.proof = self.proof
         mock.patch.object(LIVE.subprocess, "run", side_effect=self.backend.run).start()
+        self.real_run_docker = self.proof.run_docker
+        # The rows read Docker calls where the proof made them before the bounded runner: subprocess.run.
+        mock.patch.object(
+            self.proof, "run_docker",
+            lambda _what, arguments, environment, bound, executable=None: LIVE.subprocess.run(
+                arguments, executable=executable, env=environment, timeout=bound,
+            ),
+        ).start()
         self.proof.stage_path = str(self.root / "daemon-stage")
         self.proof.stage_parent = self.proof.stage_path
         self.proof.token_directory = self.proof.stage_parent + "/nats-token"
@@ -302,6 +310,24 @@ class CredentialOwnershipTest(unittest.TestCase):
         for start in self.proof.starts:
             start.dsn = "postgres://postgres:synthetic@127.0.0.1:5432/" + start.database
         self.proof.nats_url = "nats://127.0.0.1:4222"
+
+    def test_docker_and_compose_run_under_the_bounded_supervisor(self):
+        self.configure_compose()
+        client = '#!/bin/sh\n[ "${LEGION_CALL_OWNER:-}" = "$PPID" ] || exit 83\nprintf "supervised fixture\\n"\n'
+        for name in ("docker", "compose"):
+            executable = self.root / name
+            executable.write_text(client, encoding="utf-8")
+            executable.chmod(0o700)
+        self.proof.docker_program = str(self.root / "docker")
+        with mock.patch.object(self.proof, "run_docker", self.real_run_docker):
+            self.assertEqual(self.proof.docker("probing Docker", "version").stdout, "supervised fixture\n")
+            self.assertEqual(self.proof.compose(self.proof.starts[0], "rendering Compose", "config").stdout,
+                             "supervised fixture\n")
+        self.proof.follow_logs("fixture")
+        logs = self.proof.logs.pop("fixture")
+        self.assertEqual(logs.process.wait(timeout=2), 0)
+        logs.close()
+        self.assertEqual(logs.snapshot(), "supervised fixture\n")
 
     def test_conflicting_container_survives_cleanup(self):
         name = self.proof.project + "-collision"

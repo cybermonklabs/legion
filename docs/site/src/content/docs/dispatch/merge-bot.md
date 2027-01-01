@@ -65,15 +65,15 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   either way. Name a repository only after a run in a scratch repository has proven the stack
   route: one squash `merge-async` call on the top layer.
 - `DISPATCH_MERGE_BOT_PROFILES` accepts comma-separated `owner/name=<prefix>` entries. Names are
-  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is 2 to 64
-  capital letters, digits and underscores, from a letter to a letter or digit. Any other entry
-  refuses startup, naming the setting and the entry. The bot of a named repository takes the
-  broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`, `<prefix>_LAND` and
-  `<prefix>_LAND_WORKFLOWS` wherever the text below names `GITHUB_MERGE_BOT_STAGE`, its
-  `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS` profile, at startup and for
-  each write. So a test repository can hold grants that Legion's profiles do not, and Legion's
-  profiles can stay on Legion alone. Every repository posts `merge-bot` with
-  `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
+  trimmed, lowercased, unique and present in `DISPATCH_MERGE_WINDOW_REPOS`; a prefix is capital
+  letters and digits in words joined by single underscores, from a letter, as the secrets
+  broker's names are. Any other entry refuses startup, naming the setting and the entry. The bot
+  of a named repository takes the broker's profiles `<prefix>_STAGE`, `<prefix>_STAGE_WORKFLOWS`,
+  `<prefix>_LAND` and `<prefix>_LAND_WORKFLOWS` wherever the text below names
+  `GITHUB_MERGE_BOT_STAGE`, its `_WORKFLOWS` profile, `GITHUB_MERGE_BOT_LAND` or its `_WORKFLOWS`
+  profile, at startup and for each write. So a test repository can hold grants that Legion's
+  profiles do not, and Legion's profiles can stay on Legion alone. Every repository posts
+  `merge-bot` with `GITHUB_DISPATCH_CHECKS`. A blank setting names none.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
   or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
@@ -178,16 +178,23 @@ A required `Dispatch verification` passes only with a passing run from Dispatch'
 `DISPATCH_APP_ID` names or else the one its key authenticates as, beside any App the rules pin; a
 run from another App or a commit status of that name does not pass. Where Dispatch has no GitHub
 App, a required `Dispatch verification` never passes.
-The bot omits only `merge-bot` from its own App, and only for admission. The required check still
-applies to the merge. A stale or incomplete observation does not admit a candidate.
+The bot omits `merge-bot` from its own App and `merge-window` from Dispatch's own App, which the
+window posts it with, and only for admission; the window's readiness omits them the same way, so a
+held pull request's own failed `merge-window` run does not make it unready. Both required checks
+still apply to the merge. A stale or incomplete observation does not admit a candidate.
 
 In every mode but off, the window publishes a verdict for each open pull request, draft or not.
 A draft holds nobody, and the window never admits it.
 If GitHub definitively refuses readiness, the window still posts a verdict but does not add
 the pull request to the group's admission list.
-A pull request holds others by rank only if the bot would take it at its current head. A member
-of a group in flight holds a conflicting pull request at any rank. An unread issue result or
-design gate leaves the verdicts it could change not judged.
+A pull request holds others by rank only if the bot would take it at its current head, or GitHub's
+merge queue holds it. A member of a group in flight on the default branch holds a conflicting pull
+request outside its stack at any rank, unless it is a draft. A place in GitHub's merge queue holds
+nobody by itself. The check's summary names other conflicts with pull requests of higher rank as
+information only, after the pull request's line, as far as the conflict worker has answered and
+the summary has room, and they hold nothing. The line that the bot keeps as a group's evidence
+holds no information. An unread issue result or design gate leaves the verdicts it could change
+not judged.
 
 Issue acceptance is a separate fact from the `before_merge` checks. A pull request with a
 Dispatch issue needs its own acceptance, even if the newest plan names no acceptance step.
@@ -307,7 +314,11 @@ including its class prefix when present. The check still needs a `negative_contr
 Its `branches` and `ci_repo` scopes apply as they do for a check that names a job.
 The build-service bot takes eligible heads without a direct result for this staging check.
 Before the first merge, it requires a result from the accepted staging run for each applicable staging check.
-A failure, a missing result or a target absent from that run holds the member at its tested head.
+A failure, a missing result or a target absent from that run makes the member leave the landing
+alone as `check_not_proven`, with the check's ID as its test, and its issue is told. The stack
+layers above it leave too, as `layer_below_left`. The other members merge from the same staging
+commit with no new test, and the full run on `main` tests the tree they land. Later groups leave
+the member's head out until the head changes. Where no member stays, the landing fails.
 The bot records the checks it proved and compares them with the checks of each unit when it rereads readiness for that unit.
 
 The bot requires at a pull request only the checks that apply to it. It takes the pull request's
@@ -712,8 +723,9 @@ A layer cannot stay in a staging without the layer below it. When a staging ends
 departures, each layer above a departed member that has no departure of its own leaves too, as `layer_below_left` with the number
 of the layer directly below it as its test (`#<number>`), and its issue is told. A member that
 leaves a landing in flight, with a `not_ready` departure, takes no layer above it with it: the
-landing stops and the staging is discarded. A `layer_below_left` departure keeps no head out of a later group:
-the layer goes in again once the layer below it does.
+landing stops and the staging is discarded. The bot writes that departure and the landing's failure
+in one transaction, so a stop between them leaves neither. A `layer_below_left` departure keeps no
+head out of a later group: the layer goes in again once the layer below it does.
 
 An unknown ending holds the exact ordered member numbers and heads while `main` still matches
 its base. After the **third unknown ending** of those heads on any bases, the hold requires a
@@ -1097,6 +1109,11 @@ and Arm Jobs carry no `MB_REMOTE_CACHE` or `MB_CACHE_CREDENTIAL_HELPER`, and a K
 empty, even where the template sets them. The native and Arm scripts then run Bazel with no remote
 cache, and a Kata entrypoint must do the same for an empty `MB_REMOTE_CACHE`.
 `cache_credential_helper` without `remote_cache` refuses startup.
+The plan asks Bazel which targets run on the native parts' platform and which of the rest run on `arm_platform`, whose default is rules_go's `@rules_go//go/toolchain:linux_arm64`; the Arm part tests on it.
+Without `native_platform`, the plan's query and the native parts' tests pass no `--platforms`, so they use Bazel's default platform, the one main's full suite tests on.
+Each platform must name a `platform` target: Bazel refuses a config setting such as rules_go's `@rules_go//go/platform:linux_amd64` as a platform, and the Job fails.
+Each Bazel command of a plan or part Job starts Bazel's server with a 4 GiB heap, the heap main's CI gives the full CI graph: with the 1 GiB heap of the workspace's `.bazelrc`, the plan's query runs out of memory.
+The plan reads each target's label from `str(target)` in its compatibility query, because cquery's `target.label` names the target an alias names: an alias runs on a part by its own label, and a part runs only targets that the plan's queries listed.
 For each build-service push, `GET /api/v2/merge-bot/staging` returns the journaled Jobs, their accepted evidence and the verdict's `recorded_at` time.
 
 `merge_bot_merges` is the merge journal, with a row for each unit the bot lands, a pull request or
@@ -1345,9 +1362,16 @@ retains the collected evidence, including an unsuccessful check.
   and on the same commit as `ci`. A successful run with the helpers needs complete build and test records.
   The current workflow runs `ci` on every staging push and on pull requests that are
   not drafts. A draft's skipped `ci` job carries no check named `ci`, since GitHub evaluates the
-  job's name expression only when the job runs. The check refuses a `ci` job that could pass a
-  skipped run as `ci`, or never start at a staging push or a head of a pull request that is not a
-  draft. The check accepts the prescribed draft condition and job name together, or an unconditional job.
+  job's name expression only when the job runs. A draft's event also starts `prepare-packages`, which
+  reads whether the pull request is ready now at the run's head; when it is, `ci` tests the head.
+  GitHub can start a draft event's run after the run of "ready for review" at the same head, and a
+  required check counts only the newest run of its workflow at a head, so a run that skips on the
+  event's draft flag alone hides the ready run's `ci`. The check refuses a `ci` job
+  that could pass a skipped run as `ci`, or never start at a staging push or a head of a pull request
+  that is not a draft. It accepts `ci` alone under the prescribed draft condition and job name, or
+  unconditional, and `ci` with the helpers only under the condition and name that read
+  `prepare-packages`' answer. It compares only job conditions and names: it does not read the
+  steps that give that answer, so a pass does not show that a late draft run starts `ci`.
   The draft condition under the name `ci` fails, as do `pull_request` types that leave out
   `opened`, `synchronize` or `reopened`, or `ready_for_review` for the job that skips drafts.
   `ci` must run for every pull request into the selected branch, so any branch or path filter

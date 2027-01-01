@@ -64,12 +64,16 @@ const landBuildStaging = `s.tester='build' and s.started_mode='land' and s.ended
 
 const lastStagingPush = `(select max(p.n) from merge_bot_staging_pushes p where (p.repo,p.staging)=(s.repo,s.id))`
 
+// lastLandingMember is the number and head of the last member of staging s that did not leave its
+// landing (landingDeparted): the member whose merge is the landing's last squash.
+const lastLandingMember = `(select m->>'number', m->>'head' from jsonb_array_elements(s.members) with ordinality x(m,ord)
+	where not (` + landingDeparted + `) order by ord desc limit 1)`
+
 const confirmedLastLayer = `lateral (
 	select a.layers->(-1)->>'commit' as commit, a.layers->(-1)->>'parent' as parent, a.layers->(-1)->>'tree' as tree
 	from merge_bot_merges a
 	where (a.repo,a.staging)=(s.repo,s.id) and a.confirmed_at is not null
-		and a.layers->(-1)->>'number'=s.members->(-1)->>'number'
-		and a.layers->(-1)->>'head'=s.members->(-1)->>'head'
+		and (a.layers->(-1)->>'number', a.layers->(-1)->>'head') = ` + lastLandingMember + `
 	order by a.id desc limit 1
 ) landed`
 

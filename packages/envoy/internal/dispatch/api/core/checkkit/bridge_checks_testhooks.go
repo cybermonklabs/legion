@@ -196,7 +196,7 @@ var PassStandsOfForTest = passStandsOf
 
 const PassStandsReasonRecordUndecidedForTest = PassStandsReasonRecordUndecided
 
-const ResultsReadConcurrencyForTest = resultsReadConcurrency
+const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
 

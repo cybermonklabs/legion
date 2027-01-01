@@ -81,7 +81,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 		return arguments
 	}
 	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, arms, searchkit.MeaningVectorReadProjectsForTest(parameters),
-		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity, nil)
+		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity)
 	if err := searchkit.MeaningQueueJoinForTest(queue, ctx, tx, vector); err != nil {
 		t.Fatalf("run the meaning queue of %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -252,7 +252,7 @@ func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchkit.Search
 
 func StartSearchItemsWorker(t *testing.T, database *store.Store) {
 	t.Helper()
-	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
+	wake := hubtest.Wakes(t, database, events.SearchQueueChannel)[0]
 	apitest.RunUntilStopped(t, database, func(ctx context.Context, database *store.Store) {
 		search.RunSearchItemsWorker(ctx, database, wake)
 	})
