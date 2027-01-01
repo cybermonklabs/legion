@@ -46,6 +46,11 @@ name = "Fast"
 precompileModules = true
 srcDir = "quick"
 """
+# A module that compiles to one thing until a moment of the machine's clock, which stands at TURNS, and to another one after it
+CHANGES = """open Lean Elab Command
+run_cmd do
+  elabCommand (← `(def $(mkIdent `{}) : Nat := $(quote (if (← IO.monoNanosNow) < TURNS then 1 else 2))))
+"""
 FILES = {
     "lakefile.toml": LAKEFILE,
     "data.txt": "one line\n",
@@ -68,6 +73,10 @@ run_cmd do
   let now ← IO.monoNanosNow
   elabCommand (← `(def $(mkIdent `{name.lower()}) : Nat := $(quote now)))
 """ for name in ("Moment", "Later", "Again")},
+    # four layers of modules; each imports all of the layer below it, and uses nothing of it
+    **{f"Look/L{layer}{name}.lean": "".join(f"import Look.L{layer - 1}{other}\n" for other in "wxyz" if layer) + "import Lean\n" * (not layer) + text.format(f"l{layer}{name}")
+       for layer in range(4) for name, text in (("w", CHANGES), ("x", "def {} : Nat := 1\n"), ("y", "def {} : Nat := 2\n"), ("z", "def {} : Nat := 3\n"))},
+    "Look/Top.lean": "".join(f"import Look.L3{name}\n" for name in "wxyz") + "def top : Nat := 1\n",
     "Look/After.lean": "import Look.Moment\nimport Look.Later\ndef after : Nat := moment + later + 1\n",
     "Look/Last.lean": "import Look.After\nimport Look.Again\ndef last : Nat := after + again + 1\n",
     # a compile that takes its time, so that something can change meanwhile
@@ -135,6 +144,17 @@ def main():
         said = re.search(r"the build service compiled (\d+) modules, and had the results of (\d+) more", done.stderr)
         return tuple(map(int, said.groups())) if said else (0, 0)
 
+    def native(done):
+        """How many files of native code the service made in this build, and how many it had."""
+        said = re.search(r"it made (\d+) files of native code, and had (\d+) more", done.stderr)
+        return tuple(map(int, said.groups())) if said else (0, 0)
+
+    def code(side):
+        """The native files of this side."""
+        root = options.work / side / ".lake/build"
+        names = (path for ending in ("so", "export") for path in root.rglob(f"*.{ending}"))
+        return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in names}
+
     def decisions(side):
         """What the last build of this side says of each module: what became of it, and the run whose result it has."""
         rows = [json.loads(line) for line in (options.work / f"{side}-decisions").read_text().splitlines()[1:]]
@@ -156,9 +176,9 @@ def main():
     ours = build("ours")
     case("a build from nothing on the service: every module", (lake.returncode, ours.returncode, ran(ours)) == (0, 0, MODULES), (lake.stderr[-600:], said(ours)))
     case("its files are those of Lake on the service", differ("ours", "lake") == [], differ("ours", "lake"))
-    # Two load a library that is linked here, and with Lake it is linked on the service: it can have other bytes.
-    found = on_service(ours)[1]
-    case(f"Lake had compiled them there, so the service had the results: of {found} of {len(MODULES)}", found >= len(MODULES) - 2, said(ours))
+    found = on_service(ours), native(ours)
+    case("Lake had made them there, so the service had the results: of all modules, the object and the link", found == ((0, len(MODULES)), (0, 2)), said(ours))
+    case("the native files are those of Lake", code("ours") == code("lake") and len(code("ours")) == 2, (code("ours"), code("lake")))
     first = decisions("ours")
     case("the record of its decisions has each module, with the run that made its result", sorted(first) == MODULES and all(is_ == "ran" and of for is_, of in first.values()), first)
     here = build("here")
@@ -208,9 +228,10 @@ def main():
 
     def lose(*names):
         """Takes these files of the lazy side from the service, and says how many it had."""
-        root, count = options.work / "lazy/.lake/build/lib/lean", 0
+        root, count = options.work / "lazy/.lake/build", 0
         for name in names:
-            there = dict(line.split("\t") for line in (root / f"{name}.there").read_text().splitlines())
+            file = root / f"{name}.there" if name.endswith((".so", ".export")) else root / f"lib/lean/{name}.there"
+            there = dict(line.split("\t") for line in file.read_text().splitlines())
             for digest in there.values():
                 for file in options.blobs.rglob(f"*{digest.split('/')[0]}*"):
                     file.unlink()
@@ -226,19 +247,19 @@ def main():
         return int(said[1]) if said else 0
 
     def made_again(done):
-        said = re.search(r"it had lost files of (\d+) modules, which compiled there again", done.stderr)
+        said = re.search(r"it had lost files of (\d+) of them, which it made again", done.stderr)
         return int(said[1]) if said else 0
 
     build("lake")
     done = build("lazy")
     case("the same with the files left there: every module", (done.returncode, ran(done)) == (0, MODULES), said(done))
     here = sorted(files("lazy"))
-    expected = sorted([f"lib/lean/{name.replace('.', '/')}.qcontrib" for name in MODULES] + ["ir/Fast.c"])
-    case("here are only the records that the next build reads, and the C code that compiles here", here == expected, here)
+    expected = sorted(f"lib/lean/{name.replace('.', '/')}.qcontrib" for name in MODULES)
+    case("here are only the records that the next build reads, and no native code", (here, code("lazy")) == (expected, {}), (here, code("lazy")))
     done = build("lazy")
     case("nothing changed: nothing compiles and nothing comes", (done.returncode, ran(done), on_service(done), came(done)) == (0, [], (0, 0), 0), said(done))
     done = build("lazy", brings=True)
-    case("--files brings them, and they are those of Lake", done.returncode == 0 and ran(done) == [] and differs("lake") == [], (said(done), differs("lake")))
+    case("--files brings them, and they are those of Lake", done.returncode == 0 and ran(done) == [] and differs("lake") == [] and code("lazy") == code("lake"), (said(done), differs("lake"), code("lazy"), code("lake")))
     done = build("lazy", brings=True)
     case("and once more brings nothing", (done.returncode, came(done)) == (0, 0), said(done))
     write("Look/B.lean", FILES["Look/B.lean"].replace("a + 1", "1 + a").replace("Nat.succ_pos a", "by decide"))
@@ -299,6 +320,12 @@ def main():
         write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", "#eval fast 8"))
         done = build("lazy")
         case("the same where the files of all are lost", lost and (done.returncode, ran(done), made_again(done)) == (0, ["Look.C"], 2), (lost, said(done)))
+        loaded = next(name for name in code("lake") if name.endswith(".so"))
+        for what, names, again in (("the library that it loads", [loaded], 1), ("that, its object and its C code", [loaded, "ir/Fast.c.o.export", "Fast"], 3)):
+            lost = lose(*names)
+            write("Look/C.lean", FILES["Look/C.lean"].replace("#eval fast b", f"#eval fast {again + 20}"))
+            done = build("lazy")
+            case(f"the same with {what}", lost and (done.returncode, ran(done), made_again(done)) == (0, ["Look.C"], again), (lost, said(done)))
         build("lake")
         lost = lose("Look/A", "Look/N")
         done = build("lazy", brings=True)
@@ -321,8 +348,27 @@ def main():
         lost = lose("Look/Moment", "Look/Again")
         changed("After", 3)
         first, runs, second = build("lazy", "Look.Last"), begins(), build("lazy", "Look.Last")
-        is_told = "the build service lost files of Look.Again, and its compile gives another" in first.stdout
-        case("one that the second run finds: that one fails, and the next build compiles it anew", (first.returncode, runs, is_told) == (1, 2, True) and (second.returncode, ran(second), begins()) == (0, ["Look.Again", "Look.Last"], 1), (lost, said(first), said(second)))
+        again = ["Look.After", "Look.Again", "Look.Last", "Look.Moment"]
+        case("one that the first run did not meet: it asks for the files of all before it begins once more", (first.returncode, runs, ran(first)) == (0, 2, again) and (second.returncode, ran(second), begins()) == (0, [], 1), (lost, said(first), said(second)))
+
+        # The service clears space: of each layer it loses the files of a module that compiles to others now, and of one that does not.
+        turns = time.monotonic_ns() + 45 * 10**9
+        for layer in range(4):
+            write(f"Look/L{layer}w.lean", FILES[f"Look/L{layer}w.lean"].replace("TURNS", str(turns)))
+        done = build("lazy", "Look.Top")
+        is_before = time.monotonic_ns() < turns
+        time.sleep(max(0, turns - time.monotonic_ns()) / 10**9 + 1)
+        lost = lose(*(f"Look/L{layer}{name}" for layer in range(4) for name in "wx"))
+        write("Look/Top.lean", FILES["Look/Top.lean"].replace(":= 1", ":= 2"))
+        first, runs = build("lazy", "Look.Top"), begins()
+        again = set(ran(first))
+        must, may = {"Look.Top", *(f"Look.L{layer}w" for layer in range(4))}, {f"Look.L{layer}x" for layer in range(4)}
+        case("the service lost half of sixteen modules in four layers: one command makes them again, and no other one", is_before and lost and (done.returncode, first.returncode, runs) == (0, 0, 2) and must <= again <= must | may, (is_before, lost, said(done), said(first), runs))
+        brought = build("lazy", "Look.Top", brings=True)
+        shutil.rmtree(options.work / "lake/.lake", ignore_errors=True)
+        lake = build("lake", "Look.Top")
+        wrong = [name for name in files("lake").keys() | files("lazy").keys() if re.search(r"/(L\d\w|Top)\.", name) and files("lake").get(name) != files("lazy").get(name)]
+        case("and all sixteen and what imports them have the files of Lake", (brought.returncode, lake.returncode, wrong) == (0, 0, []) and sum("/L" in name for name in files("lazy")) >= 16, (said(brought), said(lake), wrong))
 
     write("lakefile.toml", LAKEFILE.replace(str(DEPTH), str(DEPTH + 1)))
     done = build("ours")

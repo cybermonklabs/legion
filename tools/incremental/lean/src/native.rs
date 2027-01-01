@@ -9,6 +9,7 @@
 
 mod reads;
 pub mod record;
+pub mod there;
 
 use crate::digests::Digests;
 use crate::graph::{Graph, Leads, Node, Start};
@@ -80,6 +81,17 @@ pub enum Made {
     ModuleLib,
     /// A library's shared library.
     LibraryLib,
+}
+
+impl Made {
+    /// The part that it is for the engine, and how the names of the places begin that hold it.
+    fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Object => ("c.o.export", "ir "),
+            Self::ModuleLib => ("so", "lib "),
+            Self::LibraryLib => ("so", "native "),
+        }
+    }
 }
 
 /// One native step, as one job of Lake.
@@ -620,12 +632,17 @@ fn command(project: &Project, step: &Step, out: &Path, paths: Paths) -> Result<V
 /// recorder sees it read. That is the command, each path of the project from the root, and the environment of the tool.
 /// All that the tool reads, its own programs and libraries and headers included, is in the step's record, which the
 /// recorder made ([`run`]).
+///
+/// Where a build service runs it, that is what its request holds beside its inputs ([`there`]).
 pub fn identity(project: &Project, step: &Step) -> Result<String> {
-    let tools = tools(project)?;
     let lib = &project.libs[step.lib].native;
     if let Some(why) = &lib.unsupported {
         return Err(Error::new(why.clone()));
     }
+    if let Some(tools) = &project.tools_there {
+        return there::identity(project, step, tools);
+    }
+    let tools = tools(project)?;
     let command = command(project, step, &step.output, Paths::FromRoot)?;
     let made = format!("{:?}", step.made);
     let of = json!([VERSION, step.name, made, tools.cc, command, tools.env]);
@@ -721,14 +738,11 @@ pub fn run(project: &Project, step: &Step, paths: Paths, read_in_run: &Mutex<Sta
         return Ok(Linked { failed: Some(failed), took_ms: took(start), ..Linked::default() });
     }
     std::fs::rename(&tmp, &step.output).map_err(|error| on(&step.output, error))?;
+    // What a build service made of it before is no file of this result.
+    let _ = std::fs::remove_file(there::there_file(&step.output));
     incremental::clock::settle(std::slice::from_ref(&step.output));
-    let pkg = |name: &str| format!("{name} ");
-    let (part, kind) = match step.made {
-        Made::Object => ("c.o.export", pkg("ir")),
-        Made::ModuleLib => ("so", pkg("lib")),
-        Made::LibraryLib => ("so", pkg("native")),
-    };
-    let outputs = BTreeMap::from([(part.to_owned(), output_of(project, &kind, &step.output)?)]);
+    let (part, kind) = step.made.names();
+    let outputs = BTreeMap::from([(part.to_owned(), output_of(project, kind, &step.output)?)]);
     let asked: Vec<Asked> = inputs.into_iter().map(Input::asked).collect();
     let listed = listed.map(|listed| listed.iter().map(|path| reads::name_of(&project.root, path)).collect());
     // What the step gave its tool from the root, which the tool can put into the output as it got it: for a compile the
@@ -930,28 +944,29 @@ fn hides(text: &str) -> bool {
 
 /// A file that another unit made, as a run gets it. The engine can not always tell that itself: other steps write into the same
 /// directories while this one runs, and it then has to take the directory for another one.
-pub(crate) struct Input<'p> {
+pub(crate) struct Input {
     question: Question,
-    file: &'p Path,
+    file: PathBuf,
     stamp: Option<Stamp>,
     content: String,
 }
 
-impl<'p> Input<'p> {
+impl Input {
     /// Looks at the output `part` of `unit` before the run does.
-    pub(crate) fn of(digests: &Digests, unit: &str, part: &str, file: &'p Path) -> Result<Self> {
-        let stamp = stamp_of(file);
+    pub(crate) fn of(digests: &Digests, unit: &str, part: &str, file: impl Into<PathBuf>) -> Result<Self> {
+        let file = file.into();
+        let stamp = stamp_of(&file);
         let mut digest = |object: Object| match object {
             Object::File(path) => digests.of(path),
             list => list.digest(),
         };
-        let content = content(file, &mut digest).map_err(|error| on(file, error))?;
+        let content = content(&file, &mut digest).map_err(|error| on(&file, error))?;
         Ok(Self { question: Question::Output(unit.to_owned(), part.to_owned()), file, stamp, content })
     }
 
     /// What the run asked, once it ended: with the answer that it got, where the file is still the same.
     pub(crate) fn asked(self) -> Asked {
-        if self.stamp.is_some() && stamp_of(self.file) == self.stamp {
+        if self.stamp.is_some() && stamp_of(&self.file) == self.stamp {
             Asked::Got(self.question, Answer::Found(self.content))
         } else {
             Asked::Alone(self.question)

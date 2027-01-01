@@ -11,11 +11,11 @@
 //! Where Lake leaves the files there (`LAKE_REMOTE_EXEC_LAZY=1`), only those come that this program reads, and a small file says what
 //! stayed there ([`compile::away`]). When the service has lost such a file, the module that made it compiles there once more.
 //!
-//! Native code is compiled and linked here, and a compile that loads it gets the file.
+//! Native code is made there too, by the requests that Lake sends ([`there`]), and its files stay there.
 
-use crate::compile::{self, Compiled, Ran, Reads, Ready, Record, Stands, There as Import};
+use crate::compile::{self, Compiled, Ran, Reads, Ready, Record, Stands, There as Import, millis};
 use crate::graph::Graph;
-use crate::native::Load;
+use crate::native::{Linked, Step, there};
 use crate::plug::Compiler;
 use crate::project::{Lib, Project};
 use incremental::{Error, On as _, Result};
@@ -32,6 +32,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 /// The name of a compile's read record there (`Lake.serviceReadsName`).
 const READS: &str = "reads.json";
@@ -44,6 +45,10 @@ const IMPORTED: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig",
 
 /// The parts that this program reads: what it used, and what an importer can use of it.
 const READ: [&str; 3] = ["qcontrib", "qkeys", "reads"];
+
+/// How many files one question for lost ones has (`Lake.heldBatchBound`), and how many such questions are out at once.
+const HELD: usize = 256;
+const ASKS: usize = 32;
 
 /// Whether the environment names a build service, as Lake reads it.
 pub fn is_named() -> bool {
@@ -74,6 +79,8 @@ struct There {
     lazy: bool,
     /// The runtime that a compile has there now.
     runtime: String,
+    /// The requests for a compile of C code and for a link, without what one step has of its own. They name the tools and their flags.
+    tools: Value,
 }
 
 /// An answer of `farside`.
@@ -106,6 +113,7 @@ struct Far {
 /// A build service.
 pub struct Service {
     there: There,
+    tools: String,
     far: Mutex<Far>,
     waiting: Waiting,
     asked: AtomicU64,
@@ -113,16 +121,20 @@ pub struct Service {
     made: Mutex<HashMap<PathBuf, String>>,
     /// The digests of what the service got or made in this run.
     has: Mutex<HashSet<String>>,
-    /// Each module that compiled there once more for files that the service had lost, by its place in the graph, and why that did not
-    /// bring them back.
-    again: Mutex<HashMap<usize, Arc<Again>>>,
-    /// Those of them whose compile did something else than the one that their result is from.
+    /// Each unit that was made there once more for files that the service had lost, and why that did not bring them back.
+    again: Mutex<HashMap<String, Arc<Again>>>,
+    /// Those of them that gave something else than what their result has.
     unlike: Mutex<Vec<String>>,
+    /// What an earlier run of this command found lost there. The service can still have results that name these files.
+    lost: HashSet<String>,
     cached: AtomicU64,
     compiled: AtomicU64,
+    /// The same of the steps that make native code.
+    steps_cached: AtomicU64,
+    steps_made: AtomicU64,
 }
 
-/// A compile whose files the service had lost, once it ended: why it did not bring them back.
+/// A unit whose files the service had lost, once it was made again: why it did not bring them back.
 type Again = Mutex<Option<std::result::Result<(), String>>>;
 
 /// A service that was asked for its runtime.
@@ -157,6 +169,11 @@ impl Service {
     /// The SHA-256 of the program that starts each compile there.
     pub fn launcher_sha256(&self) -> &str {
         &self.there.launcher_sha256
+    }
+
+    /// What the request for each step that makes native code holds.
+    pub fn tools(&self) -> &str {
+        &self.tools
     }
 
     /// Sends a request and waits for its answer. `head` is its line, and `behind` what stands behind it.
@@ -195,18 +212,6 @@ impl Service {
             made.or_else(|| away[at].clone()).map_or_else(|| Self::digest(project, file), Ok)
         };
         import.files.iter().enumerate().map(digest).collect()
-    }
-
-    /// The name there of a library that a compile loads (`Lake.remoteModulePluginPath`, `Lake.remoteLibraryPath`).
-    fn name_of(project: &Project, load: &Load) -> String {
-        let file = load.file.file_name().unwrap_or_default().to_string_lossy();
-        match project.libs.iter().find(|lib| lib.native.shared_file == load.file) {
-            Some(lib) => format!("native/{}/library/lib{}.so", lib.package_there, lib.native.lib_name),
-            None => {
-                let lib = project.libs.iter().find(|lib| load.file.parent() == Some(&lib.lib_dir));
-                format!("native/{}/module/{file}", lib.map_or("", |lib| &lib.package_there))
-            }
-        }
     }
 
     /// The command of a compile there, from the program that starts it on, and all its outputs, in their order.
@@ -252,8 +257,7 @@ impl Service {
         let project = ready.project;
         let source = out.source();
         let (argv, outputs) = self.command(ready, out);
-        let name_of = |load: &Load| Self::name_of(project, load);
-        let setup = ready.setup_there(name_of);
+        let setup = ready.setup_there(|load| there::library(project, &load.file));
         let Ok(text) = std::str::from_utf8(&ready.source) else { return Ok(Err("its source is no UTF-8".to_owned())) };
         let can_run = ready.module.source.metadata().is_ok_and(|there| there.mode() & 0o100 != 0);
         let as_written = ready.module.source_name.trim_start_matches("./");
@@ -269,10 +273,11 @@ impl Service {
                 inputs.push(json!({"rel": name, "path": file, "expectedDigest": digest}));
             }
         }
+        let mut libraries = Vec::new();
         for load in ready.loads() {
-            let digest = Self::digest(project, &load.file)?;
-            let file = json!({"rel": name_of(load), "path": load.file, "executable": false, "expectedDigest": digest});
-            inputs.push(file);
+            let digest = there::digest(&load.file)?;
+            inputs.push(json!({"rel": there::library(project, &load.file), "digest": digest}));
+            libraries.push((digest, load.step.as_str()));
         }
         let (names, files): (Vec<&String>, Vec<PathBuf>) =
             parts.iter().map(|(part, name)| (name, ready.staged(part))).unzip();
@@ -333,7 +338,8 @@ impl Service {
             is_by_file = true;
             let away;
             (listed, away) = self.by_file(ready, &without)?;
-            let of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
+            let mut of: BTreeSet<&str> = said.missing.iter().filter_map(|digest| away.get(digest).copied()).collect();
+            of.extend(libraries.iter().filter(|(digest, _)| said.missing.contains(digest)).map(|(_, step)| step));
             for name in of {
                 if let Err(why) = self.make_again(project, ready.graph, name)? {
                     without.insert(name);
@@ -371,20 +377,75 @@ impl Service {
         Self::digest(project, file).is_ok_and(|here| here == digest)
     }
 
-    /// Compiles a module there once more, past the results that the service keeps, since it lost files of it: once in a run,
+    /// Runs a step that makes native code. `is_new` asks for a run where the service has a result.
+    fn step(
+        &self,
+        project: &Project,
+        graph: &Graph,
+        step: &Step,
+        given: &[there::Given],
+        is_new: bool,
+    ) -> Result<std::result::Result<Said, String>> {
+        // See [`Service::run`].
+        let (mut lost, mut without, mut why_not) = (HashSet::new(), HashSet::new(), None);
+        loop {
+            let is_in = |of: &there::Given| !without.contains(&of.digest);
+            let request = there::request(project, step, given, is_in, is_new || !self.there.is_fixed)?;
+            let said = self.ask(json!({ "native": request }), &[])?;
+            let Some(error) = &said.error else { return Ok(why_not.map_or(Ok(said), Err)) };
+            if said.missing.is_empty() || !said.missing.iter().all(|digest| lost.insert(digest.clone())) {
+                return Ok(Err(why_not.unwrap_or_else(|| error.trim().to_owned())));
+            }
+            for of in given.iter().filter(|of| said.missing.contains(&of.digest)) {
+                if let Err(why) = self.make_again(project, graph, &of.need)? {
+                    without.insert(of.digest.clone());
+                    why_not.get_or_insert(why);
+                }
+            }
+        }
+    }
+
+    /// Makes a unit there once more, past the results that the service keeps, since it lost files of it: once in a run,
     /// whoever needs them. Says why they are not there again.
     fn make_again(&self, project: &Project, graph: &Graph, name: &str) -> Result<std::result::Result<(), String>> {
-        let node = graph.node(name).ok_or_else(|| Error::new(format!("there is no module {name}")))?;
-        let again = locked(&self.again).entry(node).or_default().clone();
-        // The first one compiles it, and the others wait for that. No module is below itself.
+        let again = locked(&self.again).entry(name.to_owned()).or_default().clone();
+        // The first one makes it, and the others wait for that. Nothing is below itself.
         let mut again = locked(&again);
         if again.is_none() {
-            *again = Some(self.makes_again(project, graph, node)?);
+            *again = Some(match project.steps_there.get(name) {
+                Some(step) => self.steps_again(project, graph, step)?,
+                None => {
+                    let node = graph.node(name).ok_or_else(|| Error::new(format!("there is no module {name}")))?;
+                    self.compiles_again(project, graph, node)?
+                }
+            });
         }
         Ok(again.clone().expect("it is there"))
     }
 
-    fn makes_again(&self, project: &Project, graph: &Graph, node: usize) -> Result<std::result::Result<(), String>> {
+    fn steps_again(&self, project: &Project, graph: &Graph, step: &Step) -> Result<std::result::Result<(), String>> {
+        let lost = |why: String| Ok(Err(format!("the build service lost the file of {}, and {why}", step.name)));
+        let said = match self.step(project, graph, step, &there::given(project, step)?, true)? {
+            Ok(said) => said,
+            Err(why) => return lost(format!("did not make it again: {why}")),
+        };
+        let then = there::digest(&step.output)?;
+        match said.outputs.first().filter(|_| said.exit == 0) {
+            Some((_, now)) if *now == then => {
+                locked(&self.has).insert(then);
+                Ok(Ok(()))
+            }
+            now => {
+                locked(&self.unlike).push(step.name.clone());
+                lost(match now {
+                    Some(_) => "the step gives another one now; the next build takes that one".to_owned(),
+                    None => format!("the step fails now: {}{}", said.stdout, said.stderr),
+                })
+            }
+        }
+    }
+
+    fn compiles_again(&self, project: &Project, graph: &Graph, node: usize) -> Result<std::result::Result<(), String>> {
         let name = &graph.nodes[node].name;
         let lost = |why: String| Ok(Err(format!("the build service lost files of {name}, and {why}")));
         let ready = match Ready::of(project, graph, node)? {
@@ -424,8 +485,8 @@ impl Service {
 }
 
 impl Opening {
-    /// Waits for what the service says.
-    pub fn answered(mut self) -> Result<Service> {
+    /// Waits for what the service says. `lost` has the digests of files that it is known to have lost.
+    pub fn answered(mut self, lost: HashSet<String>) -> Result<Service> {
         #[derive(Deserialize)]
         struct First {
             service: Option<There>,
@@ -459,6 +520,7 @@ impl Opening {
         };
         std::thread::Builder::new().spawn(reads).on("the thread that reads what farside says")?;
         Ok(Service {
+            tools: there.tools.to_string(),
             there,
             far: Mutex::new(Far { to: self.child.stdin.take(), child: self.child }),
             waiting,
@@ -467,8 +529,11 @@ impl Opening {
             has: Mutex::default(),
             again: Mutex::default(),
             unlike: Mutex::default(),
+            lost,
             cached: AtomicU64::new(0),
             compiled: AtomicU64::new(0),
+            steps_cached: AtomicU64::new(0),
+            steps_made: AtomicU64::new(0),
         })
     }
 }
@@ -548,8 +613,7 @@ impl Compiler for Service {
         };
         let out = Names::of(&ready);
         let parts = out.parts(graph.nodes[node].is_module, ready.is_postponed());
-        let has_step = graph.nodes[node].module.is_some_and(|module| project.code_here.contains(&module));
-        let comes = |part: &str| !self.there.lazy || READ.contains(&part) || part == "c" && has_step;
+        let comes = |part: &str| !self.there.lazy || READ.contains(&part);
         let (come, mut stay): (Vec<_>, Vec<_>) = parts.iter().cloned().partition(|(part, _)| comes(part));
         // How long the parts of a compile took is another text each time, and no build reads it.
         stay.retain(|(part, _)| *part != "qtimes");
@@ -578,11 +642,11 @@ impl Compiler for Service {
                 Err(why) => Reads::unknown(why),
             };
             if !self.there.is_fixed {
-                let image = &self.there.toolchain;
-                used.missing.push(format!("the image {image} of the build service can be another one tomorrow"));
+                used.missing.push(self.may_change());
             }
-            // The service gives a result that it has for the same inputs. What the compile read beside them can be another thing now.
-            if said.cached && !used.missing.is_empty() && !is_new {
+            // The service gives a result that it has for the same inputs. What the compile read beside them can be another thing now, and
+            // its files can be lost.
+            if said.cached && !is_new && (!used.missing.is_empty() || self.names_lost(&said.outputs)) {
                 is_new = true;
                 continue;
             }
@@ -608,29 +672,67 @@ impl Compiler for Service {
         let _ = far.child.wait();
         let of = |count: &AtomicU64| count.load(Ordering::Relaxed);
         let (compiled, cached, again) = (of(&self.compiled), of(&self.cached), locked(&self.again).len());
+        let (made, had) = (of(&self.steps_made), of(&self.steps_cached));
         let mut text = format!("the build service compiled {compiled} modules, and had the results of {cached} more");
-        if again > 0 {
-            let _ = write!(text, "; it had lost files of {again} modules, which compiled there again");
+        if made + had > 0 {
+            let _ = write!(text, "; it made {made} files of native code, and had {had} more");
         }
-        (compiled + cached + again as u64 > 0).then_some(text)
+        if again > 0 {
+            let _ = write!(text, "; it had lost files of {again} of them, which it made again");
+        }
+        (compiled + cached + made + had + again as u64 > 0).then_some(text)
     }
 
-    fn bring(&self, project: &Project, graph: &Graph, node: usize) -> Result<std::result::Result<usize, String>> {
-        let Some(module) = graph.nodes[node].module.map(|module| &project.modules[module]) else { return Ok(Ok(0)) };
-        let away = compile::away(project.lib(module), module);
+    fn make(&self, project: &Project, graph: &Graph, step: &Step) -> Result<Linked> {
+        let start = Instant::now();
+        let failed = |why: String| Linked { failed: Some(why), took_ms: millis(start), ..Linked::default() };
+        if let Some(why) = &project.libs[step.lib].native.unsupported {
+            return Ok(failed(why.clone()));
+        }
+        let given = there::given(project, step)?;
+        let mut said = self.step(project, graph, step, &given, false)?;
+        if said.as_ref().is_ok_and(|said| said.cached && self.names_lost(&said.outputs)) {
+            said = self.step(project, graph, step, &given, true)?;
+        }
+        let said = match said {
+            Ok(said) => said,
+            Err(why) => return Ok(failed(format!("the build service did not make it: {why}"))),
+        };
+        let Some((_, digest)) = said.outputs.first().filter(|_| said.exit == 0) else {
+            let text = format!("{}{}", said.stdout, said.stderr);
+            return Ok(failed(format!("its tool ended with exit status {} on the build service: {text}", said.exit)));
+        };
+        let count = if said.cached { &self.steps_cached } else { &self.steps_made };
+        count.fetch_add(1, Ordering::Relaxed);
+        locked(&self.has).insert(digest.clone());
+        let outputs = there::takes(project, step, digest)?;
+        let missing = if self.there.is_fixed { Vec::new() } else { vec![self.may_change()] };
+        let asked = given.into_iter().map(|of| of.asked).collect();
+        Ok(Linked { outputs, asked, missing, took_ms: millis(start), ..Linked::default() })
+    }
+
+    fn bring(&self, project: &Project, graph: &Graph, unit: &str) -> Result<std::result::Result<usize, String>> {
+        let step = project.steps_there.get(unit);
+        let module = graph.node(unit).and_then(|node| Some(&project.modules[graph.nodes[node].module?]));
+        let away = match (step, module) {
+            (Some(step), _) => vec![(step.output.clone(), there::digest(&step.output)?)],
+            (None, Some(module)) => compile::away(project.lib(module), module),
+            (None, None) => Vec::new(),
+        };
         let mut is_last = false;
         loop {
             let files: Vec<&(PathBuf, String)> =
                 away.iter().filter(|(file, digest)| !Self::is_here(project, file, digest)).collect();
             let Some((first, _)) = files.first() else { return Ok(Ok(0)) };
-            let said =
-                self.ask(json!({"bring": files.iter().map(|(file, digest)| (digest, file)).collect::<Vec<_>>()}), &[])?;
+            let can_run = |file: &Path| file.extension().is_some_and(|ending| ending == "so");
+            let files_there: Vec<_> = files.iter().map(|(file, digest)| (digest, (file, can_run(file)))).collect();
+            let said = self.ask(json!({ "bring": files_there }), &[])?;
             let Some(error) = said.error else { return Ok(Ok(files.len())) };
             if said.missing.is_empty() || is_last {
                 let first = project.name(first).display().to_string();
                 return Ok(Err(format!("{first} did not come from the build service: {}", error.trim())));
             }
-            if let Err(why) = self.make_again(project, graph, &module.name)? {
+            if let Err(why) = self.make_again(project, graph, unit)? {
                 return Ok(Err(why));
             }
             is_last = true;
@@ -640,9 +742,63 @@ impl Compiler for Service {
     fn unlike(&self) -> Vec<String> {
         locked(&self.unlike).clone()
     }
+
+    fn lost(&self, results: &[Vec<String>]) -> Result<HashSet<String>> {
+        let mut lost = HashSet::new();
+        let (mut open, mut size): (Vec<Vec<&Vec<String>>>, usize) = (Vec::new(), HELD);
+        for files in results {
+            if size + files.len() > HELD {
+                open.push(Vec::new());
+                size = 0;
+            }
+            open.last_mut().expect("there is one").push(files);
+            size += files.len();
+        }
+        while !open.is_empty() {
+            let ask = |of: &Vec<&Vec<String>>| {
+                let files: BTreeSet<&String> = of.iter().copied().flatten().collect();
+                self.ask(json!({ "holds": files }), &[])
+            };
+            let later = open.split_off(open.len().min(ASKS).min(self.there.most_at_once.max(1)));
+            let said: Vec<Result<Said>> = std::thread::scope(|scope| {
+                let asked: Vec<_> = open.iter().map(|of| scope.spawn(|| ask(of))).collect();
+                asked
+                    .into_iter()
+                    .map(|one| one.join().unwrap_or_else(|_| Err(Error::new("a question ended"))))
+                    .collect()
+            });
+            let mut next = later;
+            for (of, said) in open.into_iter().zip(said) {
+                let said = said?;
+                let Some(error) = said.error else { continue };
+                let all = of.len();
+                let has_all = |files: &&Vec<String>| !files.iter().any(|digest| said.missing.contains(digest));
+                let rest: Vec<&Vec<String>> = of.into_iter().filter(has_all).collect();
+                if rest.len() == all {
+                    return Err(Error::new(error.trim()));
+                }
+                lost.extend(said.missing);
+                // It can have named one of many. Each half needs an answer of its own.
+                let (one, two) = rest.split_at(rest.len() / 2);
+                next.extend([one, two].into_iter().filter(|half| !half.is_empty()).map(<[_]>::to_vec));
+            }
+            open = next;
+        }
+        Ok(lost)
+    }
 }
 
 impl Service {
+    /// Why nothing that it gives can be kept, where its image has a name that another one can get.
+    fn may_change(&self) -> String {
+        format!("the image {} of the build service can be another one tomorrow", self.there.toolchain)
+    }
+
+    /// Whether one of these outputs is known to be lost there.
+    fn names_lost(&self, outputs: &[(String, String)]) -> bool {
+        outputs.iter().any(|(_, digest)| self.lost.contains(digest))
+    }
+
     /// What a name in the directory of a compile there stands for.
     fn stands(&self, ready: &Ready, out: &Names, name: &str) -> Stands {
         let (lib, module) = (ready.lib, ready.module);
@@ -654,7 +810,7 @@ impl Service {
         if ["lib/", "ir/", "native/"].iter().any(|dir| name.starts_with(dir)) {
             let is_own = name.starts_with(&format!("lib/{}/{}.", out.package, out.path)) || name.starts_with(&out.c());
             let is_given = || ready.modules_there().any(|(_, of)| of.files.iter().any(|(given, _)| given == name));
-            let is_loaded = || ready.loads().iter().any(|load| Self::name_of(ready.project, load) == name);
+            let is_loaded = || ready.loads().iter().any(|load| there::library(ready.project, &load.file) == name);
             if is_own || is_given() || is_loaded() {
                 return Stands::ForItself;
             }

@@ -58,7 +58,7 @@ impl Compiled {
     }
 }
 
-fn millis(start: Instant) -> u64 {
+pub(crate) fn millis(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
@@ -434,8 +434,13 @@ fn loaded(
 ) -> std::result::Result<Vec<(crate::native::Load, String)>, String> {
     let mut libs = Vec::new();
     for load in crate::native::plan(project, graph, node)?.iter() {
-        let digest = project.digests.of(&load.file);
-        let digest = digest.map_err(|_| format!("it loads {}, which is not there", load.file.display()))?;
+        let digest = if project.is_elsewhere {
+            let there = crate::native::there::digest(&load.file).ok();
+            there.and_then(|there| there.split_once('/').map(|(sha, _)| sha.to_owned()))
+        } else {
+            project.digests.of(&load.file).ok()
+        };
+        let digest = digest.ok_or_else(|| format!("it loads {}, which is not there", load.file.display()))?;
         libs.push((load.clone(), digest));
     }
     Ok(libs)

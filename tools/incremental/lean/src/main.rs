@@ -8,23 +8,22 @@ use incremental::memory;
 use incremental::message::{Kept, Question, Why};
 use incremental::profile;
 use incremental::say::line;
-use incremental::store::{Maker, Record, Store, Withdrawal};
+use incremental::store::{Maker, Store, Withdrawal};
 use incremental::world::World;
 use incremental::{Error, On, Result};
 use leanplug::check::{Before, Modules};
-use leanplug::compile::{THERE, there_file};
+use leanplug::compile::THERE;
 use leanplug::decisions;
 use leanplug::graph::Graph;
 use leanplug::plug::{Compiler, Lake, Lean, VERSION};
 use leanplug::project::{Project, changed_since_load, sha256};
 use leanplug::service::Service;
 use leanplug::taken::Taken;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Write as _;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "\
@@ -67,19 +66,20 @@ struct Options {
     is_check: bool,
     is_from_runs: bool,
     taken: Option<PathBuf>,
-    /// This program started itself with it ([`begin_again`]).
-    is_again: bool,
+    /// What the first run of this command found lost on the build service, if this one is the second ([`begin_again`]).
+    lost: Option<HashSet<String>>,
     modules: Vec<String>,
 }
 
-/// The option with which this program starts itself. Nobody else gives it.
+/// The option with which this program starts itself, with a file that has a digest in each line. Nobody else gives it.
 const AGAIN: &str = "--begun-again";
 
 /// How a run ended.
 enum Done {
     With(u8),
-    /// It withdrew results of which the build service lost files, and a second run in the same command can do without them.
-    BeginsAgain,
+    /// It withdrew the results of which the build service lost files, and a second run in the same command can do without them. These
+    /// are the digests of such files.
+    BeginsAgain(HashSet<String>),
 }
 
 fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
@@ -90,7 +90,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
     let (mut store, mut root, mut cache, mut taken) = (None, PathBuf::from("."), None, None);
     let (mut jobs, mut decisions) = (None, None);
     let (mut has_files, mut is_check, mut is_from_runs, mut modules) = (false, false, false, Vec::new());
-    let mut is_again = false;
+    let mut lost = None;
     while let Some(option) = given.next() {
         let mut value = || given.next().ok_or_else(|| usage(format!("{option} needs a value")));
         match option.as_str() {
@@ -103,7 +103,12 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
             "--check" => is_check = true,
             "--from-runs" => is_from_runs = true,
             "--taken" => taken = Some(PathBuf::from(value()?)),
-            AGAIN => is_again = true,
+            AGAIN => {
+                let file = value()?;
+                let text = std::fs::read_to_string(&file).on(&file)?;
+                std::fs::remove_file(&file).on(&file)?;
+                lost = Some(text.lines().map(str::to_owned).collect());
+            }
             module if !module.starts_with('-') => modules.push(module.to_owned()),
             _ => return Err(usage(format!("{option} is no option"))),
         }
@@ -113,7 +118,7 @@ fn options(mut given: impl Iterator<Item = String>) -> Result<Options> {
     }
     let store = store.ok_or_else(|| usage("--store is missing".to_owned()))?;
     let cache = cache.unwrap_or_else(|| store.join("cache"));
-    Ok(Options { store, root, cache, jobs, has_files, decisions, is_check, is_from_runs, taken, is_again, modules })
+    Ok(Options { store, root, cache, jobs, has_files, decisions, is_check, is_from_runs, taken, lost, modules })
 }
 
 /// A program beside this one, or at the path that a variable names.
@@ -183,8 +188,8 @@ fn run(options: Options) -> Result<Done> {
     let (compiler, jobs): (Box<dyn Compiler>, usize) = match (options.taken, service) {
         (Some(from), _) => (Box::new(Taken { from }), here),
         (None, Some(service)) => {
-            let service = service.answered()?;
-            project.compiles_elsewhere(service.runtime(), service.launcher_sha256());
+            let service = service.answered(options.lost.clone().unwrap_or_default())?;
+            project.compiles_elsewhere(service.runtime(), service.launcher_sha256(), service.tools());
             let jobs = service.jobs();
             // Without the laziness they come with each compile. What an earlier build left there comes now.
             brings = options.has_files || !service.is_lazy();
@@ -216,14 +221,14 @@ fn run(options: Options) -> Result<Done> {
     let away: Vec<&str> = built.map(|(unit, _)| unit.as_str()).collect();
     if let Some(file) = &options.decisions {
         let build = decisions::of_build(began_ms, &root, &options.store, has_service);
-        decisions::write(file, options.is_again, &build, &engine, &ends)?;
+        decisions::write(file, options.lost.is_some(), &build, &engine, &ends)?;
     }
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
     // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
     // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
     // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
-    let is_lost = !plugin.unlike().is_empty() && !options.is_again;
+    let is_lost = !plugin.unlike().is_empty() && options.lost.is_none();
     // What has no result for a lost file has one after the second run, which says what became of it.
     let said = ends.iter().filter(|(_, end)| end.is_good() || !is_lost);
     let lines: String = said.map(|(unit, end)| line(unit, end, "") + "\n").collect();
@@ -253,11 +258,11 @@ fn run(options: Options) -> Result<Done> {
         eprintln!("leanplug: {came} files came from the build service");
     }
     let unlike = plugin.unlike();
-    let begins_again = !unlike.is_empty() && !options.is_again;
+    let begins_again = !unlike.is_empty() && options.lost.is_none();
     for why in not_here.iter().filter(|_| !begins_again) {
         eprintln!("leanplug: {why}");
     }
-    forbid(&options.store, &plugin, &unlike)?;
+    let (also, lost) = forbid(&options.store, &plugin, &ends, &unlike, begins_again)?;
     plugin.graph().keep_headers();
     plugin.wait_for_lakeside();
     if let Some(what) = plugin.end_compiler() {
@@ -265,11 +270,12 @@ fn run(options: Options) -> Result<Done> {
     }
     if begins_again {
         let names = unlike.join(", ");
+        let more = if also > 0 { format!(", and files of {also} more results") } else { String::new() };
         eprintln!(
-            "leanplug: the build service lost files of {names}, which compiles to other ones now; the build begins once more without that result"
+            "leanplug: the build service lost files of {names}, which compiles to other ones now{more}; the build begins once more without what it lost"
         );
         std::mem::forget((plugin, ends));
-        return Ok(Done::BeginsAgain);
+        return Ok(Done::BeginsAgain(lost));
     }
     let is_built = ends.values().all(End::is_good) && not_here.is_empty();
     let report = match (modules, answers) {
@@ -290,36 +296,68 @@ fn run(options: Options) -> Result<Done> {
 
 /// Forbids the results of which the build service lost files that no compile brings back, since these modules compile to something
 /// else now. So the next run compiles them anew.
-fn forbid(store: &Path, plugin: &Lake, unlike: &[String]) -> Result<()> {
+///
+/// A service that lost one file lost others too, mostly. Where this command begins again (`is_all`), it asks for the files of every
+/// result that the second run can take, since that one can not begin again itself. Gives how many more results it forbade, and the
+/// digests that are lost.
+fn forbid(
+    store: &Path,
+    plugin: &Lake,
+    ends: &BTreeMap<String, End>,
+    unlike: &[String],
+    is_all: bool,
+) -> Result<(usize, HashSet<String>)> {
     if unlike.is_empty() {
-        return Ok(());
+        return Ok((0, HashSet::new()));
     }
     let store = Store::open(store)?;
-    for name in unlike {
-        let Some(module) = plugin.project().module(name) else { continue };
-        let (project, module) = (plugin.project(), &plugin.project().modules[module]);
-        let Ok(now) = std::fs::read(there_file(project.lib(module), module)).map(|bytes| sha256(&bytes)) else {
-            continue;
-        };
-        let is_it = |record: &&Rc<Record>| matches!(record.outputs.get(THERE), Some(Kept::Path(_, of)) if *of == now);
-        let records = store.records(name).iter().chain(store.older(name)).filter(is_it);
-        for id in records.map(|record| record.first().to_owned()).collect::<BTreeSet<_>>() {
-            let why = format!("the build service lost files of {name}, and its compile gives other ones");
-            store.withdraw(&Withdrawal::Record { id, why })?;
+    // Each of these results, by its record, with its unit and the digests of its files there.
+    let mut results: BTreeMap<String, (&String, Vec<String>)> = BTreeMap::new();
+    for (unit, end) in ends.iter().filter(|(unit, _)| is_all || unlike.contains(unit)) {
+        let here = plugin.there_file(unit).and_then(|file| std::fs::read(file).ok()).map(|bytes| sha256(&bytes));
+        for record in store.records(unit).iter().chain(store.older(unit)) {
+            let Some(Kept::Path(_, there)) = record.outputs.get(THERE) else { continue };
+            // A unit without a result can get any of them.
+            if here.as_ref() == Some(there) || (is_all && !end.is_good()) {
+                let text = store.file(there).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+                let digests = text.lines().filter_map(|line| Some(line.split_once('\t')?.1.to_owned())).collect();
+                results.insert(record.first().to_owned(), (unit, digests));
+            }
         }
     }
-    Ok(())
+    let files: Vec<Vec<String>> = results.values().map(|(_, files)| files.clone()).collect();
+    let lost = if is_all { plugin.lost(&files) } else { Ok(HashSet::new()) };
+    let lost = lost.unwrap_or_else(|error| {
+        eprintln!("leanplug: the build service does not say what else it lost: {error}");
+        HashSet::new()
+    });
+    let mut also = 0;
+    for (id, (unit, files)) in results {
+        let is_unlike = unlike.contains(unit);
+        if is_unlike || files.iter().any(|digest| lost.contains(digest)) {
+            let then = if is_unlike { ", and its compile gives other ones" } else { "" };
+            store.withdraw(&Withdrawal::Record { id, why: format!("the build service lost files of {unit}{then}") })?;
+            also += usize::from(!is_unlike);
+        }
+    }
+    Ok((also, lost))
 }
 
-/// Starts this program anew in its own process, so that the second run has nothing of the first one but the store. It comes back only
-/// where that can not be.
-fn begin_again() -> Error {
-    let program = match std::env::current_exe().on("the path of this program") {
-        Ok(program) => program,
-        Err(error) => return error,
+/// Starts this program anew in its own process, so that the second run has nothing of the first one but the store and what is lost. It
+/// comes back only where that can not be.
+fn begin_again(lost: &HashSet<String>) -> Error {
+    let started = || {
+        let program = std::env::current_exe().on("the path of this program")?;
+        let file = std::env::temp_dir().join(format!("leanplug-{}-lost", std::process::id()));
+        let lines: String = lost.iter().map(|digest| format!("{digest}\n")).collect();
+        let written = std::fs::File::create_new(&file).and_then(|mut to| to.write_all(lines.as_bytes()));
+        written.on(file.display())?;
+        let error = Command::new(&program).args(std::env::args_os().skip(1)).arg(AGAIN).arg(&file).exec();
+        let _ = std::fs::remove_file(&file);
+        Err(Error::new(format!("{} can not begin again: {error}", program.display())))
     };
-    let error = Command::new(&program).args(std::env::args_os().skip(1)).arg(AGAIN).exec();
-    Error::new(format!("{} can not begin again: {error}", program.display()))
+    let ended: Result<std::convert::Infallible> = started();
+    ended.map_or_else(|error| error, |never| match never {})
 }
 
 fn main() -> ExitCode {
@@ -336,7 +374,11 @@ fn main() -> ExitCode {
     if profile::is_on() {
         profile::write(began);
     }
-    match done.and_then(|done| if let Done::With(status) = done { Ok(status) } else { Err(begin_again()) }) {
+    let status = done.and_then(|done| match done {
+        Done::With(status) => Ok(status),
+        Done::BeginsAgain(lost) => Err(begin_again(&lost)),
+    });
+    match status {
         Ok(status) => ExitCode::from(status),
         Err(error) => {
             eprintln!("leanplug: {error}");

@@ -10,14 +10,14 @@
 //!
 //! Each step that makes native code is a unit too ([`crate::native`]). A module whose compile loads that code needs the step.
 
-use crate::compile::Compiled;
+use crate::compile::{Compiled, THERE};
 use crate::contrib;
 use crate::graph::{Graph, few_side_by_side, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::hold;
 use crate::keys::{self, wrong};
 use crate::lists::{self, RECORD};
-use crate::native::{self, Input, Load, Made, Step};
+use crate::native::{self, Input, Linked, Load, Step, there};
 use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Goes up with each change of what a key means, of what a module's compile gets, or of what is recorded of it. It is
@@ -58,14 +58,25 @@ pub trait Compiler: Send + Sync {
         true
     }
 
-    /// Brings the files of a module here that stayed where it compiled, and says how many came, or why one did not.
-    fn bring(&self, _: &Project, _: &Graph, _node: usize) -> Result<std::result::Result<usize, String>> {
+    /// Makes native code where the modules compile, if that is elsewhere ([`Project::is_elsewhere`]).
+    fn make(&self, _: &Project, _: &Graph, step: &Step) -> Result<Linked> {
+        Err(Error::new(format!("{} has no place where it can run", step.name)))
+    }
+
+    /// Brings the files of this unit here that stayed where it was made, and says how many came, or why one did not.
+    fn bring(&self, _: &Project, _: &Graph, _unit: &str) -> Result<std::result::Result<usize, String>> {
         Ok(Ok(0))
     }
 
-    /// The modules whose results no later build may use, since their compiles do something else now.
+    /// The units whose results no later build may use, since they give something else now.
     fn unlike(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Which of these results, each with the digests of the files that it left where the modules compile, have lost one there. Says the
+    /// digests by which it knows that.
+    fn lost(&self, _: &[Vec<String>]) -> Result<HashSet<String>> {
+        Ok(HashSet::new())
     }
 
     /// Ends what runs beside this program for the compiles, once there are no more. Says what there is to say of them.
@@ -109,8 +120,6 @@ struct Shared {
     steady: OnceLock<Vec<Steady>>,
     heads: Mutex<Heads>,
     compiler: Box<dyn Compiler>,
-    /// How many more steps may begin.
-    places: (Mutex<usize>, Condvar),
     /// The digests that recorders read in this run, as the engine shares them ([`Plugin::read_in_run`]). The recorder of a
     /// native step takes them, and reads such a file again only where its stamp moved: else each step reads the C compiler's
     /// programs, headers and libraries once more.
@@ -235,28 +244,18 @@ impl Shared {
     /// ([`incremental::plugin::watched`]), and its end. Where the output holds a path of the project as the step gave it to
     /// its tool, the step runs once more with whole paths, as Lake gives them ([`native::Paths`]).
     fn make(&self, step: usize) -> Vec<Event> {
-        /// Gives the place back, also where the step panics.
-        struct Place<'a>(&'a (Mutex<usize>, Condvar));
-        impl Drop for Place<'_> {
-            fn drop(&mut self) {
-                *locked(&self.0.0) += 1;
-                self.0.1.notify_one();
-            }
-        }
-        let (places, is_free) = &self.places;
-        *is_free.wait_while(locked(places), |places| *places == 0).unwrap_or_else(PoisonError::into_inner) -= 1;
-        let _place = Place(&self.places);
-        self.make_now(step)
-    }
-
-    fn make_now(&self, step: usize) -> Vec<Event> {
         let step_of = &self.steps[step];
         let native = self.native(step);
         let mut paths = native::paths_of(&self.project, step_of);
         loop {
             let mut ran = not_done(&step_of.name);
-            let read_in_run = locked(&self.read_in_run).clone();
-            let linked = match native::run(&self.project, step_of, paths, &read_in_run) {
+            let linked = if self.project.is_elsewhere {
+                self.compiler.make(&self.project, &self.graph, step_of)
+            } else {
+                let read_in_run = locked(&self.read_in_run).clone();
+                native::run(&self.project, step_of, paths, &read_in_run)
+            };
+            let linked = match linked {
                 Err(error) => {
                     ran.word = Some(error.to_string());
                     return vec![Event::Ran(ran)];
@@ -276,13 +275,12 @@ impl Shared {
             ran.asked = linked.asked;
             ran.asked.push(Asked::Got(own("native", &step_of.name), native.clone()));
             let missing = |why: &[String]| Complete::No(format!("{}: {}", step_of.name, why.join("; ")).into());
-            // Nobody saw it: it is not kept, and the next run does it again.
+            ran.complete = if linked.missing.is_empty() { Complete::Yes } else { missing(&linked.missing) };
+            // Nobody saw it. One that ran here says so, is not kept, and the next run does it again.
             let Some(process) = linked.watched else {
-                ran.complete = missing(&linked.missing);
                 ran.observed_by = Some(Observer::PlugIn);
                 return vec![Event::Ran(ran)];
             };
-            ran.complete = if linked.missing.is_empty() { Complete::Yes } else { missing(&linked.missing) };
             let (root, scratch) = (&self.project.root, native::scratch(&self.project));
             let installed = native::installed(&self.project);
             let hides = native::paths_of(&self.project, step_of) == native::Paths::Whole;
@@ -357,10 +355,6 @@ impl Shared {
         if self.is_precompiled(node_at) {
             of.push(json!("precompiled"));
         }
-        // A result of a build service has the C code only where a step of that build needed it.
-        if self.project.is_elsewhere && self.project.code_here.contains(&node.module?) {
-            of.push(json!("code here"));
-        }
         let of = if of.len() == 1 { of.remove(0) } else { json!(of) };
         Some(sha256(of.to_string().as_bytes()))
     }
@@ -429,8 +423,11 @@ impl Shared {
         let made = self.below(&[node]).and_then(|below| {
             let loads = self.loads.get(&node).into_iter().flat_map(|loads| loads.iter());
             let digests = &self.project.digests;
-            let loads =
-                loads.map(|load| Input::of(digests, &load.step, "so", &load.file)).collect::<Result<Vec<_>>>()?;
+            let load = |load: &Load| match self.project.is_elsewhere {
+                true => Input::of(digests, &load.step, THERE, there::there_file(&load.file)),
+                false => Input::of(digests, &load.step, "so", &load.file),
+            };
+            let loads = loads.map(load).collect::<Result<Vec<_>>>()?;
             let compiled = self.compiler.compile(&self.project, &self.graph, node)?;
             Ok((below, compiled, loads))
         });
@@ -607,12 +604,9 @@ impl Lake {
             loads.extend((0..graph.nodes.len()).filter(|node| graph.nodes[*node].module.is_some()).filter_map(of));
         }
         let step_of = steps.iter().map(|step| step.name.clone()).zip(0..).collect();
-        let objects = steps.iter().filter(|step| step.made == Made::Object);
-        project.code_here = objects.filter_map(|step| step.module).collect();
-
-        // Modules that compile elsewhere are many more at once than this machine has processors, and each step runs here.
-        let here =
-            if project.is_elsewhere { std::thread::available_parallelism().map_or(1, usize::from) } else { jobs };
+        if project.is_elsewhere {
+            project.steps_there = steps.iter().map(|step: &Step| (step.name.clone(), step.clone())).collect();
+        }
         let shared = Arc::new(Shared {
             project,
             graph,
@@ -623,7 +617,6 @@ impl Lake {
             steady: OnceLock::new(),
             heads,
             compiler,
-            places: (Mutex::new(here.max(1)), Condvar::new()),
             read_in_run: Mutex::default(),
         });
         let ((work, next), (say, ran)) = (channel::<Work>(), channel());
@@ -721,24 +714,42 @@ impl Lake {
         self.shared.compiler.end()
     }
 
-    /// The files of this module that are not its outputs, where its result left them on a build service.
-    fn brought(&self, node: usize) -> Vec<PathBuf> {
+    /// The files at the places of this unit that are not its outputs: those that its result left on a build service, and what a step
+    /// has from a build of the other kind.
+    fn brought(&self, unit: &str) -> Vec<PathBuf> {
         let project = &self.shared.project;
-        let Some(module) = self.shared.graph.nodes[node].module.map(|module| &project.modules[module]) else {
-            return Vec::new();
-        };
-        crate::compile::away(project.lib(module), module).into_iter().map(|(file, _)| file).collect()
+        match self.shared.work(unit) {
+            Some(Work::Module(node)) => {
+                let module = self.shared.graph.nodes[node].module.map(|module| &project.modules[module]);
+                let away = module.map(|module| crate::compile::away(project.lib(module), module));
+                away.unwrap_or_default().into_iter().map(|(file, _)| file).collect()
+            }
+            Some(Work::Step(step)) if project.is_elsewhere => vec![self.shared.steps[step].output.clone()],
+            Some(Work::Step(step)) => vec![there::there_file(&self.shared.steps[step].output)],
+            None => Vec::new(),
+        }
+    }
+
+    /// The file that says what this unit left on a build service ([`THERE`]).
+    pub fn there_file(&self, unit: &str) -> Option<PathBuf> {
+        let project = &self.shared.project;
+        match self.shared.work(unit)? {
+            Work::Module(node) => {
+                let module = &project.modules[self.shared.graph.nodes[node].module?];
+                Some(crate::compile::there_file(project.lib(module), module))
+            }
+            Work::Step(step) => Some(there::there_file(&self.shared.steps[step].output)),
+        }
     }
 
     /// Brings the files of these units here that stayed where they compiled ([`Compiler::bring`]). Says how many came, and why one
     /// did not.
     pub fn bring(&self, units: &[&str]) -> (usize, Vec<String>) {
-        let nodes: Vec<usize> = units.iter().filter_map(|unit| self.shared.node(unit)).collect();
         let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(Vec::new()));
         let shared = &*self.shared;
         let brings = || {
-            while let Some(node) = nodes.get(next.fetch_add(1, Ordering::Relaxed)) {
-                match shared.compiler.bring(&shared.project, &shared.graph, *node) {
+            while let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) {
+                match shared.compiler.bring(&shared.project, &shared.graph, unit) {
                     Ok(Ok(count)) => drop(came.fetch_add(count, Ordering::Relaxed)),
                     Ok(Err(why)) => locked(&failed).push(why),
                     Err(error) => locked(&failed).push(error.to_string()),
@@ -746,7 +757,7 @@ impl Lake {
             }
         };
         std::thread::scope(|scope| {
-            for _ in 1..BRINGS.min(self.jobs).min(nodes.len()) {
+            for _ in 1..BRINGS.min(self.jobs).min(units.len()) {
                 // The system gives no more threads: those that are there do all.
                 if std::thread::Builder::new().spawn_scoped(scope, brings).is_err() {
                     break;
@@ -759,9 +770,14 @@ impl Lake {
         (came.into_inner(), failed)
     }
 
-    /// The modules whose results no later build may use ([`Compiler::unlike`]).
+    /// The units whose results no later build may use ([`Compiler::unlike`]).
     pub fn unlike(&self) -> Vec<String> {
         self.shared.compiler.unlike()
+    }
+
+    /// Which of these results have lost a file where the modules compile ([`Compiler::lost`]).
+    pub fn lost(&self, results: &[Vec<String>]) -> Result<HashSet<String>> {
+        self.shared.compiler.lost(results)
     }
 
     /// The modules that the project's own targets name.
@@ -806,6 +822,13 @@ impl Lake {
             }
             Question::Own(kind, name) if kind == "native" => {
                 Given::Answer(shared.step_of.get(name).map_or(Answer::Unknown, |step| shared.native(*step)))
+            }
+            Question::Own(kind, name) if kind == "code" => {
+                let module = shared.node(name).and_then(|node| shared.graph.nodes[node].module);
+                match module.and_then(|module| there::code(&shared.project, module).ok()) {
+                    Some((digest, rests_on, _)) => resting(Answer::Found(digest), vec![rests_on]),
+                    None => Given::Answer(Answer::Unknown),
+                }
             }
             Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {
@@ -878,7 +901,7 @@ impl Plugin for Lake {
 
     /// The native steps take what earlier ones read. Without them there is nothing to take it.
     fn asks_read_in_run(&self) -> bool {
-        !self.shared.steps.is_empty()
+        !self.shared.steps.is_empty() && !self.shared.project.is_elsewhere
     }
 
     fn read_in_run(&mut self, read: ReadInRun) {
@@ -912,8 +935,8 @@ impl Plugin for Lake {
             nodes.iter().for_each(|(_, node)| heads.made_anew(*node));
         }
         // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes.
-        for (_, node) in &nodes {
-            self.brought(*node).iter().for_each(|file| drop(std::fs::remove_file(file)));
+        for unit in units {
+            self.brought(unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
         }
         if self.shared.project.is_elsewhere {
             return Ok(());
@@ -929,8 +952,8 @@ impl Plugin for Lake {
 
     fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
         let file = |node| crate::compile::setup_file(&self.shared.project, &self.shared.graph, node);
-        let nodes = units.iter().filter_map(|unit| self.shared.node(unit));
-        nodes.flat_map(|node| file(node).into_iter().chain(self.brought(node))).collect()
+        let beside = |unit: &&str| self.shared.node(unit).and_then(file).into_iter().chain(self.brought(unit));
+        units.iter().flat_map(beside).collect()
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {

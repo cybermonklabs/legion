@@ -20,7 +20,19 @@ order in which they end. Any number of them run at once. Of a request:
   its file here where it is sent by its file. They are as many as the modules below the one that compiles.
 - `put`: the outputs that are fetched, each with the path where it goes.
 
-Another request has only an `id` and `bring`: files that the service has, each with its digest and the path where it goes.
+Another request has only an `id` and `bring`: files that the service has, each with its digest, the path where it goes, and whether it
+can be run.
+
+A request with an `id` and `holds` asks whether the service has the files with these digests. A machine of the service reads each one,
+as Lake asks for what it keeps there. The answer names those that are `missing`, or only some of them.
+
+One more has an `id` and `native`: a step that makes native code, for which `Lake.NativeAction.request` forms the action. Its file
+stays there. Of `native`:
+
+- `kind`: one of `Lake.NativeKind`. `target`: the name of the step. `name`: that of its file.
+- `inputs`: each with its name, its digest, and its path here where it is sent by its file.
+- `args`: the arguments of its library.
+- `is_new`: whether it runs where the service has a result.
 
 An answer has the run's `exit`, `stdout` and `stderr`, whether it was `cached`, and the digest of each output (`outputs`), or an
 `error`, with the digests of the inputs that the service does not have (`missing`).
@@ -124,6 +136,9 @@ partial def send (service : Service) (run : Json) (delay : UInt32 := 1000) :
 /-- The exit status of a compile for which the service has another runtime than the request names. -/
 def otherRuntime : Int := 78
 
+def platformOf (service : Service) : Json :=
+  Json.mkObj [("OSFamily", "Linux"), ("arch", "x86_64"), ("memory", "std"), ("os", "linux"), ("toolchain", service.toolchain)]
+
 /-- The runtime of a compile there now, measured through the same launcher and with the same variables
 (`RemoteSession.runtimeProbeRequest`). No cache answers this. -/
 def runtimeOf (service : Service) : IO String := do
@@ -135,8 +150,7 @@ def runtimeOf (service : Service) : IO String := do
       ("executable", true), ("expectedDigest", toJson service.launcherDigest)]]),
     ("files", Json.arr #[Json.mkObj [("rel", "runtime-probe.nonce"), ("contents", nonce)]]),
     ("inputDirs", Json.arr #[]), ("outputs", Json.arr #[]),
-    ("platform", Json.mkObj [("OSFamily", "Linux"), ("arch", "x86_64"), ("memory", "std"), ("os", "linux"),
-      ("toolchain", service.toolchain)]),
+    ("platform", platformOf service),
     ("timeoutSecs", toJson service.cfg.timeoutSecs), ("mnemonic", "LeanRuntimeProbe"),
     ("target", "lean-runtime-probe"), ("skipCacheLookup", true), ("doNotCache", true)]
   match ← send service run with
@@ -149,6 +163,34 @@ def runtimeOf (service : Service) : IO String := do
         status {result.exitCode}): {first} {result.stderr.trimAscii}"
     return first
 
+def sessionOf (service : Service) : RemoteSession := {
+  cfg := service.cfg, client := service.client, sysroot := FilePath.mk service.sysroot, toolchain := service.toolchain
+  leanGithash := service.client.leanGithash }
+
+/-- The action of a step that makes native code, as Lake sends it. Each input has its name, its digest, and its path here where it is
+sent by its file. -/
+def nativeAction (service : Service) (kind : NativeKind) (target name : String) (args : Array String)
+    (inputs : Array (String × RemoteExec.Digest × Option String)) (isNew : Bool) : Json :=
+  let action : NativeAction := {kind, target, file := FilePath.mk name, rel := name, args, inputs := .objects #[] #[]}
+  let refer : RemoteExec.Digest × Option String → NativeInputRef
+    | (digest, some path) => .path (FilePath.mk path) digest
+    | (digest, none) => .output {digest}
+  let inputs := inputs.map fun (name, of) => (name, refer of, FilePath.mk name)
+  let given : NativeRequestInputs := match kind, inputs[0]? with
+    | .cCompile, some (name, of, file) => .source file name of
+    | _, _ => .objects inputs
+  action.request (sessionOf service) given isNew
+
+def nativeOf (service : Service) (of : Json) : Except String Json := do
+  let kind ← match ← of.getObjValAs? String "kind" with
+    | "cCompile" => pure .cCompile
+    | "linkShared" => pure .linkShared
+    | "linkSharedLibrary" => pure .linkSharedLibrary
+    | kind => throw s!"there is no native step {kind}"
+  return nativeAction service kind (← of.getObjValAs? String "target") (← of.getObjValAs? String "name")
+    (← of.getObjValAs? (Array String) "args")
+    (← of.getObjValAs? (Array (String × RemoteExec.Digest × Option String)) "inputs") (← of.getObjValAs? Bool "is_new")
+
 /-- The first line. -/
 def describe (service : Service) (runtime : String) : Json :=
   Json.mkObj [("service", Json.mkObj [
@@ -159,7 +201,10 @@ def describe (service : Service) (runtime : String) : Json :=
     ("launcher_size", toJson service.launcherDigest.size), ("large", toJson service.cfg.largeModules),
     ("timeout_secs", toJson service.cfg.timeoutSecs), ("most_at_once", toJson service.cfg.maxRequests),
     ("lazy", service.cfg.lazy),
-    ("runtime", runtime)])]
+    ("runtime", runtime),
+    ("tools", Json.arr #[
+      nativeAction service .cCompile "" "o" #[] #[("c", RemoteExec.Digest.empty, none)] false,
+      nativeAction service .linkShared "" "so" #[] #[] false])])]
 
 /-- What stands behind the line of a request. -/
 structure Behind where
@@ -177,7 +222,7 @@ def read (from_ : IO.FS.Stream) (size : Nat) : IO String := do
   return text
 
 def readBehind (from_ : IO.FS.Stream) (request : Json) : IO Behind := do
-  if (request.getObjVal? "bring").isOk then return {texts := #[], listed := ""}
+  if ["bring", "holds", "native"].any fun kind => (request.getObjVal? kind).isOk then return {texts := #[], listed := ""}
   let texts ← IO.ofExcept <| request.getObjValAs? (Array (String × Nat × Bool)) "texts"
   return {
     texts := ← texts.mapM fun (_, size, _) => read from_ size
@@ -234,16 +279,40 @@ def failed (error : RemoteExec.Error) : Json :=
   Json.mkObj [("error", s!"{error.codeText}: {error.message.trimAscii}"), ("missing", toJson error.missing)]
 
 /-- Brings files here. Lake's client checks each one before it gets its name. -/
-def bring (service : Service) (files : Array (RemoteExec.Digest × String)) : IO Json := do
-  match ← RemoteExec.materialize service.client (files.map fun (digest, path) => (digest, FilePath.mk path, false)) with
+def bring (service : Service) (files : Array (RemoteExec.Digest × String × Bool)) : IO Json := do
+  let files := files.map fun (digest, path, canRun) => (digest, FilePath.mk path, canRun)
+  match ← RemoteExec.materialize service.client files with
   | .ok _ => return Json.mkObj []
   | .error error => return failed error
 
+/-- Reads each file that it is given. -/
+def readsAll : String := "def main (files : List String) : IO Unit := files.forM fun file => discard (IO.FS.readBinFile file)\n"
+
+/-- Whether the service has these files. Like Lake (`heldHashRequest`) it lets a machine there read them. -/
+def holds (service : Service) (files : Array RemoteExec.Digest) : IO Json := do
+  let named := files.mapIdx fun at_ digest => (s!"held/{at_}", digest)
+  let run := Json.mkObj [
+    ("argv", toJson (#[s!"{service.sysroot}/bin/lean", "--run", "reads.lean"] ++ named.map (·.1))),
+    ("env", Json.mkObj []),
+    ("inputs", Json.arr (named.map fun (name, digest) => Json.mkObj [("rel", name), ("digest", toJson digest)])),
+    ("files", Json.arr #[Json.mkObj [("rel", "reads.lean"), ("contents", readsAll)]]),
+    ("inputDirs", Json.arr #[]), ("outputs", Json.arr #[]), ("platform", platformOf service),
+    ("timeoutSecs", toJson service.cfg.timeoutSecs), ("target", "held-presence:hashes")]
+  match ← send service (pastTheCache run) with
+  | .error error => return failed error
+  | .ok done =>
+    if done.cached then return Json.mkObj [("error", "its cache answered what a machine has to")]
+    if done.exitCode != 0 then return Json.mkObj [("error", s!"exit status {done.exitCode}: {done.stderr.trimAscii}")]
+    return Json.mkObj []
+
 def answer (service : Service) (request : Json) (behind : Behind) : IO Json := do
-  if let .ok files := request.getObjValAs? (Array (RemoteExec.Digest × String)) "bring" then
-    return ← bring service files
-  let run ← IO.ofExcept (actionOf request behind)
-  let put ← IO.ofExcept <| request.getObjValAs? (Array (String × String)) "put"
+  if (request.getObjVal? "holds").isOk then
+    return ← holds service (← IO.ofExcept <| request.getObjValAs? (Array RemoteExec.Digest) "holds")
+  if (request.getObjVal? "bring").isOk then
+    return ← bring service (← IO.ofExcept <| request.getObjValAs? (Array (RemoteExec.Digest × String × Bool)) "bring")
+  let (run, put) ← IO.ofExcept <| match request.getObjVal? "native" with
+    | .ok native => return (← nativeOf service native, #[])
+    | .error _ => return (← actionOf request behind, ← request.getObjValAs? (Array (String × String)) "put")
   match ← perform service run (put.map fun (name, path) => (name, FilePath.mk path)) with
   | .ok done =>
     let other := if done.otherCompiler then
