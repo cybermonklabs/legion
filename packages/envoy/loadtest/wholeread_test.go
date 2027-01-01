@@ -578,13 +578,14 @@ func TestTheV1CountsTakeThePrivateProjectAndTheTokenForms(t *testing.T) {
 	private := fmt.Sprintf(corps, `,"private_project":"P02"`)
 	for _, c := range []struct {
 		name, side, profile, corpus, forms string
-		given, refused                     string
+		given, refused, after              string
 	}{
-		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", ""},
-		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", ""},
-		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", ""},
-		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project"},
-		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token"},
+		{"the head", "head", "tenfold", private, forms, "private_project=P02\ntoken_forms={v1-page-50,v1-done}\n", "", "5"},
+		{"the base, which shows every project", "base", "tenfold", private, forms, "private_project=P02\ntoken_forms={}\n", "", "5"},
+		{"the small corpus, which has no private project", "head", "tenth", fmt.Sprintf(corps, ""), forms, "private_project=\ntoken_forms={v1-page-50,v1-done}\n", "", "5"},
+		{"a whole corpus with no private project", "head", "tenfold", fmt.Sprintf(corps, ""), forms, "", "names no private project", "5"},
+		{"a mix with no form that carries a token", "head", "tenfold", private, `{"form":"v1-all","identity":"app:person-0"}`, "", "no form that carries a token", "5"},
+		{"a step that moves a count", "head", "tenfold", private, forms, "", "the step's writes moved the count of v1-route-no-holder, so", "3"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -597,7 +598,12 @@ v2_listener_roster() { echo '{"reached":[],"held":[]}' >"$out/totals/roster-$1.j
 upload() { :; }
 stop_test_pg() { :; }
 copy_logs() { :; }
-stack_psql() { printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"; }
+stack_psql() {
+  printf '%s\n' "$@" >"$LOADTEST_ROOT/given-$1"
+  local total=5
+  [ "$1" = dispatch_seed ] || total=$TEST_AFTER
+  printf 'v1-all\t9\nv1-route-no-holder\t%s\n' "$total"
+}
 v1_counts
 `,
 			} {
@@ -606,7 +612,7 @@ v1_counts
 				}
 			}
 			cmd := exec.Command("bash", filepath.Join(work, "run.sh"))
-			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side)
+			cmd.Env = append(os.Environ(), "LOADTEST_ROOT="+work, "TEST_PROFILE="+c.profile, "TEST_SIDE="+c.side, "TEST_AFTER="+c.after)
 			output, err := cmd.CombinedOutput()
 			if c.refused != "" {
 				var exit *exec.ExitError
