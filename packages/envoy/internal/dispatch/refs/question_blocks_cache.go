@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"container/list"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,19 +11,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const cachedEntryBaseBytes = 120
+const (
+	questionBlocksCacheBytes = 32 << 20
+	cachedEntryBaseBytes     = 800
+)
 
 type cachedVersionBlocks struct {
 	stamp  int64
 	schema pmdoc.Schema
 	blocks []pmdoc.QuestionBlock
 	bytes  int64
+	used   *list.Element
+}
+
+type cachedVersion struct {
+	doc    string
+	number int32
 }
 
 type QuestionBlocksCache struct {
 	mu          sync.RWMutex
 	docs        map[string]map[int32]cachedVersionBlocks
-	entries     int
+	recency     *list.List
+	bound       int64
 	approxBytes int64
 
 	markdownReads atomic.Uint64
@@ -37,7 +48,7 @@ func DefaultQuestionBlocksCache() *QuestionBlocksCache {
 
 func NewQuestionBlocksCache() *QuestionBlocksCache {
 	return &QuestionBlocksCache{
-		docs: map[string]map[int32]cachedVersionBlocks{},
+		docs: map[string]map[int32]cachedVersionBlocks{}, recency: list.New(), bound: questionBlocksCacheBytes,
 	}
 }
 
@@ -52,7 +63,7 @@ func (c *QuestionBlocksCache) BlockParses() uint64 {
 func (c *QuestionBlocksCache) Stats() (entries int, approxBytes int64) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.entries, c.approxBytes
+	return c.recency.Len(), c.approxBytes
 }
 
 func (c *QuestionBlocksCache) recordMarkdownRead() {
@@ -103,6 +114,9 @@ func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int6
 	if !ok || entry.stamp != stamp {
 		return nil, fmt.Errorf("question map cache missed bound version (%d, %d) for document %s", number, stamp, doc)
 	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.recency.MoveToFront(entry.used)
 	return entry.blocks, nil
 }
 
@@ -122,17 +136,30 @@ func (c *QuestionBlocksCache) keep(doc string, number int32, stamp int64, schema
 		if prev.schema == schema && stamp <= prev.stamp {
 			return
 		}
+		c.recency.Remove(prev.used)
 		c.approxBytes -= prev.bytes
-	} else {
-		c.entries++
 	}
 	vers[number] = cachedVersionBlocks{
 		stamp:  stamp,
 		schema: schema,
 		blocks: detachedQuestionBlocks(blocks),
 		bytes:  size,
+		used:   c.recency.PushFront(cachedVersion{doc: doc, number: number}),
 	}
 	c.approxBytes += size
+	for c.approxBytes > c.bound {
+		c.drop(c.recency.Back())
+	}
+}
+
+func (c *QuestionBlocksCache) drop(used *list.Element) {
+	version := c.recency.Remove(used).(cachedVersion)
+	vers := c.docs[version.doc]
+	c.approxBytes -= vers[version.number].bytes
+	delete(vers, version.number)
+	if len(vers) == 0 {
+		delete(c.docs, version.doc)
+	}
 }
 
 func detachedQuestionBlocks(blocks []pmdoc.QuestionBlock) []pmdoc.QuestionBlock {
@@ -152,15 +179,9 @@ func (c *QuestionBlocksCache) dropDocument(doc string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	vers, exists := c.docs[doc]
-	if !exists {
-		return
+	for _, entry := range c.docs[doc] {
+		c.drop(entry.used)
 	}
-	for _, entry := range vers {
-		c.approxBytes -= entry.bytes
-	}
-	c.entries -= len(vers)
-	delete(c.docs, doc)
 }
 
 func estimateQuestionBlocksBytes(blocks []pmdoc.QuestionBlock) int64 {
