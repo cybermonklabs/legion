@@ -31,7 +31,6 @@ import (
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -127,7 +126,21 @@ func borrowedOperationAnswer(t *testing.T, rig *testserver.DelegationAPIRig, ope
 		}
 	case "rank":
 		issue := operation.Body["starting"].([]string)[0]
-		testserver.RequireDeliveryRank(t, response, "ACME", []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{issue}}})
+		type band struct {
+			Band     string   `json:"band"`
+			Returned []string `json:"returned"`
+			Starting []string `json:"starting"`
+		}
+		answer := apitest.DecodeBody[struct {
+			Project string    `json:"project"`
+			Setting string    `json:"rank_order"`
+			Bands   []band    `json:"bands"`
+			ReadAt  time.Time `json:"read_at"`
+		}](t, response)
+		want := []band{{Band: "all", Returned: []string{}, Starting: []string{issue}}}
+		if answer.Project != "ACME" || answer.Setting != "board_rank_alone" || answer.ReadAt.IsZero() || !reflect.DeepEqual(answer.Bands, want) {
+			t.Fatalf("rank answer %s, want project ACME, board_rank_alone, bands %+v and snapshot time", response.Body.String(), want)
+		}
 	case "rank-order":
 		answer := apitest.DecodeBody[apiMoveIssues.DeliveryRankOrderForTest](t, response)
 		issue := operation.Body["issues"].([]string)[0]
