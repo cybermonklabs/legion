@@ -1,6 +1,6 @@
 package api
 
-// 20270101213113 agent-proof: `POST /legion/v1/plans/register`, `POST /legion/v1/tasks/take` and
+// 20270101225900 agent-proof: `POST /legion/v1/plans/register`, `POST /legion/v1/tasks/take` and
 // `POST /legion/v1/roots/close` take the header `DPoP` in place of the `grantId` that they have today. It
 // is a DPoP proof (RFC 9449) for the method and this daemon's URL, with no access token, signed with the
 // key that the agent's launcher made for its process. The first answer to a client is `401 USE_DPOP_NONCE`
@@ -12,7 +12,7 @@ package api
 // not registered; and `403 ARCHITECT_REQUIRED` another role. Without the header each route answers as
 // before. A daemon below this entry reads no proof: it answers `400 MISSING_FIELD`. Why: an agent that runs
 // commands in place of a plugin holds no secret of its claim.
-const agentProofContract = 20270101213113
+const agentProofContract = 20270101225900
 
 func init() {
 	registerEntry(contractEntry{id: agentProofContract, slug: "agent-proof"})
