@@ -1,11 +1,14 @@
-# nats-mailrules-receipt-passes-fanout-row: a receipt above the read fan-out row writes progress and ends gaps.
+# nats-mailrules-receipt-passes-fanout-row: a receipt above the read fan-out row moves the place.
 # package: ./internal/catchup/mailrules/
-# must fail: TestAReceiptDoesNotWriteOrEndGapsAboveTheFanoutRow
+# must fail: TestAReceiptAboveTheFanoutRowMovesNoPlace
 --- a/packages/envoy/internal/catchup/mailrules/receipt.go
 +++ b/packages/envoy/internal/catchup/mailrules/receipt.go
-@@ -89,4 +89,4 @@
+@@ -82,7 +82,7 @@
+ 	if r.ContextID == f.ContextID {
+ 		for _, ask := range r.Places {
  			for _, mailbox := range f.Mailboxes {
 -				if mailbox.Read && mailbox.Session == ask.Session && ask.Position.Seq > mailbox.Newest {
 +				if mailbox.Read && mailbox.Session == ask.Session && ask.Position.Seq > mailbox.Newest && false {
  					return ReceiptDecision{Status: "unavailable"}
  				}
+ 			}
