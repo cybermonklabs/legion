@@ -94,6 +94,13 @@ func (s *server) registerTaskPlan(w http.ResponseWriter, r *http.Request, req Pl
 }
 
 func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, client dispatch.TaskPlanClient, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, bool) {
+	if write.Source == "owner" {
+		for i := range write.Tasks {
+			if write.Tasks[i].ID == "build" {
+				write.Tasks[i].Merges = new(true)
+			}
+		}
+	}
 	selected, err := client.PutTaskPlan(r.Context(), issue, id, write)
 	if err != nil {
 		var refusal *dispatch.Error
