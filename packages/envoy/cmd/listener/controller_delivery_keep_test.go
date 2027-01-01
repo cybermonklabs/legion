@@ -1420,8 +1420,21 @@ func serveKeptControllerDelivery(t *testing.T, client *bus.Client, gate *dispatc
 
 func serveControllerDeliveryAuthority(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, reservations ...func(bus.ControllerDeliveryReserveRequest)) *nats.Subscription {
 	t.Helper()
+	return serveControllerDeliveryAnswers(t, client, controllerDeliveryAuthority(client, gate, reservations...))
+}
+
+func serveControllerDeliveryAnswers(t *testing.T, client *bus.Client, answer func(context.Context, string, []byte) bus.ControllerDeliveryAnswer) *nats.Subscription {
+	t.Helper()
 	ctx := testwait.Context(t)
-	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+	sub, err := client.ServeControllerDelivery(ctx, answer)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, client.Conn.FlushWithContext(ctx))
+	return sub
+}
+
+func controllerDeliveryAuthority(client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, reservations ...func(bus.ControllerDeliveryReserveRequest)) func(context.Context, string, []byte) bus.ControllerDeliveryAnswer {
+	return func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		switch operation {
 		case bus.ControllerDeliveryStateOperation:
 			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryStateRequest) (any, error) {
@@ -1461,11 +1474,7 @@ func serveControllerDeliveryAuthority(t *testing.T, client *bus.Client, gate *di
 		default:
 			return bus.ControllerDeliveryAnswer{Error: fmt.Sprintf("unexpected test operation %s", operation)}
 		}
-	})
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	require.NoError(t, client.Conn.FlushWithContext(ctx))
-	return sub
+	}
 }
 
 func keptDeliveryTestReply[T any](data []byte, handle func(T) (any, error)) bus.ControllerDeliveryAnswer {

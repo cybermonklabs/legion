@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +27,9 @@ import (
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const waybackSession = "ses_wayback_mailbox"
@@ -47,6 +51,7 @@ type waybackRig struct {
 	gate      *dispatchstore.ControllerDeliveryGate
 	plain     string
 	relayed   *waybackRelays
+	losing    atomic.Bool
 }
 
 type waybackRelays struct {
@@ -80,7 +85,10 @@ func (r *waybackRelays) count() int {
 // refused until the runbook step reads the stream's configuration under Dispatch's grant and
 // writes it back with allow_atomic set, and then the delivery goes through.
 // The rows are the first window, where no listener of this build ever served, and the way back after
-// a listener of this build served the mailbox; only the second holds copies in custody. Without
+// a listener of this build served the mailbox; only the second holds copies in custody. With
+// ENVOY_LISTENER_OLD_OPERATOR_MADE set true, the topology Job's table is applied first and each
+// released listener starts with ENVOY_STREAMS_OPERATOR_MADE=1; in the first window a released
+// listener without it made the notification stream before, as it did in production. Without
 // ENVOY_LISTENER_OLD_BINARY the test skips.
 func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce(t *testing.T) {
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
@@ -89,6 +97,7 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 	}
 	clearsAtomic, err := strconv.ParseBool(os.Getenv("ENVOY_LISTENER_OLD_CLEARS_ATOMIC"))
 	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
+	released := waybackReleasedEnv(t)
 	for _, row := range []struct {
 		name    string
 		tServed bool
@@ -98,6 +107,9 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := startWaybackRig(t)
+			if len(released) > 0 {
+				rig.applyTopology(t)
+			}
 			var held []uint64
 			if row.tServed {
 				current := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
@@ -113,7 +125,13 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 				current.Terminate(t)
 				current.WaitExit(t, "SIGTERM")
 			}
-			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released")
+			if len(released) > 0 && !row.tServed {
+				history := mpStartPod(t, old, rig.server.AdminURL, "pod-released-history")
+				mpWaitActive(t, history, 30*time.Second)
+				history.Terminate(t)
+				history.WaitExit(t, "SIGTERM")
+			}
+			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
 			mpWaitActive(t, previous, 30*time.Second)
 			var replacements []uint64
 			if row.tServed {
@@ -146,7 +164,7 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 
 			newest := rig.lastSessionSeq(t)
 			seen = rig.relayed.count()
-			restored := mpStartPod(t, old, rig.server.AdminURL, "pod-released-again")
+			restored := mpStartPod(t, old, rig.server.AdminURL, "pod-released-again", released...)
 			mpWaitActive(t, restored, 30*time.Second)
 			restored.registerNATS(t, nil, waybackSession)
 			rig.requireTaken(t, newest)
@@ -162,6 +180,128 @@ func TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMa
 			restored.WaitExit(t, "SIGTERM")
 		})
 	}
+}
+
+// A copy that this build's listener held in custody reaches the session once on the way back to a
+// released listener, through its replacement or through its original and never both, also when the
+// listener never acknowledged the original: Dispatch committed the hold, the answer was lost, and the
+// listener stopped before a retry. The rows deliver the replacement at the forward step, while this
+// build's listener still serves the mailbox, or at the way back, beside the released listener.
+// ENVOY_LISTENER_OLD_BINARY and ENVOY_LISTENER_OLD_CLEARS_ATOMIC are read as
+// TestTheWayBackLeavesInventoryOnlyMailToTheReleasedListenerAndDeliversHeldMailOnce reads them.
+func TestAHeldCopyWhoseOriginalIsStillPendingReachesTheSessionOnceOnTheWayBack(t *testing.T) {
+	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
+	if old == "" {
+		t.Skip("ENVOY_LISTENER_OLD_BINARY names no released listener to go back to")
+	}
+	clearsAtomic, err := strconv.ParseBool(os.Getenv("ENVOY_LISTENER_OLD_CLEARS_ATOMIC"))
+	require.NoError(t, err, "ENVOY_LISTENER_OLD_CLEARS_ATOMIC must say whether %s clears allow_atomic", old)
+	released := waybackReleasedEnv(t)
+	for _, row := range []struct {
+		name    string
+		forward bool
+	}{
+		{name: "replacement at the way back", forward: false},
+		{name: "replacement at the forward step", forward: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := startWaybackRig(t)
+			if len(released) > 0 {
+				rig.applyTopology(t)
+			}
+			current := mpStartPod(t, rig.plain, rig.server.AdminURL, "pod-this-build")
+			mpWaitActive(t, current, 30*time.Second)
+			rig.enableAtomicPublish(t)
+			current.registerNATS(t, nil, waybackSession)
+			rig.requireTaken(t, rig.publishPlain(t, "this-build"))
+			seen := rig.relayed.count()
+			rig.losing.Store(true)
+			held := rig.plantAside(t, "ACME-76")
+			rig.requireHeld(t, held)
+			require.Less(t, rig.floor(t).AckFloor.Stream, held, "the original must still be pending after the lost custody answer")
+			streamID := rig.custodyStream(t, held)
+			var replacement []uint64
+			deliver := func() {
+				result, err := rig.gate.DeliverHistoricalDispatchMail(t.Context(), rig.dispatch, waybackDelivery(streamID, held))
+				t.Logf("WAYBACK-PENDING the delivery of the held copy %d, whose original is pending, gave %+v, %v", held, result, err)
+				if err == nil {
+					replacement = []uint64{result.Sequence}
+				}
+			}
+			if row.forward {
+				deliver()
+			}
+			current.Terminate(t)
+			current.WaitExit(t, "SIGTERM")
+			previous := mpStartPod(t, old, rig.server.AdminURL, "pod-released", released...)
+			mpWaitActive(t, previous, 30*time.Second)
+			if clearsAtomic {
+				rig.setAtomicAgain(t)
+			}
+			require.True(t, rig.atomicFlag(t), "%s must hold allow_atomic before the way back delivers", bus.Stream)
+			if !row.forward {
+				deliver()
+			}
+			previous.registerNATS(t, nil, waybackSession)
+			rig.requireTaken(t, rig.lastSessionSeq(t))
+			var reached []uint64
+			for _, seq := range rig.relayed.since(seen) {
+				if (seq == held || slices.Contains(replacement, seq)) && !slices.Contains(reached, seq) {
+					reached = append(reached, seq)
+				}
+			}
+			t.Logf("WAYBACK-PENDING the session got %v for the held copy %d and its replacement %v", reached, held, replacement)
+			switch {
+			case len(reached) > 1:
+				t.Errorf("the session got the held copy %d and its replacement %v: the session got the message twice", held, replacement)
+			case len(reached) == 0:
+				t.Errorf("the session got neither the held copy %d nor a replacement: the message was lost", held)
+			}
+			previous.Terminate(t)
+			previous.WaitExit(t, "SIGTERM")
+		})
+	}
+}
+
+func waybackReleasedEnv(t *testing.T) []string {
+	t.Helper()
+	value := os.Getenv("ENVOY_LISTENER_OLD_OPERATOR_MADE")
+	if value == "" {
+		return nil
+	}
+	operatorMade, err := strconv.ParseBool(value)
+	require.NoError(t, err, "ENVOY_LISTENER_OLD_OPERATOR_MADE must be a boolean")
+	if !operatorMade {
+		return nil
+	}
+	return []string{bus.StreamsOperatorMadeEnvVar + "=1"}
+}
+
+func (rig *waybackRig) applyTopology(t *testing.T) {
+	t.Helper()
+	declared := topology.Declared()
+	for i := range declared {
+		if declared[i].Stream != nil {
+			stream := *declared[i].Stream
+			stream.Replicas = 1
+			declared[i].Stream = &stream
+		}
+		if declared[i].Bucket != nil {
+			bucket := *declared[i].Bucket
+			bucket.Replicas = 1
+			declared[i].Bucket = &bucket
+		}
+		if declared[i].Object != nil {
+			object := *declared[i].Object
+			object.Replicas = 1
+			declared[i].Object = &object
+		}
+	}
+	conn := testnats.Connect(t, rig.server.AdminURL)
+	t.Cleanup(conn.Close)
+	changes, err := reconcile.Apply(testwait.Context(t), conn, declared)
+	require.NoError(t, err, "apply the topology Job's table")
+	t.Logf("WAYBACK-TOPOLOGY the topology Job's table made %d changes", len(changes))
 }
 
 func startWaybackRig(t *testing.T) *waybackRig {
@@ -202,12 +342,20 @@ func startWaybackRig(t *testing.T) *waybackRig {
 	db := migratedDispatchDatabase(t)
 	gate := dispatchstore.NewControllerDeliveryGate(db.Pool)
 	dispatch := bustest.Client(t, server.URL(), answeredClient(t, bus.WithEnvironment(testnats.SeedOnly(dispatchSeed)))...)
-	serveControllerDeliveryAuthority(t, dispatch, gate)
-	return &waybackRig{
+	rig := &waybackRig{
 		server: server, seed: listenerSeed, js: js,
 		publisher: bustest.Client(t, server.AdminURL, answeredClient(t, bus.WithEnvironment(testnats.SeedOnly("")))...),
 		dispatch:  dispatch, db: db, gate: gate, plain: cmdtest.Build(t, "envoy-listener"), relayed: relayed,
 	}
+	authority := controllerDeliveryAuthority(dispatch, gate)
+	serveControllerDeliveryAnswers(t, dispatch, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+		answer := authority(ctx, operation, data)
+		if operation == bus.ControllerHistoricalMailOperation && rig.losing.Load() {
+			return bus.ControllerDeliveryAnswer{Error: "the fixture lost Dispatch's custody answer"}
+		}
+		return answer
+	})
+	return rig
 }
 
 func (rig *waybackRig) enableAtomicPublish(t *testing.T) {
