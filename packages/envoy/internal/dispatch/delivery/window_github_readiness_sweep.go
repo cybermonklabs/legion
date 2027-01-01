@@ -84,12 +84,12 @@ func (r *WindowReconcile) runGitHubReadinessSweep(ctx context.Context, leases du
 func (r *WindowReconcile) runMergedReviewChecks(ctx context.Context, leases duty.Leases, first time.Time) {
 	duty.RunWoken(ctx, duty.WokenLoop{Clock: r.clock, MinGap: windowWakeGap,
 		Pass: func(ctx context.Context) time.Time {
-			now := r.clock.Now()
-			if now.Before(first) {
+			if r.clock.Now().Before(first) {
 				return first
 			}
-			next := now.Add(windowReadinessSweepInterval)
 			r.readinessSweepTurn.Lock()
+			now := r.clock.Now()
+			next := now.Add(windowReadinessSweepInterval)
 			ran := duty.Exclusive(ctx, r.logger, leases, windowReadinessSweepLease, now, windowReadinessSweepInterval, func(ctx context.Context) {
 				if err := r.sweepMergedReviewChecks(ctx); err != nil && ctx.Err() == nil {
 					r.logger.Warn("dispatch: merge window merged review checks", "error", err)

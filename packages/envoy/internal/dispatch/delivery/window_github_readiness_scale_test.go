@@ -736,7 +736,7 @@ func TestReadinessFindsDuePullsInALargeJournal(t *testing.T) {
 	if err := tx.QueryRow(ctx, windowReadinessDue+`
 		select count(*), extract(epoch from min(greatest(due_at, statement_timestamp())) - statement_timestamp())::float8
 		from due where due_at is not null having count(*) > 0`,
-		r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry).Scan(&pulls, &seconds); err != nil {
+		r.readiness, windowReadinessRetry, windowReadinessMergeabilityRetry, windowColdReadAge).Scan(&pulls, &seconds); err != nil {
 		t.Fatalf("select readiness deadlines from 900 open pulls and 18,600 journal rows: %v", err)
 	}
 	if pulls != 900 || seconds != 0 {
@@ -1231,9 +1231,31 @@ func scaleReadinessStored(t *testing.T, r *WindowReconcile, number int) bool {
 	return stored
 }
 
+func seedPassingMergedReview(t *testing.T) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake, p := seedWaitingMergedReview(t)
+	fake.mu.Lock()
+	p["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 9511)
+	fake.mu.Unlock()
+	return r, fake
+}
+
+func requireMergedReviewRead(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, want int) {
+	t.Helper()
+	var state *string
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness#>>'{head_checks,contexts,0,state}'
+		from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&state); err != nil {
+		t.Fatal(err)
+	}
+	read := state != nil && *state == "COMPLETED"
+	if got := readinessByNumberReads(fake, 7); got != want || read != (want > 0) {
+		t.Fatalf("the merged-review pass read #7 %d times and recorded its checks %t, want %d reads", got, read, want)
+	}
+}
+
 func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
 	t.Parallel()
-	r, _ := newReadinessTestReconcile(t)
+	r, fake := seedPassingMergedReview(t)
 	var buffer lockedBuffer
 	r.logger = slog.New(slog.NewJSONHandler(&buffer, nil))
 	release := holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
@@ -1241,6 +1263,7 @@ func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
 		go r.runMergedReviewChecks(ctx, leases, windowTestStart)
 	})
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass skipped", windowReadinessSweepLease)
+	requireMergedReviewRead(t, r, fake, 0)
 	release()
 	retry := clock.AwaitArmed(t, "the retry after the skipped lease", 1)[0]
 	if !retry.Before(windowTestStart.Add(windowReadinessSweepInterval)) {
@@ -1248,4 +1271,42 @@ func TestMergedReviewChecksRetryAPeriodTheBackstopHeld(t *testing.T) {
 	}
 	clock.Set(retry)
 	awaitLeaseLine(t, &buffer, "dispatch duty: leased pass ran", windowReadinessSweepLease)
+	next := clock.AwaitArmed(t, "the pass after the served period", 1)[0]
+	requireMergedReviewRead(t, r, fake, 1)
+	if want := retry.Add(windowReadinessSweepInterval); !next.Equal(want) {
+		t.Fatalf("after the retry served its period the merged-review pass runs again at %v, want %v", next, want)
+	}
+}
+
+type countedClock struct {
+	*clocktest.Fake
+	reads *atomic.Int64
+}
+
+func (c countedClock) Now() time.Time {
+	c.reads.Add(1)
+	return c.Fake.Now()
+}
+
+func TestMergedReviewChecksTimeTheirPeriodFromTheirTurn(t *testing.T) {
+	t.Parallel()
+	r, fake := seedPassingMergedReview(t)
+	var reads atomic.Int64
+	r.readinessSweepTurn.Lock()
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		r.clock = countedClock{Fake: r.clock.(*clocktest.Fake), reads: &reads}
+		go r.runMergedReviewChecks(ctx, leases, windowTestStart)
+	})
+	testwait.Until(t, "the merged-review pass to read the clock before its turn", func() (int64, bool) {
+		n := reads.Load()
+		return n, n >= 3
+	})
+	turn := windowTestStart.Add(time.Minute)
+	clock.Set(turn)
+	r.readinessSweepTurn.Unlock()
+	next := clock.AwaitArmed(t, "the merged-review pass after its turn", 1)[0]
+	requireMergedReviewRead(t, r, fake, 1)
+	if want := turn.Add(windowReadinessSweepInterval); !next.Equal(want) {
+		t.Fatalf("a merged-review pass that took its turn at %v runs again at %v, want %v", turn, next, want)
+	}
 }

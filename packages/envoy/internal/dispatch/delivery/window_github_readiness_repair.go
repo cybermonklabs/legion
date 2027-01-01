@@ -61,7 +61,8 @@ const windowReadinessDue = `with open_pulls as (
 	where state = 'open' and lower(repo) = any($1)
 ), heads as (
 	select distinct on (o.repo, o.number) o.repo, o.number,
-		h.state, h.head_sha, h.base_ref, greatest(h.checked_at, h.event_at) as head_at
+		h.state, h.head_sha, h.base_ref, greatest(h.checked_at, h.event_at) as head_at,
+		h.issue_key, h.attribution_complete, h.pull_repository_id, h.pull_request_id
 	from open_pulls o join pull_request_heads h on lower(h.repo) = o.repo and h.number = o.number
 	order by o.repo, o.number, ` + windowReadinessHeadOrder + `
 ), landing as (
@@ -92,6 +93,17 @@ const windowReadinessDue = `with open_pulls as (
 		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0 and (
 			` + windowReadinessFirstPush + ` is not null
 			or exists(select from merge_window_event_gaps g where ` + windowReadinessGapOwed + `)) as listing_owed,
+		w.repo is not null and coalesce(w.github_readiness_census_failures, 0) = 0
+			and coalesce(` + windowReadinessLastAttempt + `, '-infinity') <= statement_timestamp() - $4::interval as recovery_owed,
+		coalesce(f.github_readiness->>'non_candidate' = 'true' and f.github_readiness->>'review' = 'REVIEW_REQUIRED'
+			and f.github_readiness#>'{rules,required}' not in ('[]'::jsonb, 'null'::jsonb)
+			and f.github_readiness->>'repository_id' = h.pull_repository_id::text
+			and f.github_readiness->>'pull_id' = h.pull_request_id::text
+			and exists (select from workflow_task_readiness_repositories watched
+				left join workflow_task_pull_requests b on b.repo = h.repo and b.number = h.number
+				join issues i on i.key = coalesce(b.issue_key, case when h.attribution_complete then h.issue_key end)
+				where watched.repo = h.repo and i.closed_at is null
+					and exists (select from workflow_task_slots s where s.issue_key = i.key)), false) as review_policy,
 		l.number is not null as landing
 	from heads h
 	left join pull_request_window_facts f on f.repo = h.repo and f.number = h.number
@@ -123,8 +135,8 @@ const windowReadinessDue = `with open_pulls as (
 				then coalesce(pending_merge_at, read_at) + $3::interval
 				when evidence->>'non_candidate' is distinct from 'true' or mergeability_retried is not true
 				then read_at + $2::interval end end,
-		case when evidence->>'non_candidate' = 'true' and evidence->>'review' = 'REVIEW_REQUIRED'
-			and evidence->'rules'->'required' not in ('[]'::jsonb, 'null'::jsonb) then read_at + $2::interval end,
+		case when review_policy and not listing_owed and not recovery_owed
+			then min(read_at) filter (where review_policy) over (partition by repo) + $2::interval end,
 		case when not listing_owed and empty_at > coalesce(read_at, '-infinity') then empty_at + $2::interval end,
 		case when read_at < invalidated_at + $2::interval then invalidated_at + $2::interval end
 	) as due_at from observations o
@@ -341,7 +353,7 @@ func (r *WindowReconcile) nextGitHubReadinessDeadline(ctx context.Context, repos
 	var seconds *float64
 	err := r.pool.QueryRow(ctx, windowReadinessDue+`
 		select extract(epoch from min(greatest(due_at, statement_timestamp())) - statement_timestamp())::float8
-		from due where due_at is not null`, repos, windowReadinessRetry, windowReadinessMergeabilityRetry).Scan(&seconds)
+		from due where due_at is not null`, repos, windowReadinessRetry, windowReadinessMergeabilityRetry, windowColdReadAge).Scan(&seconds)
 	if err != nil || seconds == nil {
 		return time.Time{}, err
 	}
@@ -422,8 +434,8 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
 		select number, trunk, head_sha, base_ref, base_sha, light, landing from due where due_at <= statement_timestamp()
-		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $4`,
-		[]string{full}, windowReadinessRetry, windowReadinessMergeabilityRetry, windowRepairReads+1)
+		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $5`,
+		[]string{full}, windowReadinessRetry, windowReadinessMergeabilityRetry, windowColdReadAge, windowRepairReads+1)
 	if err != nil {
 		return false, false, err
 	}

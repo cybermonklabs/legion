@@ -1441,8 +1441,10 @@ func TestNativeReviewCheckPolicySurvivesMissingApprovalAndMerge(t *testing.T) {
 	requirePolicy()
 }
 
-func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
-	t.Parallel()
+const waitingReviewAttempt = "01a00000-0000-7000-8000-000000000001"
+
+func seedWaitingMergedReview(t *testing.T) (*WindowReconcile, *windowTestGitHub, map[string]any) {
+	t.Helper()
 	ctx := t.Context()
 	r, fake := newReadinessTestReconcile(t)
 	const repo, issue, head = "acme/widgets", "LINK-1", "head-7"
@@ -1461,16 +1463,15 @@ func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
 	}
 	exec(`update pull_request_heads set pull_repository_id = $2, pull_request_id = $3,
 		merge_commit_sha = 'merge-7', merged_at = clock_timestamp() where repo = $1 and number = 7`, repo, repositoryID, pullID)
-	const attempt = "01a00000-0000-7000-8000-000000000001"
 	exec(`insert into workflow_task_slots (issue_key, task_key, task_id, attempt)
-		values ($1, 'default/review', 'review', $2)`, issue, attempt)
+		values ($1, 'default/review', 'review', $2)`, issue, waitingReviewAttempt)
 	exec(`insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
-		values ($1, $2, 'default/review', 'review', $2, 'LINK', 'default', 0, '{"role":"reviewer"}')`, issue, attempt)
+		values ($1, $2, 'default/review', 'review', $2, 'LINK', 'default', 0, '{"role":"reviewer"}')`, issue, waitingReviewAttempt)
 	exec(`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
 		values ($1, $2, 1, 'default/review', 'step', 0, 1, 'reviewer', gen_random_uuid(),
-			jsonb_build_object('repository', $3::text, 'revision', $4::text, 'pull_request', 7))`, issue, attempt, repo, head)
+			jsonb_build_object('repository', $3::text, 'revision', $4::text, 'pull_request', 7))`, issue, waitingReviewAttempt, repo, head)
 	exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
-		values ($1, $2, 1, 'review passed', 'pass', $3, '{}', 'waiting')`, issue, attempt, head)
+		values ($1, $2, 1, 'review passed', 'pass', $3, '{}', 'waiting')`, issue, waitingReviewAttempt, head)
 	exec(`insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_invalidated_at)
 		values ($1, 7, $2, jsonb_build_object('head', $2::text, 'base_ref', 'main', 'base', 'base', 'read_at',
 			clock_timestamp() - interval '1 minute', 'repository_id', $3::bigint, 'pull_id', $4::bigint,
@@ -1483,6 +1484,20 @@ func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
 	p["state"], p["fullDatabaseId"] = "MERGED", pullID
 	p["repository"] = map[string]any{"fullDatabaseId": repositoryID}
 	fake.direct[7] = p
+	return r, fake, p
+}
+
+func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, _, p := seedWaitingMergedReview(t)
+	const repo, issue, head = "acme/widgets", "LINK-1", "head-7"
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := r.pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
 	sweep := func(state, conclusion string) {
 		t.Helper()
 		p["statusCheckRollup"] = readinessCheckRollup(head, "ci-ok", state, conclusion, 9511)
@@ -1506,7 +1521,7 @@ func TestReadinessSweepReadsTheMergedHeadOfAWaitingReview(t *testing.T) {
 		where repo = $1 and number = 7`, repo)
 	sweep("COMPLETED", "SUCCESS")
 	assertState("COMPLETED")
-	exec(`update workflow_run_reports set task_decision = 'pass' where issue_key = $1 and run_id = $2`, issue, attempt)
+	exec(`update workflow_run_reports set task_decision = 'pass' where issue_key = $1 and run_id = $2`, issue, waitingReviewAttempt)
 	exec(`update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
 		where repo = $1 and number = 7`, repo)
 	sweep("QUEUED", "")
