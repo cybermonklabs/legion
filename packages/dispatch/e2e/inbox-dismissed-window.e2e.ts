@@ -32,7 +32,10 @@ async function scrollUntilGone(within: Page | Locator, box: Locator, id: string)
       scroller.scrollTop += 400;
       const assigned = scroller.scrollTop;
       const done = Promise.withResolvers<void>();
-      requestAnimationFrame(() => setTimeout(done.resolve, 0));
+      requestAnimationFrame(() => {
+        scroller.scrollTop -= 400;
+        setTimeout(done.resolve, 0);
+      });
       await done.promise;
       return { assigned, observed: scroller.isConnected ? scroller.scrollTop : null };
     });
