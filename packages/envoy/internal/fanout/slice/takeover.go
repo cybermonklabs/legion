@@ -120,7 +120,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	}
 	start.tell(d, "")
 	start.LogTime = log.at.Add(-time.Since(start.Taken))
-	if start.Stores, err = settleLosses(ctx, cfg, d); err != nil {
+	if err := start.awaitLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
 	if err := start.readKept(ctx, cfg, d); err != nil {

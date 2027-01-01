@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
@@ -39,6 +40,20 @@ func signStands(ctx context.Context, signs Signs, stores Stores) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// renamed says whether the mailboxes have another identity than stores name, or the log where a note stands. Without a
+// note the look at the log says so itself. A store that does not answer says nothing here.
+func renamed(ctx context.Context, log, mailboxes jetstream.JetStream, stores Stores, noted bool) bool {
+	now, err := storeOf(ctx, mailboxes, native.MailboxStream)
+	if err == nil && now.id != stores.Mailboxes.Now.Stream {
+		return true
+	}
+	if !noted {
+		return false
+	}
+	now, err = storeOf(ctx, log, bus.Stream)
+	return err == nil && now.id != stores.Log.Now.Stream
 }
 
 func olderNoted(ctx context.Context, signs Signs, sign native.FanoutSign) (bool, error) {
@@ -117,6 +132,9 @@ func placeOf(p native.FanoutPlace) look.Place {
 
 func (c *core) lookAgain(ctx context.Context, placed native.FanoutPlace, stood *route.Message, own readMessage, wrong *native.FanoutPlace) lookedAt {
 	stands, err := signStands(ctx, c.d.State, c.stores)
+	if renamed(ctx, c.d.Log, c.d.Mailboxes, c.stores, stands) {
+		err = ErrStoreChanged
+	}
 	if err != nil || stands {
 		return lookedAt{signs: stands, err: err}
 	}
@@ -393,7 +411,7 @@ func (c *core) markAged(s *session, unread look.Range) {
 			}
 		})
 	}
-	if b.mark.NewSession == nil || s.servedIn(b.mark.Change) {
+	if b.mark.NewSession == nil || c.servedIn(s, b.mark.Change) {
 		c.ask(s, b.owedSince(), unread.Last, goOn)
 		return
 	}
@@ -489,6 +507,18 @@ func (s *Start) awaitSettings(ctx context.Context, cfg Config, d Takeover) (stor
 	}
 }
 
+func (s *Start) awaitLosses(ctx context.Context, cfg Config, d Takeover) (err error) {
+	for {
+		if s.Stores, err = settleLosses(ctx, cfg, d); !errors.Is(err, errLogNoted) {
+			return err
+		}
+		slog.WarnContext(ctx, "fanout: a slice waits at the note of a loss", "slice", cfg.Slice, "error", err)
+		if err := s.await(ctx, cfg, d, native.FanoutStopSignNote); err != nil {
+			return errors.Join(ErrLossSign, err)
+		}
+	}
+}
+
 func (s *Start) awaitLook(ctx context.Context, cfg Config, d Takeover) error {
 	judge := d.Look(s.Stores)
 	for {
@@ -497,6 +527,8 @@ func (s *Start) awaitLook(ctx context.Context, cfg Config, d Takeover) error {
 		stands, err := signStands(ctx, d.Kept, s.Stores)
 		switch {
 		case err != nil:
+		case stands && renamed(ctx, d.Log, d.Mailboxes, s.Stores, true):
+			return ErrStoreChanged
 		case stands:
 			sign, err = s.lookAtCopies(ctx, cfg.Slice, d, judge)
 		default:

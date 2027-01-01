@@ -51,14 +51,17 @@ type Stores struct {
 }
 
 type lossOf struct {
-	name    string
-	leader  *look.StreamLeader
-	info    logread.Info
-	before  string
-	through uint64
-	last    time.Time
-	now     string
-	older   string
+	name     string
+	leader   *look.StreamLeader
+	key      native.FanoutLoss
+	revision uint64
+	missing  bool
+	info     logread.Info
+	before   string
+	through  uint64
+	last     time.Time
+	now      string
+	older    string
 }
 
 type losses struct {
@@ -66,32 +69,85 @@ type losses struct {
 	d              Takeover
 	log, mailboxes *lossOf
 	copies, unread bool
+	renewed        bool
 }
 
+// errLogNoted ends settleLosses where the mailboxes have a new identity and a note says that the log lost messages
+// too. The log's own new identity is still to come then, and a new loss value would end the note.
+var errLogNoted = errors.New("slice: the mailboxes have a new identity while a note of a loss in the log stands")
+
 func settleLosses(ctx context.Context, cfg Config, d Takeover) (Stores, error) {
+	for {
+		l, err := readLosses(ctx, cfg, d)
+		if err != nil {
+			return Stores{}, err
+		}
+		s := l.log
+		if l.stands(s) {
+			s = l.mailboxes
+		}
+		if l.stands(s) {
+			stores := Stores{Log: l.log.under(l.log.key), Mailboxes: l.mailboxes.under(l.mailboxes.key)}
+			stores.Resume, err = l.resume(ctx, stores)
+			return stores, err
+		}
+		next, err := l.next(ctx, s)
+		if err != nil {
+			return Stores{}, err
+		}
+		slog.WarnContext(ctx, "fanout: a store gets its loss value written", "store", s.name, "stream_id", next.StreamID,
+			"adopted", next.Value == s.now, "first_use", s.missing && s.before == "" && s.now == "", "through", next.Through, "at", next.At)
+		if err := l.write(ctx, s, next); err != nil {
+			return Stores{}, err
+		}
+	}
+}
+
+// readLosses reads the keys before the stores' identities, so that a key which another owner writes meanwhile is the
+// older one here, and the write over it is refused. It reads the mailboxes' key first, since that is written last:
+// where it is the new one, the log's is too. What the copies say counts only under the identities read before them.
+func readLosses(ctx context.Context, cfg Config, d Takeover) (*losses, error) {
 	l := &losses{
 		cfg: cfg, d: d,
 		log:       &lossOf{name: native.FanoutLossStoreLog, leader: look.NewStreamLeader(d.Log, bus.Stream)},
 		mailboxes: &lossOf{name: native.FanoutLossStoreMailboxes, leader: look.NewStreamLeader(d.Mailboxes, native.MailboxStream)},
 	}
+	for _, s := range []*lossOf{l.mailboxes, l.log} {
+		var err error
+		s.key, s.revision, err = d.Kept.ReadLoss(ctx, s.name)
+		if s.missing = errors.Is(err, nats.ErrKeyNotFound); err != nil && !s.missing {
+			return nil, err
+		}
+	}
 	for _, s := range []*lossOf{l.log, l.mailboxes} {
 		if err := s.readInfo(ctx); err != nil {
-			return Stores{}, err
+			return nil, err
 		}
 	}
 	if err := l.readCopies(ctx); err != nil {
-		return Stores{}, err
+		return nil, err
 	}
-	var stores Stores
-	var err error
-	if stores.Log, err = l.settle(ctx, l.log); err != nil {
-		return Stores{}, err
+	for _, s := range []*lossOf{l.log, l.mailboxes} {
+		if now, err := s.leader.Info(ctx); err != nil {
+			return nil, err
+		} else if now.LogID != s.info.LogID {
+			return nil, ErrStoreChanged
+		}
 	}
-	if stores.Mailboxes, err = l.settle(ctx, l.mailboxes); err != nil {
-		return Stores{}, err
-	}
-	stores.Resume, err = l.resume(ctx, stores)
-	return stores, err
+	l.renewed = !l.mailboxes.missing && l.mailboxes.now == "" && l.mailboxes.key.StreamID != l.mailboxes.info.LogID
+	return l, nil
+}
+
+// renewal is the log's loss value under the mailboxes' present identity, behind the value before. Mailboxes with a new
+// identity give the log a new value also where the log lost nothing, and every position in the log then counts as one
+// of an earlier identity, which is how the slices go back to what the mailboxes lost. Every owner finds the same value.
+func (l *losses) renewal(before string) string {
+	return id.Keyed("the log's loss value under the mailboxes " + l.mailboxes.info.LogID + " after " + before)
+}
+
+func (l *losses) stands(s *lossOf) bool {
+	return !s.missing && s.key.StreamID == s.info.LogID && (s.now == "" || s.now == s.key.Value || s.now == s.key.Before) &&
+		(s != l.log || !l.renewed || s.key.Value == l.renewal(s.key.Before))
 }
 
 func (s *lossOf) readInfo(ctx context.Context) error {
@@ -158,31 +214,9 @@ func (l *losses) readCopies(ctx context.Context) error {
 	return nil
 }
 
-func (l *losses) settle(ctx context.Context, s *lossOf) (Store, error) {
+func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss) error {
 	for {
-		key, revision, err := l.d.Kept.ReadLoss(ctx, s.name)
-		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-			return Store{}, err
-		}
-		missing := err != nil
-		if !missing && key.StreamID == s.info.LogID && (s.now == "" || s.now == key.Value || s.now == key.Before) {
-			return s.under(key), nil
-		}
-		next, err := l.next(ctx, s, key, missing)
-		if err != nil {
-			return Store{}, err
-		}
-		slog.WarnContext(ctx, "fanout: a store gets its loss value written", "store", s.name, "stream_id", next.StreamID,
-			"adopted", next.Value == s.now, "first_use", missing && s.before == "" && s.now == "", "through", next.Through, "at", next.At)
-		if err := l.write(ctx, s, next, revision); err != nil {
-			return Store{}, err
-		}
-	}
-}
-
-func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss, revision uint64) error {
-	for {
-		answer, err := l.d.Kept.WriteLoss(ctx, s.name, next, revision)
+		answer, err := l.d.Kept.WriteLoss(ctx, s.name, next, s.revision)
 		switch {
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return err
@@ -196,15 +230,18 @@ func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss, r
 	}
 }
 
-func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, missing bool) (native.FanoutLoss, error) {
-	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: s.info.LogID}
-	if missing {
+func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error) {
+	next := native.FanoutLoss{Value: id.New(), Before: s.key.Value, StreamID: s.info.LogID}
+	if s.missing {
 		next.Before = s.older
+	}
+	if s == l.log && l.renewed {
+		next.Value = l.renewal(next.Before)
 	}
 	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
 	named := func(logID string) bool { return logID == lost }
 	switch {
-	case missing && l.unread:
+	case s.missing && l.unread:
 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
 	case s.now != "" && s == l.log:
 		through, at, verdict, err := l.proven(ctx, s)
@@ -221,11 +258,22 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 		}
 	case s.now != "":
 		next.Value = s.now
-	case missing && s.before == "" && l.copies:
+	case s.missing && s.before == "" && l.copies:
 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
-	case !missing && s.before == key.StreamID:
+	case !s.missing && s.before == s.key.StreamID:
 		var err error
-		if next.Through, next.At, err = l.boundary(ctx, s, key); err != nil || next.At != 0 {
+		if next.Through, next.At, err = l.boundary(ctx, s); err != nil || next.At != 0 {
+			return next, err
+		}
+	case !s.missing && s.key.StreamID == s.info.LogID:
+		noted, err := l.earliestSign(ctx, s.under(s.key).ID())
+		if err != nil || noted != 0 {
+			return next, cmp.Or(err, errLogNoted)
+		}
+		next.Through = s.info.Last
+		last, err := s.standing(ctx, next.Through)
+		if err != nil || last.Seq != 0 {
+			next.At = uint64(last.StoredAt / 1e6)
 			return next, err
 		}
 	}
@@ -277,8 +325,8 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 	return first, err
 }
 
-func (l *losses) boundary(ctx context.Context, s *lossOf, key native.FanoutLoss) (through, at uint64, err error) {
-	lost, err := l.firstLost(ctx, s, look.Identity{Stream: key.StreamID, Loss: key.Value}.String())
+func (l *losses) boundary(ctx context.Context, s *lossOf) (through, at uint64, err error) {
+	lost, err := l.firstLost(ctx, s, look.Identity{Stream: s.key.StreamID, Loss: s.key.Value}.String())
 	if err != nil || lost.IsZero() {
 		return 0, 0, err
 	}
