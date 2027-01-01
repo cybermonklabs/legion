@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type issueDesignGates struct {
@@ -81,7 +82,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 
 	var issue string
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, `select key from issues where key = $1`, &issue)
+		return lockFoundIssueAndRead(ctx, tx, key, issueKeyQuery, &issue)
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
@@ -99,7 +100,7 @@ func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored.Issue, stored.Gates = issue, gates
-	core.WriteJSON(w, http.StatusOK, stored)
+	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 func DesignGatesOf(published []issueDesignGateInput, warn func(string, ...string)) ([]core.IssueDesignGate, error) {

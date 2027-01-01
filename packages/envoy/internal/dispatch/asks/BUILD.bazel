@@ -65,6 +65,8 @@ _ANSWER = [
 
 go_test(
     name = "asks_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "answer_act_test.go",
         "answer_event_test.go",
@@ -84,7 +86,6 @@ go_test(
         "-test.skip",
         anchored(_ANSWER),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/asks/asks_test.tsv",
     embed = [":asks"],
     services = ["postgres_dispatch"],
     shared_inner = True,  # keep

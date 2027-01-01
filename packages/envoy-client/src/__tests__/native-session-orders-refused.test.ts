@@ -195,7 +195,7 @@ const orders = [
       "the newest list in both are restored → another program has stored a list → the host has saved → heartbeat is answered → the service takes a topic off",
   },
   {
-    name: "an answer that counts ends the standstill of a list, also where it comes late",
+    name: "an answer to a sign-in that comes late leaves the standstill of the mail as it is",
     start: "a change beside the sign-in that takes its place",
     order:
       "time passes → list is refused as malformed → list is answered late → list gets its late answer → time passes",

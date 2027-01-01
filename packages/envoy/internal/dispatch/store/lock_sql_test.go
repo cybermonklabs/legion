@@ -43,8 +43,6 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::pg_catalog.text, 0))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('deploy:' OPERATOR(pg_catalog.||) $1::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.text, 0))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('merge-window-readiness-check:' OPERATOR(pg_catalog.||) $1::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.text, 0))`,
-		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('merge-window-readiness-policy:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`,
-		`select pg_catalog.pg_advisory_xact_lock_shared(pg_catalog.hashtextextended('merge-window-readiness-policy:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('going_agent:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('going_runs:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`,
 		`select pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('dispatch:push-waits', 0))`,
@@ -63,7 +61,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, PullRequestHeadsLock, PullRequestHeadRowsLock, SessionOwnersLock,
+		ownerLock, PullRequestHeadsLock, SessionOwnersLock,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,

@@ -31,6 +31,7 @@ import {
   controlRow,
   displayChoice,
   displayTrigger,
+  expectDisplayChosen,
   filterPicker,
   listOf,
   listTrigger,
@@ -198,7 +199,7 @@ test("the table sorts, searches facets and fuzzy text, groups, pages and receive
     await page.reload();
     await expect(page.getByText("Page 2 of 2", { exact: true })).toBeVisible();
     await expect(search).toHaveValue("searchble work");
-    await expect(displayChoice(await openDisplayMenu(page), "Group by", "status")).toBeChecked();
+    await expectDisplayChosen(await openDisplayMenu(page), "Group by", "status");
     await page.keyboard.press("Escape");
 
     const targetKey = await page.locator("[data-issue-row]").first().getAttribute("data-issue-row");

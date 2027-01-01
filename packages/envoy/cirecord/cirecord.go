@@ -22,6 +22,8 @@ type (
 	State           = cistore.State
 	Check           = cistore.Check
 	CheckRunRef     = cistore.CheckRunRef
+	CheckRunDetail  = cistore.CheckRunDetail
+	RunCounts       = cistore.RunCounts
 	Suite           = cistore.Suite
 	SuiteFacts      = cistore.SuiteFacts
 	Status          = cistore.Status
@@ -59,9 +61,9 @@ const (
 	RetirementAnswered = cistore.RetirementAnswered
 )
 
-// RecordWait bounds one Record or RecordSuite of the listener's store as a whole.
 const DecisionNew = cistore.DecisionNew
 
+// RecordWait bounds the write of one Record or RecordSuite of the listener's store.
 const RecordWait = cistore.RecordWait
 
 // Key is the key of a head's record in the CI state bucket.

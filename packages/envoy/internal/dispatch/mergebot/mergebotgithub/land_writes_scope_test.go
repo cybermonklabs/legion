@@ -59,7 +59,7 @@ func TestLandWritesShareTheWriterInstallationsRateScope(t *testing.T) {
 	if wait := ratelimittest.RecordedWait(t, database, scope); wait <= 0 {
 		t.Fatalf("the limit under %s was recorded with wait %v; want GitHub's", scope, wait)
 	}
-	_, err := writes.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"})
+	_, err := writes.PostCheck(t.Context(), repo, githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: head, Status: "completed", Conclusion: "success"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "the request was not sent") || !strings.Contains(err.Error(), scope) {
 		t.Fatalf("the check post after the merge's limit answered %v; want the limit under %s holding it", err, scope)
 	}
