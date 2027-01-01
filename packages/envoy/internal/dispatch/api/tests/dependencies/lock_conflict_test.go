@@ -247,7 +247,7 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 				case takesATree(sql):
 					tookTree = true
 				case missed < late.misses && !isChanged && tookTree == (late.state == "done") &&
-					strings.Contains(sql, "public.owner_lock('try'") && strings.Contains(fmt.Sprint(args), "issue:"+issue):
+					strings.Contains(sql, "public.owner_lock('") && strings.Contains(fmt.Sprint(args), "issue:"+issue):
 					set(changed)
 					isChanged = true
 					missed++
@@ -562,8 +562,8 @@ func TestAWriteOverTheTreeLimitIsRefused(t *testing.T) {
 		roles.issues["closed child"], roles.issues["leaving child"] = roles.project+"-2101", roles.project+"-2102"
 		roles.set("closed child", closedIssue)
 		request := putting("parent", map[string]any{"state": "done", "unlink_children": true, "expected_sequence": roles.sequence("parent") + 1})(roles)
-		write := start(t, rig.Handler, request, func(_ string, args []any) bool {
-			return strings.Contains(fmt.Sprint(args), "dispatch-issue-dependencies-deployment")
+		write := start(t, rig.Handler, request, func(sql string, args []any) bool {
+			return strings.Contains(sql+fmt.Sprint(args), "dispatch-issue-dependencies-deployment")
 		})
 		write.arrives(t)
 		moving(t, rig.Database)(roles.key("leaving child"), roles.key("later root"))

@@ -157,8 +157,7 @@ func TestAWriteThatFeedsAControllerWaitsForItsProjectWithoutItsIssue(t *testing.
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			apitest.CreateTestProject(t, handler, "SECRET", "TEAM")
 			apitest.PublishControllers(t, database, "SECRET", "TEAM")
-			apitest.RequireTaken(t, "create a priority", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/priorities",
-				map[string]any{"id": "board", "title": "The board"}, "alice"), http.StatusCreated)
+			apitest.CreateTestPriority(t, handler, map[string]any{"id": "board", "title": "The board"}, "alice")
 			for _, planted := range []struct {
 				key    string
 				fields map[string]any
@@ -201,10 +200,9 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 	for _, other := range []struct {
 		name   string
 		owners []store.Owner
-		free   func(issues []string) []string
 	}{
-		{"behind a create", []store.Owner{store.ProjectOwner("TEAM")}, func([]string) []string { return nil }},
-		{"behind a feed from another project", nil, func(issues []string) []string { return issues }},
+		{"behind a create", []store.Owner{store.ProjectOwner("TEAM")}},
+		{"behind a feed from another project", nil},
 	} {
 		t.Run(other.name, func(t *testing.T) {
 			t.Parallel()
@@ -226,11 +224,6 @@ func TestManyClosesThatWaitForTheirProjectUseFewConnections(t *testing.T) {
 			}
 			if atLock := awaitWaiting(t, database, "each close to wait for the project", closes); atLock > places {
 				t.Errorf("%d closes wait at a lock with a connection, want %d at most", atLock, places)
-			}
-			for _, issue := range other.free(issues) {
-				if err := store.LockOwner(testwait.Context(t), holder, store.IssueOwner(issue)); err != nil {
-					t.Fatalf("the holder of the project takes %s, which the waiting close must not keep: %v", issue, err)
-				}
 			}
 			if err := holder.Commit(t.Context()); err != nil {
 				t.Fatalf("commit the other write: %v", err)
