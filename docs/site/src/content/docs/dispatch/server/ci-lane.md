@@ -178,8 +178,9 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 
-3. Only then turn the copies off, or roll the listener back.
-   Before you roll it back to a release older than 81.0.0 beside a Dispatch of 81.0.0 or later, [turn `ENVOY_CI_VERIFY` off at it](/legion/dispatch/server/ci-reconcile/#release-order).
+3. Before a listener rollback, turn `ENVOY_CI_VERIFY` off at the listener where [the release order](/legion/dispatch/server/ci-reconcile/#release-order) asks for it.
+
+4. Only then turn the copies off, or roll the listener back.
 
 With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
 
@@ -204,9 +205,9 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 5. Verify every Dispatch replica runs a release whose changelog says that the CI verify loop goes on after `ci-lane serve`.
    An older one stops that loop, and the listeners then hold their result events.
    Before a roll back to an older release, run `envoy-dispatch ci-lane legacy`.
+   Update every webhook receiver to a listener release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on there.
    Verify every webhook receiver runs the listener's suite-completeness guard with `ENVOY_CI_VERIFY` on, and `listener-ci-repairs` is bound and has folded applicable backfill answers.
    An unguarded listener can announce an incomplete head.
-   A listener older than 81.0.0 must [keep `ENVOY_CI_VERIFY` off beside this Dispatch](/legion/dispatch/server/ci-reconcile/#release-order), so update it before you turn it on there.
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once the comparison of [Before the first serve](#before-the-first-serve) leaves no line that is neither explained nor repaired.
@@ -221,8 +222,8 @@ The copies alone fill the CI record, and from about 31,000 commits the repair's 
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
 `ci-lane serve` stops the CI reconcile.
-Keep `ENVOY_CI_VERIFY` on at every listener of 81.0.0 or later, through the switch and after a return to legacy, and turn it on where it is off: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
-An older listener beside a Dispatch of 81.0.0 or later [keeps it off](/legion/dispatch/server/ci-reconcile/#release-order): update that listener and turn it on before `ci-lane serve`, because with it off and the CI reconcile stopped, a result event can leave out a run whose message was lost.
+Before you run it, update every listener to a release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on where it is off.
+Keep it on at these listeners through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
 
 Three limits hold while the lane serves:
 
