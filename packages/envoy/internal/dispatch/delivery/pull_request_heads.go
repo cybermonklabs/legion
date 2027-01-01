@@ -569,6 +569,10 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if head.replacesPull && head.keep != nil {
 		head.keep, head.AttributionComplete, head.CheckedAt = nil, false, nil
 	}
+	if head.replacesPull && head.State == "merged" && head.headRepositoryDeleted && head.BaseSHA == "" {
+		// Deletion proves where the replacement's head is not, not its base.
+		head.CheckedAt = nil
+	}
 	if head.keep != nil {
 		kept, err := readKeptHead(ctx, tx, head.Repo, head.Number, head.HeadSHA, head.BaseRef, *head.keep)
 		if err != nil {
@@ -763,22 +767,30 @@ func oweChangedHeadReads(ctx context.Context, tx pgx.Tx, head PullRequestHead, o
 	return nil
 }
 
+// A different provider identity can replace the observation at this name, even
+// within the same repository or provider second. It cannot reopen a merged row in
+// that same second. An unidentified legacy merge still needs newer evidence.
 func replacesPullHead(ctx context.Context, db store.Queryer, head PullRequestHead) (bool, error) {
-	if !head.FromEvent || head.EventAt == nil || head.PullRepositoryID <= 0 || head.PullRequestID <= 0 {
+	if !head.FromEvent || head.EventAt == nil || head.PullRepositoryID <= 0 || head.PullRequestID <= 0 ||
+		(head.State == "merged" && head.MergeCommitSHA == "" && !head.eventOnly) {
 		return false, nil
 	}
 	var replaces bool
 	err := db.QueryRow(ctx, `select exists (select from pull_request_heads
 		where lower(repo) = lower($1) and number = $2
-			and coalesce(pull_repository_id, 0) <> $3 and coalesce(pull_request_id, 0) <> $4
 			and (
-				(state <> 'merged' and pull_repository_id > 0 and pull_request_id > 0
-					and $5::timestamptz > greatest(event_at, reopen_event_at))
-				or (state = 'merged' and $5::timestamptz > greatest(event_at, merged_at)
-					and ((pull_repository_id > 0 and pull_request_id > 0) or $6::boolean
-						or ($7::text = 'merged' and $8::text <> '' and $8 <> merge_commit_sha
-							and (merged_at is not null or merge_commit_sha <> '')
-							and $9::timestamptz > coalesce(merged_at, event_at))))
+				(pull_repository_id > 0 and pull_request_id > 0
+					and (pull_repository_id, pull_request_id) <> ($3, $4)
+					and $5::timestamptz >= greatest(event_at, merged_at, reopen_event_at)
+					and (state <> 'merged' or $7::text = 'merged'
+						or $5::timestamptz > greatest(event_at, merged_at, reopen_event_at)))
+				or (state = 'merged' and (pull_repository_id is null or pull_request_id is null)
+					and coalesce(pull_repository_id, 0) <> $3
+					and coalesce(pull_request_id, 0) <> $4
+					and $5::timestamptz > greatest(event_at, merged_at)
+					and ($6::boolean or ($7::text = 'merged' and $8 <> merge_commit_sha
+						and (merged_at is not null or merge_commit_sha <> '')
+						and $9::timestamptz > coalesce(merged_at, event_at))))
 			)
 	)`, head.Repo, head.Number, head.PullRepositoryID, head.PullRequestID, head.EventAt, head.opened,
 		head.State, head.MergeCommitSHA, head.MergedAt).Scan(&replaces)
@@ -868,7 +880,8 @@ var endHeadLifetime = `
 			($7::bigint <= 0 and $8::bigint <= 0) or exists (
 				select from pull_request_heads h where h.repo = $1 and h.number = $2
 				and not ` + lifetimePullIdentityConflict + `))))
-		and coalesce(pr.merge_event_at, pr.merged_at) < $5::timestamptz`
+		and (coalesce(pr.merge_event_at, pr.merged_at) < $5::timestamptz
+		  or ($6::boolean and coalesce(pr.merge_event_at, pr.merged_at) = $5::timestamptz))`
 
 const recordFormerHead = `
 	insert into pull_request_former_heads (repo, number, head_sha, event_at)
@@ -1189,9 +1202,9 @@ var upsertHeadAdvancesUnorderedBase = `(` + upsertHeadBaseConflict + `
 	and excluded.event_at is not null and excluded.event_at is distinct from stored.event_at)`
 
 var upsertHeadKeepsBase = `(` + upsertHeadReplaced + ` or ` + upsertHeadBaseConflict + `
-	or excluded.base_sha_head is null
-	and excluded.head_sha = stored.head_sha and excluded.base_ref = stored.base_ref
-	and excluded.event_at is not distinct from stored.event_at)`
+	or (not ` + upsertHeadNewLifetime + ` and excluded.base_sha_head is null
+		and excluded.head_sha = stored.head_sha and excluded.base_ref = stored.base_ref
+		and excluded.event_at is not distinct from stored.event_at))`
 
 const upsertHeadPush = `($17::boolean and excluded.head_before_sha is not null)`
 
@@ -1309,11 +1322,13 @@ var upsertHeadQuery = `
 			or (excluded.read_via is not null and excluded.read_via is distinct from stored.read_via)
 			or excluded.held_repository_id is distinct from stored.held_repository_id
 			then null else stored.task_base_refresh_after end,
+		task_repository_refresh_after = case when ` + upsertHeadNewLifetime + `
+			then null else stored.task_repository_refresh_after end,
 		task_base_route_event_at = case when ` + upsertHeadObservesSettledTaskMerge + ` then excluded.event_at
 			when ` + upsertHeadNewMerge + ` then null else stored.task_base_route_event_at end,
 		task_base_route_read_at = case when ` + upsertHeadObservesSettledTaskMerge + ` then coalesce($29::timestamptz, clock_timestamp())
 			when ` + upsertHeadNewMerge + ` then null else stored.task_base_route_read_at end,
-		ci_head_version = case when ` + upsertHeadPush + ` or (` + upsertHeadNewLifetime + ` and excluded.state <> 'open')
+		ci_head_version = case when ` + upsertHeadResetsCI + `
 			then coalesce(stored.ci_head_version, 0) + 1 else stored.ci_head_version end,
 		ci_read_sha = case when ` + upsertHeadResetsCI + ` then null else stored.ci_read_sha end,
 		ci_read_version = case when ` + upsertHeadResetsCI + ` then null else stored.ci_read_version end,

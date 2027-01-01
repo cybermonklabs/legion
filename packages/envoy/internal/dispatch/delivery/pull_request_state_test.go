@@ -385,9 +385,10 @@ func TestAReadInTheRowsOwnSecondThatDisagreesLeavesTheRowUnread(t *testing.T) {
 	const number, merged = 6485, 6486
 	const at = "2026-11-23T21:20:00Z"
 	issue := seedHeadIssue(t, intake.ctx, intake.pool, number)
-	for _, pull := range []int{number, merged} {
-		intake.deliver(pull, pullRequestStateEvent(issue, "opened", "open", pull, "2026-11-23T21:00:00Z"))
-	}
+	intake.deliver(number, pullRequestStateEvent(issue, "opened", "open", number, "2026-11-23T21:00:00Z"))
+	opened := envelopePayload(t, pullRequestStateEvent(issue, "opened", "open", merged, "2026-11-23T21:00:00Z"))
+	opened["pull_repository_id"], opened["pull_request_id"] = "31", strconv.Itoa(merged)
+	intake.deliverPayload(merged, opened)
 	intake.deliver(number, pullRequestStateEvent(issue, "closed", "closed", number, at))
 	finalized := envelopePayload(t, pullRequestStateEvent(issue, "closed", "merged", merged, at))
 	finalized["pull_repository_id"], finalized["pull_request_id"] = "31", strconv.Itoa(merged)

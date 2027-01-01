@@ -134,10 +134,24 @@ func TestLegacyOpeningPullRejectsRepositoryProofFromAReplacedPull(t *testing.T) 
 			if original.InRepository == nil || !*original.InRepository {
 				t.Fatalf("the opening pull has no positive %s repository proof before replacement: %+v", tc.name, original)
 			}
+			tag, err := pool.Exec(ctx, `update pull_request_heads
+				set base_sha = $3, base_sha_head = head_sha, base_sha_ref = base_ref, base_sha_event_at = event_at,
+				    task_repository_refresh_after = 'infinity'::timestamptz
+				where repo = $1 and number = $2`, repo, tc.number, strings.Repeat("c", 40))
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("store the original pull's base and terminal repository read: rows=%d, err=%v", tag.RowsAffected(), err)
+			}
 			route(observed.Add(2*time.Second), replacementRepoID, replacementPullID, true)
 			replacement := read("merged", replacementRepoID, replacementPullID)
 			if replacement.InRepository == nil || *replacement.InRepository {
 				t.Fatalf("the signed deletion did not defeat the opening pull's %s repository proof: %+v", tc.name, replacement)
+			}
+			var unknownBase, noRefusal bool
+			err = pool.QueryRow(ctx, `select base_sha is null, task_repository_refresh_after is null
+				from pull_request_heads where repo = $1 and number = $2`, repo, tc.number).Scan(&unknownBase, &noRefusal)
+			if err != nil || !unknownBase || !noRefusal {
+				t.Fatalf("the replacement inherited evidence from the original pull: unknown base=%t, no refusal=%t, err=%v",
+					unknownBase, noRefusal, err)
 			}
 		})
 	}
