@@ -25,6 +25,7 @@ import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import { answerAskInput } from "./answer-ask";
 import { answerDraftsSignedIn, reloadAnswerDrafts } from "./answer-drafts";
+import { QUESTION_CHANGED } from "./answer-failure";
 import { askCommentRequest } from "./ask-comment";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";
 import {
@@ -557,6 +558,45 @@ test("a kept answer refused because the question changed reads the question agai
     expect(readsAgain()).toBe(1);
   });
 });
+
+test.each([
+  { answers: "the question on the card", asked_at: null, holds: true, waits: "waits" },
+  {
+    answers: "an older form of the question",
+    asked_at: "2026-10-11T00:00:00Z",
+    holds: false,
+    waits: "does not wait",
+  },
+])(
+  "Answer $waits for the changed question to be read again when Dispatch refuses a kept answer to $answers",
+  async ({ asked_at, holds }) => {
+    const answers = answerAskAnswers().mockImplementation(() => new Promise<never>(() => {}));
+    await withKeptWrite(
+      "the Inbox",
+      {
+        label: "Answer to “Which approach?”",
+        request: answerAskRequest("ask-a", answerAskInput({ edited_at: asked_at }, [], TEXT)),
+        subject: "answer:ask-a",
+      },
+      async (place) => {
+        answers.mockImplementation(() =>
+          Promise.reject(new ApiError(409, { code: "ASK_EDITED", error: "the question changed" }))
+        );
+        const retry = await within(place).findByRole("button", { name: "Retry" });
+        const { promise: read, resolve: land } = Promise.withResolvers<void>();
+        spyOn(api, "getInbox").mockImplementation(() => read.then(() => [asked, other]));
+        spyOn(api, "getAsk").mockImplementation(() => read.then(() => thread));
+        const answer = () => within(pane()).getByRole("button", { name: "Answer" });
+        await userEvent.setup().click(retry);
+        await waitFor(() => expect(place.textContent).toContain("because the question changed"));
+        if (holds) expect(answer()).toHaveAccessibleDescription(QUESTION_CHANGED);
+        else expect(answer()).not.toHaveAccessibleDescription(QUESTION_CHANGED);
+        land();
+        await waitFor(() => expect(answer()).not.toHaveAccessibleDescription(QUESTION_CHANGED));
+      }
+    );
+  }
+);
 
 test("a new change of an answer leaves an older refused change, whose words stand nowhere else, in Pending changes", async () => {
   const given = { at: "2026-10-12T00:00:00Z", selected: [], text: "Ship it.", user: "alice" };
