@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { api } from "../../api/client";
 import { accessSensitiveReads } from "../../api/event-refresh";
 import { issueAsksQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
@@ -17,6 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { historyLogKey } from "./history-log";
 import { IssuePins } from "./IssuePins";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { SHOW_MORE } from "./show-more-fixture";
 import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
 
 const KEY = "CORE-1";
@@ -185,5 +187,74 @@ test("after the connection is lost, an event pin says that its words load until 
   } finally {
     again.resolve();
     view.unmount();
+  }
+});
+
+test("after the connection is lost, one refused batch of event pins leaves the other pins' words, and its own pin keeps its Unpin", async () => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(issueAsksQuery(KEY).queryKey, []);
+  client.setQueryData(issueCommentsQuery(KEY).queryKey, []);
+  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
+  const updated = (id: number) =>
+    ({
+      actor: { id: "alice", kind: "user" },
+      created_at: "2026-11-05T01:00:00Z",
+      id,
+      issue_key: KEY,
+      notify: false,
+      payload: { changed: ["title"], title: `Title ${id}` },
+      seq: id,
+      type: "issue.updated",
+    }) as unknown as DispatchEvent;
+  const log = { pageParams: [null], pages: [[updated(100)]] };
+  client.setQueryData(historyLogKey(KEY), log);
+  const gap = { lost: false };
+  const reads = spyOn(api, "getIssueEvents").mockImplementation(async (_key, options) => {
+    const asked = (options?.ids ?? "").split(",").map(Number);
+    if (gap.lost && asked.includes(51)) throw new Error("the batch of event 51 is refused");
+    return asked.map(updated);
+  });
+  const ids = Array.from({ length: 51 }, (_, index) => index + 1);
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <IssuePins
+          dismissed={ids.map((id) => pinnedItemMarker(eventItemId({ id })))}
+          issueKey={KEY}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    const pins = view.getByRole("region", { name: CONTROL_LABELS.pinned });
+    const worded = () => pins.querySelectorAll("[data-node-words]").length;
+    await waitFor(() => expect(worded()).toBe(20));
+
+    act(() => {
+      gap.lost = true;
+      refreshQueries(client, accessSensitiveReads);
+      client.setQueryData(historyLogKey(KEY), log);
+    });
+    expect(worded(), "the gap left the words read before").toBe(0);
+    await waitFor(() =>
+      expect(worded(), "the refused batch blanked the pins of the batch that answered").toBe(20)
+    );
+    await waitFor(() =>
+      expect(within(pins).queryByText(ANSWER_LINES.pin_event_loading)).toBeNull()
+    );
+    const user = userEvent.setup();
+    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+    await user.click(within(pins).getByRole("button", { name: SHOW_MORE }));
+    const last = pins.querySelector(`[data-pin="${eventItemId({ id: 51 })}"]`);
+    if (!(last instanceof HTMLElement)) throw new Error("the pin of event 51 is not drawn");
+    expect(worded()).toBe(50);
+    expect(last.querySelector("[data-node-words]")).toBeNull();
+    expect(within(last).queryByText(ANSWER_LINES.pin_event_withheld)).toBeNull();
+    expect(within(last).getByRole("button", { name: CONTROL_LABELS.unpin })).not.toBeNull();
+  } finally {
+    view.unmount();
+    reads.mockRestore();
   }
 });
