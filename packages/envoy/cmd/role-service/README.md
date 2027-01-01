@@ -445,6 +445,7 @@ Where a listener calls for a session, the scope never holds the word, and the se
 | A role that moves | `unavailable` with a wait of 5 seconds |
 | A role whose native holder has an old presence or none, while the read service (`cmd/catchup`) is away or not yet back for 300 seconds | `unavailable` with a wait of 5 seconds, to a soft claim of another session and to a `read`. A hard claim gets the role |
 | A role whose holder claimed it less than 2 minutes ago and has not been seen since | The same |
+| A message of which nobody can say now whether the reader may see it, such as while the list of private projects cannot be read | A page of a `catchup` ends before it, with `more: true`. A `catchup` that would begin with it gets `unavailable` with a wait of 5 seconds |
 | A claim of a role without a lease, less than 30 seconds after the noted loss of the leases | `unavailable` with a wait of 5 seconds |
 
 ### Calls that a listener passes on

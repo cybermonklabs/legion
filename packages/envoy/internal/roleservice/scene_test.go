@@ -170,16 +170,18 @@ func (s *scene) page(by rolelease.Caller, after uint64) native.RoleCatchupAnswer
 
 func (s *scene) read(by rolelease.Caller) {
 	s.Helper()
-	s.copies = nil
-	for after, more := uint64(0), true; more; {
-		page := s.page(by, after)
-		if page.Result != native.RoleCatchupResultPage {
-			s.fails("%s reads %+v, want a page", by.Session, page)
-			return
-		}
-		s.copies = append(s.copies, page.Copies...)
-		after, more = page.Next, page.More
+	if last := s.readsOn(by); last.Result != native.RoleCatchupResultPage {
+		s.fails("%s reads %+v, want a page", by.Session, last)
 	}
+}
+
+func (s *scene) readsOn(by rolelease.Caller) (last native.RoleCatchupAnswer) {
+	s.copies = nil
+	for last.More = true; last.More; {
+		last = s.page(by, last.Next)
+		s.copies = append(s.copies, last.Copies...)
+	}
+	return last
 }
 
 func (s *scene) ref(by rolelease.Caller) native.RoleReceiptRequest {

@@ -130,13 +130,18 @@ func TestPage(t *testing.T) {
 		ids   string
 		next  uint64
 		more  bool
+		err   error
 	}{
 		{name: "an empty mailbox gives back the place that was asked for", after: 7, next: 7},
 		{name: "exactly a hundred is the end", put: numbered(1, 100), ids: numbered(1, 100), next: 100},
 		{name: "a hidden copy is passed over and takes no bytes", put: "aa bb cc dd", bytes: 4,
 			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.No, "dd": rolemailbox.No}, ids: "aa cc", next: 4},
-		{name: "a copy that nobody can judge ends the page, with no more to read now", put: numbered(1, 150),
-			see: map[rolemailbox.ID]rolemailbox.Answer{"002": rolemailbox.Unknown}, ids: "001", next: 1},
+		{name: "a copy that nobody can judge ends the page, with more to read", put: numbered(1, 3),
+			see: map[rolemailbox.ID]rolemailbox.Answer{"002": rolemailbox.Unknown}, ids: "001", next: 1, more: true},
+		{name: "one behind a hidden copy ends it too", put: "aa bb cc",
+			see: map[rolemailbox.ID]rolemailbox.Answer{"aa": rolemailbox.No, "bb": rolemailbox.Unknown}, next: 1, more: true},
+		{name: "the next copy is one that nobody can judge", put: "aa bb cc", after: 1,
+			see: map[rolemailbox.ID]rolemailbox.Answer{"bb": rolemailbox.Unknown}, err: rolemailbox.ErrTryAgain},
 		{name: "the bytes of a page", put: "aa bb cc", bytes: 4, ids: "aa bb", next: 2, more: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -153,8 +158,8 @@ func TestPage(t *testing.T) {
 			for _, c := range page.Copies {
 				ids = append(ids, string(c.Body))
 			}
-			if got := strings.Join(ids, " "); err != nil || got != row.ids || page.Next != row.next || page.More != row.more {
-				t.Errorf("read %q, next %d, more %t, %v\nwant %q, next %d, more %t", got, page.Next, page.More, err, row.ids, row.next, row.more)
+			if got := strings.Join(ids, " "); !errors.Is(err, row.err) || got != row.ids || page.Next != row.next || page.More != row.more {
+				t.Errorf("read %q, next %d, more %t, %v\nwant %q, next %d, more %t, %v", got, page.Next, page.More, err, row.ids, row.next, row.more, row.err)
 			}
 		})
 	}

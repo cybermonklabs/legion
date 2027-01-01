@@ -3,6 +3,7 @@ package roleservice_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -31,9 +32,11 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 	a := agent(sessionA)
 	s.holds(a)
 	s.world.Private("SECRET", rolelease.No)
-	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-1", "comment.created", `{}`))
-	s.send(dispatch, "m-2", eventIn(t, "m-2", "SECRET-1", "comment.created", `{}`))
-	s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "comment.created", `{}`))
+	s.world.Private("OPEN", rolelease.Yes)
+	for id, issue := range []string{"ACME-1", "SECRET-1", "OPEN-1", "ACME-2"} {
+		event := fmt.Sprintf("m-%d", id+1)
+		s.send(dispatch, event, eventIn(t, event, issue, "comment.created", `{}`))
+	}
 	events := func(by rolelease.Caller) string {
 		s.read(by)
 		var events []string
@@ -42,17 +45,22 @@ func TestAPageHoldsWhatItsReaderMaySee(t *testing.T) {
 		}
 		return strings.Join(events, " ")
 	}
-	if got := events(a); got != "m-1 m-3" {
-		t.Errorf("a holder without the private project reads %q, want m-1 m-3", got)
+	if got := events(a); got != "m-1 m-3 m-4" {
+		t.Errorf("a holder without the private project reads %q, want m-1 m-3 m-4", got)
 	}
-	s.world.Private("SECRET", rolelease.Unknown)
-	if got, page := events(a), s.page(a, 0); got != "m-1" || page.More || page.Next != 1 {
-		t.Errorf("while nobody can judge m-2 the holder reads %q in %+v, want m-1 alone and no more", got, page)
+	s.world.Private("OPEN", rolelease.Unknown)
+	for after, copies := range []int{1, 0} {
+		if page := s.page(a, uint64(after)); page.Result != native.RoleCatchupResultPage || len(page.Copies) != copies || page.Next != 2 || !page.More {
+			t.Errorf("while nobody can judge m-3 the holder reads on after %d and gets %+v, want %d copies and that there is more", after, page, copies)
+		}
 	}
-	s.world.Private("SECRET", rolelease.No)
+	if page := s.page(a, 2); page.Result != native.RoleCatchupResultUnavailable || page.RetryAfterMs == 0 {
+		t.Errorf("the holder reads on after m-2 and hears %+v, want unavailable", page)
+	}
+	s.world.Private("OPEN", rolelease.Yes)
 	a.Projects = []string{"ACME", "SECRET"}
-	if got := events(a); got != "m-1 m-2 m-3" {
-		t.Errorf("a holder with the private project reads %q, want all three", got)
+	if got := events(a); got != "m-1 m-2 m-3 m-4" {
+		t.Errorf("a holder with the private project reads %q, want all four", got)
 	}
 }
 
@@ -96,9 +104,8 @@ func TestAnEventIsCutForItsReader(t *testing.T) {
 			s.holds(by)
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "issue.updated", blockers))
 			s.world.Private("SECRET", row.secret)
-			s.read(by)
-			if len(s.copies) != row.copies {
-				t.Fatalf("the holder reads %+v, want %d", s.copies, row.copies)
+			if last := s.readsOn(by); len(s.copies) != row.copies || (last.Result == native.RoleCatchupResultUnavailable) != (row.copies == 0) {
+				t.Fatalf("the holder reads %+v and last hears %+v, want %d", s.copies, last, row.copies)
 			}
 			for _, c := range s.copies {
 				if hidden := !strings.Contains(c.Body, "SECRET-7"); hidden != row.hidden || !strings.Contains(c.Body, "ACME-1") {
@@ -166,13 +173,13 @@ func TestWhatNamesNoProjectIsReadAsFarAsNoPrivateProjectIsHidden(t *testing.T) {
 					return do()
 				}))
 			}
-			s.read(a)
+			last := s.readsOn(a)
 			var read []string
 			for _, c := range s.copies {
 				read = append(read, string(frameprojects.Read([]byte(c.Body)).Event["payload"]))
 			}
-			if !slices.Equal(read, row.want) {
-				t.Errorf("the holder reads %q, want %q", read, row.want)
+			if !slices.Equal(read, row.want) || (last.Result == native.RoleCatchupResultUnavailable) != (row.want == nil) {
+				t.Errorf("the holder reads %q and last hears %+v, want %q", read, last, row.want)
 			}
 		})
 	}
@@ -184,8 +191,8 @@ func TestAnEventThatCannotBeCutWaitsWhileNobodyKnowsWhatToCut(t *testing.T) {
 	s.world.Private("SECRET", rolelease.Unknown)
 	s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "comment.created", `{"reply_block":7}`))
 	s.send(dispatch, "m-2", nil)
-	if page := s.page(a, 0); page.Result != native.RoleCatchupResultPage || len(page.Copies) != 0 || page.Next != 0 || page.More {
-		t.Fatalf("while nobody can say which projects are private the page = %+v, want an empty one that goes past nothing", page)
+	if page := s.page(a, 0); page.Result != native.RoleCatchupResultUnavailable {
+		t.Fatalf("while nobody can say which projects are private the page = %+v, want unavailable", page)
 	}
 	s.world.Private("SECRET", rolelease.Yes)
 	s.engine = s.world.Engine()
@@ -309,8 +316,8 @@ func TestAReaderBehindAListenerSeesWhatItSeesOfTheListenersProjects(t *testing.T
 			s.send(dispatch, "m-2", eventIn(t, "m-2", "ACME-2", "issue.updated", decided))
 			s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "issue.updated", elsewhere))
 			by.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME", "CORE"}}
-			if s.read(by); len(s.copies) != row.copies {
-				t.Fatalf("the holder reads %+v, want %d", s.copies, row.copies)
+			if last := s.readsOn(by); len(s.copies) != row.copies || (last.Result == native.RoleCatchupResultUnavailable) != (row.copies == 1) {
+				t.Fatalf("the holder reads %+v and last hears %+v, want %d", s.copies, last, row.copies)
 			}
 			var read strings.Builder
 			for _, c := range s.copies {

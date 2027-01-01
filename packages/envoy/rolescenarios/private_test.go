@@ -260,8 +260,11 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 	rolestoretest.Drop(t, r.admin, bus.PrivateProjectsBucket, bus.PrivateProjectsSyncedKey)
 	r.forgetProjects()
 	page := a.page(0)
-	if len(page.Copies) != 1 || page.More || !strings.Contains(page.Copies[0].Body, "first") {
+	if len(page.Copies) != 1 || !page.More || !strings.Contains(page.Copies[0].Body, "first") {
 		t.Fatalf("without the list of private projects the holder reads %+v", page)
+	}
+	if got := a.triesToRead(page.Next); got.Result != native.RoleCatchupResultUnavailable {
+		t.Errorf("the holder reads on and hears %+v, want unavailable", got)
 	}
 	stranger := r.agent("ses_a", "CORE")
 	stranger.epoch = a.epoch
@@ -269,6 +272,9 @@ func TestAMessageWaitsUntilSomebodyKnowsItsProject(t *testing.T) {
 		t.Errorf("a holder whose own project needs the list hears %+v", got)
 	}
 	r.privateProjects()
+	if rest := a.readsAfter(page.Next); len(rest) != 2 || !strings.Contains(rest[0].Body, "second") || !strings.Contains(rest[1].Body, "third") {
+		t.Errorf("then the holder reads on and gets %+v, want the second message and the third", rest)
+	}
 	for _, holder := range []*agent{a, stranger} {
 		if got := holder.reads(); len(got) != 3 {
 			t.Errorf("then a session of %s reads %d copies, want 3", holder.by.scope.Projects, len(got))

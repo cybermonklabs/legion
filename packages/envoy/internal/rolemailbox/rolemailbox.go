@@ -91,8 +91,7 @@ type Copy struct {
 }
 
 // Page holds copies in stored order. Next is the sequence of the last copy that it looked at, hidden ones
-// included. More says that reading on at once makes sense. It is false before a copy that nobody can judge
-// now, which no later copy has overtaken.
+// included. More is false only where the page reached the end.
 type Page struct {
 	Copies []Copy
 	Next   uint64
@@ -263,7 +262,8 @@ func (b *Box) Find(ctx context.Context, of Name, id ID) (Copy, error) {
 }
 
 // Page reads the copies after a sequence, in stored order. It looks at no more than 100 and hands
-// out those that the reader may see, so it can be empty with More set. The order comes from what the
+// out those that the reader may see, so it can be empty with More set. It stops before a copy that nobody can
+// judge now, with More set, and is ErrTryAgain where that is the first one. The order comes from what the
 // box remembers, and only those 100 are read. A copy that ended and was stored again keeps its old
 // place until a page reads it, so a page that starts after that place leaves it out.
 func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, error) {
@@ -317,7 +317,10 @@ func (b *Box) Page(ctx context.Context, of Name, r Reader, after uint64) (Page, 
 			page.Copies = append(page.Copies, c)
 		case No:
 		default:
-			page.More = false
+			if page.Next == after {
+				return Page{}, fmt.Errorf("%w: nobody can say whether the reader may see copy %s", ErrTryAgain, c.ID)
+			}
+			page.More = true
 			return page, nil
 		}
 		page.Next = chosen[i].Sequence
