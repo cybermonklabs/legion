@@ -71,7 +71,13 @@ export function recordSql(read: ReadSql) {
   };
 }
 
-export function replaySql(recordings: readonly Recording[]) {
+/** Recorded answers: `read` refuses an unrecorded request, and `assertUsed` an unused recording. */
+export type SqlReplay = {
+  read(sql: string, params: BoundParameters): string;
+  assertUsed(): void;
+};
+
+export function replaySql(recordings: readonly Recording[]): SqlReplay {
   const records = new Map(recordings.map((record) => [requestKey(record), record.ndjson]));
   assert.equal(records.size, recordings.length, "Duplicate recorded SQL request");
   const used = new Set<string>();
@@ -90,12 +96,55 @@ export function replaySql(recordings: readonly Recording[]) {
   };
 }
 
+/**
+ * The steps of the SQL workload in the order it runs them. Each step checks its own facts and
+ * starts from the state the steps before it left.
+ */
+export const sqlWorkloadSteps = [
+  "revision-cuts",
+  "modern-only",
+  "disabled-legacy",
+  "configured",
+  "issue-pages",
+  "recovered-work",
+  "issue-transcript",
+  "unavailable-transcripts",
+  "experiment-pages",
+  "out-of-scope",
+  "scope-summaries",
+  "memberships",
+  "changes",
+  "coverage",
+  "after-commit",
+] as const;
+export type SqlWorkloadStep = (typeof sqlWorkloadSteps)[number];
+/** The membership counts that the last step of the workload returns. */
+export type SqlWorkloadCounts = { modernOnly: number; configured: number; afterCut: number };
+export type SqlWorkload = AsyncGenerator<SqlWorkloadStep, SqlWorkloadCounts, undefined>;
+
+/** Runs every step of the SQL workload and returns its membership counts. */
 export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: number) {
+  const steps = sqlWorkload(read, fixtureRequestDeadlineMs);
+  for (;;) {
+    const next = await steps.next();
+    if (next.done) return next.value;
+  }
+}
+
+/**
+ * Runs the SQL workload one step at a time: each `next()` runs one step and yields its name once
+ * its facts hold, and the last one returns the membership counts. A failed step ends the workload.
+ */
+export async function* sqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: number): SqlWorkload {
   const { from, to, observedAt } = sqlCut;
   const controller = new AbortController();
   const signal = AbortSignal.any([AbortSignal.timeout(600_000), controller.signal]);
   let storeFailure: unknown;
   let requests = 0;
+  const passed = (step: SqlWorkloadStep) => {
+    if (storeFailure !== undefined) throw storeFailure;
+    return step;
+  };
   const store = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -299,16 +348,16 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         from: new Date(from).toISOString(),
         to: new Date(end).toISOString(),
       });
-    const [initial] = await runTogether([
-      model.refresh(modernOnly, { from, to: to - 1, observedAt: to }, signal),
-      checkRevisionCuts(),
-    ]);
+    await checkRevisionCuts();
+    yield passed("revision-cuts");
+    const initial = await model.refresh(modernOnly, { from, to: to - 1, observedAt: to }, signal);
     const initialRows = publishedExperiments.values();
     assert.deepEqual(
       initialRows,
       [lowerEdge, modern, startEdge],
       "Modern-only published memberships"
     );
+    yield passed("modern-only");
     const disabledApp = createHandler(registry.routes({ model, sources: modernOnly }));
     const disabledLegacy = await disabledApp(
       new Request(
@@ -343,6 +392,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         detail: "Legacy trials are not configured for this service.",
       },
     ]);
+    yield passed("disabled-legacy");
 
     assert(sources.experiments);
     assert(sources.transcriptSpans);
@@ -409,6 +459,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       [],
       "Hostless claim published activity"
     );
+    yield passed("configured");
     const app = createHandler(registry.routes({ model, sources }), {
       deadlineMs: fixtureRequestDeadlineMs,
     });
@@ -472,6 +523,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     const staleResponse = await get(apiRoutes.timelineSessions, staleSelection);
     assert.equal(staleResponse.status, 404);
     assert.equal(errorSchema.parse(await staleResponse.json()).error.code, "role_not_in_scope");
+    yield passed("issue-pages");
     async function checkRecoveredWork() {
       const recoveredModel = registry.openWriter(":memory:");
       try {
@@ -566,11 +618,12 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         []
       );
     }
-    await runTogether([
-      checkRecoveredWork(),
-      checkIssueTranscript(),
-      checkUnavailableTranscripts(),
-    ]);
+    await checkRecoveredWork();
+    yield passed("recovered-work");
+    await checkIssueTranscript();
+    yield passed("issue-transcript");
+    await checkUnavailableTranscripts();
+    yield passed("unavailable-transcripts");
 
     const experiment = experimentSelection(experimentId);
     const experimentResponse = await get(apiRoutes.timeline, experiment);
@@ -687,6 +740,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       transcriptSchema.parse(await legacyTranscript.json()).entries.rows.map(({ text }) => text),
       ["Synthetic legacy activity"]
     );
+    yield passed("experiment-pages");
     const requestsBeforeWrongCorpus = requests;
     legacyDetails.set("host", experimentHost);
     assert.equal((await get(apiRoutes.timelineTranscript, legacyDetails)).status, 404);
@@ -716,6 +770,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       requestsBeforeWrongExperiment,
       "Out-of-scope experiment reached the store"
     );
+    yield passed("out-of-scope");
 
     selection.delete("root");
     // DEMO-2 holds one session with an observed span. DEMO-6's link has a stored end before the
@@ -766,6 +821,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
     details.set("root", "NOT-1");
     assert.equal((await get(apiRoutes.timelineTranscript, details)).status, 404);
     assert.equal(requests, requestsBeforeWrongScope, "Wrong-scope transcript reached the store");
+    yield passed("scope-summaries");
 
     const scope = { ...sqlCut, previous: at, previousTo: to - 1, issueKeys: ["DEMO-1"] };
     assert(
@@ -787,6 +843,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       ),
       ["stale-link"]
     );
+    yield passed("memberships");
     assert(sources.changedSessions);
     const [
       changed,
@@ -869,6 +926,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
         refused: false,
       },
     ]);
+    yield passed("changes");
 
     const coverage = await sources.coverage({ ...sqlCut, previous: null }, signal);
     // The source reports only host inputs; each receipt adds its own uncounted member sessions.
@@ -913,6 +971,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       [linkOnly?.state, linkOnly?.detail],
       ["unknown", "No committed transcript load."]
     );
+    yield passed("coverage");
 
     const afterCommit = await model.refresh(
       sources,
@@ -940,6 +999,7 @@ export async function runSqlWorkload(read: ReadSql, fixtureRequestDeadlineMs?: n
       });
       assert.equal(session.partialWorkSessions, end > workCommit ? 1 : 0);
     }
+    yield passed("after-commit");
     if (storeFailure !== undefined) throw storeFailure;
     return {
       modernOnly: initialRows.length,
