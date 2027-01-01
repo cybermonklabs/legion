@@ -3,11 +3,12 @@ import type { TimelineRun, TimelineTask } from "@legion/contracts/dispatch-api-v
 
 import { HOUR, MINUTE } from "../plan-filter/gantt-time";
 import {
-  type AgentsAtOnce,
   agentCount,
   agentsAtOnce,
+  type AgentsAtOnce,
   changedAfter,
   DAY,
+  endNotKnown,
   expectedMinutes,
   finishOf,
   firstZoom,
@@ -73,19 +74,39 @@ test("hours used count the time any run other than plan was open, a running run 
   expect(hoursUsed(task, NOW)).toBe(5 * HOUR);
 });
 
-test("a run with no start counts no time, and an ended run with no end counts none after its start", () => {
+test("a run with no start counts no time, and a run with a result and no end is over with its end not known: no span, no time, not open, no quiet time from it", () => {
+  const unended = timelineRun("test", -300, null, { result: "passed" });
+  const stopped = timelineRun("implement", -200, null, { result: "stopped" });
   const task = timelineTask("t1", {
-    runs: [
-      timelineRun("implement", null, -1),
-      timelineRun("test", -3, null, { result: "passed" }),
-      timelineRun("review", null, null),
-    ],
+    runs: [timelineRun("implement", null, -1), unended, timelineRun("review", null, null)],
   });
   expect(hoursUsed(task, NOW)).toBe(0);
-  expect(runSpan(task.runs[1] ?? timelineRun("test", 0, 0), NOW)).toEqual({
-    from: at(-3),
-    to: at(-3),
-  });
+  expect([runSpan(unended, NOW), runSpan(stopped, NOW)]).toEqual([undefined, undefined]);
+  expect(
+    [
+      unended,
+      stopped,
+      timelineRun("test", -3, null),
+      timelineRun("test", -3, -2),
+      timelineRun("test", null, null, { result: "passed" }),
+    ].map(endNotKnown)
+  ).toEqual([true, true, false, false, false]);
+  expect([runOpen(unended), runOpen(stopped)]).toEqual([false, false]);
+  const known = timelineRun("implement", -400, -390);
+  expect(hoursUsed(timelineTask("t", { runs: [known, unended] }), NOW)).toBe(10 * HOUR);
+  expect(idleSince(timelineTask("t", { runs: [known, unended] }), NOW)).toBeUndefined();
+  expect(idleSince(timelineTask("t", { runs: [known, stopped] }), NOW)).toBeUndefined();
+  expect(
+    idleSince(
+      timelineTask("t", {
+        runs: [known, timelineRun("plan", -300, null, { result: "passed" })],
+      }),
+      NOW
+    )
+  ).toBe(at(-390));
+  expect(
+    agentsAtOnce([timelineTask("t", { runs: [unended] })], at(-400), NOW, NOW)
+  ).toMatchObject({ hours: 0, most: 0, open: 0 });
 });
 
 test("a run's span never ends before its start: a running run begun after now, or one ended before it began", () => {

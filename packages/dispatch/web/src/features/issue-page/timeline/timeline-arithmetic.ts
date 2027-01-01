@@ -49,9 +49,17 @@ export function instant(at: string | null): number | undefined {
 
 export function runSpan(run: TimelineRun, now: number): Span | undefined {
   const from = instant(run.started_at);
-  if (from === undefined) return undefined;
-  const end = instant(run.ended_at) ?? (run.result === null ? now : from);
+  if (from === undefined || endNotKnown(run)) return undefined;
+  const end = instant(run.ended_at) ?? now;
   return { from, to: Math.max(from, end) };
+}
+
+export function endNotKnown(run: TimelineRun): boolean {
+  return (
+    run.result !== null &&
+    instant(run.ended_at) === undefined &&
+    instant(run.started_at) !== undefined
+  );
 }
 
 export function runOpen(run: TimelineRun): boolean {
@@ -282,7 +290,12 @@ export function waitingOn(tasks: readonly TimelineTask[]): ReadonlyMap<string, n
 }
 
 export function idleSince(task: TimelineTask, now: number): number | undefined {
-  if (taskState(task, now) !== "under_way" || task.runs.some(runOpen)) return undefined;
+  if (
+    taskState(task, now) !== "under_way" ||
+    task.runs.some((run) => runOpen(run) || (run.role !== "plan" && endNotKnown(run)))
+  ) {
+    return undefined;
+  }
   const ends = task.runs.flatMap((run) =>
     run.role === "plan" ? [] : (runSpan(run, now)?.to ?? [])
   );

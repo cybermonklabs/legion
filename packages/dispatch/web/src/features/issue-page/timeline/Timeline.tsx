@@ -62,9 +62,10 @@ import {
   agentsAtOnce,
   changedAfter,
   DAY,
-  type Fold,
+  endNotKnown,
   finishOf,
   firstZoom,
+  type Fold,
   foldRuns,
   forecasts,
   freedBy,
@@ -73,18 +74,18 @@ import {
   lateChain,
   mostAtOnce,
   needArrows,
-  type OutputColumn,
   openNeeds,
+  type OutputColumn,
   outputColumns,
   outputTimes,
   pullRequestMarks,
-  ROLES,
   ranAtOnce,
-  SINCE_SPANS,
-  type Since,
-  type Span,
+  ROLES,
   sendsBack,
+  type Since,
+  SINCE_SPANS,
   slotHolders,
+  type Span,
   taskCounts,
   taskTimes,
   timelineTasks,
@@ -917,7 +918,8 @@ function TimelineChart({
       : read.omitted_folded_agent_spans > 0 ||
           read.omitted_child_issues > 0 ||
           read.omitted_tasks > 0 ||
-          children.some((child) => (child.omitted_runs ?? 0) > 0)
+          children.some((child) => (child.omitted_runs ?? 0) > 0) ||
+          stripTasks.some((task) => task.runs.some(endNotKnown))
         ? "at_least"
         : "all";
   const agentsParts =

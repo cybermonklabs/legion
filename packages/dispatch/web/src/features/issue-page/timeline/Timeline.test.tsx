@@ -3993,3 +3993,71 @@ test("in a larger root font the head row draws at most one tick for each 3 rem o
     canvas.mockRestore();
   }
 });
+
+test("a run with a result and no end draws at its start as a run whose end is not known, gives no time and no quiet time, and the row's hours and the agents strip say at least", () => {
+  const view = renderTimeline(
+    timelineRead([
+      timelineTask("a", {
+        runs: [
+          timelineRun("implement", -60, -50),
+          timelineRun("test", -40, null, { result: "passed", session_id: "tester" }),
+        ],
+      }),
+    ])
+  );
+  try {
+    const row = rowOf(view, "a");
+    const names = [...row.querySelectorAll("[data-timeline-run]")].map(
+      (mark) => mark.getAttribute("aria-label") ?? ""
+    );
+    expect(names).toHaveLength(2);
+    expect(names[1]?.split(", ").slice(2)).toEqual(["end not known", "passed"]);
+    expect(names[1]?.startsWith("Test, started ")).toBe(true);
+    expect(names.some((name) => name.includes("0m"))).toBe(false);
+    expect(row.querySelector("[data-timeline-hours]")?.textContent).toBe(
+      `${TIMELINE_WORDS.at_least("10h")}${TIMELINE_WORDS.of_expected("1h")}`
+    );
+    expect(row.querySelector("[data-timeline-idle]")).toBeNull();
+    expect(view.container.querySelector("[data-timeline-agents] span + span")?.textContent).toBe(
+      TIMELINE_WORDS.agents_now(0, 1, true)
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a child row whose read left out some of its runs says at least before its hours and its agents, and one whose runs all came says them as they are", () => {
+  const row = (omitted: number) => {
+    const view = renderTimeline(
+      timelineRead([], {
+        child_issues: [
+          childIssue("A-1", "in_progress", {
+            omitted_runs: omitted,
+            runs: [
+              timelineRun("implement", -5, -3, { session_id: "one" }),
+              timelineRun("test", -3, -2, { session_id: "two" }),
+            ],
+            spans: [statusSpan("in_progress", -6, null)],
+          }),
+        ],
+      })
+    );
+    try {
+      const drawn = rowOf(view, "#A-1");
+      return {
+        agents: [...drawn.querySelectorAll("[data-timeline-detail] span")].map(
+          (line) => line.textContent
+        ),
+        hours: drawn.querySelector("[data-timeline-hours]")?.textContent,
+        quiet: drawn.querySelectorAll('[data-timeline-track] [aria-label="No step running"]').length,
+      };
+    } finally {
+      view.unmount();
+    }
+  };
+  expect(row(1)).toMatchObject({ hours: TIMELINE_WORDS.at_least("3h"), quiet: 0 });
+  expect(row(1).agents).toContain(TIMELINE_WORDS.agent_count(2, true));
+  expect(row(0)).toMatchObject({ hours: "3h" });
+  expect(row(0).agents).toContain(TIMELINE_WORDS.agent_count(2));
+  expect(TIMELINE_WORDS.agent_count(2, true)).toBe("at least 2 agents");
+});

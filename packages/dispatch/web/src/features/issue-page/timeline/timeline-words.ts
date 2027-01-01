@@ -27,7 +27,9 @@ export const TIMELINE_WORDS = {
       ? `Legion's agents: at least ${most} at once, ${open === undefined ? "" : `at least ${open} now, `}at least ${hours} of running time in all.`
       : `Legion's agents: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of running time in all.`,
   agents_strip_not_known: "Legion's agents: not known.",
-  agent_count: (amount: number) => `${amount} agent${amount === 1 ? "" : "s"}`,
+  agent_count: (amount: number, atLeast = false) =>
+    `${atLeast ? "at least " : ""}${amount} agent${amount === 1 ? "" : "s"}`,
+  at_least: (hours: string) => `at least ${hours}`,
   by: (day: string) => `by ${day}`,
   changed: "Only what changed in the last",
   changed_short: "Changed in the last",
@@ -204,6 +206,13 @@ export const TIMELINE_WORDS = {
       ...(result === null ? [] : [result === "failed" && backward ? "sent back" : result]),
     ].join(", "),
   run_of: (run: string, attempt: number) => `${run}, attempt ${attempt}`,
+  run_unended: (role: string, started: string, result: string, backward: boolean) =>
+    [
+      role,
+      `started ${started}`,
+      "end not known",
+      result === "failed" && backward ? "sent back" : result,
+    ].join(", "),
   runs_all: "Runs:",
   sent_back: (amount: number) => `sent back ${amount}×`,
   starts_when: (name: string, most: number) =>

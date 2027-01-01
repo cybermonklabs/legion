@@ -40,9 +40,10 @@ import type { GanttAxis } from "../plan-filter/gantt-time";
 import { MINUTE } from "../plan-filter/gantt-time";
 import type { TaskName } from "./task-names";
 import {
-  type AgentsAtOnce,
   agentCount,
+  type AgentsAtOnce,
   DAY,
+  endNotKnown,
   expectedMinutes,
   hoursUsed,
   hoursWords,
@@ -55,15 +56,15 @@ import {
   runLanes,
   runOpen,
   runSpan,
-  type Span,
   sendsBack,
   sentBack,
+  type Span,
   type TaskState,
+  taskState,
   type TimelinePullRequest,
   type TimelineRole,
-  taskState,
-  type Undated,
   uncovered,
+  type Undated,
   type Waits,
 } from "./timeline-arithmetic";
 import {
@@ -354,17 +355,20 @@ function expectedDetail(task: TimelineTask, frame: Frame): string | undefined {
   return frame.historyFailed ? `${written} ${TIMELINE_WORDS.expected_history_failed}` : written;
 }
 
-function usedWords(used: number): string {
+function usedWords(used: number, atLeast: boolean): string {
+  if (atLeast) return TIMELINE_WORDS.at_least(hoursWords(used, true));
   const words = hoursWords(used);
   return words === "0m" ? TIMELINE_WORDS.under_an_hour : words;
 }
 
 function HoursWords({
+  atLeast,
   child,
   frame,
   task,
   used,
 }: {
+  atLeast: boolean;
   child: boolean;
   frame: Frame;
   task: TimelineTask;
@@ -387,7 +391,9 @@ function HoursWords({
     <span data-timeline-hours="" title={expectedDetail(task, frame)}>
       {used > 0 && finished ? TIMELINE_WORDS.took : null}
       {used === 0 ? null : (
-        <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>{usedWords(used)}</b>
+        <b className={`font-semibold ${over ? "text-page-failed" : ""}`}>
+          {usedWords(used, atLeast)}
+        </b>
       )}
       {used === 0 || estimate === undefined
         ? null
@@ -502,6 +508,14 @@ function RunMark({
 }
 
 function runWords(run: TimelineRun, span: Span, frame: Frame): string {
+  if (run.result !== null && endNotKnown(run)) {
+    return TIMELINE_WORDS.run_unended(
+      TIMELINE_WORDS.roles[run.role],
+      frame.when(span.from),
+      run.result,
+      sendsBack(run)
+    );
+  }
   const open = runOpen(run);
   const ahead = open && span.from > frame.now;
   const ended = instant(run.ended_at);
@@ -721,6 +735,8 @@ export function taskParts({
   const used = hoursUsed(task, now);
   const done = instant(task.done_at);
   const agents = agentCount(task, now);
+  const runsLeftOut = (child?.omitted_runs ?? 0) > 0;
+  const unended = task.runs.some(endNotKnown);
   const back = sentBack(task);
   const late = done === undefined && planned !== undefined && frame.late.has(task.key);
   const date =
@@ -752,10 +768,12 @@ export function taskParts({
     ...(wrong && noDate !== undefined ? [noDate] : []),
     ...(holdsUp && (wrong || waitsLine) ? [TIMELINE_WORDS.waits_on_this(waitedOn)] : []),
     ...(hoursDetail === undefined ? [] : [hoursDetail]),
-    ...(agents === 0 ? [] : [TIMELINE_WORDS.agent_count(agents)]),
+    ...(agents === 0 ? [] : [TIMELINE_WORDS.agent_count(agents, runsLeftOut)]),
   ];
   const runs = task.runs.flatMap((run) => {
-    const span = runSpan(run, now);
+    const start = instant(run.started_at);
+    const span =
+      start !== undefined && endNotKnown(run) ? { from: start, to: start } : runSpan(run, now);
     return span === undefined ? [] : [{ run, span }];
   });
   const lanes = runLanes(runs.map(({ span }) => span));
@@ -764,7 +782,7 @@ export function taskParts({
   const firstWork =
     worked.length === 0 ? undefined : Math.min(...worked.map(({ span }) => span.from));
   const idle =
-    child?.runs === null || (child?.omitted_runs ?? 0) > 0
+    child?.runs === null || runsLeftOut || unended
       ? undefined
       : started !== undefined
         ? { from: Math.min(started, firstWork ?? started), to: now }
@@ -869,7 +887,13 @@ export function taskParts({
             {" · "}
           </>
         )}
-        <HoursWords child={child !== undefined} frame={frame} task={task} used={used} />
+        <HoursWords
+          atLeast={runsLeftOut || unended}
+          child={child !== undefined}
+          frame={frame}
+          task={task}
+          used={used}
+        />
       </span>
       <Meter frame={frame} task={task} used={used} />
       {wrong ? (
