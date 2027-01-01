@@ -72,6 +72,8 @@ type closingTreeSetup struct {
 	sameModel bool
 	review    bool
 	second    supervise.ClaimState
+	// nextRole, where set, is the role of the next task: the same agent key and model as the first, another role.
+	nextRole string
 }
 
 type closingTreeLaunch struct {
@@ -155,11 +157,15 @@ func newClosingTreeLaunch(t *testing.T, setup closingTreeSetup) *closingTreeLaun
 		t.Fatal(err)
 	}
 	model := newModel
-	if setup.sameModel || setup.review {
+	if setup.sameModel || setup.review || setup.nextRole != "" {
 		model = oldModel
 	}
+	nextRole, nextType := taskRole, taskType
+	if setup.nextRole != "" {
+		nextRole, nextType = setup.nextRole, ""
+	}
 	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: task, Role: taskRole, Type: taskType, Agent: closingTreeAgent, Model: model, Repository: repo}}
+		Definition: dispatch.WorkflowTask{ID: task, Role: nextRole, Type: nextType, Agent: closingTreeAgent, Model: model, Repository: repo}}
 	var pulls []dispatch.WorkflowPull
 	if setup.review {
 		next.Definition.PullRequest = closingTreePull
