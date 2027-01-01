@@ -8,6 +8,7 @@ Run commands from this package:
 
 ```bash
 bun run ui
+bun run ui:shot /
 bun run dev
 bun run build:web
 bun run typecheck
@@ -22,6 +23,19 @@ an edit to `web/src` redraws the open page in about a second. The fake answers f
 `e2e/fake/scenarios/` (`--scenario <name>`; `shell` by default) with the same endpoints the
 stubbed browser rows use. It answers a request it does not model with 501 and lists it, with any
 answer the API contract does not hold, at the `/__fake/report` address it prints.
+
+`bun run ui:shot <route>` checks one page of a running `bun run ui` at desktop size (1440x900) and
+at phone size (Playwright's iPhone 13), and saves a PNG of each. For example,
+`bun run ui:shot /issues/CORE-12 --expect "Plan" --dark` opens that page in dark mode and prints,
+for each size, the PNG path, the time the page took to settle and each check. It exits 1 when a
+page still shows a loading or reconnecting screen 5 s after its last request, when the live socket
+does not open or closes, when the page leaves the `bun run ui` origin, when the fake could not
+answer a request or answered off the API contract, when the fake checked no answer at all during
+the run, or when an `--expect` text is not on the page. It does not compare a screenshot with an
+earlier one, check layout or accessibility, or test a write. It finds the launch by `--port` (the
+page port), or the only one you run. The first run starts a browser, which stays for later runs
+until `bun run ui` stops or no run comes for 30 minutes; a later run of the Inbox takes about 5 to
+8 s. `--only desktop|phone` checks one size, and `--out DIR` names the directory for the PNGs.
 
 `bun run dev` runs the same Vite server against the Dispatch that `DISPATCH_API` names, such as
 the one `bun run dispatch:local` prints; unset, it is `http://127.0.0.1:8766`. The proxy

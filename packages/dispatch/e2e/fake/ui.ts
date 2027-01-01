@@ -21,6 +21,7 @@ import { createServer, type ViteDevServer } from "vite";
 
 import { awaitToken, FAKE_TOKEN_ENV, withoutExitHandlers } from "./launch";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
+import { publishLauncher } from "./ui-state";
 
 const PACKAGE = fileURLToPath(new URL("../..", import.meta.url));
 const READY_WITHIN_MS = 60_000;
@@ -106,11 +107,13 @@ const fake = spawn(
 
 let vite: ViteDevServer | undefined;
 let stopping = false;
+let unpublish: (() => void) | undefined;
 
 /** Closes Vite, ends the fake (killing it after 5 s), waits for it, and exits with `code`. */
 async function stop(code: number): Promise<never> {
   if (!stopping) {
     stopping = true;
+    unpublish?.();
     await vite?.close().catch(() => undefined);
     if (fake.exitCode === null && fake.signalCode === null) {
       const ended = new Promise((resolve) => fake.once("exit", resolve));
@@ -172,6 +175,7 @@ try {
   process.stderr.write(`ui: ${error instanceof Error ? error.message : String(error)}\n`);
   await stop(1);
 }
+unpublish = publishLauncher({ fakeUrl, pageUrl, pid: process.pid, token });
 process.stdout.write(
   [
     "",

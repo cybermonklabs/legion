@@ -1,0 +1,134 @@
+import { chmodSync, existsSync, rmSync, statSync, utimesSync } from "node:fs";
+import { parseArgs } from "node:util";
+import { chromium } from "@playwright/test";
+
+import { type Shot, SIZES, type SizeName, shoot, type Target, warmPages } from "./shot-page";
+import { alive, readServer, removeState, serverFile, serverSocket, writeState } from "./ui-state";
+
+const IDLE_MS = 30 * 60_000;
+const LOOK_EVERY_MS = 2_000;
+const SYSTEM_CHROMIUM = "/usr/local/bin/chromium";
+
+export interface ShotRequest {
+  readonly dark: boolean;
+  readonly expects: readonly string[];
+  readonly only: SizeName | undefined;
+  readonly out: string;
+  readonly route: string;
+  readonly target: Target;
+}
+
+export function chromiumExecutable(): string | undefined {
+  const bundled = chromium.executablePath();
+  if (existsSync(bundled)) return undefined;
+  if (existsSync(SYSTEM_CHROMIUM)) return SYSTEM_CHROMIUM;
+  throw new Error(
+    `Playwright has no Chromium at ${bundled}; run \`bun x playwright install chromium\` in packages/dispatch`
+  );
+}
+
+function shotRequest(value: unknown): ShotRequest | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { dark, expects, only, out, route, target } = value as Record<string, unknown>;
+  if (typeof dark !== "boolean" || typeof out !== "string" || typeof route !== "string") {
+    return undefined;
+  }
+  if (!Array.isArray(expects) || !expects.every((text) => typeof text === "string")) {
+    return undefined;
+  }
+  if (only !== undefined && only !== "desktop" && only !== "phone") return undefined;
+  if (target === null || typeof target !== "object") return undefined;
+  const { fakeUrl, pageUrl, token } = target as Record<string, unknown>;
+  if (typeof fakeUrl !== "string" || typeof pageUrl !== "string" || typeof token !== "string") {
+    return undefined;
+  }
+  return { dark, expects, only, out, route, target: { fakeUrl, pageUrl, token } };
+}
+
+function touchedAt(file: string): number {
+  try {
+    return statSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+async function serve(): Promise<void> {
+  const { values } = parseArgs({
+    options: {
+      dir: { type: "string" },
+      "launcher-pid": { type: "string" },
+      port: { type: "string" },
+    },
+    strict: true,
+  });
+  const port = Number(values.port);
+  const launcherPid = Number(values["launcher-pid"]);
+  if (values.dir === undefined || !Number.isInteger(port) || !Number.isInteger(launcherPid)) {
+    throw new Error("usage: shot-server.ts --dir <dir> --launcher-pid <pid> --port <page port>");
+  }
+  const file = serverFile(port, values.dir);
+  const browser = await chromium.launch({ executablePath: chromiumExecutable(), headless: true });
+  const pages = warmPages(browser);
+  let queue: Promise<unknown> = Promise.resolve();
+  const socket = serverSocket(port, values.dir, process.pid);
+  rmSync(socket, { force: true });
+  const server = Bun.serve({
+    async fetch(request, listener) {
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/ready") return new Response("ready");
+      if (request.method !== "POST" || path !== "/shot") {
+        return new Response("no such", { status: 404 });
+      }
+      const asked = shotRequest(await request.json().catch(() => undefined));
+      if (asked === undefined) {
+        return Response.json({ error: "not a shot request" }, { status: 400 });
+      }
+      listener.timeout(request, 0);
+      const now = new Date();
+      utimesSync(file, now, now);
+      const run: Promise<Shot> = queue.then(() =>
+        shoot(pages, asked.target, {
+          dark: asked.dark,
+          expects: asked.expects,
+          out: asked.out,
+          route: asked.route,
+          sizes: SIZES.filter((size) => asked.only === undefined || size.name === asked.only),
+        })
+      );
+      queue = run.catch(() => undefined);
+      try {
+        return Response.json(await run);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        return Response.json({ error: reason }, { status: 500 });
+      }
+    },
+    unix: socket,
+  });
+  chmodSync(socket, 0o600);
+  writeState(file, { pid: process.pid, socket });
+  process.stdout.write(`shot-server: ${socket} for page port ${port}\n`);
+  let ending = false;
+  const end = async (why: string) => {
+    if (ending) return;
+    ending = true;
+    process.stdout.write(`shot-server: stopping: ${why}\n`);
+    removeState(file, process.pid);
+    await server.stop(true);
+    rmSync(socket, { force: true });
+    await browser.close().catch(() => undefined);
+    process.exit(0);
+  };
+  browser.on("disconnected", () => void end("the browser closed"));
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => void end(signal));
+  }
+  setInterval(() => {
+    if (!alive(launcherPid)) void end(`bun run ui (process ${launcherPid}) ended`);
+    else if (readServer(file)?.pid !== process.pid) void end(`${file} names another server`);
+    else if (Date.now() - touchedAt(file) > IDLE_MS) void end("no shot for 30 minutes");
+  }, LOOK_EVERY_MS);
+}
+
+if (import.meta.main) await serve();
