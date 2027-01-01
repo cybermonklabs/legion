@@ -21,13 +21,15 @@ func TestRateLimitDeadlineRunsFromTheFirstRefusalSinceAnAnswer(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		between  int
+		token    bool
 		sends    int64
 		answered bool
 	}{
-		{"no read between the two refusals", 0, 1, false},
-		{"a read answered 200 between the two refusals", http.StatusOK, 2, true},
-		{"a read answered 404 between the two refusals", http.StatusNotFound, 2, true},
-		{"a read answered 401 twice, with a new token between, between the two refusals", http.StatusUnauthorized, 1, false},
+		{"no read between the two refusals", 0, true, 1, false},
+		{"a read answered 200 between the two refusals", http.StatusOK, true, 2, true},
+		{"a read answered 404 between the two refusals", http.StatusNotFound, true, 2, true},
+		{"a read answered 401 twice, with a new token between, between the two refusals", http.StatusUnauthorized, true, 1, false},
+		{"a read answered 401 with no token command between the two refusals", http.StatusUnauthorized, false, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -63,10 +65,12 @@ func TestRateLimitDeadlineRunsFromTheFirstRefusalSinceAnAnswer(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			command, _ := goalTokenScript(t)
-			client := &apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}, rateLimits: &rateLimits{}, tokenCommand: command}
+			client := &apiClient{http: server.Client(), github: server.URL, clock: clk, budget: &goalBudget{remaining: -1, clock: clk}, rateLimits: &rateLimits{}}
+			if tc.token {
+				client.tokenCommand, _ = goalTokenScript(t)
+			}
 			var refusal *rateLimitError
-			if _, _, err := client.request(t.Context(), http.MethodGet, "/search/issues?q=is%3Amerged", nil); !errors.As(err, &refusal) || refusal.sent != 4 || searches.Load() != 4 {
+			if _, _, err := client.request(t.Context(), http.MethodGet, "/search/issues?q=is%3Amerged", nil); !errors.As(err, &refusal) || refusal.sent != 4 || refusal.path != "/search/issues?q=is%3Amerged" || searches.Load() != 4 {
 				t.Fatalf("a search refused at each try gave %v after %d sends; want the refusal named after 4", err, searches.Load())
 			}
 			clk.Set(start.Add(40 * time.Minute))

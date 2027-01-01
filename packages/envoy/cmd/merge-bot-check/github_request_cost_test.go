@@ -131,6 +131,7 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 			if refused[r.URL.Path]++; refused[r.URL.Path] > 10 {
 				cancel()
 			}
+			w.Header().Set("Retry-After", "1")
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = fmt.Fprint(w, `{"message":"You have exceeded a secondary rate limit"}`)
 			return
@@ -157,7 +158,7 @@ func TestVerdictTimeLiveStopsAtTheRateLimitCap(t *testing.T) {
 		reads, most = reads+n, max(most, n)
 	}
 	t.Logf("verdict-time with every issue-event read refused for a secondary limit: exit %d; refused sends per read %v; reads after the issue events %v", code, refused, later)
-	if code != 3 || most != 4 || reads > 4*len(refused) || len(later) != 0 || stdout.Len() != 0 || !verdictRefusalLine.MatchString(stderr.String()) {
+	if code != 3 || most != 4 || len(later) != 0 || stdout.Len() != 0 || !verdictRefusalLine.MatchString(stderr.String()) {
 		t.Errorf("exit=%d, %d refused sends of %d reads (at most %d of one), %d reads after the issue events; want 3, at most 4 sends of each read, none after, and only the refusal on stderr: %s%s",
 			code, reads, len(refused), most, len(later), &stdout, &stderr)
 	}

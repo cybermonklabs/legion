@@ -67,7 +67,7 @@ type rateLimitError struct {
 func (e *rateLimitError) Error() string {
 	refusal := fmt.Sprintf("GitHub %s %s: HTTP %d, refused for a rate limit", e.method, e.path, e.status)
 	if e.next.IsZero() {
-		return fmt.Sprintf("%s %d times; merge-bot-check sends a request again at most %d times, so run it again once the limit lifts", refusal, e.sent, rateLimitResends)
+		return fmt.Sprintf("%s %d times; merge-bot-check sends a read that GitHub refuses for a rate limit again at most %d times, so run it again once the limit lifts", refusal, e.sent, rateLimitResends)
 	}
 	return fmt.Sprintf("%s; GitHub has refused merge-bot-check's reads since %s with none answered between, and a try at %s would pass merge-bot-check's %.0f-minute deadline after that first refusal, so run it again once the limit lifts",
 		refusal, e.since.UTC().Format(time.RFC3339), e.next.UTC().Format(time.RFC3339), rateLimitDeadline.Minutes())
@@ -175,7 +175,9 @@ func (c *apiClient) respond(ctx context.Context, client *http.Client, method, pa
 				}
 				continue
 			}
-			limits.answered()
+			if resp.StatusCode != http.StatusUnauthorized {
+				limits.answered()
+			}
 			return nil, "", &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message, body: raw}
 		}
 		limits.answered()
