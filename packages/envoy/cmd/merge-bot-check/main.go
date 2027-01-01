@@ -105,9 +105,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return runWith(ctx, args, stdout, stderr, nil, nil)
 }
 
-// runWith is run with a test's stand-ins for a live run: client replaces the API client that the
-// flags and the environment give, and runner replaces the command runner. A nil one keeps the
-// default.
 func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, client *apiClient, runner commandRunner) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, usage)

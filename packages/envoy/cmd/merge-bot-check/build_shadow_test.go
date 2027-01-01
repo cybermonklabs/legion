@@ -21,10 +21,6 @@ const shadowCommentLine = "comment c-1 on INFRA-7964, written at 2026-12-24T10:3
 // recording, and both pass.
 func TestBuildShadowPasses(t *testing.T) {
 	t.Parallel()
-	// unusedFirstFile gives world B a first run whose part 1 failed-targets.json, after file, the
-	// bot does not use: it compares neither failure with the base, so its second run runs both.
-	// That run's file is whole, so the bot matches //b:b_test with the base there and leaves
-	// //a:a_test alone, as the train does.
 	unusedFirstFile := func(file func(*mergebot.FailedTargetsFile)) func(*testing.T) *shadowWorld {
 		return func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
@@ -132,8 +128,6 @@ func TestBuildShadowPasses(t *testing.T) {
 		{"a-first-run-file-that-leaves-out-a-failed-test", unusedFirstFile(leaveOut(shadowA)), bothRerun},
 		{"a-first-run-file-that-lists-targets-only", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.TargetsOnly = true }), bothRerun},
 		{"a-first-run-file-that-names-no-packages", unusedFirstFile(func(f *mergebot.FailedTargetsFile) { f.Packages = []string{} }), bothRerun},
-		// The bot's writer lists no target that Bazel only aborted, and the bot does not ask for
-		// one, so it uses main's file at the base.
 		{"a-base-file-that-leaves-out-a-target-bazel-aborted", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldB(t)
 			setShadowPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
@@ -142,10 +136,6 @@ func TestBuildShadowPasses(t *testing.T) {
 			})
 			return w
 		}, []string{"//b:b_test: first run failed, second run not run, train failed, base match yes"}},
-		// When the names of the set do not fit in its command, the bot's second run names no test
-		// and repeats the whole run (secondRunPlan and namedListFits in the bot's build jobs: the
-		// names go gzipped and in base64 into a command that must stay below 128 KiB). The 800
-		// long names beside //a:a_test do not fit.
 		{"a-second-run-that-repeats-the-whole-run-because-the-names-do-not-fit", func(t *testing.T) *shadowWorld {
 			w := newShadowWorldLong(t, 800)
 			w.push(shadowGroupStaging, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})

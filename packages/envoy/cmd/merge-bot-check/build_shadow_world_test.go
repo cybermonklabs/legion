@@ -121,8 +121,7 @@ type shadowWorld struct {
 	answer      func(w http.ResponseWriter, r *http.Request) bool
 	group       string
 	planted     string
-	// moreTests are tests beside shadowTests at the group staging's commit (addTests).
-	moreTests []string
+	moreTests   []string
 	// extra holds flags the live run takes after the world's own, such as the staging ids.
 	extra []string
 }
@@ -396,7 +395,6 @@ func pushNamedOf(n int) *int {
 	return &n
 }
 
-// withFile sets the edit of a part's failed-targets.json.
 func (w *shadowWorld) withFile(job string, file func(*mergebot.FailedTargetsFile)) {
 	part, ok := w.parts[job]
 	if !ok {
@@ -406,15 +404,12 @@ func (w *shadowWorld) withFile(job string, file func(*mergebot.FailedTargetsFile
 	w.parts[job] = part
 }
 
-// leaveOut is a failed-targets.json edit that drops the entry of label.
 func leaveOut(label string) func(*mergebot.FailedTargetsFile) {
 	return func(f *mergebot.FailedTargetsFile) {
 		f.Targets = slices.DeleteFunc(f.Targets, func(t mergebot.FailedTarget) bool { return t.Label == label })
 	}
 }
 
-// buildFailedEvent is the BEP event of a target whose build failed: Bazel completes it without
-// success and without an aborted field.
 func buildFailedEvent(label string) string {
 	return fmt.Sprintf(`{"id":{"targetCompleted":{"label":%q,"configuration":{"id":"k8"}}},"completed":{"success":false,"failureDetail":{"message":"%s failed to build"}}}`,
 		label, label)
@@ -498,8 +493,6 @@ func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string
 	}
 }
 
-// addTests adds tests to the group staging's commit: its list of //... holds them, and its pushes
-// that name no target and the train's first part test them.
 func (w *shadowWorld) addTests(labels []string) {
 	w.moreTests = slices.Clone(labels)
 	query := slices.Clone(shadowQuery)
@@ -509,8 +502,6 @@ func (w *shadowWorld) addTests(labels []string) {
 	w.queries[shadowGroupCommit] = query
 }
 
-// longTestLabels gives n test labels of 197 characters, drawn from a hash so that gzip shrinks
-// them little: their names fill the bot's command as the names of a large target set would.
 func longTestLabels(n int) []string {
 	const alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	labels := make([]string, n)
@@ -527,9 +518,6 @@ func longTestLabels(n int) []string {
 	return labels
 }
 
-// newShadowWorldLong is world B with n more tests of long names at the group staging's commit,
-// each of which fails in the first run and passes in the train: the target set holds //a:a_test
-// and them. Each case adds its own second run.
 func newShadowWorldLong(t *testing.T, n int) *shadowWorld {
 	t.Helper()
 	w := newShadowWorldB(t)

@@ -325,9 +325,7 @@ type bepRead struct {
 	BaseMetadata bool `json:"base_metadata,omitempty"`
 	// The forms in which the stream named its base.
 	baseAsMetadata, baseAsOption bool
-	// BuildFailed lists the targets whose build failed: Bazel completed them without success and
-	// not as aborted. A target in Failed and not here was aborted: Bazel kept it from running.
-	BuildFailed []string `json:"build_failed,omitempty"`
+	BuildFailed                  []string `json:"build_failed,omitempty"`
 }
 
 type bepTest struct {
@@ -676,8 +674,7 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 		case runner.BazelBEPFile:
 			if len(b) == 0 {
 				// A part that ran no Bazel stores a bep.json of 0 bytes. The check decides from
-				// the part's share and exit whether it tested nothing (testedNothing), so a read
-				// that leaves out group.exit and part.json takes them for this part.
+				// the part's share and exit whether it tested nothing (testedNothing).
 				read.BEP = &bepRead{Empty: true, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
 				if !reads.exitAndBase {
 					names = append(names, "group.exit", "part.json")

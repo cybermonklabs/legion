@@ -145,7 +145,6 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 			reads[read.Push] = read
 		}
 	}
-	// secondPushes are the pushes of the second run (isSecondRun), with or without a result.
 	var pushes, accepted, secondPushes, seconds, firsts []buildPush
 	for _, p := range s.Pushes {
 		if p.Build != nil {
@@ -381,8 +380,6 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				}
 			}
 		}
-		// A second run that names no test repeats the whole run: the run rules check that it
-		// tested each test of //... (checkShadowPush).
 		for _, label := range slices.Sorted(maps.Keys(a.secondStatus)) {
 			if len(counted.Named) > 0 && !slices.Contains(counted.Named, label) {
 				out.fail("staging %s: the second run tested %s outside its set", s.ID, label)
@@ -393,9 +390,6 @@ func analyzeShadowStaging(out *result, r *buildShadowRecord, s shadowStaging, ba
 				out.fail("staging %s: the second run has no result of %s of its set", s.ID, label)
 			}
 		}
-		// The bot compares the second run's failures with the pinned base again and leaves out
-		// those that match it (runCause, internal/dispatch/mergebot/build_cause.go:169 and 238-242
-		// at 524814f048df), through the second run's own failed-targets.json files.
 		a.left, a.leftKnown = failed[counted.N], true
 		if base.known {
 			entries, uncompared, unsure := runEntries(parts, read.FailedTargets)

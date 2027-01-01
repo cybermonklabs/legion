@@ -36,8 +36,6 @@ func TestGroupTargetsFromFile(t *testing.T) {
 		e["target"] = "//e:e_test"
 		recordAppend(r, e, "batches", 0, "reports")
 	}
-	// idlePart adds part 3 with what the reader records of a part the bot gave share as its
-	// targets: part.json's share, exit 4 and a bep.json of 0 bytes.
 	idlePart := func(r map[string]any, share []any) {
 		const name = "mbb-01a2a77e-1-k3x9q2-p3"
 		job := recordCopy(r, "push", "build", "jobs", 2)

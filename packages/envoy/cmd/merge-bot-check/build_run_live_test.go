@@ -651,8 +651,6 @@ func checkBuildObjectsReplay(t *testing.T, command string, liveRecord any) {
 	}
 }
 
-// collectGroupTargetsLive reads group-targets' pass.json, after edit, from stand-ins. It returns
-// the edited fixture as the record a live read should give, the live read and its error.
 func collectGroupTargetsLive(t *testing.T, edit func(*groupTargetsRecord), objects map[string][]byte) (want, got groupTargetsRecord, err error) {
 	t.Helper()
 	fixture := readFixture[groupTargetsRecord](t, "group-targets", "pass")
@@ -694,9 +692,6 @@ func TestGroupTargetsReadsOnlyBEPAndTestXML(t *testing.T) {
 	}
 }
 
-// A part the bot gave no target runs no Bazel: it stores part.json with an empty share, exit 4
-// and a bep.json of 0 bytes. group-targets reads that share and exit, so the part is read whole
-// and the run passes. The same part with a share is not read whole.
 func TestGroupTargetsReadsAPartThatTestedNothing(t *testing.T) {
 	const name = "mbb-01a2a77e-1-k3x9q2-p3"
 	for _, tc := range []struct {

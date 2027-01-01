@@ -478,9 +478,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		}, 1, "the merge journal holds entry 3, a merge call (action merge), for stage group " + g},
 		{"second-run-with-an-empty-set", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", []string{shadowA}, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
-		// The bot repeats the whole run only when the names of the set do not fit in its command
-		// (secondRunPlan and namedListFits in the bot's build jobs), or when a test of the first
-		// run has no output.
 		{"second-run-that-repeats-the-whole-run-although-the-names-fit", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.firstRunB(1)
@@ -652,10 +649,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.parts["mbm-0000-1-p1"] = part
 			trainFailsA(w)
 		}, 1, omitsB},
-		// The bot excuses a test that Bazel halted before testing and aborted when the part
-		// failed in build setup alone (build_result.go:968-978, 1016-1022 and 1064 at
-		// 524814f048df). The check does not read that setup, so it cannot tell whether the bot
-		// used the file.
 		{"base-file-leaves-out-a-test-bazel-halted-and-aborted", newShadowWorldB, func(w *shadowWorld) {
 			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) {
 				r.Exit = new(1)
@@ -672,8 +665,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		}, 3, "main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1's failed-targets.json leaves out //b:b_test, a test that Bazel halted before " +
 			"testing and aborted; the bot excuses such a test only when the part failed in build setup alone, which the check does not read, so the base's " +
 			"failure records are unknown"},
-		// The bot compares the second run's failures with the base through that run's own files:
-		// one that leaves out a failure keeps each failure of its part.
 		{"second-run-file-that-leaves-out-a-failure-keeps-a-base-failure", newShadowWorldB, func(w *shadowWorld) {
 			w.resetPushes(g)
 			w.firstRunB(1)
@@ -884,14 +875,10 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 			land.MainRuns[0].Build.Jobs = land.MainRuns[0].Build.Jobs[:1]
 			setPart(w, "mbm-0000-1-p1", func(r *buildPartRead) { r.BEP.Commit = shadowOther })
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + ": part mbm-0000-1-p1 tested " + shadowOther + ", so the base's failure records are unknown"},
-		// The names of 800 long tests beside //a:a_test do not fit in the bot's command, so a whole
-		// second run is the bot's; it names no first run.
 		{"full-second-run-with-no-first-run", func(t *testing.T) *shadowWorld { return newShadowWorldLong(t, 800) }, func(w *shadowWorld) {
 			w.push(shadowGroupStaging, 2, "second_run", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
 				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
 		}, "UNKNOWN: staging " + shadowGroupStaging + ": push 2 is a second run, but names no first run (named_of)"},
-		// The names of 520 long tests beside //a:a_test take about 97 KiB of the bot's command: with
-		// its scripts and settings, which the check does not read, they may or may not fit.
 		{"full-second-run-whose-names-may-fit", func(t *testing.T) *shadowWorld { return newShadowWorldLong(t, 520) }, func(w *shadowWorld) {
 			w.push(shadowGroupStaging, 2, "second_run", nil, 1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"},
 				map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
@@ -1162,8 +1149,6 @@ func TestBuildShadowTrainNeedsTheBotsBase(t *testing.T) {
 			run.Build.Result.Outcome = "failed"
 		}, "UNKNOWN: main's run at base " + shadowBaseCommit + " failed, but the bot could not use its failure records for staging " + g +
 			", so the train's new failures are unknown: it lists no part Job"},
-		// The bot does not use a failed-targets.json that leaves out a target that failed in its
-		// part, a test or a target whose build failed (checkPartFailedTargets).
 		{"a-failed-run-of-main-whose-file-leaves-out-a-failed-test", func(w *shadowWorld) {
 			w.resetMainRuns()
 			w.mainRun(1, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"base-a"}, shadowB: {"base-b"}})

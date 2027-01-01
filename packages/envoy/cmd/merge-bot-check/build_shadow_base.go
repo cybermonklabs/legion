@@ -248,21 +248,9 @@ func baseFileUnused(file shadowFailedFile, listed bool) string {
 	return ""
 }
 
-// haltedExcuse says why the check cannot tell whether the bot uses a failed-targets.json that
-// leaves out a test Bazel halted before testing and aborted (fileLeavesOut).
 const haltedExcuse = "a test that Bazel halted before testing and aborted; the bot excuses such a test only when the part failed in build setup alone, " +
 	"which the check does not read"
 
-// fileLeavesOut returns a target that failed in part and that the part's failed-targets.json
-// leaves out. The bot does not use such a file: it compares none of the part's failures with the
-// base, so the second run runs each of them again (checkPartFailedTargets,
-// internal/dispatch/mergebot/build_result.go:1087-1092 at 524814f048df, and causeOfFiles,
-// cause.go:277-280). A target failed when its test summary is not PASSED or its build failed
-// (build_result.go:552-555); one Bazel only aborted, kept from running, need not be listed, and
-// the bot's writer lists none. A file that lists targets only need not list each one. The bot
-// also excuses a test Bazel halted before testing and aborted when the part failed in build
-// setup alone (build_result.go:968-978, 1016-1022 and 1064), which the check does not read: for
-// such a test alone, excused is true.
 func fileLeavesOut(part buildPartRead, file shadowFailedFile) (label string, excused bool) {
 	if file.TargetsOnly || part.BEP == nil {
 		return "", false
@@ -286,11 +274,6 @@ func fileLeavesOut(part buildPartRead, file shadowFailedFile) (label string, exc
 	return halted, halted != ""
 }
 
-// fileUncompared says why the bot compares none of the failures that a run's failed-targets.json
-// lists with the base (causeOfFiles, internal/dispatch/mergebot/cause.go:276-352 at
-// 524814f048df): the file is of another version, marks infrastructure, lists targets only, names
-// no packages or no global files, or leaves out a target that failed in its part
-// (fileLeavesOut). When the check cannot tell whether the bot compares the file, unsure says why.
 func fileUncompared(part buildPartRead, file shadowFailedFile) (why, unsure string) {
 	name := mergebot.FailedTargetsName
 	switch {
@@ -363,9 +346,6 @@ type shadowEntry struct {
 
 type shadowUncompared struct{ part, why string }
 
-// runEntries returns the failure records of a run's failed-targets.json files by target, and the
-// targets whose failures the bot does not compare with the base, each with its part and why
-// (fileUncompared). unsure says why the check cannot tell whether the bot compares a file.
 func runEntries(parts []buildPartRead, files map[string]shadowFailedFile) (map[string][]shadowEntry, map[string]shadowUncompared, string) {
 	entries, uncompared := map[string][]shadowEntry{}, map[string]shadowUncompared{}
 	byJob := map[string]buildPartRead{}
