@@ -89,7 +89,7 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	}
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	if side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
+	if cameBack := side.Moved && side.Side == sessionpath.Old; cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
 		side = n.delivery.askSide(ctx, sessionID, nil)
 	}
 	if side.Moved && side.Side == sessionpath.Old {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -78,6 +79,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		began, running, replaced, successor = "ses_began_there", "ses_runs_there", "ses_before_clear", "ses_after_clear"
 		agent, returned                     = "ses_agent_there", "ses_agent_came_back"
 		cleared, continued                  = "ses_agent_before_clear", "ses_agent_after_clear"
+		moved, back, movedAgain             = "ses_agent_moved", "ses_agent_back", "ses_agent_moved_again"
 		unreadable, unreadableAgent         = "ses_unreadable", "ses_unreadable_agent"
 		hidden, marked                      = "ses_priv_there", "ses_marked_there"
 	)
@@ -88,7 +90,16 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	putLegionAgent(t, agents, legionAgentEntry(returned, "INFRA-302", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(continued, "INFRA-304", "implementer"))
 	putLegionAgent(t, agents, legionAgentEntry(unreadableAgent, "INFRA-303", "implementer"))
-	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent)
+	putLegionAgent(t, agents, legionAgentEntry(moved, "INFRA-305", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(back, "INFRA-306", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(movedAgain, "INFRA-307", "implementer"))
+	registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, agent, returned, unreadableAgent, moved, back, movedAgain)
+	records := followMoves(t, rig.sessionConsumerRig)
+	records.put(t, moved, moveEnded(native.SideNative, false))
+	records.put(t, back, moveEnded(native.SideLegacy, true))
+	records.put(t, movedAgain, moveEnded(native.SideLegacy, true))
+	records.look(t)
+	records.put(t, movedAgain, moveEnded(native.SideNative, false))
 	entry := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true, Projects: []string{"INFRA"}, AdmissionToken: marked}
 	if err := rig.deps.sessions.Put(marked, entry); err != nil {
 		t.Fatal(err)
@@ -96,7 +107,7 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 	if err := rig.deps.sessions.MarkServedElsewhere(testwait.Context(t), marked, marked, nil); err != nil {
 		t.Fatal(err)
 	}
-	for _, sessionID := range []string{began, running, successor, agent, marked, continued} {
+	for _, sessionID := range []string{began, running, successor, agent, marked, continued, back} {
 		rig.putListEntry(t, sessionID, "INFRA", nil)
 	}
 	for before, after := range map[string]string{replaced: successor, cleared: continued} {
@@ -156,6 +167,9 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 		{agent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{cleared, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{returned, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
+		{moved, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
+		{back, "", session.Gone, http.StatusOK, 0, 1, http.StatusConflict},
+		{movedAgain, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{unreadable, "", "", http.StatusServiceUnavailable, 0, 0, http.StatusServiceUnavailable},
 		{unreadableAgent, sessionStateStopped, session.Gone, http.StatusOK, 1, 0, http.StatusServiceUnavailable},
 		{noTarget, string(session.Gone), "", http.StatusNotFound, 0, 0, http.StatusNotFound},
@@ -207,7 +221,11 @@ func TestADirectMessageReachesASessionOnTheNewPath(t *testing.T) {
 				t.Errorf("the listener sends the stored message to %s back at its last try", to.session)
 			}
 			holds("once the listener has handled the stored message")
-			if key := message.Header.Get(natsgo.MsgIdHdr); ledgerDelivered(t, shared, key, to.session) != (woken == 1) {
+			var item contracts.Envelope
+			if err := json.Unmarshal(message.Data, &item); err != nil {
+				t.Fatalf("decode the message to %s: %v", to.session, err)
+			}
+			if key := bus.MsgIDKey(item).String(); ledgerDelivered(t, shared, key, to.session) != (woken == 1) {
 				t.Errorf("the delivery ledger holds the message %s to %s as decided: %t, want %t", key, to.session, woken != 1, woken == 1)
 			}
 		}
