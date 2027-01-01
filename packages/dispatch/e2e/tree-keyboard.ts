@@ -2,6 +2,7 @@ import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page } from "./test";
+import { pressFinger } from "./touch";
 
 const PROJECT = "LIFT";
 
@@ -260,6 +261,25 @@ export async function keyboardGone(page: Page, kind: Kind): Promise<void> {
 export async function scrollStays(page: Page, at: number, why: string): Promise<void> {
   await page.waitForTimeout(600);
   expect(await page.evaluate(() => window.scrollY), why).toBe(at);
+}
+
+export async function fingerScroll(page: Page): Promise<number> {
+  const finger = await pressFinger(page, { x: 300, y: 80 });
+  await finger.moveTo({ x: 300, y: 280 });
+  await finger.lift();
+  let last = Number.NaN;
+  await expect
+    .poll(
+      async () => {
+        const now = await page.evaluate(() => window.scrollY);
+        const rests = now === last;
+        last = now;
+        return rests;
+      },
+      { intervals: [200], message: "the finger's scroll comes to rest", timeout: 5000 }
+    )
+    .toBe(true);
+  return last;
 }
 
 function middleWords(page: Page, talk: Talk): Locator {

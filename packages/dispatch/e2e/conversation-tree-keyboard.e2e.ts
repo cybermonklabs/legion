@@ -7,9 +7,9 @@
  *  scroll of the reader's own finger and a keyboard that goes away move nothing */
 
 import { expect, test } from "./test";
-import { pressFinger } from "./touch";
 import {
   caret,
+  fingerScroll,
   inSightAtTheFoot,
   KEYBOARD_TOP,
   keyboard,
@@ -73,11 +73,7 @@ test("tree-keyboard-finger: once the reader scrolls with a finger after the keyb
   await openLow(page, way, talked);
   await keyboard(page, "window", LOW);
   await expect.poll(async () => (await caret(page)).bottom).toBeLessThanOrEqual(LOW + 0.5);
-  const finger = await pressFinger(page, { x: 300, y: 80 });
-  await finger.moveTo({ x: 300, y: 280 });
-  await finger.lift();
-  await page.waitForTimeout(300);
-  const at = await page.evaluate(() => window.scrollY);
+  const at = await fingerScroll(page);
   await keyboard(page, "window", KEYBOARD_TOP);
   await scrollStays(page, at, "the reader's own place stands when the keyboard grows");
   await keyboardGone(page, "window");

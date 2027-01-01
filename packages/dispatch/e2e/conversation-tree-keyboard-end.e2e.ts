@@ -6,10 +6,10 @@
  *  visual viewport after the fit brings the caret back into the room by the smallest scroll */
 
 import { expect, type Page, test } from "./test";
-import { pressFinger } from "./touch";
 import {
   ask,
   caret,
+  fingerScroll,
   inSightAtTheFoot,
   KEYBOARD_TOP,
   type Kind,
@@ -166,12 +166,8 @@ test("tree-keyboard-finger-first: a finger's scroll after the field took the foc
   const way = WAYS.find((each) => each.name === "own");
   if (way === undefined) throw new Error("no way by an own post");
   await openLow(page, way, talked);
-  const finger = await pressFinger(page, { x: 300, y: 80 });
-  await finger.moveTo({ x: 300, y: 280 });
-  await finger.lift();
-  await page.waitForTimeout(300);
+  const at = await fingerScroll(page);
   await expect(page.locator("[data-conversation-tree] textarea:focus")).toHaveCount(1);
-  const at = await scrollY(page);
   await keyboard(page, "visual viewport", KEYBOARD_TOP);
   await scrollStays(page, at, "the reader's own place stands when the keyboard comes");
 });

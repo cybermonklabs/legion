@@ -56,6 +56,15 @@ function frames(count: number): Promise<void> {
   });
 }
 
+interface PhoneOptions {
+  readonly fieldTop?: number;
+  readonly fieldHeight?: number;
+  readonly pageHeight?: number;
+  readonly room?: number;
+  readonly inTree?: boolean;
+  readonly pane?: boolean;
+}
+
 export function phone({
   fieldTop = 488,
   fieldHeight = LINE,
@@ -63,14 +72,7 @@ export function phone({
   room = 664,
   inTree = true,
   pane = false,
-}: {
-  readonly fieldTop?: number;
-  readonly fieldHeight?: number;
-  readonly pageHeight?: number;
-  readonly room?: number;
-  readonly inTree?: boolean;
-  readonly pane?: boolean;
-} = {}) {
+}: PhoneOptions = {}) {
   let page = 0;
   let inside = 0;
   let layout = 664;
@@ -202,4 +204,18 @@ export function phone({
       await frames(1);
     },
   };
+}
+
+type Phone = ReturnType<typeof phone>;
+
+export async function onThePhone(
+  options: PhoneOptions,
+  act: (drawn: Phone) => Promise<void>
+): Promise<void> {
+  const drawn = phone(options);
+  try {
+    await act(drawn);
+  } finally {
+    drawn.hook.unmount();
+  }
 }
