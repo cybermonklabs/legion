@@ -83,10 +83,14 @@ func (g *givenMail) takes(call uint64, page []native.SessionGivenCopy) {
 		_, isDone := g.done[key]
 		switch i := g.item(key); {
 		case i != nil && !i.isGone:
-			i.isOld = false
+			if i.isOld {
+				i.isOld, i.copy = false, c
+			}
 		case i != nil:
 			*i = givenItem{key: key, copy: c}
-		case !isDone:
+		case isDone:
+			g.done[key] = false
+		default:
 			g.items = append(g.items, &givenItem{key: key, copy: c})
 		}
 		brought[name] = append(brought[name], stretchCopy{c.Seq, key})

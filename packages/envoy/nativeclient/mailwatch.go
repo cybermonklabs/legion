@@ -108,9 +108,7 @@ func (m *ownMail) watch(now time.Time) {
 		return isRefusal && b.refusals[id] == nil
 	})
 	if b.reading == readingStands && !b.isMore() {
-		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool {
-			return !slices.ContainsFunc(b.items, func(i *boxItem) bool { return i.key == key })
-		})
+		maps.DeleteFunc(w.delayed, func(key string, _ time.Time) bool { return b.itemAt(key) == nil })
 	}
 
 	what, since := oldest(w.silent)

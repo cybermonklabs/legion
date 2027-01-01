@@ -708,7 +708,7 @@ func (b *inbox) itemAt(key string) *boxItem {
 	if at := slices.IndexFunc(b.items, func(i *boxItem) bool { return i.key == key }); at >= 0 {
 		return b.items[at]
 	}
-	if i := b.regiven.item(key); i != nil {
+	if i := b.regiven.item(key); i != nil && !i.isGone {
 		return b.givenItem(i)
 	}
 	return nil
@@ -776,6 +776,7 @@ func (b *inbox) openItem(key string, given uint64) *boxItem {
 
 func (b *inbox) said(key string, given uint64, word boxWord, reason native.SessionRefuseReason, now time.Time) {
 	if g := b.regiven.openItem(key, given); g != nil {
+		b.finished = b.finished || word != boxNotNow
 		b.regiven.said(g, word, b.calls, now.Add(b.limits.putOff))
 		return
 	}

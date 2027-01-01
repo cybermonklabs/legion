@@ -477,7 +477,7 @@ func (m *ownMail) connected(l *link) {
 	}
 	present, _ := m.s.present()
 	m.core.list.pathChange = present.PathChange
-	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
+	m.core.connect(l.rights.Context, l.rights.heldProjects(), l.change != m.signed, m.now())
 	m.signed = l.change
 }
 

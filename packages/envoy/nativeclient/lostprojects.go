@@ -55,8 +55,13 @@ func newLostProjects(saved coverageRecord) lostProjects {
 	return l
 }
 
-func names(projects []string, project string) bool {
-	return len(projects) == 0 || slices.Contains(projects, project)
+type heldProjects struct {
+	areNamed bool
+	names    []string
+}
+
+func (h heldProjects) has(project string) bool {
+	return !h.areNamed || slices.Contains(h.names, project)
 }
 
 func (c *coverage) isUnsettled(project string) bool { return c.hasNewer(project, nil) }
@@ -75,19 +80,19 @@ func (c *coverage) hasNewer(project string, than []string) bool {
 	return false
 }
 
-func (c *coverage) stands(projects []string, areNew bool, now time.Time) {
+func (c *coverage) stands(held heldProjects, areNew bool, now time.Time) {
 	before := slices.Concat(c.last, c.standing)
-	c.standing = slices.Clone(projects)
+	c.standing = held.names
 	if areNew {
 		clear(c.early)
 	}
 	for project := range c.blocked {
-		if names(projects, project) && !c.isUnsettled(project) {
+		if held.has(project) && !c.isUnsettled(project) {
 			delete(c.blocked, project)
 		}
 	}
 	for _, project := range before {
-		if !names(projects, project) {
+		if !held.has(project) {
 			c.loses(project, c.openSince(project, now))
 		}
 	}
@@ -197,7 +202,7 @@ func (c *coverage) hasRights(calls uint64) {
 	}
 }
 
-func (c *coverage) settles(ids []string, projects []string, at time.Time) {
+func (c *coverage) settles(ids []string, held heldProjects, at time.Time) {
 	since := map[string]time.Time{}
 	for _, id := range ids {
 		r := c.removals[id]
@@ -215,7 +220,7 @@ func (c *coverage) settles(ids []string, projects []string, at time.Time) {
 		}
 	}
 	for _, project := range slices.Sorted(maps.Keys(since)) {
-		if names(projects, project) {
+		if held.has(project) {
 			c.comesBack(project, since[project], at)
 		} else {
 			c.blocks(project)
