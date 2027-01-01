@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -400,7 +401,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	project := uniqueProjectKey(t, "KMB")
 	killed.createProject(t, project, "Killed mid-batch "+project)
 	key, _ := killed.createIssueIn(t, project, "Killed mid-batch", "Killed mid-batch.")
-	family := "notifications.dispatch.issue." + key + "."
+	family := contracts.DispatchIssueSubject(project, key, "")
 	watcher := newTestSession(t, rig, "ses_"+strings.ToLower(project)+"_watcher", family+">")
 	waitForEveryEventPublished(t, pair.database)
 
