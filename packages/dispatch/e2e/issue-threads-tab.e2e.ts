@@ -3919,6 +3919,12 @@ test("an ask's thread in the Threads tab draws no Snooze and keeps no room for i
               .toBe(3);
             await expectLoadSettled(traffic);
           }
+          await expect(
+            head
+              .locator("xpath=ancestor::article[1]")
+              .getByRole("link", { exact: true, name: THREAD_SESSION.title }),
+            `${at}: the writer's name`
+          ).toBeVisible();
           await expect(snoozeIn(head), `${at}: Snooze or room for it`).toHaveCount(0);
           drawn[read] = await threadParts(page);
           await picture(page, testInfo, `threads-snooze-${width}-${read}.png`);
