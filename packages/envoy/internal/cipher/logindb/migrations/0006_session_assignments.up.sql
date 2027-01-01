@@ -21,8 +21,15 @@ create table session_assignments (
 	in_force_at timestamptz not null
 );
 
+-- The login's migrations run in a transaction (Migrate leaves none of a stopped run's changes), where
+-- CONCURRENTLY is refused, and a non-transactional migration holds one concurrent index statement, so the
+-- swept index's drop and its build could not commit together. nats_cuts keeps a finished cut for a day only
+-- (ends.Sweep), so each build is short.
+-- squawk-ignore require-concurrent-index-creation
 create index nats_cuts_open_assignments on nats_cuts (session) where finished_at is null and kind = 'assignment';
 
 -- A cut of an assignment is swept a day after it finished, as a cut of a token or a path is (ends.Sweep).
+-- squawk-ignore require-concurrent-index-deletion
 drop index nats_cuts_swept;
+-- squawk-ignore require-concurrent-index-creation
 create index nats_cuts_swept on nats_cuts (finished_at) where finished_at is not null and kind in ('token', 'path', 'assignment');

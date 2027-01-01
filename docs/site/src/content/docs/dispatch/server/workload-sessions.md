@@ -9,7 +9,8 @@ This page is the contract of that path: the configuration, the registration rout
 
 ## Configuration
 
-Each service reads two settings. Envoy's NATS auth service runs in the broker's process and reads its own two, with the same values as Envoy's listener.
+Each service reads two settings.
+Envoy's NATS auth service runs in the broker's process and reads its own two, with the same values as Envoy's listener.
 
 | Service | Issuers | Accounts | Store |
 | --- | --- | --- | --- |
@@ -18,15 +19,19 @@ Each service reads two settings. Envoy's NATS auth service runs in the broker's 
 | Dispatch | `DISPATCH_WORKLOAD_ISSUERS` | `DISPATCH_WORKLOAD_ACCOUNTS` | Dispatch's database |
 
 - Issuers: whitespace-separated `<name>=<issuer URL>=<audience>=<account claim>=<instance claim>`, the form of the broker's `BROKER_OIDC_ISSUERS`.
-  The audience is the service's own HTTPS origin on that stack. The claims are JSON Pointers: the account claim names the account (for an actor, its atespace) and the instance claim names the workload (for an actor, its UID).
+  The audience is the service's own HTTPS origin on that stack.
+  The claims are JSON Pointers: the account claim names the account (for an actor, its atespace) and the instance claim names the workload (for an actor, its UID).
+
 - Accounts: whitespace-separated `oidc:<issuer name>:<account>=<principal>=<owner>`, one entry for each account.
   The principal is `person:<login>` or `project:<KEY>`, exactly one person or project.
   The owner is the service identity that alone registers the account's sessions.
   At Envoy it is a `system:serviceaccount:<namespace>:<name>` subject or a Google service account address.
   At Dispatch it is `<issuer name>/system:serviceaccount:<namespace>:<name>`, the issuer being an entry of `DISPATCH_OIDC_ISSUER`, or the subject alone where `DISPATCH_OIDC_ISSUER` is one bare URL.
   A person's account names theorem-session's watch; a project's account names that project's Legion daemon.
+
 - Unset issuers turn the path off: no workload token is taken, the listener mounts no registration route, and Dispatch answers its routes `404 FEATURE_OFF`.
   Accounts without issuers, an account that names an unlisted issuer, an account listed twice, an owner or a principal of any other form are refused at start.
+
 - The listener's workload sign-in and Dispatch's run in their verifier of secrets-broker tokens, so each needs that verifier's settings (the listener's broker-token settings, Dispatch's `DISPATCH_AGENT_SECRETS_URL`), though neither calls the broker for a workload token.
   The listener also needs `ENVOY_LOGIN_DATABASE_URL`.
 
@@ -62,7 +67,9 @@ A write of the same generation with the same members is answered with `applied: 
 A write of a higher generation is applied.
 A session belongs to the account of its first registration: a write that names another account is `409 SESSION_HELD_BY_ANOTHER_ACCOUNT`.
 
-Release: the body is `{"sessions": [...]}`, 1 to 4096 names. Each named session whose account the caller owns is released, as a move to nowhere (below). The answer is `200 {"sessions": <names asked>, "released": <rows released>}`; a repeat answers the same.
+Release: the body is `{"sessions": [...]}`, 1 to 4096 names.
+Each named session whose account the caller owns is released, as a move to nowhere (below).
+The answer is `200 {"sessions": <names asked>, "released": <rows released>}`; a repeat answers the same.
 A later registration of a released session applies only at a generation above the released row's; one at the released generation changes nothing, so a write sent before the release does not bring the session back.
 Each service refuses a released session `ASSIGNMENT_MISSING`, a pod's session too.
 
@@ -98,7 +105,8 @@ A workload session presents its token for that service's audience and names its 
 
 Each service verifies the token against its own issuers (signature by the issuer's published keys, `iss`, its own audience, `exp` and `nbf`), reads the account from the account claim and the workload from the instance claim, and reads the account's entry and the session's assignment.
 The proof must be signed by the key whose thumbprint the assignment names: Envoy checks it as `decideSession` checks a broker token's connection proof (`VerifyConnectionProof`), and the listener and Dispatch as `VerifyHeld` checks a broker token's DPoP proof.
-A person's account gives the session of that person, as a pod's session of that person is given, with no approval right. A project's account gives a session held to that one project, with no person and no service.
+A person's account gives the session of that person, as a pod's session of that person is given, with no approval right.
+A project's account gives a session held to that one project, with no person and no service.
 At Envoy the session's authority, from which its context id, its role sends and its rights on the native path follow, is for a person's account the one a person's pod's token states with no projects: scope `person`, owner `theorem-session`, `on_behalf_of` `person:<login>`.
 For a project's account it is scope `named` with the one project, owner `legion-<project token>` as for a session of that project's Legion daemon, and `on_behalf_of` the account's principal, `project:<KEY>`.
 
@@ -121,15 +129,19 @@ A session with no assignment is admitted as before.
 
 ## The fence on a move
 
-A session's first registration, a write that changes `runtime`, `workload_uid`, `thumbprint` or `principal`, a registration over a released row, and a release are moves. Each service fences on its own record; the owner registers the move at each service apart.
+A session's first registration, a write that changes `runtime`, `workload_uid`, `thumbprint` or `principal`, a registration over a released row, and a release are moves.
+Each service fences on its own record; the owner registers the move at each service apart.
 
 1. The transaction that records the move refuses the old assignment from its commit: each request reads the row again, whatever answer its holder keeps.
    At Dispatch a write that checks its caller in its own transaction reads the row under its share lock, so the move waits for that write, and a write that starts after the move reads the moved row.
    At Envoy the same transaction writes a connection cut for the old assignment: each NATS connection of a session carries a label of the assignment it was admitted under, and the cut ends those connections at every hub server.
    At both, open sockets of the old session end at their next check of their caller; at Dispatch that check also reads the session's current move (`session_moves`).
+
 2. The new assignment is admitted only from `in_force_at`, which is the commit plus the service's hold: 30 seconds at Envoy, longer than the listener's relay socket check (20 seconds), and 10 seconds at Dispatch, longer than any answer a holder keeps.
    At Envoy it is also admitted only once the cut of every earlier assignment of the session is finished.
    Until then the new session is refused `ASSIGNMENT_FENCING` and gets no grant.
+
 3. Until a service records the move, its row names the old assignment: it admits the old session and refuses the new one `ASSIGNMENT_MISMATCH`.
 
-So no service admits both sessions at one time. A move back is the same rule in the other direction.
+So no service admits both sessions at one time.
+A move back is the same rule in the other direction.
