@@ -91,11 +91,11 @@ func TestEveryTriggerFunctionFindsItsRowsByIndex(t *testing.T) {
 	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
 		t.Fatal(err)
 	}
-	roots, err := functionplantest.TriggerFunctions(ctx, tx)
+	roots, err := functionplantest.TriggerFunctions(ctx, ConnOf(tx))
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := functionplantest.Check(ctx, tx, roots)
+	report, err := functionplantest.Check(ctx, ConnOf(tx), roots)
 	if err != nil {
 		t.Fatal(err)
 	}

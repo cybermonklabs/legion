@@ -150,7 +150,7 @@ func TestAPoisonMessageInABatchIsParkedAndTheOther99Apply(t *testing.T) {
 					return err
 				}
 				failedApply.Store(txid)
-				_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
+				_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected serialization failure' using errcode = '40001'; end $$`)
 				return err
 			}},
 		{name: "a real PostgreSQL deadlock once", deadlock: true, wantParked: false},
@@ -253,7 +253,7 @@ func TestAMessageThatFailsFiveTimesIsAppliedAloneAndParkedOnAnyErrorButALockConf
 		if msg.ID != "delivery-7" {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
+		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected failure'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()
@@ -331,7 +331,7 @@ func TestAMessageALockConflictEndsPastItsFifthDeliveryIsHandedBackUntilItApplies
 				if try > conflicts {
 					return nil
 				}
-				_, err := tx.Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
+				_, err := storetest.ConnOf(tx).Exec(ctx, fmt.Sprintf(`do $$ begin raise exception 'the injected %s' using errcode = '%s'; end $$`, code, code))
 				return err
 			})
 			handler.Lock = func(ctx context.Context, tx pgx.Tx, msgs []cievents.Message) error {
@@ -479,7 +479,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		mu.Lock()
 		offsets = append(offsets, r.tuning.offset.Load())
 		mu.Unlock()
-		_, err := tx.Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
+		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = '40P01'; end $$`)
 		return err
 	}), ciRigOptions{})
 	r.rowsTable()

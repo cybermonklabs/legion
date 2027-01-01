@@ -52,11 +52,15 @@ func (p *Pool) itemClaimCommit() *itemClaimCommit {
 }
 
 func (c *itemClaimCommit) capture(conn *pgx.Conn) {
-	c.writer = takeItemClaimWriter(conn)
+	if c != nil {
+		c.writer = takeItemClaimWriter(conn)
+	}
 }
 
 func (c *itemClaimCommit) committed(ctx context.Context) {
-	settleCommittedItemClaimMarks(ctx, c.system, c.writer)
+	if c != nil {
+		settleCommittedItemClaimMarks(ctx, c.system, c.writer)
+	}
 }
 
 func settleCommittedItemClaimMarks(ctx context.Context, system *Pool, writer string) {
@@ -82,19 +86,6 @@ func endedAlone(err error) bool {
 		return !slices.ContainsFunc(joined.Unwrap(), func(one error) bool { return !endedAlone(one) })
 	}
 	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
-}
-
-func (p *Pool) sendBatchThenSettle(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	commit := p.itemClaimCommit()
-	if commit == nil {
-		return p.pool.SendBatch(ctx, batch)
-	}
-	conn, err := p.pool.Acquire(ctx)
-	if err != nil {
-		return pgx.FailedBatchResults(batch, err)
-	}
-	takeItemClaimWriter(conn.Conn())
-	return &itemClaimBatchResults{BatchResults: conn.SendBatch(ctx, batch), ctx: ctx, conn: conn, commit: commit}
 }
 
 type itemClaimBatchResults struct {

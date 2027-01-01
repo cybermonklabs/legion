@@ -1,13 +1,16 @@
-# nats-catchup-records-into-clients: catch-up's notification-stream records cross from CLIENTS too, beside catch-up's storage account.
+# nats-catchup-records-into-clients: the production session-record writes also cross into CLIENTS.
+# package: ./natslayout/
+# must fail: TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone
 # package: ./infra/core/
-# must fail: TestCatchupsRecordsLandInTheStreamsNamedForThem/records/clients
+# must fail: TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone
+# must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -361,6 +361,9 @@
+@@ -386,6 +386,9 @@
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
  		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
-+		if strings.HasPrefix(c.Call, "notifications.envoy.catchup.") {
++		if c.Call == kvKeys+topology.SessionRecordsBucket+".>" {
 +			b.service(holder(targets[c.Target]), ClientsAccount, c.Call, catchupResponse(c))
 +		}
  	}

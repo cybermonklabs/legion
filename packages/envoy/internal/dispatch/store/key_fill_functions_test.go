@@ -29,6 +29,7 @@ var functionsThatTheKeyFillRuns = map[string]string{
 	"maintain_pull_request_item_claims":      "the triggers of the claims call it with no row",
 	"meaning_vectors_embedding_clear_stmt":   "it returns while no vector is cleared",
 	"messages_scope_marks":                   "it returns while id and issue stay",
+	"note_search_items_unwritten":            "it writes nothing in a key fill, and moves a sequence on where the rows moved",
 	"projects_item_claims":                   "it settles nothing while the default repository stays",
 	"pull_request_item_claim_marks_notify":   "it tells the worker of a mark, and the fill leaves none",
 	"refresh_issue_pull_request_item_claims": "it returns where it is called with no issue",

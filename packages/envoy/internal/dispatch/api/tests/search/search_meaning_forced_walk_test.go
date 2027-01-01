@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,9 +37,10 @@ import (
 )
 
 type forcedWalkTracer struct {
-	mu    sync.Mutex
-	sent  []forcedWalkSent
-	taken int
+	mu      sync.Mutex
+	sent    []forcedWalkSent
+	taken   int
+	cutUndo atomic.Bool
 }
 
 type forcedWalkSent struct {
@@ -76,6 +78,11 @@ func (r *forcedWalkTracer) end(at int, err error) {
 }
 
 func (r *forcedWalkTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if r.cutUndo.Load() && strings.HasPrefix(data.SQL, "rollback to savepoint ") {
+		ended, end := context.WithCancel(ctx)
+		end()
+		ctx = ended
+	}
 	return context.WithValue(ctx, forcedWalkKey{}, r.add(forcedWalkSent{pid: conn.PgConn().PID(), sql: data.SQL, args: slices.Clone(data.Args)}))
 }
 
@@ -263,16 +270,19 @@ func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
 	t.Parallel()
 	w := newForcedWalkWorld(t)
 	w.served.MeaningArmsInline = true
+	apitest.SeedExec(t, w.database, "a read that fails with the state it is given", `create function public.forced_walk_fail(state text) returns void
+		language plpgsql as $$ begin raise exception using errcode = state; end $$`)
+	w.tracer.cutUndo.Store(true)
 	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
 	for _, hedge := range []time.Duration{0, time.Hour} {
 		(*api.ServerDepsForTest(w.served)).SearchHedgeAfter = hedge
 		for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
 			w.served.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
-				return []string{core.MeaningItemReleaseForTest, `do $$ begin raise exception using errcode = '` + state + `'; end $$`}
+				return []string{`select public.forced_walk_fail('` + state + `')`}
 			}
 			response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
 			api.ServerDetachedForTest(w.served).Wait()
-			what := fmt.Sprintf("the search (hedge %v) whose item failed with %s and no savepoint", hedge, state)
+			what := fmt.Sprintf("the search (hedge %v) whose item failed with %s and could not roll back to its savepoint", hedge, state)
 			apitest.WantStatus(t, what, response, http.StatusOK)
 			if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
 				t.Errorf("%s answered marked %q, want the keyword fallback's %s", what, degraded, contracts.SearchDegradedMeaningTimeout)

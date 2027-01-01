@@ -86,11 +86,11 @@ const functionsQuery = `
 	where p.pronamespace = 'public'::regnamespace and p.prokind in ('f', 'p') and l.lanname in ('plpgsql', 'sql')
 		and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')`
 
-func readFunctions(ctx context.Context, tx pgx.Tx) (map[string][]function, error) {
-	if _, err := tx.Exec(ctx, "set local search_path = pg_catalog"); err != nil {
+func readFunctions(ctx context.Context, conn *pgx.Conn) (map[string][]function, error) {
+	if _, err := conn.Exec(ctx, "set local search_path = pg_catalog"); err != nil {
 		return nil, fmt.Errorf("read the functions: %w", err)
 	}
-	rows, err := tx.Query(ctx, functionsQuery)
+	rows, err := conn.Query(ctx, functionsQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the functions: %w", err)
 	}
@@ -115,9 +115,9 @@ const sizedTables = `
 	from pg_class c where c.relnamespace = 'public'::regnamespace and c.relkind = 'r'`
 
 // TriggerFunctions names each PL/pgSQL function of schema public that a trigger calls.
-func TriggerFunctions(ctx context.Context, tx pgx.Tx) ([]string, error) {
+func TriggerFunctions(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	var names []string
-	if err := tx.QueryRow(ctx, `select array(
+	if err := conn.QueryRow(ctx, `select array(
 		select distinct p.proname::text from pg_trigger g join pg_proc p on p.oid = g.tgfoid join pg_language l on l.oid = p.prolang
 		where not g.tgisinternal and p.pronamespace = 'public'::regnamespace and l.lanname = 'plpgsql' order by 1)`).Scan(&names); err != nil {
 		return nil, fmt.Errorf("read the trigger functions: %w", err)
@@ -126,10 +126,10 @@ func TriggerFunctions(ctx context.Context, tx pgx.Tx) ([]string, error) {
 }
 
 // Check plans each statement of the functions named in roots and of every function of schema public that they
-// call. It runs in tx, whose settings and temporary tables it changes.
-func Check(ctx context.Context, tx pgx.Tx, roots []string) (Report, error) {
+// call. It runs in the transaction that conn has open, whose settings and temporary tables it changes.
+func Check(ctx context.Context, conn *pgx.Conn, roots []string) (Report, error) {
 	report := Report{Functions: map[string]int{}}
-	functions, err := readFunctions(ctx, tx)
+	functions, err := readFunctions(ctx, conn)
 	if err != nil {
 		return report, err
 	}
@@ -137,14 +137,14 @@ func Check(ctx context.Context, tx pgx.Tx, roots []string) (Report, error) {
 		"set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off", "set local plan_cache_mode = force_generic_plan",
 		"set local work_mem = '64kB'", "set local hash_mem_multiplier = 1",
 	} {
-		if _, err := tx.Exec(ctx, setting); err != nil {
+		if _, err := conn.Exec(ctx, setting); err != nil {
 			return report, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
-	if _, err := tx.Exec(ctx, sizedTables); err != nil {
+	if _, err := conn.Exec(ctx, sizedTables); err != nil {
 		return report, fmt.Errorf("size the tables: %w", err)
 	}
-	partial, err := partialIndexes(ctx, tx)
+	partial, err := partialIndexes(ctx, conn)
 	if err != nil {
 		return report, err
 	}
@@ -160,7 +160,7 @@ func Check(ctx context.Context, tx pgx.Tx, roots []string) (Report, error) {
 			return report, fmt.Errorf("the database has no function %s", name)
 		}
 		for _, f := range functions[name] {
-			p := planner{ctx: ctx, tx: tx, function: f, functions: functions, partial: partial, report: &report, plans: plans}
+			p := planner{ctx: ctx, conn: conn, function: f, functions: functions, partial: partial, report: &report, plans: plans}
 			if err := p.check(); err != nil {
 				return report, fmt.Errorf("%s: %w", f.name, err)
 			}
@@ -170,9 +170,9 @@ func Check(ctx context.Context, tx pgx.Tx, roots []string) (Report, error) {
 	return report, nil
 }
 
-func partialIndexes(ctx context.Context, tx pgx.Tx) ([]string, error) {
+func partialIndexes(ctx context.Context, conn *pgx.Conn) ([]string, error) {
 	var names []string
-	if err := tx.QueryRow(ctx, `select array(select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
+	if err := conn.QueryRow(ctx, `select array(select i.relname::text from pg_index x join pg_class i on i.oid = x.indexrelid
 		where x.indpred is not null)`).Scan(&names); err != nil {
 		return nil, fmt.Errorf("read the partial indexes: %w", err)
 	}
@@ -181,7 +181,7 @@ func partialIndexes(ctx context.Context, tx pgx.Tx) ([]string, error) {
 
 type planner struct {
 	ctx       context.Context
-	tx        pgx.Tx
+	conn      *pgx.Conn
 	function  function
 	functions map[string][]function
 	partial   []string
@@ -200,18 +200,18 @@ func (p *planner) check() error {
 			p.variables[strings.ToLower(name)] = p.function.argumentTypes[index]
 		}
 	}
-	if _, err := p.tx.Exec(p.ctx, "set local search_path = "+p.function.searchPath); err != nil {
+	if _, err := p.conn.Exec(p.ctx, "set local search_path = "+p.function.searchPath); err != nil {
 		return err
 	}
 	for index, name := range p.function.transitionNames {
-		if _, err := p.tx.Exec(p.ctx, fmt.Sprintf(`drop table if exists pg_temp.%[1]s; create temporary table %[1]s (%[2]s)`,
+		if _, err := p.conn.Exec(p.ctx, fmt.Sprintf(`drop table if exists pg_temp.%[1]s; create temporary table %[1]s (%[2]s)`,
 			pgx.Identifier{name}.Sanitize(), p.function.transitionColumns[index])); err != nil {
 			return fmt.Errorf("stand in for the transition table %s: %w", name, err)
 		}
 	}
 	defer func() {
 		for _, name := range p.function.transitionNames {
-			_, _ = p.tx.Exec(p.ctx, "drop table if exists pg_temp."+pgx.Identifier{name}.Sanitize())
+			_, _ = p.conn.Exec(p.ctx, "drop table if exists pg_temp."+pgx.Identifier{name}.Sanitize())
 		}
 	}()
 	if p.function.language == "sql" {
@@ -461,7 +461,7 @@ func (p *planner) wholeReads(bound string) ([]node, error) {
 }
 
 func (p *planner) explain(bound string) ([]node, error) {
-	conn := p.tx.Conn().PgConn()
+	conn := p.conn.PgConn()
 	results, err := conn.Exec(p.ctx, "savepoint functionplantest; explain (generic_plan, verbose, format json) "+bound+"; release savepoint functionplantest").ReadAll()
 	if err != nil {
 		if _, undone := conn.Exec(p.ctx, "rollback to savepoint functionplantest; release savepoint functionplantest").ReadAll(); undone != nil {
@@ -484,7 +484,7 @@ func (p *planner) explain(bound string) ([]node, error) {
 }
 
 func (p *planner) describe(bound string) (map[string]string, error) {
-	described, err := p.tx.Conn().Prepare(p.ctx, "", bound)
+	described, err := p.conn.Prepare(p.ctx, "", bound)
 	if err != nil {
 		return nil, err
 	}
@@ -493,7 +493,7 @@ func (p *planner) describe(bound string) (map[string]string, error) {
 		kinds = append(kinds, field.DataTypeOID)
 	}
 	var names []string
-	if err := p.tx.QueryRow(p.ctx, `select array(select format_type(kind, null) from unnest($1::oid[]) with ordinality k(kind, place) order by place)`, kinds).Scan(&names); err != nil {
+	if err := p.conn.QueryRow(p.ctx, `select array(select format_type(kind, null) from unnest($1::oid[]) with ordinality k(kind, place) order by place)`, kinds).Scan(&names); err != nil {
 		return nil, err
 	}
 	fields := map[string]string{}
