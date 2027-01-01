@@ -452,6 +452,7 @@ go_library(
         "judge_sql_proxy.go",
         "judge_standins.go",
         "keptlines.go",
+        "keyword_index.go",
         "late_jobs.go",
         "legion_settings.go",
         "link_cost.go",

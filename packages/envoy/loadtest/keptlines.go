@@ -29,6 +29,7 @@ const (
 	swapLogPrefix       = "swap-"
 	keptEdgeSlack       = 2 * time.Minute
 	keywordTookMessage  = "dispatch: the keyword index took a write"
+	textWrittenMessage  = "dispatch: committed a searchable write"
 	requestsLeftMessage = "loadtest: request lines left out"
 )
 
@@ -43,7 +44,7 @@ type keptRule struct {
 var keptLineRules = []keptRule{
 	{msg: "dispatch: request", needs: "near_copy_step", fields: []string{"route", "status", "elapsed_ms", "near_copy_step", "near_copy_ms",
 		"related_check_step", "related_check_ms", "related_answer_ms", "related_embed_ms"}},
-	{msg: "dispatch: committed a searchable write", fields: []string{"kind", "id", "committed_at"}},
+	{msg: textWrittenMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: keywordTookMessage, fields: []string{"kind", "id", "committed_at"}},
 	{msg: termStatsRefreshedMessage, fields: []string{"duration", "projects", "failed", "items", "changes", "swept"}},
 	{msg: leasedPassMessage, leases: lateJobLeases, fields: []string{"lease", "due"}},

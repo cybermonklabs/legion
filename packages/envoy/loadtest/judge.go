@@ -1787,6 +1787,7 @@ type requestLines struct {
 	sentBatches      []outboxSentBatch
 	searchMs         map[string][]int64
 	calls            callTallies
+	keywordIndex     keywordIndexLog
 }
 
 type searchMinuteLines struct {
@@ -1807,6 +1808,9 @@ func (rl *requestLines) read(r io.Reader) error {
 			if strings.Contains(text, `msg="`+upkeepRecountMessage) {
 				rl.unreadRecount(n, time.Time{}, err)
 			}
+			if namesKeywordIndexLine(text) {
+				rl.unreadKeywordIndex(n, err)
+			}
 			continue
 		}
 		pass, isSweep, err := compactionSweepPassOf(fields)
@@ -1821,6 +1825,12 @@ func (rl *requestLines) read(r io.Reader) error {
 		if isRecount, at, err := rl.readUpkeepRecountLine(fields); isRecount {
 			if err != nil {
 				rl.unreadRecount(n, at, err)
+			}
+			continue
+		}
+		if is, err := rl.keywordIndex.read(fields); is {
+			if err != nil {
+				rl.unreadKeywordIndex(n, err)
 			}
 			continue
 		}
@@ -1851,6 +1861,7 @@ func (rl *requestLines) read(r io.Reader) error {
 		if class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 			if class.Family == familySearch {
+				rl.keywordIndex.searches = append(rl.keywordIndex.searches, searchLine{line.At, line.Method, line.Route, line.ElapsedMS, line.degradedClass() != ""})
 				if rl.searchMs == nil {
 					rl.searchMs = map[string][]int64{}
 				}
@@ -1955,6 +1966,10 @@ func (rl *requestLines) searchDegraded() *searchDegradedReading {
 		s.Routes = append(s.Routes, r)
 	}
 	return &s
+}
+
+func (rl *requestLines) unreadKeywordIndex(n int, why error) {
+	rl.keywordIndex.unread = cmp.Or(rl.keywordIndex.unread, rl.pod+"'s "+unreadLogLine("a line of the keyword index", n, time.Time{}, why))
 }
 
 func (rl *requestLines) unreadSweep(n int, at time.Time, why error) {
@@ -2276,6 +2291,7 @@ func renderReportMarkdown(r report) string {
 	renderFleetMarkdown(&b, r.Fleet)
 	renderCPUMarkdown(&b, r.CPU)
 	renderLateJobsMarkdown(&b, r.Background.LateJobs)
+	renderKeywordIndexMarkdown(&b, r.Background.KeywordIndex, r.Measures)
 	renderArtifactsMarkdown(&b, r.Measures)
 	renderLayoutMarkdown(&b, r.Layout)
 	renderBackgroundMarkdown(&b, r.Background)
