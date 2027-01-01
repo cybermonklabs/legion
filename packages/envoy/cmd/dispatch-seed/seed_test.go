@@ -129,6 +129,9 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertSeedWritesEverySearchableKind(t, first)
 	})
 	t.Run("no row the seed wrote holds a time after its run", func(t *testing.T) {
+		if tag, err := first.Pool.Exec(context.Background(), `update search_text_versions set ended_at = now() + interval '1 day' where ctid = (select ctid from search_text_versions where ended_at = 'infinity' limit 1)`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("plant an end: %v %v", tag, err)
+		}
 		assertNoSeededTimeAfterTheRead(t, first)
 	})
 	t.Run("the seeded database owes no background work", func(t *testing.T) {

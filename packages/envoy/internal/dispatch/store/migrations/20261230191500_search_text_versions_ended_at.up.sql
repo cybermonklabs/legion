@@ -97,13 +97,12 @@ $$;
 
 create function public.search_text_versions_inserted() returns trigger
 language plpgsql
+set lock_timeout = '250ms'
 set search_path = pg_catalog
 as $$
 declare
   beside record;
 begin
-  perform set_config('lock_timeout',
-    (greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true);
   select * into beside from public.search_text_versions_beside(new.kind, new.id, new.event_seq, new.started_at);
   if beside.stored then
     return new;
