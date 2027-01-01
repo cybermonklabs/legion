@@ -72,14 +72,15 @@ func TestCIIsReadAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
 	t.Parallel()
 	ci := apitest.CiCheckBlock("c1", apitest.CiCheckKept)
 	for _, row := range []struct {
-		name, checks string
-		recorded     bool
+		name, checks, check string
+		recorded            bool
 	}{
-		{"the CI check first", ci + "\n" + apitest.ParityDefaultBranchCheck, true},
-		{"the default_branch check first", apitest.ParityDefaultBranchCheck + "\n" + ci, true},
-		{"the CI check before a default_branch check without a result", ci + "\n" + apitest.ParityDefaultBranchCheck, false},
-		{"a default_branch check without a result first", apitest.ParityDefaultBranchCheck + "\n" + ci, false},
-		{"an after_merge check without a result first", parityAfterMergeCheck + "\n" + ci, false},
+		{"the CI check first", ci + "\n" + apitest.ParityDefaultBranchCheck, "c1", true},
+		{"the default_branch check first", apitest.ParityDefaultBranchCheck + "\n" + ci, "c1", true},
+		{"the CI check before a default_branch check without a result", ci + "\n" + apitest.ParityDefaultBranchCheck, "c1", false},
+		{"a default_branch check without a result first", apitest.ParityDefaultBranchCheck + "\n" + ci, "c1", false},
+		{"an after_merge check without a result first", parityAfterMergeCheck + "\n" + ci, "c1", false},
+		{"no CI check, and a default_branch check without a result last", parityBeforeMergeCheck + "\n" + apitest.ParityDefaultBranchCheck, "k1", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,6 +89,9 @@ func TestCIIsReadAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
 			learned := pair.clock.Now().Add(-2 * time.Hour)
 			if row.recorded {
 				pair.Record(t, issue, "d1", apitest.StrayCommit)
+			}
+			if row.check == "k1" {
+				pair.Record(t, issue, "k1", apitest.HeadCommit)
 			}
 			pair.each(func(stack *parityStack) {
 				for _, merged := range []struct {
@@ -111,10 +115,10 @@ func TestCIIsReadAtTheHeadThatABranchChecksMergeRefreshLeaves(t *testing.T) {
 			pair.github.deliversRuns(apitest.HeadCommit, apitest.CompletedRun(11, apitest.CiCheckRun, "success"))
 			read := pair.Read(t, issue, "learn that the newest merge is another issue's")
 			read.Calls(t, parityPull, 1)
-			check := apitest.CheckOf(t, read.writer, "c1")
+			check := apitest.CheckOf(t, read.writer, row.check)
 			if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.PullRequest == nil ||
 				*check.PassStands.Subjects[0].Basis.PullRequest != 5 || check.PassStands.Answer != model.PassStandsYes {
-				t.Fatalf("the CI check stands at %+v, want a standing pass at pull request 5", check.PassStands)
+				t.Fatalf("the before_merge check stands at %+v, want a standing pass at pull request 5", check.PassStands)
 			}
 		})
 	}
