@@ -38,3 +38,15 @@ func asksAdmission(fact intake.Fact) bool {
 	}
 	return passFact(fact)
 }
+
+func movesOrder(fact intake.Fact) (string, bool) {
+	switch fact := fact.(type) {
+	case intake.DispatchIssue:
+		return fact.Key, !fact.Observed || fact.Delivered != nil
+	case intake.StopReached:
+		return fact.Issue, true
+	case intake.TreeLeave:
+		return fact.Issue.Key, true
+	}
+	return "", false
+}

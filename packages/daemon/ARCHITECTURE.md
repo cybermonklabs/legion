@@ -193,9 +193,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
-- Before the daemon applies an event that can free a slot or put an issue into the waiting line, it reads the project's order from Dispatch, because the event that carries the order can come later (`internal/daemon/rank_order_read.go`).
-  These events are a close, a move to `todo` or out of the workflow, a removed `legion` label and a change of an issue's blockers.
-  A read that fails or takes too long holds none of them back: the daemon writes a warning and applies the event with the order it has, since a stop must act also while Dispatch cannot give the order.
+- Before the daemon applies a change saved at Dispatch that can free a slot or put an issue into the waiting line, it reads the project's order from Dispatch, because the event that carries the order can come later (`internal/daemon/rank_order_read.go`).
+  Admission decides by the type of the fact, in the read that goes before each fact's transaction (`movesOrder` in `internal/admit/handlers.go`), and not by the kind of the event, since any event of an issue can apply a stop that the daemon missed.
+  A pass of admission reads the blockers of each issue from Dispatch itself, so the daemon also reads the order before a pass that found other blockers than the last one.
+  A read that fails or takes too long holds none of these changes back: the daemon writes a warning and goes by the order it has, since a stop must act also while Dispatch cannot give the order.
+  Once a change has waited for the whole limit, every other one goes on at once until a read in the background succeeds, so an order that hangs holds the queue once and not once for each event.
+  Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).

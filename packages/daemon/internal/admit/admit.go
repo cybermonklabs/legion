@@ -128,18 +128,6 @@ func (a *Admission) ReadFact(ctx context.Context, _ store.TxPool, fact intake.Fa
 	return ctx
 }
 
-func movesOrder(fact intake.Fact) (string, bool) {
-	switch fact := fact.(type) {
-	case intake.DispatchIssue:
-		return fact.Key, !fact.Observed
-	case intake.StopReached:
-		return fact.Issue, true
-	case intake.TreeLeave:
-		return fact.Issue.Key, true
-	}
-	return "", false
-}
-
 func (a *Admission) UseTaskWorkReadiness(read func(context.Context, dispatch.WorkflowSnapshot) (bool, error)) {
 	a.taskWorkNeedsSlot = read
 }

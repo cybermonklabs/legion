@@ -71,6 +71,17 @@ func (r *lateOrderRig) todo(key string) {
 	r.handled(r.save(key, "issue.updated", "todo", nil))
 }
 
+func (r *lateOrderRig) storeComment(key string) busEvent {
+	return r.storeNext(key, func(seq int64) busEvent {
+		return r.event(key, "comment.created", seq, busPerson, map[string]any{"id": "c-1", "issue_key": key, "body": "A question.", "author": busPerson})
+	})
+}
+
+func (r *lateOrderRig) comment(key string) {
+	r.t.Helper()
+	r.handled(r.publish(r.storeComment(key)))
+}
+
 func (r *lateOrderRig) granted() []string {
 	var issues []string
 	for _, call := range r.rt.CallsOf("Spawn") {
@@ -166,6 +177,18 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.save(r.running, report.TaskChangedEvent, "in_progress", nil)
 		r.wantSecondGrant(r.first)
 	})
+	t.Run("a blocker that the pass finds after a comment on another issue", func(t *testing.T) {
+		t.Parallel()
+		r := newLateOrderRig(t)
+		r.start(r.running)
+		r.todo(r.earlier)
+		r.todo(r.first)
+		r.commit(2, r.first, r.running, r.earlier)
+		r.openGate(r.running)
+		r.board.block(r.running, []string{r.first})
+		r.comment(r.earlier)
+		r.wantSecondGrant(r.first)
+	})
 	t.Run("a stop of an issue above it", func(t *testing.T) {
 		t.Parallel()
 		r := newLateOrderRig(t)
@@ -184,9 +207,7 @@ func TestAFreedSlotFollowsTheOrderThatDispatchHasCommitted(t *testing.T) {
 		r.start(r.running)
 		r.todo(r.earlier)
 		r.todo(r.first)
-		comment := r.storeNext(r.running, func(seq int64) busEvent {
-			return r.event(r.running, "comment.created", seq, busPerson, map[string]any{"id": "c-1", "issue_key": r.running, "body": "Stop this.", "author": busPerson})
-		})
+		comment := r.storeComment(r.running)
 		r.commit(2, r.first, r.earlier)
 		r.board.show(r.running, "backlog")
 		move := r.storeNext(r.running, func(seq int64) busEvent { return r.issueUpdated(r.running, "backlog", seq) })
@@ -222,7 +243,7 @@ func (d orderedStopDispatch) RankOrder(ctx context.Context, project string) (dis
 	return d.order.RankOrder(ctx, project)
 }
 
-func (r *backlogStopRig) readOrderFrom(t *testing.T, serve http.HandlerFunc) *clocktest.Clock {
+func (r *backlogStopRig) readOrderFrom(t *testing.T, serve http.HandlerFunc) *clocktest.Fake {
 	t.Helper()
 	server := httptest.NewServer(serve)
 	transport := &http.Transport{}
@@ -348,23 +369,21 @@ func TestOnlyAnEventThatMovesTheOrderReadsIt(t *testing.T) {
 	r := newLateOrderRig(t)
 	r.start(r.running)
 	r.todo(r.earlier)
-	r.todo(r.first)
 	for _, row := range []struct {
 		name, issue, status string
 		payload             map[string]any
 		reads               int64
 	}{
+		{"a new root", r.first, "todo", nil, 1},
 		{"a new title", r.earlier, "todo", map[string]any{"changed": []string{"title"}, "title": "Another title"}, 0},
 		{"a move to the backlog", r.earlier, "backlog", nil, 1},
 		{"a close", r.running, record.DoneStatus, map[string]any{"closed_at": time.Now().UTC()}, 1},
 		{"a removed legion label", r.first, "todo", map[string]any{"changed": []string{"labels"}, "labels": []string{}, "legion_label_change": "removed"}, 1},
-		{"a comment", r.first, "", map[string]any{"id": "c-1", "issue_key": r.first, "body": "A question.", "author": busPerson}, 0},
+		{"a comment", r.first, "", nil, 0},
 	} {
 		before := r.orderReads.Load()
 		if row.status == "" {
-			r.handled(r.publish(r.storeNext(row.issue, func(seq int64) busEvent {
-				return r.event(row.issue, "comment.created", seq, busPerson, row.payload)
-			})))
+			r.comment(row.issue)
 		} else {
 			r.handled(r.save(row.issue, "issue.updated", row.status, row.payload))
 		}
