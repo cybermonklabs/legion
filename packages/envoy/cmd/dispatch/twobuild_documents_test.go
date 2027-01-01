@@ -552,6 +552,12 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 	for _, side := range sides {
 		side.process.requests = requests
 	}
+	if _, err := builds.database.Pool.Exec(t.Context(), `create extension if not exists pg_stat_statements`); err != nil {
+		t.Fatalf("enable corpus SQL observation: %v", err)
+	}
+	liveSQL := readCorpusSQL(t, builds)
+	liveSQLStart := time.Now()
+	var corpora [2][]corpusDocument
 	var directions, projects [2]string
 	var running sync.WaitGroup
 	var afterCorpus [2]func(*testing.T)
@@ -565,7 +571,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 		reader := sides[1-index]
 		running.Go(func() {
 			t.Run(directions[index]+" corpus", func(t *testing.T) {
-				requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
+				corpora[index] = requireCorpusCrossesBuilds(t, builds, writer, reader, projects[index])
 			})
 		})
 		running.Go(func() {
@@ -589,6 +595,11 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 			t.Run(directions[index]+" restores edges after rebuild", requireRebuiltEdges)
 		}
 	}
+	if t.Failed() {
+		return
+	}
+	reportCorpusSQL(t, builds, "live", liveSQL, time.Since(liveSQLStart), len(corpora[0])+len(corpora[1]))
+	profileCorpusOperations(t, builds, sides, projects, corpora)
 }
 
 func (m blockManifest) readsLinkedImages() bool {
@@ -789,9 +800,10 @@ func skipsWhereTheReaderLacksTheFix(t *testing.T, builds *twoBuilds, writer, rea
 	}
 }
 
-func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) {
+type corpusDocument struct{ file, artifactID string }
+
+func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string) []corpusDocument {
 	fleet := builds.fleet(t)
-	type corpusDocument struct{ file, artifactID string }
 	files := corpusFiles(t, writer.corpus)
 	phase := time.Now()
 	created := make([]corpusDocument, len(files))
@@ -896,7 +908,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 			})
 		}
 	}) {
-		return
+		return nil
 	}
 	t.Logf("read and edited the corpus and started room sync in %s", time.Since(phase))
 	phase = time.Now()
@@ -911,6 +923,7 @@ func requireCorpusCrossesBuilds(t *testing.T, builds *twoBuilds, writer, reader 
 	}
 	t.Logf("%d corpus documents of the %s read, took an edit and kept a socket open on the %s, admitted %s by a fleet reading version %d and creating up to %d",
 		len(created), writer.name, reader.name, admittedScope(writer, reader, fleet), fleet.minVersion, fleet.maxCreatable)
+	return created
 }
 
 func requireResidentRoomTakesTheWritersEdit(t *testing.T, builds *twoBuilds, writer, reader documentSide, project string, previousRecordsRoomState bool) {
@@ -2055,4 +2068,200 @@ func uploadedDocument(body []byte) (id string, version int, err error) {
 		return "", 0, err
 	}
 	return answer.Artifact.ID, answer.Version.Number, nil
+}
+
+const corpusSQLQuery = `/* corpus_sql_observer */
+select userid::text || ':' || queryid::text || ':' || toplevel::text,
+       toplevel, calls, total_exec_time, shared_blks_hit, shared_blks_read,
+       left(regexp_replace(query, '\s+', ' ', 'g'), 600)
+  from pg_stat_statements
+ where dbid = (select oid from pg_database where datname = current_database())
+   and query not like '/* corpus_sql_observer */%'
+`
+
+type corpusSQLStatement struct {
+	query              string
+	toplevel           bool
+	calls, hits, reads int64
+	millis             float64
+}
+
+type corpusSQLSample struct {
+	statements map[string]corpusSQLStatement
+	dealloc    int64
+	statsReset string
+}
+
+func readCorpusSQL(t *testing.T, builds *twoBuilds) corpusSQLSample {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	sample := corpusSQLSample{statements: make(map[string]corpusSQLStatement)}
+	if err := builds.database.Pool.QueryRow(ctx, `/* corpus_sql_observer */
+		select dealloc, coalesce(stats_reset::text, '') from pg_stat_statements_info`).Scan(&sample.dealloc, &sample.statsReset); err != nil {
+		t.Fatalf("read corpus SQL counter state: %v", err)
+	}
+	rows, err := builds.database.Pool.Query(ctx, corpusSQLQuery)
+	if err != nil {
+		t.Fatalf("read corpus SQL statements: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var row corpusSQLStatement
+		if err := rows.Scan(&key, &row.toplevel, &row.calls, &row.millis, &row.hits, &row.reads, &row.query); err != nil {
+			t.Fatalf("scan a corpus SQL statement: %v", err)
+		}
+		sample.statements[key] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("finish reading corpus SQL statements: %v", err)
+	}
+	return sample
+}
+
+func reportCorpusSQL(t *testing.T, builds *twoBuilds, phase string, before corpusSQLSample, elapsed time.Duration, documents int) {
+	t.Helper()
+	after := readCorpusSQL(t, builds)
+	if after.dealloc != before.dealloc || after.statsReset != before.statsReset {
+		t.Fatalf("corpus SQL phase %s lost or reset statement counters", phase)
+	}
+	var changed []corpusSQLStatement
+	var topCalls int64
+	var topMillis float64
+	for key, row := range after.statements {
+		old := before.statements[key]
+		row.calls -= old.calls
+		row.millis -= old.millis
+		row.hits -= old.hits
+		row.reads -= old.reads
+		if row.calls == 0 {
+			continue
+		}
+		if row.calls < 0 || row.millis < 0 {
+			t.Fatalf("corpus SQL phase %s lost a statement counter for %q", phase, row.query)
+		}
+		if row.toplevel {
+			topCalls += row.calls
+			topMillis += row.millis
+		}
+		changed = append(changed, row)
+	}
+	if topCalls == 0 {
+		t.Fatalf("corpus SQL phase %s has no top-level calls for %d documents", phase, documents)
+	}
+	t.Logf("CORPUS SQL phase=%s documents=%d wall=%s top_calls=%d top_exec_ms=%.3f", phase, documents, elapsed, topCalls, topMillis)
+	slices.SortFunc(changed, func(a, b corpusSQLStatement) int {
+		if a.millis > b.millis {
+			return -1
+		}
+		if a.millis < b.millis {
+			return 1
+		}
+		return strings.Compare(a.query, b.query)
+	})
+	var top, nested int
+	for _, row := range changed {
+		if row.toplevel {
+			top++
+			if top > 20 {
+				continue
+			}
+		} else {
+			nested++
+			if nested > 16 {
+				continue
+			}
+		}
+		t.Logf("CORPUS SQL phase=%s top=%t calls=%d exec_ms=%.3f hits=%d reads=%d query=%q", phase, row.toplevel, row.calls, row.millis, row.hits, row.reads, row.query)
+	}
+}
+
+// Run these batches after the live assertions so their observations cannot change corpus order or timing.
+func profileCorpusOperations(t *testing.T, builds *twoBuilds, sides []documentSide, projects [2]string, corpora [2][]corpusDocument) {
+	t.Helper()
+	const samplesPerDirection = 4
+	type documentSample struct {
+		corpusDocument
+		writer, reader          documentSide
+		first, paragraph, scope string
+		markdown                string
+	}
+	fleet := builds.fleet(t)
+	var samples []documentSample
+	for i, documents := range corpora {
+		if len(documents) < samplesPerDirection {
+			t.Fatalf("corpus SQL calibration needs %d documents in direction %d, got %d", samplesPerDirection, i, len(documents))
+		}
+		writer, reader := sides[i], sides[1-i]
+		for slot := range samplesPerDirection {
+			document := documents[slot*(len(documents)-1)/(samplesPerDirection-1)]
+			markdown, err := os.ReadFile(filepath.Join(writer.corpus, document.file))
+			if err != nil {
+				t.Fatalf("read the corpus SQL sample %s: %v", document.file, err)
+			}
+			samples = append(samples, documentSample{
+				corpusDocument: document, writer: writer, reader: reader,
+				paragraph: "Statement profiling appends a paragraph on the " + reader.name + ".",
+				scope:     admittedScope(writer, reader, fleet), markdown: string(markdown),
+			})
+		}
+	}
+	measure := func(t *testing.T, phase string, work func()) {
+		before := readCorpusSQL(t, builds)
+		started := time.Now()
+		work()
+		reportCorpusSQL(t, builds, phase, before, time.Since(started), len(samples))
+	}
+	measure(t, "read", func() {
+		for i := range samples {
+			sample := &samples[i]
+			sample.first = sample.writer.process.documentText(t, sample.artifactID)
+			sample.reader.process.documentText(t, sample.artifactID)
+		}
+	})
+	measure(t, "edit", func() {
+		for _, sample := range samples {
+			appendParagraph(t, sample.reader.process, sample.artifactID, sample.paragraph)
+		}
+	})
+	measure(t, "read_after_edit", func() {
+		for _, sample := range samples {
+			if got, want := sample.writer.process.documentText(t, sample.artifactID), withParagraph(sample.first, sample.paragraph); got != want {
+				t.Fatalf("corpus SQL sample %s after edit rendered %q, want %q", sample.file, got, want)
+			}
+		}
+	})
+	t.Run("corpus SQL socket sample", func(t *testing.T) {
+		measure(t, "socket", func() {
+			var sockets []*documentSocket
+			for _, sample := range samples {
+				socket := openDocumentSocket(t, sample.reader.process, sample.artifactID, sample.writer.page)
+				if socket.scope != sample.scope {
+					t.Fatalf("corpus SQL sample %s socket scope %q, want %q", sample.file, socket.scope, sample.scope)
+				}
+				socket.askRoomForState(t)
+				sockets = append(sockets, socket)
+			}
+			for _, socket := range sockets {
+				socket.awaitRoomAnswer(t)
+				if socket.closed() {
+					t.Fatalf("corpus SQL sample socket %s closed after sync: %v", socket.artifactID, socket.endErr)
+				}
+			}
+		})
+	})
+	var artifacts [2]string
+	for i, side := range sides {
+		holder := createExcerptIssue(t, side.process, projects[i], "Corpus SQL profile uploads")
+		artifacts[i] = "/api/v1/issues/" + holder + "/artifacts"
+	}
+	measure(t, "upload", func() {
+		for i, sample := range samples {
+			id, version := uploadText(t, sample.writer.process, artifacts[i/samplesPerDirection], fmt.Sprintf("profile-%d.md", i), sample.markdown, nil)
+			if id == "" || version != 1 {
+				t.Fatalf("corpus SQL sample %s upload created %q at version %d, want a document at version 1", sample.file, id, version)
+			}
+		}
+	})
 }
