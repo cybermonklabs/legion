@@ -2519,6 +2519,7 @@ func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.
 		q.work.log.Info("workflow: took a stop from Dispatch's current facts, which no delivered event applied",
 			"issue", snapshot.Issue, "revision", fact.Seq, "status", snapshot.Status, "labeled", snapshot.Labeled, "actor", change.Actor)
 	}
+	scan.waiting = nil
 	if _, err := q.applyTaskLifecycle(ctx, snapshot, hint, change, fact, false); err != nil {
 		return false, err
 	}
