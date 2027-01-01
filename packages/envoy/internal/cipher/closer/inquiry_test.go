@@ -118,6 +118,22 @@ func TestSessionObservationNeverCuts(t *testing.T) {
 		after, _ := d.questions()
 		require.Equal(t, before+1, after, "servers that owe no answer were asked")
 	})
+	t.Run("the-responder-report-leaves-inquiry-servers-unchanged", func(t *testing.T) {
+		t.Parallel()
+		d := startDoor(t, h, eachTwice(h))
+		c, seen := startCloser(t, h, d, patient(t), h.names)
+		awaitHeld(t, c)
+		session := h.connect(t, "n3", login{name: "session/report-only", labels: []string{otherPath}})
+		before, _ := d.questions()
+		inquiry := Inquiry{Look: "a", Question: 1, Session: "report-only", Servers: []string{"n2"}}
+		report, err := c.LookAtAllServers(testwait.Context(t), nil, inquiry)
+		require.NoError(t, err)
+		require.Empty(t, report.Silent)
+		after, _ := d.questions()
+		require.Equal(t, before+len(h.names), after, "the report did not obtain a whole list from each server")
+		require.Equal(t, []Reply{{"a", 1, "n2", false}}, sortedReplies(report))
+		requireStanding(t, seen, session)
+	})
 	t.Run("a-part-of-a-list-shows-a-connection-and-never-that-there-is-none", func(t *testing.T) {
 		t.Parallel()
 		d := startDoor(t, h, eachTwice(h))
