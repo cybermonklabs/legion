@@ -2087,6 +2087,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
         })
       );
     const viewport = page.viewportSize();
+    const scrolled = await page.evaluate(() => window.scrollY);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ height: 900, width });
       for (const font of [16, 32]) {
@@ -2107,6 +2108,7 @@ test("clearing a conversation's New mark moves no card @phone", async ({ browser
     }
     await setDefaultFont(page, 16);
     if (viewport !== null) await page.setViewportSize(viewport);
+    await page.evaluate((top) => window.scrollTo(0, top), scrolled);
     const boxes = () =>
       turns.evaluate((list) => {
         const origin = list.getBoundingClientRect().top;
