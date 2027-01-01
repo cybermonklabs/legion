@@ -88,6 +88,8 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 		{"one, for a check with another rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x')) not valid`, ""},
 		{"one, for a check with the same rule", `set local lock_timeout = '3s'; alter table comments drop constraint a_known; alter table comments add constraint a_known check (a in ('x', 'y'))`, "stops the reads of comments and leaves it as it was"},
 		{"a view, 3 s", `set local lock_timeout = '3s'; alter view seen set (security_invoker = on)`, ""},
+		{"a view's new predicate, 3 s", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet where a <> ''`, ""},
+		{"a view replaced as it was", `set local lock_timeout = '3s'; create or replace view seen as select a from quiet`, "stops the reads of seen and leaves it as it was"},
 		{"one, the runner's 5 s", `alter table comments add column b text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded too late", `alter table comments add column b text; set local lock_timeout = '3s'; alter table comments add column c text`, "asks for comments under a lock_timeout of 5s"},
 		{"one, bounded after its lock", `create policy p on comments using (true); set local lock_timeout = '3s'`, "asks for comments under a lock_timeout of 5s"},
