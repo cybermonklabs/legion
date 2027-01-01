@@ -500,6 +500,8 @@ func namingEventsOf(t *testing.T, f *testserver.SightFixture) []namingEvent {
 	t.Helper()
 	const title, seen, failed = "The title of a hidden agent's session", "session-in-seen-0001", `"the delivery failed"`
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, f.Seen.Key)
+	apitest.SeedExec(t, f.Rig.Database, "the visible agent is the limited member's own", `insert into agent_sessions (id, person) values ($1, $2)
+		on conflict (id) do update set person = excluded.person`, seen, apitest.SightRestricted)
 	for session, person := range map[string]string{seen: apitest.SightOutsider, f.HiddenSession: apitest.SightControl} {
 		apitest.SeedExec(t, f.Rig.Database, "tie "+session+" to its owner", `insert into session_owners (session_id, login) values ($1, $2)`, session, person)
 	}
@@ -695,8 +697,6 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 			event.check(t, past+" as "+unseen[0].name, then[event.id], false)
 		}
 	}
-	apitest.SeedExec(t, f.Rig.Database, "the visible agent is the limited member's own", `insert into agent_sessions (id, person) values ('session-in-seen-0001', $1)
-		on conflict (id) do update set person = excluded.person`, apitest.SightRestricted)
 	require(personReader(t, apitest.SightRestricted), false)
 	require(personReader(t, apitest.SightControl), true)
 	require(agentReader(t, f, f.Hidden.Key), true)
