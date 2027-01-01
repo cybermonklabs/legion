@@ -876,14 +876,19 @@ merged, the default branch's head must still be the commit of that merge; the st
 landed, and with any other head it does not count as landed.
 
 After each merge the bot compares the tree of that squash with the tree of the staging's commit for
-the same pull request. After a member left, the default branch never holds those trees. The bot then
-builds the later member's tested head on the same parent as the merge, pushes nothing, and compares
-the two trees. A difference stops nothing: the bot logs the error
+the same pull request.
+After a member left, or after the default branch moved outside the bot,
+the default branch no longer holds those trees.
+The bot then builds the later member's tested head on the same parent as the merge, pushes nothing,
+and compares the two trees.
+A difference stops nothing: the bot logs the error
 `dispatch: merge bot: a merge gave an untested tree`, tells that pull request's issue, and merges the
-rest of the group. One different tree makes the trees of the later merges different too. So after it
-the bot compares each later merge as after a departure, by its own change, and reports each one that
-differs. It does so too after a merge that it could not compare yet. Where GitHub merged only the lower
-layers of a stack, the bot compares those layers too. The comparison holds no merge
+rest of the group.
+A difference does not change how the bot compares the later merges:
+it still compares each of them with its staging commit,
+so a later merge that gives its tested tree again is not reported.
+Where GitHub merged only the lower layers of a stack, the bot compares those layers too.
+The comparison holds no merge
 and no landing. Each staging step makes the comparisons that are owed, also after their landing
 ended. One minute after a comparison that failed, the bot tries again, and first takes the merges that
 it did not try the last time. It gives up on a merge that it could not compare for 24 hours.

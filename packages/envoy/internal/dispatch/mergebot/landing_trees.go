@@ -74,7 +74,7 @@ func (b *Bot) compareStaging(ctx context.Context, store LandStore, reads LandRea
 
 func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, turn func(commit string) bool) error {
 	var failed error
-	differs, known := false, map[string]string{}
+	known := map[string]string{}
 	for _, a := range merges {
 		for _, layer := range a.Layers {
 			if a.givesMerges() && layer.Commit != "" && layer.TestedTree != "" {
@@ -82,6 +82,7 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, 
 			}
 		}
 	}
+	moved, prev, chain := false, l.s.BaseSHA, map[string]bool{}
 	for _, a := range merges {
 		if !a.givesMerges() {
 			continue
@@ -89,27 +90,28 @@ func (l *landing) compareTestedTrees(ctx context.Context, merges []MergeAction, 
 		layers, compared := slices.Clone(a.Layers), false
 		for i := range layers {
 			layer := &layers[i]
+			if layer.Commit != "" && !chain[layer.Commit] {
+				chain[layer.Commit] = true
+				moved = moved || layer.Parent != "" && layer.Parent != prev
+				prev = layer.Commit
+			}
 			if layer.Tree == "" || layer.Parent == "" {
 				continue
 			}
 			tested := cmp.Or(layer.TestedTree, known[layer.Commit])
-			if tested == "" {
-				if !turn(layer.Commit) {
-					differs = true
-					continue
-				}
-				tree, err := l.testedTree(ctx, *layer, differs)
-				if err != nil {
-					failed, differs = errors.Join(failed, err), true
-					continue
-				}
-				layer.TestedTree, tested, compared = tree, tree, true
-				if layer.Tree != tree {
-					l.untestedTree(*layer)
-				}
+			if tested != "" || !turn(layer.Commit) {
+				continue
 			}
-			known[layer.Commit] = tested
-			differs = differs || layer.Tree != tested
+			tree, err := l.testedTree(ctx, *layer, moved)
+			if err != nil {
+				failed = errors.Join(failed, err)
+				continue
+			}
+			layer.TestedTree, compared = tree, true
+			known[layer.Commit] = tree
+			if layer.Tree != tree {
+				l.untestedTree(*layer)
+			}
 		}
 		if compared {
 			failed = errors.Join(failed, l.recordTestedTrees(ctx, a.ID, layers))
@@ -124,12 +126,12 @@ func (l *landing) recordTestedTrees(ctx context.Context, id int64, layers []Merg
 	return l.store.RecordTestedTrees(ctx, id, layers)
 }
 
-func (l *landing) testedTree(ctx context.Context, merged MergeLayer, differs bool) (string, error) {
+func (l *landing) testedTree(ctx context.Context, merged MergeLayer, moved bool) (string, error) {
 	at := slices.IndexFunc(l.s.Members, func(m Member) bool { return m.Number == merged.Number })
 	if at < 0 || at >= len(l.s.Commits) {
 		return "", fmt.Errorf("the staging holds no commit of #%d", merged.Number)
 	}
-	if differs || slices.ContainsFunc(l.s.Members[:at], l.left) {
+	if moved || slices.ContainsFunc(l.s.Members[:at], l.left) {
 		return l.changeOn(ctx, l.s.Members[at], merged.Parent)
 	}
 	if at == len(l.s.Members)-1 && l.s.Tree != "" {
