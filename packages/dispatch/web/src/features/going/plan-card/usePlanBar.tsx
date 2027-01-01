@@ -93,6 +93,7 @@ import {
   BOUND_CODES,
   failureKept,
   GONE_ONE,
+  phaseOf,
   RECONNECTING_WORDS,
   type Run,
   type RunLocal,
@@ -1422,14 +1423,26 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       async (made) => {
         if (!ticket.cancelled) return undefined;
         const ended = await stopChangeRun(made.id, input.login).then(
-          () => true,
-          () => false
+          (run) => ({ run }),
+          () => undefined
         );
-        if (!ended) {
+        if (ended === undefined) {
           if (input.login !== undefined) {
             keepRun({ earlier, facts: card.facts, id: made.id, login: input.login, place, typed });
           }
           stopLost();
+          return made.id;
+        }
+        const now = shownNow.current;
+        const changed = ended.run !== undefined && phaseOf(ended.run).phase === "result";
+        if (changed && mounted.current && now?.ticket === ticket && now.stopped) {
+          ticket.cancelled = false;
+          if (input.login !== undefined) {
+            keepRun({ earlier, facts: card.facts, id: made.id, login: input.login, place, typed });
+          }
+          setShown((current) =>
+            current?.ticket === ticket ? { ...current, id: made.id, stopped: false } : current
+          );
         }
         return made.id;
       },
