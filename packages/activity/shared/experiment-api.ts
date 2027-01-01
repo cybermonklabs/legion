@@ -297,7 +297,7 @@ const roleSchema = withReasons(
  * One count of the experiment's grader over the window, read from the experiment's own MLflow
  * record (the recorder's copy of the grade store), never counted by this tool. Each reading of the
  * record is one push. `start` is the count at the newest reading in the seven days before the
- * window, or, when those days hold none, at the window's oldest graded reading while the window
+ * window, or, when those days hold none, at the window's oldest reading while the window
  * holds two or more. `end` is the count at the window's newest reading. An endpoint reading that
  * does not hold the count leaves it null, and no older reading stands in for it. `from` and
  * `through` are the times of known endpoints. `added` is `end` minus `start`, and is negative when

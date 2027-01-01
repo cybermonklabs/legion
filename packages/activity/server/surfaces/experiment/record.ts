@@ -645,20 +645,17 @@ function unknownCounts(reason: string): Experiment["proofs"] {
   };
 }
 
-/** Whether CI graded a reading's push: the recorder marks a push it did not grade `ci.not_graded` 1. */
-const graded = (reading: Reading) => reading.values["ci.not_graded"] !== 1;
-
 /**
  * One grader count over `[from, to)` from one run's readings, by the endpoint rule of the CI grades
  * (`readMeasure` in graded.ts). Each reading is one push, whatever it holds. `start` is the newest
  * push in the seven days before the window; only where those days hold none does the window's
- * oldest graded push start the change, and then only while the window holds two or more graded
- * pushes. `end` is the window's newest push. An endpoint push that does not hold the count leaves
- * `added` unknown with the reason, and no older push stands in for it, so a push the grader did
- * not count is never read as no change. A missing endpoint leaves it unknown too, never 0. A push
- * that CI has not graded yet has no reading until the recorder writes its grade at the push's
- * time, so a read can miss it. `readAt` is the record's last read where the window runs past it:
- * the reason then says that grades after that read are not in the count.
+ * oldest push start the change, and then only while the window holds two or more pushes. `end` is
+ * the window's newest push. An endpoint push that does not hold the count, such as one CI did not
+ * grade (`ci.not_graded`), leaves `added` unknown with the reason, and no other push stands in for
+ * it, so a push the grader did not count is never read as no change. A missing endpoint leaves it
+ * unknown too, never 0. A push that CI has not graded yet has no reading until the recorder writes
+ * its grade at the push's time, so a read can miss it. `readAt` is the record's last read where
+ * the window runs past it: the reason then says that grades after that read are not in the count.
  */
 function graderCountOf(
   kind: Kind,
@@ -671,8 +668,7 @@ function graderCountOf(
   const prior = pushes.filter(({ at }) => at >= from - gradeBaselineMs && at < from).at(-1);
   const inWindow = pushes.filter(({ at }) => at >= from && at < to);
   const newest = inWindow.at(-1);
-  const gradedInWindow = inWindow.filter(graded);
-  const first = prior ?? (gradedInWindow.length > 1 ? gradedInWindow[0] : undefined);
+  const first = prior ?? (inWindow.length > 1 ? inWindow[0] : undefined);
   const what = countWords[kind];
   const start = first === undefined ? null : gradedValue(kind, first.values);
   const end = newest === undefined ? null : gradedValue(kind, newest.values);
@@ -683,12 +679,12 @@ function graderCountOf(
       : end === null
         ? `the window's newest reading of the record, at ${iso(newest.at)}, does not hold ${what}, and no older reading stands in for it`
         : first === undefined
-          ? `no reading of the record is in the seven days before the window, and the window holds fewer than two graded readings that could start the change, so the change over the window is not known`
+          ? `no reading of the record is in the seven days before the window, and the window holds fewer than two readings that could start the change, so the change over the window is not known`
           : start !== null
             ? null
             : first === prior
               ? `the newest reading of the record in the seven days before the window, at ${iso(first.at)}, does not hold ${what}, and no older reading stands in for it`
-              : `the window's oldest graded reading of the record, at ${iso(first.at)}, does not hold ${what}`;
+              : `the window's oldest reading of the record, at ${iso(first.at)}, does not hold ${what}, and no other reading stands in for it`;
   const last = end === null ? undefined : newest;
   const total = last?.values[kind === "points" ? "total.points" : "total.functions"];
   const count: GraderCount = {

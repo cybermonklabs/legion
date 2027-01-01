@@ -92,7 +92,7 @@ const recordSchema = z.strictObject({
  * `start` and `end` are the record's readings of the count at `from` and `through`, and `added` is
  * `end` minus `start`, negative when the grader counts fewer at the end. `coversWindow` is true
  * when `start` is the newest reading in the seven days before the window, and false when the
- * window's oldest graded reading starts it. `total` is the release's denominator at `through`. An
+ * window's oldest reading starts it. `total` is the release's denominator at `through`. An
  * endpoint reading that does not hold the count leaves the count null with its reason, and no
  * older reading stands in for it; a count with no reading to start or end from is null with its
  * reason too, and a reason beside a known count says what it may miss.

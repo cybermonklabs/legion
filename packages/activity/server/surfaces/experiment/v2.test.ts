@@ -523,7 +523,7 @@ test("an item answers a window wholly outside the read model at 200, each number
         points: {
           end: points,
           added: null,
-          reason: expect.stringContaining("fewer than two graded readings"),
+          reason: expect.stringContaining("fewer than two readings"),
         },
         functions: { end: null, added: null, reason: expect.any(String) },
       },

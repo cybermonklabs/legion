@@ -506,9 +506,69 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     }
   );
 
-  test("a push a millisecond older than the seven days before the window starts neither store's count", async () => {
+  // With no push in the seven days before the window, both stores start from the window's oldest
+  // push, and neither lets a later push stand in where CI did not grade it.
+  test.each([
+    ["the window's oldest push", "oldest-in", null],
+    ["no push (control)", "", 9],
+  ])(
+    "with no push before the window and CI not grading %s, the grades and the record agree on the points",
+    async (_, ungraded, expected) => {
+      const pushes: [string, number, number][] = [
+        ["oldest-in", day.from + hour, 8],
+        ["first-in", day.from + 2 * hour, 12],
+        ["last-in", day.from + 9 * hour, 17],
+      ];
+      using model = provedRouteModel();
+      await publish(
+        model.db,
+        standIn(
+          listed(
+            pushes.map(([commit, at, points]) => ({
+              ...grade(commit, at, 100, points),
+              ...(commit === ungraded ? { evidence: { build: "ok", collector: "missing" } } : {}),
+            }))
+          )
+        )
+      );
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings: pushes.map(([commit, at, points], index) => ({
+          at,
+          step: index + 1,
+          values: Object.fromEntries(
+            commit === ungraded
+              ? [
+                  ["checked.built.functions", 100],
+                  ["ci.not_graded", 1],
+                ]
+              : [
+                  ["checked.points", points],
+                  ["checked.built.functions", 100],
+                ]
+          ),
+        })),
+        observedAt: observe,
+      });
+      const { status, item } = await served(model);
+      expect(status).toBe(200);
+      const graded = item?.grades.measures[0]?.added?.points ?? null;
+      expect([graded, item?.proofs.points.added]).toEqual([expected, expected]);
+    }
+  );
+
+  test.each([
+    [
+      "a push a millisecond older than the seven days before the window starts neither",
+      week + 1,
+      5,
+      false,
+    ],
+    ["a push exactly seven days before the window starts both", week, 14, true],
+  ])("%s store's count", async (_, age, expected, covers) => {
     const pushes: [string, number, number][] = [
-      ["ancient", day.from - week - 1, 3],
+      ["ancient", day.from - age, 3],
       ["first-in", day.from + 2 * hour, 12],
       ["last-in", day.from + 9 * hour, 17],
     ];
@@ -531,8 +591,43 @@ describe("the Experiment route's grades, whatever a kept read model holds", () =
     expect(status).toBe(200);
     const graded = item?.grades.measures[0]?.added;
     const recorded = item?.proofs.points;
-    expect([graded?.points, recorded?.added]).toEqual([5, 5]);
-    expect([graded?.covers_window, recorded?.covers_window]).toEqual([false, false]);
+    expect([graded?.points, recorded?.added]).toEqual([expected, expected]);
+    expect([graded?.covers_window, recorded?.covers_window]).toEqual([covers, covers]);
+  });
+
+  test("a stored push that holds only a push mark ends the record's count, and the record never shows a mark", async () => {
+    const stored = (marked: boolean) => [
+      { at: day.from - 6 * hour, step: 1, values: { "checked.points": 10 } },
+      { at: day.from + 2 * hour, step: 2, values: { "checked.points": 12 } },
+      ...(marked
+        ? [
+            { at: day.from + 5 * hour, step: 3, values: { "sample.revision12": 0xabc } },
+            { at: day.from + 9 * hour, step: 4, values: { "ci.not_graded": 1 } },
+          ]
+        : []),
+    ];
+    const serve = async (marked: boolean) => {
+      using model = provedRouteModel();
+      recordStored(model, {
+        experiment: `${project}/experiment:${launch}`,
+        recordExperiment: launch,
+        readings: stored(marked),
+        observedAt: observe,
+      });
+      const { status, item } = await served(model);
+      expect(status).toBe(200);
+      return item;
+    };
+    const marked = await serve(true);
+    expect(marked?.proofs.points).toMatchObject({ end: null, added: null });
+    expect(marked?.proofs.points.reason).toContain(
+      `the window's newest reading of the record, at ${new Date(day.from + 9 * hour).toISOString()}, does not hold`
+    );
+    const shown = JSON.stringify(marked?.record);
+    expect(shown).not.toContain("ci.not_graded");
+    expect(shown).not.toContain("sample.revision12");
+    // Control: without the two marked pushes, the count ends at the graded one.
+    expect((await serve(false))?.proofs.points.added).toBe(2);
   });
 
   test("passes each grade reason the projection sends through verbatim", async () => {
