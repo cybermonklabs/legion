@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -40,6 +41,12 @@ var sessionMoveStatement = sync.OnceValue(func() string {
 var sessionTieLocks = sync.OnceValue(func() []recordedStatement {
 	var sent statementRecorder
 	_ = access.LockSessionTieForTest(context.Background(), &sent, recordedSession, recordedPerson)
+	return sent.batch
+})
+
+var fenceStepStatements = sync.OnceValue(func() []recordedStatement {
+	var sent statementRecorder
+	_ = legion.TransactionStep(recordedProject, 0, nil, legion.StepHooks{})(context.Background(), recordedTx{sent: &sent})
 	return sent.batch
 })
 
@@ -78,6 +85,15 @@ func (sent *statementRecorder) SendBatch(_ context.Context, batch *pgx.Batch) pg
 		sent.batch = append(sent.batch, recordedStatement{apitest.NormalizedStatement(queued.SQL), queued.Arguments})
 	}
 	return apitest.ErrorBatch{Err: pgx.ErrNoRows}
+}
+
+type recordedTx struct {
+	pgx.Tx
+	sent *statementRecorder
+}
+
+func (tx recordedTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
+	return tx.sent.SendBatch(ctx, batch)
 }
 
 type capabilityCaller struct {
@@ -226,13 +242,7 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 	}
 	expected := append([]recordedStatement{{sql: begin}}, record...)
 	if caller.borrowingProject != "" {
-		expected = append(expected,
-			recordedStatement{sql: apitest.NormalizedStatement(store.SaveStatementTimeout)},
-			recordedStatement{sql: apitest.NormalizedStatement(store.LiftDefaultStatementTimeout)},
-			recordedStatement{apitest.FenceStepGateStatement, []any{nil, recordedProject}},
-			recordedStatement{sql: apitest.NormalizedStatement(store.RestoreStatementTimeout)},
-			recordedStatement{apitest.FenceStepReadStatement, []any{recordedProject}},
-		)
+		expected = append(expected, fenceStepStatements()...)
 	}
 	expected = append(expected, recordedStatement{sql: "commit"})
 	next, previous := 0, ""

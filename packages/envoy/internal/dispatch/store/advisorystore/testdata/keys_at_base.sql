@@ -873,4 +873,11 @@ select pg_advisory_xact_lock(0x46454E43, hashtext(:'project'::text)) \g /dev/nul
 \echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)'
 select 'legion-fence-gate', 'exclusive', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
 rollback;
+-- 316a5f91 internal/dispatch/legion/fence.go:42,159, a daemon write's shared take of its project's
+-- gate in the step before its commit
+begin;
+select pg_advisory_xact_lock_shared(0x46454E43, hashtext(:'project'::text)) \g /dev/null
+\echo '# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,159)'
+select 'legion-fence-gate', 'shared', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
 \endif

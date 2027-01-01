@@ -1,22 +1,22 @@
 # go-raise-reads-before-gate: RaiseFence reads the fence before it takes the gate, so a raise queued behind a raise that moves the fence writes over it or fails, which violates fenceCodeAgrees.
 --- a/packages/envoy/internal/dispatch/legion/fence.go
 +++ b/packages/envoy/internal/dispatch/legion/fence.go
-@@ -322,14 +322,14 @@
+@@ -331,14 +331,14 @@
  	if len(earlier) > 0 {
  		return RaiseResult{Fence: read}, &FenceNotCheckedError{Project: project, Epoch: epoch, Processes: earlier}
  	}
-+	fence, err := ReadFence(ctx, tx, project)
-+	if err != nil {
-+		return failed(err)
-+	}
- 	if err := store.ExecLockWait(ctx, tx, raiseGate, FenceGateNamespace, project); err != nil {
- 		return failed(fmt.Errorf("take the fence's gate: %w", err))
- 	}
- 	hooks.afterGate()
--	fence, err := ReadFence(ctx, tx, project)
--	if err != nil {
--		return failed(err)
+-	if _, err := advisorystore.LockLegionFenceGate(project).Exec(ctx, tx); err != nil {
+-		return failed(fmt.Errorf("take the fence's gate: %w", err))
 -	}
+-	hooks.afterGate()
+ 	fence, err := ReadFence(ctx, tx, project)
+ 	if err != nil {
+ 		return failed(err)
+ 	}
++	if _, err := advisorystore.LockLegionFenceGate(project).Exec(ctx, tx); err != nil {
++		return failed(fmt.Errorf("take the fence's gate: %w", err))
++	}
++	hooks.afterGate()
  	raised := epoch > fence.Epoch
  	if raised {
  		var raisedAt time.Time

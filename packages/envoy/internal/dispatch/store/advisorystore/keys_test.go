@@ -367,6 +367,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &LegionFenceActivation:
 		return LockLegionFenceActivation()
 	case &LegionFenceGate:
+		if mode == Shared {
+			return LockLegionFenceGateIfWrote(in["project"])
+		}
 		return LockLegionFenceGate(in["project"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
@@ -509,7 +512,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	var take Take
 	switch {
 	case function == "legion_fence_activation":
-		_, err = q.Exec(ctx, triggerFunctionTake(t, "20261202165325_legion_fences", function, `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, ""))
+		_, err = q.Exec(ctx, `insert into public.server_processes (instance, owner_lock_protocol, schema_version) values (gen_random_uuid(), 1, 25)`)
 		must(t, err)
 	case function == "events_row_security_stamp":
 		statement := triggerFunctionTake(t, "20261230165500_node_changed_event_keys", function, `perform (pg_advisory_xact_lock_shared\(1397052243, .*\));`, "(t.payload ->> 'session_id')")
@@ -525,6 +528,10 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, statement.Mode), want.input["kind"], want.input["id"])
 		must(t, err)
 	default:
+		if row == &LegionFenceGate && statement.Mode == Shared {
+			_, err = q.Exec(ctx, `select txid_current()`)
+			must(t, err)
+		}
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
 		case take.owners:

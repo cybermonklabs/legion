@@ -181,6 +181,9 @@ The registry times no take that goes through `store`.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
 
+- `legion-fence-gate`: a daemon write's step before its commit takes it shared only where its transaction wrote at read committed (`LockLegionFenceGateIfWrote`, through `legion.TransactionStep`), in a batch beside its read of the fence.
+  Where it takes nothing, its statement answers no row, so the take answers no clock, observes no wait and records no hold and no take.
+
 - `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
 ## Timing a take in a batch

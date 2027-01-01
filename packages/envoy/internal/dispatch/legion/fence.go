@@ -156,15 +156,9 @@ func ReadFence(ctx context.Context, db store.Queryer, project string) (Fence, er
 	return fence, nil
 }
 
-const (
-	fenceStepGate = `
-		select state.wrote, state.isolation,
-			(case when state.wrote and state.isolation = 'read committed'
-				then pg_advisory_xact_lock_shared($1, hashtext($2::text)) end) is not null as gated
-		from (select txid_current_if_assigned() is not null as wrote,
-			current_setting('transaction_isolation') as isolation) as state`
-	fenceStepRead = `select coalesce((select epoch from legion_fences where project_key = $1), 0)`
-)
+const fenceStepRead = `
+	select txid_current_if_assigned() is not null, current_setting('transaction_isolation'),
+		coalesce((select epoch from legion_fences where project_key = $1), 0)`
 
 // The outcomes TransactionStep counts a transaction that wrote by, as the API's counter of the
 // fence's checks names them under check="transaction"; the API's first check counts OutcomePassed
@@ -192,8 +186,9 @@ const (
 //     count with that refusal, whose project, epoch and fence the API's refusal line names;
 //   - at or above it, it is counted OutcomePassed.
 //
-// The wait for the gate lifts the session's default statement_timeout and keeps any bound the
-// transaction set of its own (store.QueueLockWait).
+// The gate is the registry's take (advisorystore.LockLegionFenceGateIfWrote), which takes it only in
+// a transaction that wrote at read committed and records no take in any other. Its wait lifts the
+// session's default statement_timeout and keeps any bound the transaction set of its own.
 //
 // A refusal rolls the transaction back before its COMMIT (store.BeforeCommitError). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
@@ -211,20 +206,27 @@ func TransactionStep(project string, epoch int64, count func(outcome string, sta
 		var wrote, gated bool
 		var isolation string
 		var fence int64
-		batch := &store.LockBatch{}
-		store.QueueLockWait(batch, "", fenceStepGate, FenceGateNamespace, project).QueryRow(func(row pgx.Row) error {
-			if err := row.Scan(&wrote, &isolation, &gated); err != nil {
+		batch := &pgx.Batch{}
+		gate := advisorystore.LockLegionFenceGateIfWrote(project)
+		sql, args := gate.SQL()
+		taken := batch.Queue(sql, args...)
+		taken.Fn = func(results pgx.BatchResults) error {
+			tag, err := results.Exec()
+			if err != nil {
 				return fmt.Errorf("take the Legion fence's gate of %s: %w", project, err)
 			}
+			gated = tag.RowsAffected() == 1
 			return nil
-		})
+		}
+		var locks advisorystore.Batch
+		locks.Track(taken, gate)
 		batch.Queue(fenceStepRead, project).QueryRow(func(row pgx.Row) error {
-			if err := row.Scan(&fence); err != nil {
+			if err := row.Scan(&wrote, &isolation, &fence); err != nil {
 				return fmt.Errorf("read the Legion fence of %s: %w", project, err)
 			}
 			return nil
 		})
-		if err := store.SendBatch(ctx, tx, batch); err != nil {
+		if err := locks.Send(ctx, tx, batch).Close(); err != nil {
 			return fmt.Errorf("check the Legion fence of %s: %w", project, err)
 		}
 		switch {

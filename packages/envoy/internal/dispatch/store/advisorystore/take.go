@@ -671,6 +671,14 @@ func LockLegionFenceGate(project string) Take {
 	return take(&LegionFenceGate, Exclusive, Transaction, project, FenceGateNamespace, project)
 }
 
+// LockLegionFenceGateIfWrote takes project's Legion fence gate shared where its transaction wrote
+// at read committed, as a daemon write's step before its commit does (legion.TransactionStep). Its
+// statement answers one row where it took the gate, and no row where it did not: that take
+// observes no wait and records no hold and no take.
+func LockLegionFenceGateIfWrote(project string) Take {
+	return take(&LegionFenceGate, Shared, Transaction, project, FenceGateNamespace, project)
+}
+
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements
 // around its wait (lockwait.go), and is timed on the server's clock as a batch's take is
 // (Batch.Send); a statement of the caller's that embeds a take that is not a try (Embed) goes out

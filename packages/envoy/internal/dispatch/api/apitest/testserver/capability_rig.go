@@ -323,11 +323,13 @@ func (rig CapabilityRig) BorrowedCheckFaults(t *testing.T, class apitest.Credent
 			return start + found
 		}
 		_, _, use := store.SessionUseStatementsForTest()
+		step := fenceStepStatements()
+		stepEnd := step[len(step)-1].sql
 		fence := after(0, apitest.FenceReadStatement)
 		used := after(fence, apitest.NormalizedStatement(use))
-		usedStep := after(used, apitest.FenceStepReadStatement)
+		usedStep := after(used, stepEnd)
 		tied := after(usedStep, apitest.SessionTieWriteStatement)
-		tiedStep := after(tied, apitest.FenceStepReadStatement)
+		tiedStep := after(tied, stepEnd)
 		judge := func(change, borrowingProject string, statements []apitest.RequestTraceStatement, sent []storetest.SentStatement) {
 			caller := caller
 			caller.borrowingProject = borrowingProject

@@ -339,6 +339,8 @@ const (
 	searchUpkeepRecountTry = `select pg_try_advisory_xact_lock(hashtext('search-upkeep-recount'))`
 	fenceActivationShared  = `select pg_advisory_xact_lock_shared($1, $2)`
 	fenceGateExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
+	fenceGateIfWrote       = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))
+		where txid_current_if_assigned() is not null and current_setting('transaction_isolation') = 'read committed'`
 )
 
 const (
@@ -614,11 +616,11 @@ var (
 	}
 	LegionFenceGate = Row{
 		Name: "legion-fence-gate", Key: pair(literal(int64(FenceGateNamespace)), hashInput("")),
-		Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One project's Legion fence: a raise to a higher epoch holds it exclusive while it reads and writes the fence (legion.RaiseFence), so it waits for each daemon write that passed its check under an older epoch. Each daemon write's transaction that wrote holds it shared from its step before its commit (legion.TransactionStep), which takes it conditionally in the statement that reads whether the transaction wrote, beside the read of the fence: the registry neither takes nor times that hold, since a take of its own would add a round trip to the commit of every daemon write.",
+		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One project's Legion fence: a raise to a higher epoch holds it exclusive while it reads and writes the fence (legion.RaiseFence), so it waits for each daemon write that passed its check under an older epoch. Each daemon write's transaction that wrote at read committed holds it shared from its step before its commit (legion.TransactionStep), whose take takes it only in such a transaction, and in any other answers no row and records no take.",
 		ChanceMeeting: chance32 + " Two projects whose keys share a gate share their raises' waits and their writers' holds.",
 		KeyCapturedAt: "316a5f91",
-		Statements:    []Statement{{Exclusive, Transaction, fenceGateExclusive}},
+		Statements:    []Statement{{Exclusive, Transaction, fenceGateExclusive}, {Shared, Transaction, fenceGateIfWrote}},
 	}
 	BuildAnnounce = Row{
 		Name: "build-announce", Key: single(literal(BuildAnnounceKey)), Modes: Tried, Scopes: Transaction | Session, Extent: Deployment,

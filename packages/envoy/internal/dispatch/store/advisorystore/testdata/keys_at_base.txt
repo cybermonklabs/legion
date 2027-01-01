@@ -197,3 +197,5 @@ legion-fence-activation|shared|transaction||advisory|1178947137|0|2|ShareLock
 legion-fence-activation|exclusive|transaction||advisory|1178947137|0|2|ExclusiveLock
 # captured at 316a5f91 (internal/dispatch/legion/fence.go:42,281,352)
 legion-fence-gate|exclusive|transaction|project=ACME|advisory|1178947139|3154950384|2|ExclusiveLock
+# captured at 316a5f91 (internal/dispatch/legion/fence.go:42,159)
+legion-fence-gate|shared|transaction|project=ACME|advisory|1178947139|3154950384|2|ShareLock
