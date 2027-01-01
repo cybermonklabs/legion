@@ -65,11 +65,11 @@ func plantEvents(t *testing.T, f *testserver.SightFixture, events []plantedEvent
 }
 
 func plantedEventLists(event plantedEvent) []string {
+	owner, parameter := "/issues/"+event.issue, "issue="+event.issue
 	if event.document != "" {
-		return []string{"/api/v1/artifacts/" + event.document + "/events?after=999", "/api/v2/artifacts/" + event.document + "/events?after=999"}
+		owner, parameter = "/artifacts/"+event.document, "artifact="+event.document
 	}
-	owner := "/issues/" + event.issue
-	return []string{"/api/v1" + owner + "/events?after=999", "/api/v2" + owner + "/events?after=999", "/api/v2/events?after_seq=999&issue=" + event.issue}
+	return []string{"/api/v1" + owner + "/events?after=999", "/api/v2" + owner + "/events?after=999", "/api/v2/events?after_seq=999&" + parameter}
 }
 
 func seedStepRun(t *testing.T, database *store.Store, id, issue string, maker model.Actor, generation int64) {
@@ -671,6 +671,7 @@ func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 		"/api/v2/issues/" + f.Seen.Issue + "/events?after=999":       func(event plantedEvent) bool { return event.issue != "" },
 		"/api/v2/artifacts/" + f.Seen.Document + "/events?after=999": func(event plantedEvent) bool { return event.document != "" },
 		"/api/v2/events?after_seq=999&issue=" + f.Seen.Issue:         func(event plantedEvent) bool { return event.issue != "" },
+		"/api/v2/events?after_seq=999&artifact=" + f.Seen.Document:   func(event plantedEvent) bool { return event.document != "" },
 	}
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted event of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)

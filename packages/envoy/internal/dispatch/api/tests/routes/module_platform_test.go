@@ -29,7 +29,7 @@ var _ = apitest.AddRows(stepsWithTheirOwnValidator, "stepsWithTheirOwnValidator"
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/events": {
-		{Name: "artifact, which the list does not take", Change: refusalQuery("artifact", uuid.NewString()), Code: apicode.QueryKeyUnknown},
+		{Name: "issue with artifact", Change: refusalIssueEvents("artifact", uuid.NewString()), Code: apicode.InvalidQuery},
 		{Name: "offset with issue", Change: refusalIssueEvents("offset", "1"), Code: apicode.InvalidQuery},
 		{Name: "after with after_seq", Change: refusalIssueEvents("after", "1", "after_seq", "1"), Code: apicode.InvalidInput},
 		{Name: "an after_seq that is no integer of 0 or more", Change: refusalIssueEvents("after_seq", "x1"), Code: apicode.PositionInvalid},
@@ -42,6 +42,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "ids of the whole log naming more than 50 events", Change: refusalQuery("ids", eventIDsPastCap()), Code: apicode.CapExceeded},
 		{Name: "the types of the whole log", Change: refusalQuery("types", "issue.created"), Code: apicode.InvalidQuery},
 		{Name: "an issue that does not exist", Change: refusalQuery("issue", "NOPE-404"), Code: apicode.IssueNotFound},
+		{Name: "a document that does not exist", Change: refusalQuery("artifact", uuid.NewString()), Code: apicode.ArtifactNotFound},
 	},
 })
 

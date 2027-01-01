@@ -284,26 +284,30 @@ func TestTheRecordsOfAPlanAndAStepStandInTheWholeLogAlone(t *testing.T) {
 	}
 }
 
-// TestTheEventsOfAnOwnerHaveOneOrderByIDAndBySeq writes to one issue from several callers at once. The ids of each owner's events rise with their seq, since each write holds the
+// TestTheEventsOfAnOwnerHaveOneOrderByIDAndBySeq writes to one issue and one document from several
+// callers at once. The ids of each owner's events rise with their seq, since each write holds the
 // owner before it takes an id, so a list read by seq is a list read by id.
 func TestTheEventsOfAnOwnerHaveOneOrderByIDAndBySeq(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An issue with many writers", "A spec\n").Key
+	document := testserver.CreateProjectDocument(t, handler, "TEST", "Many writers", "# Many writers\n\nA passage.\n").ID
 	var writers sync.WaitGroup
 	for writer := range 6 {
-		writers.Go(func() {
-			for index := range 5 {
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": fmt.Sprintf("Comment %d of writer %d.", index, writer)}, "alice")
-				if response.Code != http.StatusCreated {
-					t.Errorf("comment on %s: status=%d body=%s", issue, response.Code, response.Body.String())
+		for _, owner := range []string{"/api/v1/issues/" + issue, "/api/v1/artifacts/" + document} {
+			writers.Go(func() {
+				for index := range 5 {
+					response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/comments", map[string]any{"body": fmt.Sprintf("Comment %d of writer %d.", index, writer)}, "alice")
+					if response.Code != http.StatusCreated {
+						t.Errorf("comment on %s: status=%d body=%s", owner, response.Code, response.Body.String())
+					}
 				}
-			}
-		})
+			})
+		}
 	}
 	writers.Wait()
 	testserver.SettleServed(t, served)
-	for address, column := range map[string]string{"issue=" + issue: "issue_key"} {
+	for address, column := range map[string]string{"issue=" + issue: "issue_key", "artifact=" + document: "artifact_id"} {
 		_, owner, _ := strings.Cut(address, "=")
 		bySeq := storedEventIDs(t, database, `select id from events where `+column+` = $1 order by seq`, owner)
 		if len(bySeq) < 30 || !slices.IsSorted(bySeq) {
@@ -316,7 +320,7 @@ func TestTheEventsOfAnOwnerHaveOneOrderByIDAndBySeq(t *testing.T) {
 	}
 }
 
-// TestTheEventsOfAnOwnerAreReadByItsOwnIndex explains each statement of the list of an owner,
+// TestTheEventsOfAnOwnerAreReadByItsOwnIndex explains each statement of the two lists of an owner,
 // where that owner holds a small part of a long log. Each read of the events goes through an index
 // whose condition names the owner, or through the key of the one event that a position names.
 func TestTheEventsOfAnOwnerAreReadByItsOwnIndex(t *testing.T) {
@@ -324,6 +328,7 @@ func TestTheEventsOfAnOwnerAreReadByItsOwnIndex(t *testing.T) {
 	recorder := &storetest.StatementArgsRecorder{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: recorder})
 	issue, other := testserver.CreatePlainIssue(t, handler, "TEST"), testserver.CreatePlainIssue(t, handler, "OTHER")
+	document := testserver.CreateProjectDocument(t, handler, "TEST", "Read by index", "# Read by index\n").ID
 	testserver.SettleServed(t, served)
 	plant := func(column, kind, owner string, events int) {
 		t.Helper()
@@ -333,10 +338,12 @@ func TestTheEventsOfAnOwnerAreReadByItsOwnIndex(t *testing.T) {
 	}
 	plant("issue_key", "text", other, 20000)
 	plant("issue_key", "text", issue, 600)
+	plant("artifact_id", "uuid", document, 600)
 	apitest.SeedExec(t, database, "count the planted events", `update issues set last_seq = 30000 where key = any($1)`, []string{issue, other})
+	apitest.SeedExec(t, database, "count the planted events of the document", `update artifacts set last_seq = 30000 where id = $1`, document)
 	apitest.SeedExec(t, database, "measure the log", `analyze events`)
 	foreign := storedEventIDs(t, database, `select max(id) from events where issue_key = $1`, other)[0]
-	for column, address := range map[string]string{"issue_key": "issue=" + issue} {
+	for column, address := range map[string]string{"issue_key": "issue=" + issue, "artifact_id": "artifact=" + document} {
 		_, owner, _ := strings.Cut(address, "=")
 		own := storedEventIDs(t, database, `select id from events where `+column+` = $1 order by seq`, owner)
 		middle := strconv.FormatInt(own[len(own)/2], 10)
@@ -372,8 +379,8 @@ func TestTheEventsOfAnOwnerAreReadByItsOwnIndex(t *testing.T) {
 	}
 }
 
-// TestEachListOfEventsAnswersAPastTime reads the whole log and an issue's events page by page, and then
-// again as of that moment after a comment of the issue and one of a document were deleted and others written.
+// TestEachListOfEventsAnswersAPastTime reads the whole log, an issue's events and a document's page by
+// page, and then again as of that moment after a comment of each was deleted and others were written.
 // The later pages hold the same events, the deleted comment without its body, and each next keeps the
 // past time. The whole log leaves the controller feeds out at a past time too.
 func TestEachListOfEventsAnswersAPastTime(t *testing.T) {
@@ -400,7 +407,7 @@ func TestEachListOfEventsAnswersAPastTime(t *testing.T) {
 	if len(feeds) == 0 {
 		t.Fatal("no controller.feed event is stored, so a log that holds none shows nothing")
 	}
-	addresses := []string{"/api/v2/events", "/api/v2/events?issue=" + world.Issue}
+	addresses := []string{"/api/v2/events", "/api/v2/events?issue=" + world.Issue, "/api/v2/events?artifact=" + document}
 	then := make([]eventsPage, len(addresses))
 	for index, address := range addresses {
 		if then[index] = readEventsPage(t, handler, address); len(then[index].Items) < 5 || then[index].Next != nil {
@@ -476,6 +483,7 @@ func TestTheEventListOfAnOwnerAnswersItsTagUntilAnEventIsWritten(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A list with a tag", "A spec\n").Key
+	document := testserver.CreateProjectDocument(t, handler, "TEST", "A tagged document", "# A tagged document\n").ID
 	testserver.SettleServed(t, served)
 	read := func(target, tag string) (int, string) {
 		t.Helper()
@@ -483,7 +491,7 @@ func TestTheEventListOfAnOwnerAnswersItsTagUntilAnEventIsWritten(t *testing.T) {
 		return response.Code, response.Header().Get("ETag")
 	}
 	for _, owner := range []struct{ parameter, path, field string }{
-		{"issue=" + issue, "/api/v1/issues/" + issue, "title"},
+		{"issue=" + issue, "/api/v1/issues/" + issue, "title"}, {"artifact=" + document, "/api/v1/artifacts/" + document, "name"},
 	} {
 		whole, newest := "/api/v2/events?"+owner.parameter, "/api/v2/events?"+owner.parameter+"&sort=-id&limit=1"
 		apitest.AsOfWrite(t, handler, http.MethodPatch, owner.path, map[string]any{owner.field: "A first name"}, "alice")

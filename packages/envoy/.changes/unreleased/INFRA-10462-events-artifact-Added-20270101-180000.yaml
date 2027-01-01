@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `GET /api/v2/events` now also lists the events of one document of a project (`?artifact=ID`), and
+  answers that list as of a past time with `as_of`.
+time: 2027-01-01T18:00:00Z
+custom:
+    Issue: INFRA-10462

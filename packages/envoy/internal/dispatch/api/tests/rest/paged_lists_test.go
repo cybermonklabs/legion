@@ -53,10 +53,13 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		return list
 	},
 	"/api/v2/events all": func(t *testing.T) pagedList {
-		return pagedEvents(t, func(*testserver.SightFixture) string { return "" })
+		return pagedEvents(t, func(*testserver.SightFixture) (issue, document string) { return "", "" })
 	},
 	"/api/v2/events issue": func(t *testing.T) pagedList {
-		return pagedEvents(t, func(f *testserver.SightFixture) string { return f.Seen.Issue })
+		return pagedEvents(t, func(f *testserver.SightFixture) (issue, document string) { return f.Seen.Issue, "" })
+	},
+	"/api/v2/events artifact": func(t *testing.T) pagedList {
+		return pagedEvents(t, func(f *testserver.SightFixture) (issue, document string) { return "", f.Seen.Document })
 	},
 }
 
@@ -67,7 +70,7 @@ var listsWithoutAFixedOrder = map[string]string{
 
 var listsWithACursorOfTheirOwn = []string{
 	"/api/v2/issues", "/api/v2/projects/{key}/issues",
-	"/api/v2/events all", "/api/v2/events issue",
+	"/api/v2/events all", "/api/v2/events issue", "/api/v2/events artifact",
 }
 
 var listsWhoseDefaultOrderMoves = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
@@ -599,23 +602,26 @@ func pagedIssues(t *testing.T) pagedList {
 	}
 }
 
-// pagedEvents is a log of events: those of the issue that ownedBy names, or of the whole log where it
-// names none. Their ids leave room, so that an event can join before the others.
-func pagedEvents(t *testing.T, ownedBy func(*testserver.SightFixture) string) pagedList {
+// pagedEvents is a log of the events that ownedBy places: those of an issue, of a document, or of the
+// whole log where it names neither. Their ids leave room, so that an event can join before the others.
+func pagedEvents(t *testing.T, ownedBy func(*testserver.SightFixture) (issue, document string)) pagedList {
 	t.Helper()
 	f := testserver.NewSightFixture(t)
-	issue := ownedBy(f)
+	issue, document := ownedBy(f)
 	before := apitest.EventHead(t, f.Rig.Database) + 1000
-	put := func(place int64, issue string) {
+	put := func(place int64, issue, document string) {
 		t.Helper()
 		kind, seq := model.PriorityUpdatedEventType, int64(0)
-		if issue != "" {
+		switch {
+		case issue != "":
 			kind, seq = "comment.created", 1000+place
+		case document != "":
+			kind, seq = "artifact.renamed", 1000+place
 		}
 		apitest.SeedExec(t, f.Rig.Database, fmt.Sprintf("event %d", before+place), `
-			insert into events (id, issue_key, seq, type, actor, payload, notify)
-			values ($1, nullif($2, ''), $3, $4, '{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false)
-			on conflict (id) do nothing`, before+place, issue, seq, kind)
+			insert into events (id, issue_key, artifact_id, seq, type, actor, payload, notify)
+			values ($1, nullif($2, ''), nullif($3, '')::uuid, $4, $5, '{"kind":"user","id":"alice"}'::jsonb, '{}'::jsonb, false)
+			on conflict (id) do nothing`, before+place, issue, document, seq, kind)
 	}
 	leave := func(id string) {
 		t.Helper()
@@ -630,28 +636,31 @@ func pagedEvents(t *testing.T, ownedBy func(*testserver.SightFixture) string) pa
 	list := pagedList{
 		target: fmt.Sprintf("/api/v2/events?after=%d", before), id: "id",
 		send: as(apitest.SightOutsider), sendAll: as(apitest.SightControl), leave: leave,
-		noHidden: "a reader sees every event of one issue or none, and one that names a hidden issue keeps its place",
+		noHidden: "a reader sees every event of one issue or document or none, and one that names a hidden issue keeps its place",
 		join: func(atStart bool) {
 			if atStart {
-				put(first, issue)
+				put(first, issue, document)
 			} else {
-				put(last, issue)
+				put(last, issue, document)
 			}
 		},
 	}
 	hidden := int64(0)
-	if issue != "" {
+	switch {
+	case issue != "":
 		list.target += "&issue=" + issue
-	} else {
+	case document != "":
+		list.target += "&artifact=" + document
+	default:
 		hidden = 35
 		list.hidden, list.noHidden = strconv.FormatInt(before+hidden, 10), ""
 	}
 	list.seed = func() {
 		for _, place := range []int64{10, 20, 30, 40, 50, 60} {
-			put(place, issue)
+			put(place, issue, document)
 		}
 		if hidden != 0 {
-			put(hidden, f.Hidden.Issue)
+			put(hidden, f.Hidden.Issue, "")
 		}
 		for _, place := range []int64{first, last} {
 			leave(strconv.FormatInt(before+place, 10))

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -52,6 +53,11 @@ type eventListAnswer struct {
 func issueEventOwner(t *testing.T, f *testserver.SightFixture, key string) eventListOwner {
 	t.Helper()
 	return eventListOwner{old: "/api/v2/issues/" + key + "/events", parameter: "issue", id: key, events: listedEventsOf(t, f, "issue_key = $1", key)}
+}
+
+func documentEventOwner(t *testing.T, f *testserver.SightFixture, id string) eventListOwner {
+	t.Helper()
+	return eventListOwner{old: "/api/v2/artifacts/" + id + "/events", parameter: "artifact", id: id, events: listedEventsOf(t, f, "artifact_id = $1", id)}
 }
 
 func listedEventsOf(t *testing.T, f *testserver.SightFixture, condition string, owner string) []listedEvent {
@@ -108,21 +114,27 @@ func sameEventItems(t *testing.T, what string, got, want []json.RawMessage) {
 }
 
 // TestTheEventsOfAnOwnerAreTheSameAtBothAddresses asks GET /api/v2/events the questions that the list
-// of one issue takes, each as both addresses spell it, and gets the same events in the same order,
-// whoever asks, in one page and page by page over next to the end. The reader who may not see the
-// owner gets the same refusal at both.
+// of one issue and that of one document take, each as both addresses spell it, and gets the same
+// events in the same order, whoever asks, in one page and page by page over next to the end. The
+// reader who may not see the owner gets the same refusal at both.
 func TestTheEventsOfAnOwnerAreTheSameAtBothAddresses(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
-	plantNamingRows(t, f, namingEventsOf(t, f))
+	rows := namingEventsOf(t, f)
+	for index := range 9 {
+		rows = append(rows, namingEvent{plantedEvent: plantedEvent{name: fmt.Sprintf("rename %d of the document", index), document: f.Seen.Document,
+			kind: []string{"artifact.renamed", "artifact.version", "comment.created"}[index%3], payload: map[string]any{"id": uuid.NewString(), "place": index}}})
+	}
+	plantNamingRows(t, f, rows)
 	apitest.SeedExec(t, f.Rig.Database, "count the planted events", `update issues set last_seq = 2000 where key = $1`, f.Seen.Issue)
+	apitest.SeedExec(t, f.Rig.Database, "count the planted events of the document", `update artifacts set last_seq = 2000 where id = $1`, f.Seen.Document)
 
 	readers := []eventReader{
 		personReader(t, apitest.SightControl), personReader(t, apitest.SightOutsider), personReader(t, apitest.SightRestricted),
 		agentReader(t, f, f.Seen.Key), tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key), tokenReader(t, f, readingToken, f.Seen.Key),
 	}
 	text := func(value int64) []string { return []string{strconv.FormatInt(value, 10)} }
-	for _, owner := range []eventListOwner{issueEventOwner(t, f, f.Seen.Issue)} {
+	for _, owner := range []eventListOwner{issueEventOwner(t, f, f.Seen.Issue), documentEventOwner(t, f, f.Seen.Document)} {
 		if len(owner.events) < 8 {
 			t.Fatalf("%s holds %d events, too few to page", owner.old, len(owner.events))
 		}
@@ -192,7 +204,7 @@ func TestTheEventsOfAnOwnerAreTheSameAtBothAddresses(t *testing.T) {
 	}
 
 	stranger := personReader(t, apitest.SightOutsider)
-	for _, owner := range []eventListOwner{issueEventOwner(t, f, f.Hidden.Issue)} {
+	for _, owner := range []eventListOwner{issueEventOwner(t, f, f.Hidden.Issue), documentEventOwner(t, f, f.Hidden.Document)} {
 		member, held := readEventAddress(t, f, owner.address(nil), readers[0], false)
 		apitest.RequireTaken(t, owner.address(nil)+" as the member", member, http.StatusOK)
 		_, want := readEventAddress(t, f, owner.old, readers[0], false)
@@ -255,7 +267,7 @@ func TestTheEventListOfAnOwnerKeepsTheTypesThatItNames(t *testing.T) {
 	}
 	for _, key := range []string{"types", "exclude_types", "after_seq"} {
 		response, refused := readEventAddress(t, f, "/api/v2/events?"+key+"=1", reader, false)
-		if response.Code != http.StatusBadRequest || refused.Code != "INVALID_QUERY" || !strings.Contains(refused.Error, key+" is taken with issue") {
+		if response.Code != http.StatusBadRequest || refused.Code != "INVALID_QUERY" || !strings.Contains(refused.Error, key+" is taken with artifact, issue") {
 			t.Errorf("the whole log asked with %s answers %d %s %q, want 400 INVALID_QUERY that names the cases it is taken with", key, response.Code, refused.Code, refused.Error)
 		}
 	}
@@ -336,6 +348,7 @@ func TestAListOfEventsDoesNotMixOldAccessWithNewEvents(t *testing.T) {
 	}{
 		"the whole log": {status: http.StatusOK},
 		"an issue":      {parameter: "issue", status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
+		"a document":    {parameter: "artifact", status: http.StatusNotFound, code: "ARTIFACT_NOT_FOUND"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -347,7 +360,7 @@ func TestAListOfEventsDoesNotMixOldAccessWithNewEvents(t *testing.T) {
 			document := testserver.CreateProjectDocument(t, writer, project, "A document", "# A document\n").ID
 			target := "/api/v2/events"
 			if list.parameter != "" {
-				target += "?" + url.Values{list.parameter: {issue}}.Encode()
+				target += "?" + url.Values{list.parameter: {map[string]string{"issue": issue, "artifact": document}[list.parameter]}}.Encode()
 			}
 			namesTheProject := func(body string) bool { return strings.Contains(body, issue) || strings.Contains(body, document) }
 			if before := apitest.DispatchRequest(t, reader, http.MethodGet, target, nil, "bob"); before.Code != http.StatusOK || !namesTheProject(before.Body.String()) {

@@ -34,8 +34,8 @@ func OwnerEventListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 // OwnerEventListText describes the query of the events of one owner.
-const OwnerEventListText = "limit is 1 to 200 (default 200). after_seq=<seq> keeps the events above that seq, an event's place among the events of its issue. " +
-	"It is what the list GET /api/v2/issues/{key}/events calls after, and a request cannot send it with after. " +
+const OwnerEventListText = "limit is 1 to 200 (default 200). after_seq=<seq> keeps the events above that seq, an event's place among the events of its issue or document. " +
+	"It is what the lists GET /api/v2/issues/{key}/events and GET /api/v2/artifacts/{id}/events call after, and a request cannot send it with after. " +
 	"ids=<id>,<id>... (at most 50) keeps those events alone. types=<type>,<type>... (at most 50) keeps the events of those types, and " +
 	"exclude_types=<type>,<type>... (at most 50) leaves them out. A blank types or exclude_types keeps every event, and an unknown type or an " +
 	"empty item in either is 400 INVALID_INPUT, as after with after_seq is. More than 50 items in ids, types or exclude_types is 400 CAP_EXCEEDED. Each names the parameter. "
