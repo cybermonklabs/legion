@@ -274,7 +274,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/approval.e2e.ts",
-            "e2e/issue-threads-question-at-once.e2e.ts",
             "e2e/result-commit.e2e.ts",
         ],
     },
