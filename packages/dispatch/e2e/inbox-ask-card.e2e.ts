@@ -863,7 +863,7 @@ test("the question and its options stay where they are first drawn while the car
   const { id, key } = await seedQuestion();
   const gate = Promise.withResolvers<void>();
   const held: string[] = [];
-  const ownReads = new RegExp(`^/api/v1/(asks/${id}|issues/${key})(/|$)`, "u");
+  const ownReads = new RegExp(`^/api/v[12]/(asks/${id}|issues/${key})(/|$)`, "u");
   await page.route(
     (url) => ownReads.test(url.pathname),
     async (route) => {

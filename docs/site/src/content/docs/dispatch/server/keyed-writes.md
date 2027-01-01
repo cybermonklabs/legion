@@ -57,7 +57,7 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/agents/{session_id}/messages`
 
-- `POST /api/v1/broadcasts`
+- `POST /api/v2/broadcasts`
 
 - `POST /api/v1/issues/{key}/messages`
 

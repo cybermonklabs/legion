@@ -320,7 +320,6 @@ test("tree-touch-answer-press: Answer, drawn in the row's place outside the answ
     await release.promise;
     await route.continue();
   });
-  // force: a busy Answer is aria-disabled, and Playwright would wait for it where a person presses.
   const tap = (target: Locator, force = false) => target.tap({ force });
   const click = (target: Locator, force = false) => target.click({ force });
   for (const [width, press] of [
@@ -414,7 +413,7 @@ test("tree-touch-answer-size: on a touch screen each option of the answer form i
 });
 
 // SLOW(>=2s): one page load; a whole sentence typed on a rejected requirement.
-test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but r leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
+test("tree-touch-keys: a tap at the start of a row's words takes the row, and a sentence typed there with every letter but r, whose t and g each end a word and so complete no chord, leaves the tab, the title and the tree as they were, while ? and the search key still reach the app", async ({
   page,
 }) => {
   const key = await newIssue("Letters that stay in the tree");
@@ -436,7 +435,9 @@ test("tree-touch-keys: a tap at the start of a row's words takes the row, and a 
   const title = await page.getByRole("heading", { level: 1 }).innerText();
   const rows = page.locator("[data-tree-row]");
   const before = await rows.allInnerTexts();
-  await page.keyboard.type("a quick wolf jumps above the lazy fox, and nothing else");
+  await page.keyboard.type(
+    "a quick wolf jumps above a lazy fox, which is a big dog, and not a cat"
+  );
   await expect(page, "no letter moved the reader").toHaveURL(address);
   await expect(page.getByRole("tab", { name: "Conversation", selected: true })).toBeVisible();
   await expect(page.locator("[data-tree-row]:focus"), "the focus stays in the tree").toHaveCount(1);
@@ -473,7 +474,6 @@ test("tree-touch-menu-other: with one row's menu open, a tap on another row's bu
   const menu = page.locator("[data-tree-menu]");
   await row.locator("[data-tree-bullet]").tap();
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
-  // The menu opens under its bullet and lies over the rows below, so the other row is the one above.
   const bullet = await other.locator("[data-tree-bullet]").boundingBox();
   if (bullet === null) throw new Error("the other row's bullet is not drawn");
   await page.touchscreen.tap(bullet.x + bullet.width / 2, bullet.y + bullet.height / 2);
