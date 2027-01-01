@@ -155,7 +155,8 @@ func classifyMigrationAfter(sql, earlier string, checked map[column]string, exis
 		for _, c := range checks {
 			result.checked[c.column] = ""
 		}
-		part, classified, shadow := classifyStatement(stmt, existing, temporaryTables)
+		part, classified := classifyStatement(stmt)
+		shadow := shadowOf(stmt, existing, temporaryTables)
 		refusal := classified
 		if shadow != nil {
 			refusal = shadow
@@ -813,23 +814,16 @@ func statementKind(stmt *pgquery.Node) string {
 	return strings.ToUpper(strings.ReplaceAll(name, "_", " "))
 }
 
-// classifyStatement classifies one statement of a migration, and gives apart from that classification
-// why the statement can hide a relation or type of the previous release (shadowOf), which a record can
-// accept with the statement's finding. temporary holds the tables that the migration's earlier
-// statements created as temporary.
-func classifyStatement(node *pgquery.Node, existing, temporary map[string]bool) (migration, error, error) {
-	var result migration
-	var err error
+func classifyStatement(node *pgquery.Node) (migration, error) {
 	if index := node.GetIndexStmt(); index != nil {
-		result, err = classifyIndex(index)
-	} else {
-		changes, known := classifyDDL(node)
-		result = migration{changes: changes}
-		if !known {
-			err = errors.New("cannot classify migration statement")
-		}
+		return classifyIndex(index)
 	}
-	return result, err, shadowOf(node, existing, temporary)
+	changes, known := classifyDDL(node)
+	result := migration{changes: changes}
+	if !known {
+		return result, errors.New("cannot classify migration statement")
+	}
+	return result, nil
 }
 
 // shadowOf says why a statement can hide a relation or type that the previous release names without a
