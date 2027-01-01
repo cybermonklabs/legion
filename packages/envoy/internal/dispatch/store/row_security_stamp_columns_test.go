@@ -283,6 +283,40 @@ var errStampTried = errors.New("the write was tried")
 
 type stampedRow struct{ keys, want, value, written string }
 
+func readStampedRow(row pgx.Row) (stampedRow, error) {
+	var result stampedRow
+	err := row.Scan(&result.keys, &result.want, &result.value, &result.written)
+	return result, err
+}
+
+const undoCommentStampWrite = "rollback to savepoint comment_stamp_write"
+
+func tryCommentStampWrite(ctx context.Context, tx pgx.Tx, update, read, column string, value *string) (stampedRow, error) {
+	var batch pgx.Batch
+	batch.Queue(update, value)
+	batch.Queue(read, column, value)
+	batch.Queue(undoCommentStampWrite)
+	results := tx.SendBatch(ctx, &batch)
+	tag, err := results.Exec()
+	var after stampedRow
+	if err == nil && tag.RowsAffected() == 1 {
+		after, err = readStampedRow(results.QueryRow())
+	}
+	if batchErr := results.Close(); batchErr != nil {
+		// PostgreSQL skips the queued rollback when a statement aborts the transaction.
+		if _, restoreErr := tx.Exec(ctx, undoCommentStampWrite); restoreErr != nil {
+			return after, fmt.Errorf("restore the comment stamp fixture: %w", errors.Join(batchErr, restoreErr))
+		}
+		if err == nil {
+			return after, batchErr
+		}
+	}
+	if ReadSQLState(err).PgError() != nil || err == nil && tag.RowsAffected() != 1 {
+		return after, errStampTried
+	}
+	return after, err
+}
+
 func everyPlace(int) bool { return true }
 
 // stampProblems writes the columns of table whose place writes picks, and names the others in left.
@@ -331,11 +365,13 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 		if len(others) != 0 {
 			held = " t.ctid <> all(array['" + strings.Join(others, "', '") + "']::tid[])"
 		}
-		read := func(q pgx.Tx, column, kind string, value *string) (row stampedRow, err error) {
-			err = q.QueryRow(ctx, "select jsonb_build_array("+strings.Join(stored, ", ")+")::text, (select jsonb_build_array("+strings.Join(expected, ", ")+
-				") from ("+metadata.ExpectedKeys+") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::"+kind+")::text, 'null') from public."+
-				table+" t where"+held, column, value).Scan(&row.keys, &row.want, &row.value, &row.written)
-			return row, err
+		readSQL := func(kind string) string {
+			return "select jsonb_build_array(" + strings.Join(stored, ", ") + ")::text, (select jsonb_build_array(" + strings.Join(expected, ", ") +
+				") from (" + metadata.ExpectedKeys + ") k)::text, coalesce((to_jsonb(t) -> $1::text)::text, 'null'), coalesce(to_jsonb($2::text::" + kind + ")::text, 'null') from public." +
+				table + " t where" + held
+		}
+		read := func(q pgx.Tx, column, kind string, value *string) (stampedRow, error) {
+			return readStampedRow(q.QueryRow(ctx, readSQL(kind), column, value))
 		}
 
 		states := append([]string{""}, stampStates[table]...)
@@ -362,6 +398,11 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 				if before.keys != before.want {
 					wrong = append(wrong, fmt.Sprintf("%s after %q holds %s, want %s", table, state, before.keys, before.want))
 					return errStampTried
+				}
+				if table == "comments" {
+					if _, err := formed.Exec(ctx, "savepoint comment_stamp_write"); err != nil {
+						return err
+					}
 				}
 				for _, column := range columns {
 					protects := slices.Contains(protection, column.name)
@@ -392,28 +433,46 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 					if err != nil {
 						return err
 					}
+					updateSQL := "update public." + table + " t set " + assignment + " where" + held
+					var trialReadSQL string
+					if table == "comments" {
+						trialReadSQL = readSQL(column.kind)
+					}
+					check := func(value *string, after stampedRow) {
+						tried[column.name]++
+						moved[column.name] = moved[column.name] || after.want != now.want
+						stood[column.name] = stood[column.name] || after.value != now.value
+						replaced[column.name] = replaced[column.name] || after.value == now.value && after.written != now.value
+						if after.keys != after.want {
+							wrong = append(wrong, fmt.Sprintf("%s.%s = %s after %q leaves %s, want %s", table, column.name, shownValue(value), state, after.keys, after.want))
+							failed[column.name] = true
+						}
+					}
 					for _, value := range written {
-						err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
-							tag, err := try.Exec(ctx, "update public."+table+" t set "+assignment+" where"+held, value)
-							if err != nil || tag.RowsAffected() != 1 {
-								return errors.Join(err, errStampTried)
+						if table == "comments" {
+							after, err := tryCommentStampWrite(ctx, formed, updateSQL, trialReadSQL, column.name, value)
+							switch {
+							case err == nil:
+								check(value, after)
+							case !errors.Is(err, errStampTried):
+								return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 							}
-							after, err := read(try, column.name, column.kind, value)
-							if err != nil {
-								return err
+						} else {
+							err := pgx.BeginFunc(ctx, formed, func(try pgx.Tx) error {
+								tag, err := try.Exec(ctx, updateSQL, value)
+								if err != nil || tag.RowsAffected() != 1 {
+									return errors.Join(err, errStampTried)
+								}
+								after, err := read(try, column.name, column.kind, value)
+								if err != nil {
+									return err
+								}
+								check(value, after)
+								return errStampTried
+							})
+							if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
+								return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 							}
-							tried[column.name]++
-							moved[column.name] = moved[column.name] || after.want != now.want
-							stood[column.name] = stood[column.name] || after.value != now.value
-							replaced[column.name] = replaced[column.name] || after.value == now.value && after.written != now.value
-							if after.keys != after.want {
-								wrong = append(wrong, fmt.Sprintf("%s.%s = %s after %q leaves %s, want %s", table, column.name, shownValue(value), state, after.keys, after.want))
-								failed[column.name] = true
-							}
-							return errStampTried
-						})
-						if !errors.Is(err, errStampTried) && ReadSQLState(err).PgError() == nil {
-							return fmt.Errorf("write %s.%s = %s after %q: %w", table, column.name, shownValue(value), state, err)
 						}
 						if failed[column.name] || moved[column.name] && !everyColumn {
 							break
