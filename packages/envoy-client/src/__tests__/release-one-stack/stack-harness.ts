@@ -67,6 +67,7 @@ export const {
   LEGION_TEST_CLAUDE,
   LEGION_TEST_CODEX,
   DISPATCH_BASE_BINARY,
+  DISPATCH_COVERED_MIGRATIONS_BINARY,
   DISPATCH_RELEASE_ONE_WEB_DIST,
   TEST_TMPDIR,
   PATH: SHELL_PATH = "",
@@ -719,6 +720,22 @@ export function createStackHarness(lane: Lane) {
     }
     return DISPATCH_BASE_BINARY;
   }
+  /**
+   * Brings the base's database to every migration that the head's baseline covers, since the head
+   * refuses a database that lacks one.
+   */
+  async function migrateByTheCoveredRelease(base: DispatchStack): Promise<void> {
+    if (
+      DISPATCH_COVERED_MIGRATIONS_BINARY === undefined ||
+      DISPATCH_COVERED_MIGRATIONS_BINARY === ""
+    ) {
+      throw new Error(
+        "DISPATCH_COVERED_MIGRATIONS_BINARY names no build; the runner resolves its declared input"
+      );
+    }
+    const covered = await base.startProcess({ binary: DISPATCH_COVERED_MIGRATIONS_BINARY });
+    await covered.stop();
+  }
   async function startBaseFirst(
     work: string,
     binary: string,
@@ -737,6 +754,7 @@ export function createStackHarness(lane: Lane) {
     });
     try {
       await holdsPublisher(base.log, "the base");
+      await migrateByTheCoveredRelease(base);
     } catch (error) {
       await base.stop();
       throw error;
@@ -1074,6 +1092,7 @@ export function createStackHarness(lane: Lane) {
     issueAt,
     answersOf,
     baseBinary,
+    migrateByTheCoveredRelease,
     startRollout,
     holdsPublisher,
     sessionStackAt,

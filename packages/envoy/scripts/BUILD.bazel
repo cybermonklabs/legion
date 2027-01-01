@@ -988,6 +988,7 @@ dispatch_release_build(
     tags = ["manual"],
     visibility = [
         "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
