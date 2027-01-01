@@ -84,6 +84,7 @@ go_tagged_test(
     name = "actors_runtime_suite_test",
     size = "small",
     timeout = "short",
+    check = ":actors_cases_check",
     of = "actors_test",
     deadline = 60,
     services = [],
