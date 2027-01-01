@@ -256,10 +256,15 @@ func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightC
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {
-		request = httptest.NewRequest(route.Method, call.Target, nil)
+		request = httptest.NewRequest(route.Method, f.At(route, call.Target, nil).Target, nil)
 	} else {
 		key = uuid.NewString()
-		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
+		method, target, body := route.Method, call.Target, RouteProbeBody(route)
+		if route.Ref.Entry {
+			asked := f.At(route, call.Target, RouteProbeBodyValue(route))
+			method, target, body = asked.Method, asked.Target, apitest.AsJSON(f.t, asked.Body)
+		}
+		request = httptest.NewRequest(method, target, strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set("Prefer", core.RecipientPreference)

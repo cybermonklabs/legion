@@ -9,6 +9,7 @@ import (
 
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"sync"
 	"sync/atomic"
@@ -499,7 +500,17 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
-var ServerRouteHandlerForTest = (*server).routeHandler
+// ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
+// route's own runs in each case of a route with cases, which has none of its own.
+var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
+	if route.HasCases() && route.Handler != nil {
+		route.Entries = slices.Clone(route.Entries)
+		for index := range route.Entries {
+			route.Entries[index].Route.Handler = route.Handler
+		}
+	}
+	return s.routeHandler(route)
+}
 
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 

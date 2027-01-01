@@ -353,7 +353,7 @@ func plainTextProblems(fields []plainTextField) []string {
 		plain[row][entry.field] = entry
 		unreached[row.String()+"."+entry.field] = true
 	}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
 		shape := core.ApiRouteShapeForTest(route)
 		bodies := []any{shape.Response}
 		for _, answer := range shape.Also {
@@ -403,7 +403,7 @@ func TestEachTextOfAReadHasATreeOrAReason(t *testing.T) {
 		judged[reflect.TypeOf(entry.row).String()+"."+entry.field] = true
 	}
 	unjudged := map[string]string{}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}})) {
 		read := route.Method + " " + route.Pattern
 		if _, posted := storedTextReads[read]; route.Method != http.MethodGet && !posted {
 			continue
@@ -656,8 +656,9 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 	documents := readOpenAPIDocuments(t)
 
 	routes, reads := 0, 0
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		name := route.Method + " " + route.Pattern
+	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	for answering := range core.AnsweringRoutes(table) {
+		route, name := *answering, answering.Method+" "+answering.Pattern
 		if route.AtSecondAddress() || route.Method != http.MethodGet && name != apitest.RelatedRead && name != apitest.RelatedSearchesRead {
 			continue
 		}
@@ -678,16 +679,23 @@ func TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader(t *test
 				read.also = append(slices.Clone(read.also), drive.StepReportTarget)
 			}
 		}
+		body := read.body
 		fill := func(addresses []string) []string {
 			filled := make([]string, len(addresses))
 			for index, at := range addresses {
-				filled[index] = world.Fill(t, at)
+				asked := testserver.AtPublicAddress(t, table, route, at, read.body)
+				filled[index], body = world.Fill(t, asked.Target), asked.Body
 			}
 			return filled
 		}
 		targets, atTheCut := fill(append([]string{read.target}, read.also...)), fill(read.atTheCut)
-		t.Run(name, func(t *testing.T) {
-			reads += world.DriveStoredText(t, route, targets, atTheCut, read.body, paths, documents.of(t, route.Pattern), cut)
+		run := name
+		method, pattern := route.CalledAddress()
+		if method+" "+pattern != name {
+			run += " at " + method + " " + pattern
+		}
+		t.Run(run, func(t *testing.T) {
+			reads += world.DriveStoredText(t, route, targets, atTheCut, body, paths, documents.of(t, pattern), cut)
 		})
 	}
 	t.Logf("walked %d routes that answer stored text, in %d readings", routes, reads)

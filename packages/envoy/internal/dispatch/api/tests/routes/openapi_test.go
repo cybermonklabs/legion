@@ -840,13 +840,13 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		return found
 	}
 	rows, members := 0, 0
-	for _, route := range apptest.Table(false) {
+	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue
 		}
 		rows++
-		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		answer := apitest.OpenAPIAt(document, "paths", served.Pattern, "get", "responses", "200", "content", "application/json", "schema")
 		for _, field := range route.AbsentFields {
 			holders := resolve(answer)
 			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
