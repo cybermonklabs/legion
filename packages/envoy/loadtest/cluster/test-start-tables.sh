@@ -146,8 +146,12 @@ pass "prepare starts no server and multiplies nothing on a table that the worker
 
 part_prepare_unwritten() {
 prepare_stop_setup "$tmp/root-prepare-unwritten-held"
-FAKE_READY_UNWRITTEN='pending:public.search_items_unwritten holds 3 rows' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
-{ ((RC == 1)) && grep -qF 'unwritten-rows was not ready within 1800 s: public.search_items_unwritten holds 3 rows' "$tmp/out"; } ||
+printf 'source "%s"\nPREPARE_UNWRITTEN_SECONDS=1\nmain "$@"\n' "$cluster" >"$tmp/cluster-short-wait.sh"
+set +e
+FAKE_READY_UNWRITTEN='pending:public.search_items_unwritten holds 3 rows' bash "$tmp/cluster-short-wait.sh" prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" >"$tmp/out" 2>&1
+RC=$?
+set -e
+{ ((RC == 1)) && grep -qF 'unwritten-rows was not ready within 1 s: public.search_items_unwritten holds 3 rows' "$tmp/out"; } ||
   fail "prepare took a copy that holds rows in search_items_unwritten, or does not name them (exit $RC): $(cat "$tmp/out")"
 ! grep -q 'VACUUM' "$fake/pod-calls" && [ -z "$(kline '/work/loadgen copy -mark-ready ')" ] && [ ! -f "$fake/lock.json" ] || fail "prepare froze such a copy, marked it ready or did not run down"
 pass "a copy that holds a row in search_items_unwritten at the limit stops prepare before the freeze with the count"

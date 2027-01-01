@@ -36,7 +36,7 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 			baseline := fmt.Sprintf(`{"multiple":1,"search_sources":{"issue":%d,"document":%d,"comment":%d,"ask":%d,"message":%d}}`, items/5, items/5, items/5, items/5, items/5)
 			fillFixtureExec(t, db, `update public.loadtest_copy_progress set record=$1 where copy_id='fixture' and step='census'`, baseline)
 			out := t.TempDir()
-			if err := runCopySearchFill(t.Context(), db, "fixture", out); err != nil {
+			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
 				t.Fatal(err)
 			}
 			raw, err := os.ReadFile(filepath.Join(out, "copy-fills.json"))

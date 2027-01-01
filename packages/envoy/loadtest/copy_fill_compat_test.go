@@ -85,7 +85,7 @@ func TestOldSearchFillMatchesEachTargetWorker(t *testing.T) {
 			if err := db.Pool.QueryRow(t.Context(), `select count(*) from public.search_items_queue`).Scan(&queued); err != nil || queued == 0 {
 				t.Fatalf("fixture has no queued source items: %d, %v", queued, err)
 			}
-			if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 			got := fillCompatibilityRows(t, db, "search_items", "kind, id")
@@ -176,20 +176,20 @@ func TestCopySearchFillRefusesMissingRebuildAndShortRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
-	if err := runCopySearchFill(t.Context(), db, "fixture", out); err == nil || !strings.Contains(err.Error(), "rebuild") {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err == nil || !strings.Contains(err.Error(), "rebuild") {
 		t.Fatalf("unfinished copy: %v, want rebuild refusal", err)
 	}
 	if err := progress.mark(t.Context(), db.Pool, copyStepRebuild, "", 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	writeFillCompatibilityBaseline(t, db)
-	if err := runCopySearchFill(t.Context(), db, "fixture", out); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Pool.Exec(t.Context(), `delete from public.search_items where kind='message' and id='50000000-0000-4000-8000-000000000001'`); err != nil {
 		t.Fatal(err)
 	}
-	first := runCopySearchFill(t.Context(), db, "fixture", out)
+	first := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out)
 	if first == nil || !strings.Contains(first.Error(), "message") || !strings.Contains(first.Error(), "expected 2, actual 1") {
 		t.Fatalf("short message kind: %v, want count refusal", first)
 	}
@@ -200,7 +200,7 @@ func TestCopySearchFillRefusesMissingRebuildAndShortRows(t *testing.T) {
 	if _, err := db.Pool.Exec(t.Context(), `delete from public.messages where issue_key='FILL-1'`); err != nil {
 		t.Fatal(err)
 	}
-	if again := runCopySearchFill(t.Context(), db, "fixture", out); again == nil || again.Error() != first.Error() {
+	if again := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); again == nil || again.Error() != first.Error() {
 		t.Fatalf("repeat count failure: %v, want %v", again, first)
 	}
 	t.Run("source snapshot", func(t *testing.T) {
@@ -209,7 +209,7 @@ func TestCopySearchFillRefusesMissingRebuildAndShortRows(t *testing.T) {
 		if _, err := db.Pool.Exec(t.Context(), `delete from public.messages where issue_key='FILL-1'`); err != nil {
 			t.Fatal(err)
 		}
-		if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err == nil || !strings.Contains(err.Error(), "source times multiple") {
+		if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "source times multiple") {
 			t.Fatalf("lost base message: %v, want source snapshot refusal", err)
 		}
 	})

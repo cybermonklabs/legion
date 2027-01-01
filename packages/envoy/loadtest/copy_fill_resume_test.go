@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func fillFixtureExec(t *testing.T, db *store.Store, sql string, args ...any) {
@@ -57,7 +58,7 @@ func TestCopySearchFillResumesCommittedBatches(t *testing.T) {
 	fillFixtureExec(t, db, `create function public.stop_loadtest_fill() returns trigger language plpgsql as $$ begin
 		if new.kind='comment' and new.id='30000000-0000-4000-8000-000000000002' then raise exception using errcode='P0001'; end if; return new; end $$;
 		create trigger stop_loadtest_fill before insert on public.search_items for each row execute function public.stop_loadtest_fill()`)
-	err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir())
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
 		t.Fatalf("stop: %v", err)
@@ -82,7 +83,7 @@ func TestCopySearchFillResumesCommittedBatches(t *testing.T) {
 	fillFixtureExec(t, db, `create function public.refuse_old_fill_rows() returns trigger language plpgsql as $$ begin
 		if new.kind='issue' then raise exception using errcode='P0002'; end if; return new; end $$;
 		create trigger refuse_old_fill_rows before insert on public.search_items for each row execute function public.refuse_old_fill_rows()`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	after := fillRowVersions(t, db)
@@ -94,7 +95,7 @@ func TestCopySearchFillResumesCommittedBatches(t *testing.T) {
 	if len(after) != 10 {
 		t.Fatalf("resumed with %d rows", len(after))
 	}
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if !maps.Equal(after, fillRowVersions(t, db)) {
@@ -130,7 +131,7 @@ func TestCopySearchFillStoresNoKey(t *testing.T) {
 		items = `select concat_ws(' ', count(*), count(subject_project), count(owner), count(parties), count(target_project_keys), count(copied_project_keys)) from search_items`
 	)
 	before := read(modes)
-	err = runCopySearchFill(t.Context(), db, "fixture", t.TempDir())
+	err = runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
 		t.Fatalf("the fill to stop at a comment ended with %v", err)
@@ -139,7 +140,7 @@ func TestCopySearchFillStoresNoKey(t *testing.T) {
 		t.Errorf("the stopped fill has %s triggers on that fill stored keys, want none", held)
 	}
 	fillFixtureExec(t, db, `drop trigger stop_loadtest_fill on public.search_items`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if held := read(items); held != "10 0 0 0 0 0" {
@@ -180,7 +181,7 @@ func TestCopySearchFillWritesTheRowsOfTextFiles(t *testing.T) {
 	t.Parallel()
 	db := openTextFileFillFixture(t)
 	fillFixtureExec(t, db, `insert into search_items_queue (kind, item_id) values ('comment', gen_random_uuid()::text)`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if files, err := copyTextFiles(t.Context(), db.Pool, nil); err != nil || files.Texts != 2 || files.Unsearched != 0 {
@@ -207,7 +208,7 @@ func TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses(t *testing.T) {
 		pgx.QueryExecModeSimpleProtocol)
 	out := t.TempDir()
 	for _, run := range []string{"first", "second"} {
-		if err := runCopySearchFill(t.Context(), db, "fixture", out); err != nil {
+		if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
 			t.Fatalf("the %s fill: %v", run, err)
 		}
 	}
@@ -238,7 +239,7 @@ func TestCopySearchFillCommitsRowsWithItsCursor(t *testing.T) {
 	fillFixtureExec(t, db, copySearchFillDDL, pgx.QueryExecModeSimpleProtocol)
 	fillFixtureExec(t, db, `create function loadtest_fills.stop_cursor() returns trigger language plpgsql as $$ begin raise exception using errcode='P0001'; end $$;
 		create trigger stop_cursor before update on loadtest_fills.search_items_fill for each row execute function loadtest_fills.stop_cursor()`)
-	err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir())
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
 		t.Fatalf("cursor failure: %v", err)
@@ -250,7 +251,7 @@ func TestCopySearchFillCommitsRowsWithItsCursor(t *testing.T) {
 		t.Fatal("failed cursor recorded success")
 	}
 	fillFixtureExec(t, db, `drop trigger stop_cursor on loadtest_fills.search_items_fill; drop function loadtest_fills.stop_cursor()`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -300,7 +301,7 @@ func TestCopySearchFillKeepsSuccessAfterServing(t *testing.T) {
 	db := openFillCompatibilityDatabase(t, "f860341")
 	prepareFillFixture(t, db)
 	out := t.TempDir()
-	if err := runCopySearchFill(t.Context(), db, "fixture", out); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
 		t.Fatal(err)
 	}
 	if err := markCopySearchServing(t.Context(), db.Pool); err != nil {
@@ -311,7 +312,7 @@ func TestCopySearchFillKeepsSuccessAfterServing(t *testing.T) {
 	}
 	fillFixtureExec(t, db, `insert into public.comments(issue_key,author,body) values ('FILL-1','{"kind":"user","id":"fixture@example.invalid"}','written after serving')`)
 	repeatedOut := t.TempDir()
-	if err := runCopySearchFill(t.Context(), db, "fixture", repeatedOut); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, repeatedOut); err != nil {
 		t.Fatalf("served copy rejected its existing success after a server write: %v", err)
 	}
 	first, err := os.ReadFile(filepath.Join(out, "copy-fills.json"))
@@ -333,7 +334,7 @@ func TestCopySearchFillKeepsSuccessAfterServing(t *testing.T) {
 		t.Fatalf("served copy receipt changed: %s", repeated)
 	}
 	fillFixtureExec(t, db, `delete from public.loadtest_copy_progress where step='search-fill'`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", out); err == nil || !strings.Contains(err.Error(), "fixture") {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err == nil || !strings.Contains(err.Error(), "fixture") {
 		t.Fatalf("served copy without success: %v", err)
 	}
 }
@@ -346,12 +347,12 @@ func TestCopySearchFillCountFailureRequiresAFreshCopy(t *testing.T) {
 		if new.kind='message' then return null; end if; return new; end $$;
 		create trigger omit_fill_message before insert on public.search_items for each row execute function public.omit_fill_message()`)
 	out := t.TempDir()
-	first := runCopySearchFill(t.Context(), db, "fixture", out)
+	first := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out)
 	if first == nil || !strings.Contains(first.Error(), "message") || !strings.Contains(first.Error(), "fresh copy") {
 		t.Fatalf("count failure gives no fresh-copy remedy: %v", first)
 	}
 	fillFixtureExec(t, db, `drop trigger omit_fill_message on public.search_items`)
-	again := runCopySearchFill(t.Context(), db, "fixture", out)
+	again := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out)
 	if again == nil || again.Error() != first.Error() {
 		t.Fatalf("repeat failure: %v, want %v", again, first)
 	}
@@ -363,7 +364,7 @@ func TestCopySearchFillQueueFailureRollsBackRowsAndCursor(t *testing.T) {
 	prepareFillFixture(t, db)
 	fillFixtureExec(t, db, `create function public.stop_queue_delete() returns trigger language plpgsql as $$ begin raise exception using errcode='P0003'; end $$;
 		create trigger stop_queue_delete before delete on public.search_items_queue for each row execute function public.stop_queue_delete()`)
-	err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir())
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != "P0003" {
 		t.Fatalf("queue failure: %v", err)
@@ -386,7 +387,7 @@ func TestCopySearchFillRefusesAForeignCursor(t *testing.T) {
 	prepareFillFixture(t, db)
 	fillFixtureExec(t, db, copySearchFillDDL, pgx.QueryExecModeSimpleProtocol)
 	fillFixtureExec(t, db, `insert into loadtest_fills.search_items_fill(copy_id) values ('foreign')`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err == nil || !strings.Contains(err.Error(), "foreign") {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err == nil || !strings.Contains(err.Error(), "foreign") {
 		t.Fatalf("foreign cursor accepted: %v", err)
 	}
 	if rows := fillRowVersions(t, db); len(rows) != 0 {
@@ -401,7 +402,7 @@ func TestCopySearchFillLeavesOtherQueuesForTheirWorkers(t *testing.T) {
 	beforeTerms := fillCompatibilityRows(t, db, "search_term_queue", "id")
 	beforeEmbeddings := fillCompatibilityRows(t, db, "embeddings", "kind,id")
 	fillFixtureExec(t, db, `insert into public.search_items_queue(kind,item_id) values ('message','not-an-item'),('comment','not-an-item')`)
-	if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
 	if got := fillCompatibilityRows(t, db, "search_term_queue", "id"); !equalFillRows(got, beforeTerms) {
@@ -434,7 +435,7 @@ func TestCopySearchFillMatchesWorkerOnPrivateDeletedAndEmptyItems(t *testing.T) 
 			}
 			fillFixtureExec(t, db, string(edges), pgx.QueryExecModeSimpleProtocol)
 			prepareFillFixture(t, db)
-			if err := runCopySearchFill(t.Context(), db, "fixture", t.TempDir()); err != nil {
+			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
 				t.Fatal(err)
 			}
 			for _, table := range []string{"search_items", "search_word_counts", "search_word_projects", "search_items_bm25_terms"} {
@@ -445,5 +446,114 @@ func TestCopySearchFillMatchesWorkerOnPrivateDeletedAndEmptyItems(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+var fillWordTables = []string{"search_items", "search_word_counts", "search_word_projects", "search_items_bm25_terms"}
+
+func searchFillTables(t *testing.T, db *store.Store) map[string][]any {
+	t.Helper()
+	held := map[string][]any{}
+	for _, table := range fillWordTables {
+		if held[table] = fillCompatibilityRows(t, db, table, "to_jsonb(t)::text"); len(held[table]) == 0 {
+			t.Fatalf("%s holds no row, so the comparison reads nothing", table)
+		}
+	}
+	return held
+}
+
+func refuseInserts(t *testing.T, db *store.Store, table, when string) {
+	t.Helper()
+	fillFixtureExec(t, db, `create or replace function public.refuse_fill_insert() returns trigger language plpgsql as $$ begin raise exception using errcode='P0001'; end $$;
+		create trigger refuse_fill_insert before insert on public.`+table+` for each row when (`+when+`) execute function public.refuse_fill_insert()`, pgx.QueryExecModeSimpleProtocol)
+}
+
+func TestACopyFillWritesTheWordsOfTheServersFillInOneStatementEach(t *testing.T) {
+	t.Parallel()
+	db := openTextFileFillFixture(t)
+	fillFixtureExec(t, db, `update public.loadtest_copy_progress set record = record || '{"stored_keys":"carry"}'::jsonb where copy_id = 'fixture' and step = 'census'`)
+	for _, source := range copySearchSources(versions.HeadForm, true) {
+		fillFixtureExec(t, db, `insert into search_items_queue (kind, item_id) select $1, `+source.key+`::text from `+source.from, source.kind)
+	}
+	for {
+		n, err := db.DrainSearchItemsQueue(t.Context(), versions.HeadForm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+	}
+	server := searchFillTables(t, db)
+	fillFixtureExec(t, db, `truncate search_items, search_word_counts, search_word_projects, search_items_bm25_terms`)
+	refuseInserts(t, db, "search_word_counts", "pg_trigger_depth() > 0")
+	refuseInserts(t, db, "search_items_bm25_terms", "pg_trigger_depth() > 0")
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	wrote := searchFillTables(t, db)
+	for _, table := range fillWordTables {
+		if !reflect.DeepEqual(wrote[table], server[table]) {
+			t.Errorf("the fill left %d rows in %s that are not the %d of the server's own fill", len(wrote[table]), table, len(server[table]))
+		}
+	}
+}
+
+func TestAStoppedCopyFillGoesOnAfterItsLastStepAndRestoresIndexesAndTriggers(t *testing.T) {
+	t.Parallel()
+	const commit = "f860341"
+	db := openFillCompatibilityDatabase(t, commit)
+	prepareFillFixture(t, db)
+	read := func(query string) (held string) {
+		t.Helper()
+		if err := db.Pool.QueryRow(t.Context(), query).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	const (
+		indexes  = `select coalesce(string_agg(pg_get_indexdef(indexrelid) || ' ' || indisvalid, e'\n' order by indexrelid::regclass::text), '') from pg_index where indrelid = 'public.search_items'::regclass and not indisprimary`
+		triggers = `select string_agg(tgname || ' ' || tgenabled::text, ', ' order by tgname) from pg_trigger where tgrelid = 'public.search_items'::regclass and not tgisinternal and tgname <> 'refuse_fill_insert'`
+	)
+	indexesBefore, triggersBefore := read(indexes), read(triggers)
+	if indexesBefore == "" {
+		t.Fatal("search_items has no index beside its key, so the fill drops none")
+	}
+	refuseInserts(t, db, "search_items_bm25_terms", "pg_trigger_depth() = 0")
+	err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir())
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "P0001" {
+		t.Fatalf("the fill that cannot store the long texts' words ended with %v", err)
+	}
+	if left := read(indexes); left != "" {
+		t.Errorf("the stopped fill left search_items the indexes\n%s", left)
+	}
+	if err := checkCopyRequiredBehavior(t.Context(), db.Pool); err == nil {
+		t.Error("the stopped fill left the word triggers on")
+	}
+	paused, err := (copyProgress{pool: db.Pool, copyID: "fixture"}).pausedSearchFillTriggers(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCopyBehaviorWithPauses(t.Context(), db.Pool, paused); err != nil {
+		t.Errorf("the stopped fill is refused when it goes on: %v", err)
+	}
+	fillFixtureExec(t, db, `drop trigger refuse_fill_insert on public.search_items_bm25_terms`)
+	refuseInserts(t, db, "search_items", "true")
+	refuseInserts(t, db, "search_word_counts", "true")
+	if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(indexes); after != indexesBefore {
+		t.Errorf("the fill ends with the indexes\n%s\nwant\n%s", after, indexesBefore)
+	}
+	if after := read(triggers); after != triggersBefore {
+		t.Errorf("the fill ends with the triggers %s, want %s", after, triggersBefore)
+	}
+	wrote := searchFillTables(t, db)
+	for _, table := range fillWordTables[1:] {
+		if !reflect.DeepEqual(wrote[table], fillCompatibilityExpected(t, commit, table)) {
+			t.Errorf("the fill that went on left %s with other rows than the server's own fill", table)
+		}
 	}
 }
