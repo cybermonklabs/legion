@@ -3,8 +3,10 @@ package text
 import (
 	"cmp"
 	"encoding/json"
+	"math/rand/v2"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,6 +114,43 @@ func TestReferenceSpansKeepByteOffsetsAndGreedyCandidates(t *testing.T) {
 		if got := ReferenceSpans(row.body); !reflect.DeepEqual(got, row.want) {
 			t.Errorf("ReferenceSpans(%q) = %v, want %v", row.body, got, row.want)
 		}
+	}
+}
+
+func TestReferenceSpansAreWhatTheGrammarMatches(t *testing.T) {
+	t.Parallel()
+	grammar := regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|]+`)
+	pieces := []string{
+		"dispatch://", "https://", "http://", "://", "dispatch", "https", "http", ":", "/", "ftp://", "[::1]", "[2001:db8::1]", "[", "]", "[]", "[g]",
+		"CORE-1", "x", "S", ".", ")", "(", "é", "🙂", "\v", "\u0085", "\ufeff", "\xff", "\xe2\x80",
+		"\t", "\n", "\f", "\r", " ", "<", ">", `"`, "'", "`", "|", "\u00a0", "\u1680", "\u2003", "\u2028", "\u2029", "\u202f", "\u205f", "\u3000",
+	}
+	random := rand.New(rand.NewPCG(1, 2))
+	found := 0
+	for range 50_000 {
+		var written strings.Builder
+		for range random.IntN(12) {
+			written.WriteString(pieces[random.IntN(len(pieces))])
+		}
+		body := written.String()
+		want := grammar.FindAllStringIndex(body, -1)
+		got := ReferenceSpans(body)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ReferenceSpans(%q) = %v, the grammar matches %v", body, got, want)
+		}
+		found += len(want)
+		for at := range len(body) + 1 {
+			length := 0
+			if span := grammar.FindStringIndex(body[at:]); span != nil && span[0] == 0 {
+				length = span[1]
+			}
+			if got := referenceLength(body[at:]); got != length {
+				t.Fatalf("a reference of %d bytes starts at byte %d of %q, the grammar matches %d", got, at, body, length)
+			}
+		}
+	}
+	if found < 10_000 {
+		t.Fatalf("the generated texts hold %d references, too few to show anything", found)
 	}
 }
 
