@@ -127,7 +127,6 @@ const TINT_TOKENS: readonly TokenRow[] = [
   ["margin-shadow", "rgb(28 25 23 / 0.14)"],
   ["menu-shadow", "rgb(28 25 23 / 0.18)"],
   ["details-scrim", "rgb(28 25 23 / 0.25)"],
-  ["split-button-rule", "rgb(255 255 255 / 0.35)"],
   ["selection-bar-tint", "rgb(255 255 255 / 0.12)"],
   ["contents-shadow", "rgb(0 0 0 / 0.2)"],
   ["sheet-shadow", "rgb(15 23 42 / 0.08)"],
@@ -198,12 +197,6 @@ const TINT_CONSUMERS: readonly (readonly [
     "details-scrim",
     "bg-details-scrim",
     classes.detailsBackdrop25,
-  ],
-  [
-    "theme/classes.ts splitButtonRule",
-    "split-button-rule",
-    "bg-split-button-rule",
-    classes.splitButtonRule,
   ],
   [
     "theme/classes.ts selectionBarBg",
@@ -1038,7 +1031,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 19]);
+    ).toEqual([6, 8, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1090,7 +1083,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(13);
+    expect(TINT_CONSUMERS).toHaveLength(12);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);

@@ -8,8 +8,15 @@ import { PAGE_PALETTE, rolesSetBy } from "./page-palette-fixture";
 const DESIGN_SRC = join(import.meta.dir, "../../../../design/src");
 const THEME_CSS = readFileSync(join(DESIGN_SRC, "theme.css"), "utf8");
 
-const STAYS_THE_APPS = ["callout-danger-line", "callout-success-line", "focus", "success-hover"];
-const BY_SURFACE = ["link-hover", "page-ink", "page-muted"];
+const STAYS_THE_APPS = [
+  "badge-info-raised",
+  "callout-danger-line",
+  "callout-success-line",
+  "filter-active-ink",
+  "focus",
+  "success-hover",
+];
+const BY_SURFACE = ["link-hover", "page-ink", "page-muted", "primary-hover"];
 const STAYS = [...STAYS_THE_APPS, ...BY_SURFACE].sort();
 const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
   "attention-text",

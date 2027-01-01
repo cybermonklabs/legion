@@ -755,7 +755,7 @@ export function AskBody({
               >
                 {ASK_APPROVAL_WORDS.send_changes}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              {menu.splitButton({ menuOnly: true })}
             </>
           ) : approvalFoot !== undefined ? (
             <>
@@ -777,7 +777,7 @@ export function AskBody({
               >
                 {ASK_APPROVAL_WORDS.reply}
               </RefusableButton>
-              {menu.splitButton({ look: "card", menuOnly: true })}
+              {menu.splitButton({ menuOnly: true })}
               {approvalFoot({
                 held: questionBackOut || uploading,
                 note: words.read,
@@ -805,7 +805,6 @@ export function AskBody({
             </>
           ) : (
             menu.splitButton({
-              look: "card",
               onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
               reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
             })
@@ -817,7 +816,6 @@ export function AskBody({
         {menu.splitButton({
           onRefusedPress: menu.asksBack ? refusedPress.askBack : refusedPress.answer,
           reasonId: menu.asksBack ? reasonId.askBack : reasonId.answer,
-          size: outline ? "small" : "regular",
         })}
       </div>
     );

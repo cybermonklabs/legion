@@ -2,3 +2,4 @@ export { Checkbox, Dialog, DialogPopup, PreviewCard, Radio, RadioGroup } from "@
 export { DisplayChoices } from "./DisplayChoices";
 export { MoreMenuBody, MoreMenuItem, MorePanelItem } from "./MoreMenuBody";
 export { PanelPopoverBody } from "./PanelPopoverBody";
+export { SplitButtonMenu } from "./SplitButtonMenu";

@@ -8,7 +8,14 @@ import {
   type MenuProps,
   useFocusShown,
 } from "@legion/design/ui";
-import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { flushSync } from "react-dom";
 
 import type { BarActionProps } from "./BarAction";
@@ -79,7 +86,7 @@ export function MoreMenuItem({
 }
 
 export interface MenuEntry {
-  readonly row: 0 | -1;
+  readonly row: number;
 }
 
 export interface MoreMenuBodyProps {
@@ -87,7 +94,10 @@ export interface MoreMenuBodyProps {
   readonly children: ReactNode;
   readonly entry: MenuEntry;
   readonly label: string;
+  readonly marks?: Readonly<Record<`data-${string}`, string>>;
   readonly onClose: () => void;
+  readonly onKey?: (event: KeyboardEvent<HTMLElement>) => boolean;
+  readonly under?: RefObject<HTMLElement | null>;
 }
 
 export function MoreMenuBody({
@@ -95,11 +105,14 @@ export function MoreMenuBody({
   children,
   entry,
   label,
+  marks,
   onClose,
+  onKey,
+  under,
 }: MoreMenuBodyProps): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const { hold, inner } = usePanelNesting(popup, anchorRef, onClose);
-  useRoomToOpen(popup, anchorRef);
+  useRoomToOpen(popup, under ?? anchorRef);
   useFocusShown(popup);
   const focusedAt = useRef(0);
   const noteFocus = useFocusPlace(
@@ -153,6 +166,11 @@ export function MoreMenuBody({
       event.preventBaseUIHandler();
       return;
     }
+    if (onKey?.(event) === true) {
+      event.preventDefault();
+      event.preventBaseUIHandler();
+      return;
+    }
     if (key !== "Tab") return;
     event.preventBaseUIHandler();
     if (shiftKey) event.preventDefault();
@@ -162,8 +180,9 @@ export function MoreMenuBody({
     <Menu highlightItemOnHover={false} onOpenChange={change} open restoreFocusTo={() => false}>
       <MenuPopup
         {...ARM_ON_PRESS}
-        align="end"
-        anchor={anchorRef}
+        {...marks}
+        align={under === undefined ? "end" : "start"}
+        anchor={under ?? anchorRef}
         aria-label={label}
         onFocus={(event) => {
           noteFocus(event);

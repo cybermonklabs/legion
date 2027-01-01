@@ -717,11 +717,11 @@ function PaletteDialog({
 
   return (
     <>
-      {/* biome-ignore lint/plugin/literal-style: the backdrop stays under the palette's filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
+      {/* biome-ignore lint/plugin/literal-style: the backdrop stays under the palette's filter panel, a PanelPopover that the package portals to the body at --layer-popup, below --layer-modal. */}
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      {/* biome-ignore lint/plugin/literal-style: the palette stays under its own filter panel, which AnchoredPanel portals to the body at z-index 300, below every layer variable. */}
+      {/* biome-ignore lint/plugin/literal-style: the palette stays under its own filter panel, a PanelPopover that the package portals to the body at --layer-popup, below --layer-modal. */}
       <div className="pointer-events-none fixed inset-x-0 top-12 bottom-0 z-50 flex items-start justify-center xl:top-20 xl:bottom-4 xl:px-4">
-        {/* biome-ignore lint/plugin/native-control: a base-ui Dialog would trap focus out of the filter panel that AnchoredPanel portals to the body, and close on a press in it. */}
+        {/* biome-ignore lint/plugin/native-control: a base-ui Dialog would trap focus out of the filter panel that PanelPopover portals to the body, and close on a press in it. */}
         <div
           aria-label="Search"
           aria-modal="true"

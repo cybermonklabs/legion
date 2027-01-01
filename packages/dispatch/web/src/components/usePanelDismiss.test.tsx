@@ -7,7 +7,7 @@ import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { MOD_KEY_LABEL, useKeymap } from "../features/shell/keymap";
 import { useDialog } from "../features/shell/useDialog";
-import { AnchoredPanel } from "./AnchoredPanel";
+import { PanelPopover } from "./PanelPopover";
 import { EnclosingPanel } from "./panel-nesting";
 import { usePanelDismiss } from "./usePanelDismiss";
 
@@ -125,17 +125,15 @@ function MoreOnAPage({ changes }: { changes: boolean[] }) {
           <button onClick={() => setListing(true)} ref={snooze} type="button">
             Snooze
           </button>
-          {listing ? (
-            <AnchoredPanel
-              anchorRef={snooze}
-              className=""
-              label="Snooze until"
-              onDismiss={() => setListing(false)}
-              role="dialog"
-            >
-              <button type="button">Tomorrow</button>
-            </AnchoredPanel>
-          ) : null}
+          <PanelPopover
+            anchorRef={snooze}
+            className=""
+            label="Snooze until"
+            onOpenChange={setListing}
+            open={listing}
+          >
+            <button type="button">Tomorrow</button>
+          </PanelPopover>
           <button onClick={() => setAsking(true)} type="button">
             Request changes
           </button>

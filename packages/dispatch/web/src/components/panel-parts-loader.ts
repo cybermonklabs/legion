@@ -12,6 +12,7 @@ import type { DisplayChoicesProps } from "./DisplayChoices";
 import type { MoreMenuBodyProps, MoreMenuItemProps } from "./MoreMenuBody";
 import type { PanelPopoverProps } from "./PanelPopoverBody";
 import type { PanelItemProps } from "./PanelTrigger";
+import type { SplitButtonMenuProps } from "./SplitButtonMenu";
 
 export interface PanelParts {
   readonly Checkbox: typeof Checkbox;
@@ -25,6 +26,7 @@ export interface PanelParts {
   readonly PreviewCard: ComponentType<PreviewCardProps>;
   readonly Radio: typeof Radio;
   readonly RadioGroup: typeof RadioGroup;
+  readonly SplitButtonMenu: ComponentType<SplitButtonMenuProps>;
 }
 
 export const importPanelParts = (): Promise<PanelParts> => import("./panel-parts");

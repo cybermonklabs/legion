@@ -1,5 +1,5 @@
 import { expect, mock, spyOn, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 
@@ -33,7 +33,7 @@ function item(id: string, label: string, hotkey: string, run = () => {}): SplitB
 
 function menuGroups(): { key: string | null; label: string }[][] {
   const menu = screen.getByRole("menu", { name: "More actions" });
-  return Array.from(menu.querySelectorAll("[data-ask-menu] > div"), (group) =>
+  return Array.from(menu.querySelectorAll("[role=group]"), (group) =>
     Array.from(group.querySelectorAll<HTMLElement>("[role=menuitem]"), (entry) => ({
       key: entry.getAttribute("aria-keyshortcuts"),
       label: entry.querySelector("span")?.textContent ?? "",
@@ -43,13 +43,7 @@ function menuGroups(): { key: string | null; label: string }[][] {
 
 test("each half of the card's split button names its inset once", () => {
   const view = render(
-    <SharedSplitButton
-      action="Answer"
-      groups={[]}
-      look="card"
-      menuOpen={false}
-      onMenuOpenChange={() => {}}
-    />
+    <SharedSplitButton action="Answer" groups={[]} menuOpen={false} onMenuOpenChange={() => {}} />
   );
   try {
     for (const name of ["Answer", "More actions"]) {
@@ -262,7 +256,7 @@ test("the menu is placed under the whole split button rather than beside its che
   try {
     await user.click(chevron);
     const menu = screen.getByRole("menu", { name: "More actions" });
-    expect(menu.style.left).toBe("40px");
+    await waitFor(() => expect(menu.parentElement?.style.transform).toStartWith("translate(40px,"));
   } finally {
     spy.mockRestore();
     view.unmount();

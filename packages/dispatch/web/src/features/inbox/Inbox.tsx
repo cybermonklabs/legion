@@ -4192,7 +4192,7 @@ function InboxBody({
   // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
   // header taller: the bar is one line that
   // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
-  // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
+  // portalled over the page (`PanelPopover`), and the selection bar is drawn over the list. The
   // drawer's bar has no search box, so it takes the narrow layout at every width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the

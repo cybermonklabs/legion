@@ -85,7 +85,7 @@ async function expectMenu(
   await card.locator("[data-ask-menu-button]").click();
   await expect(menu(page)).toBeVisible();
   const drawn = await menu(page)
-    .locator(":scope > div")
+    .locator(":scope > [role=group]")
     .evaluateAll((all) =>
       all.map((group) =>
         [...group.querySelectorAll("[data-ask-menu-item]")].map((item) =>
@@ -101,10 +101,9 @@ async function expectMenu(
     await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
     await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
-  await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
-    "aria-disabled",
-    String(defineRefused)
-  );
+  const define = menu(page).locator('[data-ask-menu-item="define"]');
+  if (defineRefused) await expect(define).toBeDisabled();
+  else await expect(define).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(menu(page)).toHaveCount(0);
 }
