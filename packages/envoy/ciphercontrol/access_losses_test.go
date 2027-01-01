@@ -27,7 +27,7 @@ func TestOnlyTheLossesOutlastTheCallTimeout(t *testing.T) {
 		})})
 		tell := func() error { return approver.TellLosses(t.Context(), cipherwire.AccessLosses{}) }
 		pending := func() error {
-			_, err := approver.Pending(t.Context(), "sjawhar", ciphercontrol.Page{})
+			_, err := approver.Pending(t.Context(), "sjawhar")
 			return err
 		}
 		for _, tc := range []struct {
