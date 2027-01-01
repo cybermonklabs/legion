@@ -1,0 +1,272 @@
+// Package statements holds the rules that refuse a second record for one thing. Each table, each kind of node and link,
+// and each command says the one thing that it holds or does, and a new one names the one that it replaces, or the
+// nearest one and why that one cannot do it. Only tests use the package.
+package statements
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// Concepts are the twelve things that a table or a kind can hold.
+var Concepts = []string{"node", "text", "link", "judgement", "mark", "actor", "event", "delivery", "observation", "view", "duty", "setting"}
+
+var (
+	issueKey      = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	temporaryPart = regexp.MustCompile(`^(.*), then (\S+) deletes it$`)
+)
+
+// Statement says what one name holds or does.
+type Statement struct {
+	Name, Concept, Says string
+	From, Into          []string
+	Temporary           bool
+	Until, DeletedBy    string
+	Replaces            string
+	Nearest, Why        string
+}
+
+// Words are what a refusal says about one sort of names.
+type Words struct {
+	// Thing is one of the names: a table, a kind or a command.
+	Thing string
+	// Says ends "does not say": what a table holds, or which job a command does.
+	Says string
+	// Same is what two names with one sentence do: they hold the same thing, or do the same job.
+	Same string
+	// Missing follows a name that has no statement, and says where to write one.
+	Missing string
+	// Until, Replaces and Nearest show how an author writes each part.
+	Until, Replaces, Nearest string
+}
+
+// Set is every statement of one sort of names, and the names that need one.
+type Set struct {
+	Words    Words
+	Stated   []Statement
+	Standing []string
+	// Exist are the names that there are. Each has a statement, and no other name has one.
+	Exist []string
+	// Sources are further names that a view can be made from, which have no statement.
+	Sources []string
+	// Concepts are what a statement can give as its concept. A set without them has no concepts.
+	Concepts []string
+}
+
+// Refusals are the faults of a set of statements, each naming the thing and what it needs.
+func (set Set) Refusals() []string {
+	var problems []string
+	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	words := set.Words
+
+	statements := map[string]Statement{}
+	for _, statement := range set.Stated {
+		name := statement.Name
+		if _, twice := statements[name]; twice {
+			refuse("%s has two statements: keep one", name)
+			continue
+		}
+		if !slices.Contains(set.Exist, name) {
+			refuse("%s has a statement, and it is no %s: take the statement out", name, words.Thing)
+			continue
+		}
+		statements[name] = statement
+	}
+	for _, name := range slices.Sorted(slices.Values(set.Exist)) {
+		if _, stated := statements[name]; !stated {
+			refuse("%s %s%s", name, words.Missing, set.namedLike(name))
+		}
+	}
+
+	bySentence := map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(statements)) {
+		statement := statements[name]
+		problems = append(problems, set.partRefusals(statement)...)
+		problems = append(problems, set.nameRefusals(statement)...)
+		if old, stands := statements[statement.Replaces]; stands && !old.Temporary && statement.Replaces != name {
+			refuse("%s replaces %s, which has no end: give %[2]s the part %s", name, statement.Replaces, words.Until)
+		}
+		if !slices.Contains(set.Standing, name) && statement.Replaces == "" && statement.Nearest == "" {
+			refuse("%s is a new %s: name the nearest one that exists and why that one cannot do it, %s, or the one that it replaces, %s%s",
+				name, words.Thing, words.Nearest, words.Replaces, set.namedLike(name))
+		}
+		if statement.Says == "" {
+			continue
+		}
+		sentence := strings.ToLower(strings.Join(strings.Fields(statement.Says), " "))
+		other, taken := bySentence[sentence]
+		if taken && statement.Replaces != other && statements[other].Replaces != name {
+			refuse("%s and %s %s, %q: keep one of them, or say in the one that takes the place of the other %s", other, name, words.Same, statement.Says, words.Replaces)
+		}
+		bySentence[sentence] = name
+	}
+	return problems
+}
+
+func (set Set) partRefusals(statement Statement) []string {
+	var problems []string
+	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	name, words := statement.Name, set.Words
+	if statement.Says == "" {
+		refuse("%s does not say %s", name, words.Says)
+	}
+	if len(set.Concepts) != 0 && !slices.Contains(set.Concepts, statement.Concept) {
+		refuse("%s has the concept %q: write one of %v", name, statement.Concept, set.Concepts)
+	}
+	if statement.Temporary && (strings.TrimSpace(statement.Until) == "" || !issueKey.MatchString(statement.DeletedBy)) {
+		refuse("%s is temporary: say what ends it and which issue deletes it, %s", name, words.Until)
+	}
+	if statement.Nearest != "" && strings.TrimSpace(statement.Why) == "" {
+		refuse("%s does not say why %s cannot do it: %s", name, statement.Nearest, words.Nearest)
+	}
+	if isView := statement.Concept == "view"; isView && len(statement.From) == 0 {
+		refuse("%s is a view and names no %s that it is made from: add \"from <%[2]s>\"", name, words.Thing)
+	} else if !isView && len(statement.From) != 0 {
+		refuse("%s is no view, and only a view is made from others: take \"from\" out, or make its concept view", name)
+	}
+	if len(statement.Into) != 0 && !statement.Temporary {
+		refuse("%s names what takes its rows, and no end: add %s", name, words.Until)
+	}
+	return problems
+}
+
+func (set Set) nameRefusals(statement Statement) []string {
+	var problems []string
+	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	name, words := statement.Name, set.Words
+	exists := func(named string) bool { return slices.Contains(set.Exist, named) }
+	for _, named := range slices.Concat(statement.From, statement.Into, []string{statement.Replaces, statement.Nearest}) {
+		if named == name {
+			refuse("%s names itself: name another %s", name, words.Thing)
+		}
+	}
+	for _, named := range statement.From {
+		if !exists(named) && !slices.Contains(set.Sources, named) {
+			refuse("%s names %s as a %s that it is made from, and there is no such %[3]s", name, named, words.Thing)
+		}
+	}
+	for _, named := range statement.Into {
+		if !exists(named) {
+			refuse("%s names %s as a %s that takes its rows, and there is no such %[3]s", name, named, words.Thing)
+		}
+	}
+	if named := statement.Nearest; named != "" && !exists(named) {
+		refuse("%s names %s as the nearest %s, and there is no such %[3]s: name one that exists", name, named, words.Thing)
+	}
+	if named := statement.Replaces; named != "" && !exists(named) {
+		refuse("%s names %s as the %s that it replaces, and there is no such %[3]s: write %s in place of %s", name, named, words.Thing, words.Nearest, words.Replaces)
+	}
+	return problems
+}
+
+func (set Set) namedLike(name string) string {
+	wordsOf := func(name string) []string {
+		words := strings.Split(name[strings.LastIndexByte(name, '/')+1:], "_")
+		for i := range words {
+			words[i] = strings.TrimSuffix(words[i], "s")
+		}
+		slices.Sort(words)
+		return slices.Compact(words)
+	}
+	words, most := wordsOf(name), 1
+	var nearest []string
+	for _, other := range slices.Sorted(slices.Values(set.Exist)) {
+		if other == name {
+			continue
+		}
+		shared := 0
+		for _, word := range wordsOf(other) {
+			if slices.Contains(words, word) {
+				shared++
+			}
+		}
+		if shared > most {
+			most, nearest = shared, nil
+		}
+		if shared == most {
+			nearest = append(nearest, other)
+		}
+	}
+	if len(nearest) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(". The %ss that share the most words of its name: %s", set.Words.Thing, strings.Join(nearest[:min(10, len(nearest))], ", "))
+}
+
+// Read reads the statements of a file, one on each line that is no comment, and the faults of its form.
+func Read(path, text string) ([]Statement, []string) {
+	var stated []Statement
+	var problems, names []string
+	for _, line := range Lines(text) {
+		statement, found := readLine(path, line)
+		stated, problems, names = append(stated, statement), append(problems, found...), append(names, statement.Name)
+	}
+	if !slices.IsSorted(names) {
+		problems = append(problems, path+" is out of order: keep the lines sorted by name")
+	}
+	return stated, problems
+}
+
+// Lines are the lines of a file that are neither empty nor a comment.
+func Lines(text string) []string {
+	var lines []string
+	for line := range strings.Lines(text) {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func readLine(path, line string) (Statement, []string) {
+	var problems []string
+	refuse := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	fields := strings.Split(line, "|")
+	for i := range fields {
+		fields[i] = strings.TrimSpace(fields[i])
+	}
+	var statement Statement
+	statement.Name, statement.Concept, _ = strings.Cut(fields[0], " ")
+	if len(fields) > 1 {
+		statement.Says = fields[1]
+	}
+	seen := map[string]bool{}
+	for _, field := range fields[min(2, len(fields)):] {
+		part, text, _ := strings.Cut(field, " ")
+		if seen[part] {
+			refuse("%s gives %s the part %s twice", path, statement.Name, part)
+			continue
+		}
+		seen[part] = true
+		switch part {
+		case "from":
+			statement.From = strings.Split(text, ", ")
+		case "into":
+			statement.Into = strings.Split(text, ", ")
+		case "until":
+			statement.Temporary = true
+			if end := temporaryPart.FindStringSubmatch(text); end != nil {
+				statement.Until, statement.DeletedBy = end[1], end[2]
+			}
+		case "replaces":
+			statement.Replaces = text
+		case "nearest":
+			statement.Nearest, statement.Why, _ = strings.Cut(text, ":")
+		default:
+			refuse("%s has for %s the part %q: a part begins with from, until, into, replaces or nearest", path, statement.Name, field)
+		}
+	}
+	return statement, problems
+}
+
+// StandingRefusal refuses a change of the file with the names that stood before the rule, whose SHA-256 is sum.
+func StandingRefusal(path, sum string, standing []byte, words Words) string {
+	if fmt.Sprintf("%x", sha256.Sum256(standing)) == sum {
+		return ""
+	}
+	return fmt.Sprintf("%s has changed, and it never does: take the change back. A new %s says %s or %s", path, words.Thing, words.Nearest, words.Replaces)
+}

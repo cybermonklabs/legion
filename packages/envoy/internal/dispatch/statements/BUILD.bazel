@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "statements",
+    srcs = ["statements.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/statements",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "statements_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["statements_test.go"],
+    embed = [":statements"],
+)
