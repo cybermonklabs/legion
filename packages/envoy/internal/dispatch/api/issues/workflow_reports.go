@@ -107,6 +107,11 @@ func (s *Server) mutateRunReportPrepared(w http.ResponseWriter, r *http.Request,
 func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func(*runReportWrite) (any, error)) (any, []model.Event, error) {
 	r, writer, target := write.request, write.writer, write.RunReportTarget
 	ctx := r.Context()
+	if write.readGitHub {
+		if err := s.RecheckBrokerWriter(r, writer.Caller); err != nil {
+			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
+		}
+	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -146,11 +151,6 @@ func (s *Server) commitRunReport(write runReportWrite, daemonOnly bool, run func
 	}
 	if daemonOnly && !writer.ProvesProjectDaemon(write.executingProject()) {
 		return nil, nil, legionkit.ErrReportDaemon
-	}
-	if write.readGitHub {
-		if err := s.RecheckBrokerWriter(r, tx, writer.Caller); err != nil {
-			return nil, nil, core.RefuseWrite(ctx, core.WriteCredentialOf(ctx), err)
-		}
 	}
 	answer, err := run(&write)
 	if err != nil {
@@ -676,12 +676,12 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	}
 	if taskReport != nil {
 		finding := legionkit.TaskFixNoticeSource{Receipt: receipt, Event: events[len(events)-1]}
-		notices, err := legionkit.AppendTaskDependentNotices(ctx, write.tx, s.Deps.Events, write.Issue, noticeBasis, finding)
+		notices, err := legionkit.AppendTaskDependentNotices(ctx, write.tx, s.Deps.Events, write.Issue, legionkit.TaskWorkflowActor.After(author), noticeBasis, finding)
 		if err != nil {
 			return nil, err
 		}
 		events = append(events, notices...)
-		headless, err := s.noticeTestWithoutRevision(ctx, write.tx, write.Issue, taskReport, receipt, launch.Placement)
+		headless, err := s.noticeTestWithoutRevision(ctx, write.tx, write.Issue, author, taskReport, receipt, launch.Placement)
 		if err != nil {
 			return nil, err
 		}
@@ -691,7 +691,7 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 	return receipt, nil
 }
 
-func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
+func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue string, author model.Actor, task *taskReportWrite, receipt report.Receipt, placement *report.Placement) ([]model.Event, error) {
 	if task.Decision != report.TaskWaiting || !workflowstore.PlanTask(task.attempt.Definition).Testing() ||
 		workflowstore.TestedHead(placement, receipt.Commit) != "" {
 		return nil, nil
@@ -702,7 +702,7 @@ func (s *Server) noticeTestWithoutRevision(ctx context.Context, tx pgx.Tx, issue
 	}
 	body := fmt.Sprintf("Tester report `%s` for task `%s` names no tested revision, and neither does its launch, so no check can decide it. "+
 		"Dispatch keeps the task in testing.", receipt.ID, task.attempt.Task)
-	return legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, []legionkit.TaskNoticeMessage{{Session: architect, Body: body, DedupeID: "task-tester-wait:" + receipt.ID}})
+	return legionkit.AppendTaskNotices(ctx, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor.After(author), []legionkit.TaskNoticeMessage{{Session: architect, Body: body, DedupeID: "task-tester-wait:" + receipt.ID}})
 }
 
 func (s *Server) retainAssignedSideReview(write *runReportWrite, launch workflowstore.RunLaunch, input report.Submission, afterReceipt string, author model.Actor) (bool, any, error) {

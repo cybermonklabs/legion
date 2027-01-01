@@ -688,7 +688,9 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     await user.click(
       await within(document.body).findByRole("menuitem", { name: "Decline to answer" })
     );
-    const dialogBox = await card.findByRole("dialog", { name: "Decline to answer" });
+    const dialogBox = await within(document.body).findByRole("dialog", {
+      name: "Decline to answer",
+    });
     const dialog = within(dialogBox);
     await user.click(dialog.getByLabelText("Note (optional)"));
     await user.paste("Ask the release owner.");
@@ -703,7 +705,7 @@ test("Decline on a card drawn from the list sends nothing and keeps the note unt
     if (reason === undefined) throw new Error("the held decline says nothing");
     expect(decline.compareDocumentPosition(reason) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await pane.land();
-    expect(shownWait(pane.container)).toEqual([]);
+    expect(shownWait(document.body)).toEqual([]);
     await user.click(dialog.getByRole("button", { name: "Decline to answer" }));
     await waitFor(() =>
       expect(sent.map((request) => request.path)).toEqual(["/api/v1/asks/ask-1/decline"])
