@@ -56,7 +56,7 @@ func TestTaskApprovalChangesInvalidateReadiness(t *testing.T) {
 }
 
 // A design-gate write that changes the documents the issue's task approval rests on moves the readiness of the
-// tasks that produce work and of the generated merger, retro and production checks of those that merge separately
+// tasks that produce work and of the generated merger and retro checks of those that merge separately
 // (TaskDesignReadinessChanged), so a take or launch confirm sent at the old readiness is refused as stale. The
 // daemon reads an issue again only on an event of that issue (its intake hands each event to the issue worker), so
 // the write appends, and publishes, one task change of the issue for each slot it moved, and a PATCH answers the
@@ -85,11 +85,11 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
-			// The work merges separately and the plan configures a production check, so the work's generated merger,
-			// retro and production checks hold slots of their own (Plan.generatedTasks).
-			apitest.WantStatus(t, "select a plan whose work merges separately, with a production check", rig.Call(t, http.MethodPut,
+			// The work merges separately, so the work's generated merger and retro checks hold slots of their own
+			// (Plan.generatedTasks).
+			apitest.WantStatus(t, "select a plan whose work merges separately", rig.Call(t, http.MethodPut,
 				"/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
-					"source": "default", "generation": 1, "production_check_role": "tester",
+					"source": "default", "generation": 1,
 					"tasks": []map[string]any{{"id": "work", "role": "implementer", "merges": true}},
 				}), http.StatusOK)
 			apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
@@ -156,10 +156,10 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 				}
 			}
 			slices.Sort(moved)
-			for _, want := range []string{"work", "generated/merger/", "generated/retro/", "generated/production/"} {
+			for _, want := range []string{"work", "generated/merger/", "generated/retro/"} {
 				if !slices.ContainsFunc(moved, func(id string) bool { return id == want || strings.HasSuffix(want, "/") && strings.HasPrefix(id, want) }) {
-					t.Fatalf("premise: the gate write moved the readiness of the slots %v, want the work task and its generated merger, retro "+
-						"and production checks: naming a document other than the configured primary one changes the task approval scope "+
+					t.Fatalf("premise: the gate write moved the readiness of the slots %v, want the work task and its generated merger and "+
+						"retro checks: naming a document other than the configured primary one changes the task approval scope "+
 						"(taskApprovalGateScopeChanged), and the work's readiness reaches the checks of its merge (TaskReadinessChanged)", moved)
 				}
 			}

@@ -665,8 +665,8 @@ func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []
 }
 
 // TaskReadinessMoved advances the readiness revision of each slot of the plan's issue that the changed tasks reach:
-// the changed tasks, the tasks that need or attest them, and the generated merger, retro and production checks of
-// the separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
+// the changed tasks, the tasks that need or attest them, and the generated merger and retro checks of the
+// separately merging tasks among them. It answers the id of each slot it moved, in that order: a plan task's
 // id, or a generated task's key, which is its id. A task with no slot moves nothing and is not answered.
 func TaskReadinessMoved(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) ([]string, error) {
 	if len(changed) == 0 || !plan.TaskForm() {

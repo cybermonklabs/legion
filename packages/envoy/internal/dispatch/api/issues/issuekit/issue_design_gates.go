@@ -98,8 +98,7 @@ func WriteDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []core
 }
 
 // DesignGateTaskChanges are the events a design-gate write appends for the slots whose readiness it moved
-// (WriteDesignGates): one task change of the issue for each, a generated merger, retro or production check's
-// included. A take or launch confirm sent at the old readiness is refused as stale, and the daemon reads an issue
+// (WriteDesignGates): one task change of the issue for each, a generated merger's or retro check's included. A take or launch confirm sent at the old readiness is refused as stale, and the daemon reads an issue
 // again only on an event of that issue.
 func DesignGateTaskChanges(issue string, moved []string) []model.Event {
 	actor := model.Actor{Kind: "system", ID: "dispatch"}
