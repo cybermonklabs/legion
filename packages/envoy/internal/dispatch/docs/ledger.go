@@ -28,6 +28,7 @@ type Ledger struct {
 	Asks            *asks.Unsent
 	writes          *writequeue.Writes
 	service         *Service
+	attempt         *store.Attempt
 	tx              pgx.Tx
 	ownTx           bool
 	schema          pmdoc.Schema
@@ -36,6 +37,7 @@ type Ledger struct {
 	stepping        bool
 	staged          stagedWrites
 	events          []model.Event
+	committedAt     time.Time
 	afterPublish    []func()
 	live            map[string]*liveWrite
 	order           []string
@@ -190,7 +192,7 @@ var errUnjoined = errors.New("docs: the operation needs a transaction joined wit
 // own: a row made before an install keeps its spelling, and the next writer that meets it runs
 // whole. A read inside the write runs under its own schema (underOneSchema).
 func (s *Service) Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger) {
-	ledger := &Ledger{service: s, tx: tx, schema: pmdoc.ServedSchema(), pinned: true}
+	ledger := &Ledger{service: s, tx: tx, attempt: store.RoomAttemptFrom(ctx), schema: pmdoc.ServedSchema(), pinned: true}
 	ledger.openQueueWith(writequeue.New(tx, writequeue.Hooks{
 		Reads:        ledger.ReadContext,
 		LastWrites:   ledger.commitWrites,

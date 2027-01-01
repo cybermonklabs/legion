@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { AskResolution } from "../../api/types";
+import type { AskResolution } from "@legion/contracts";
 import { askResolutionBadge, askResolutionReason } from "./actor";
 
 test("a withdrawal drops the server's reason, which only repeats the actor sentence", () => {
