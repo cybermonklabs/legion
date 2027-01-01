@@ -127,7 +127,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -170,26 +169,71 @@ const (
 type Reconciler struct {
 	unreadPerPass int
 
-	Pool         *store.Pool
-	GitHub       *githubapp.Client
-	Limits       *ratelimit.Store
+	// Pool reads the open pull request heads a pass takes up, stamps them and clears the stamp of
+	// one whose read leaves a record that carries nothing or whose look into the bucket after the
+	// read's writes fails (unreadHeads, stampRead, leaveUnread),
+	// keeps when each head's record expires (ci_record_expires_at, checkExpired), reads the head a
+	// read or verify request names (headStanding), takes the lock of a pull request's head across
+	// the final check and the write of a read (delivery.LockPullRequestHead), marks the issues
+	// that hold a pull request whose state a read cannot bring (markHead), and reads whether a
+	// requested pull request has a row at all (hasPullRow), which proves no currentness.
+	Pool *store.Pool
+	// GitHub reads each head's check objects and its own pull request, as the App the listener's
+	// webhook is of (R5: no credential of its own).
+	GitHub *githubapp.Client
+	// Limits is the GitHub rate limits every Dispatch process shares (github_rate_limits). Nil
+	// shares none: the pass then stops only at GitHub's own answers, which is what a test that is
+	// not about limits wants.
+	Limits *ratelimit.Store
+	// Open binds the CI record writer (cistore.OpenWriter), as redeliver.Sweeper.Open binds its
+	// bucket. Every pass calls it and writes through the writer it answers with, binding afresh
+	// rather than keeping one. It fails while NATS is not connected, and while the listener has
+	// not made the bucket; a pass it fails for reads GitHub nothing and leaves the binding to a
+	// later one. Every writer it binds lists the verify requests from one watch of them that its
+	// caller keeps for the process's life (cistore.VerifyWatch), so a verify pass makes no watch
+	// of its own.
 	Open         func() (Writer, error)
 	VerdictAppID string
-	Logger       *slog.Logger
-	Pace         time.Duration
-	VerifyPace   time.Duration
-	PassTimeout  time.Duration
+	// Logger takes the one INFO line each pass writes and the WARN lines of what it skipped. It is
+	// required.
+	Logger *slog.Logger
+	// Pace is the pause a pass leaves between two requests to GitHub (RequestPace). Zero waits for
+	// nothing.
+	Pace       time.Duration
+	VerifyPace time.Duration
+	// PassTimeout is how long one pass may run, which its caller sets to the interval its loop
+	// runs the pass on, and that loop's period (serve). A pass that has not taken up every head it
+	// set out to take up by then ends where it stands, logs its one line and leaves the rest for the
+	// next pass. Zero is unbounded. A rate limit GitHub answers as the bound falls is still written
+	// to the shared ledger after it, for up to githubapp's LimitRecordTimeout (5 s), so a pass's last
+	// write can end that much past PassTimeout.
+	PassTimeout time.Duration
+	// PassDeadline replaces PassTimeout as the pass's bound in a test process.
+	// A test supplies its give-up moment, or no end under -timeout 0, so a slow pass can finish
+	// despite a short loop interval. PassTimeout stays the loop's period.
+	// The zero value keeps the production bound at PassTimeout.
 	PassDeadline clock.Deadline
-	Instance     func() string
-	GitHubReads  githubreads.Recorder
-	VerifyLeases duty.Leases
-	VerifyEvery  time.Duration
-	// now is the Reconciler's clock (clock), and time.Now when it is nil, which is every Reconciler
-	// but a test's. Every wait, retry, interval and window the Reconciler keeps reads it, the end
-	// of a rate-limit stop (stopAt) included. A pass's deadline and pacing gaps are passClock's, and
-	// a pass's duration (Pass) and Verify's next answer read time.Now.
-	now func() time.Time
-	// passClock owns pass deadlines and pacing gaps. Nil uses clock.Real.
+	// Instance answers this process's row in the registry of live server processes, the id
+	// processes.Register gave it, and "" while the process holds none yet. It is what each pass
+	// records its row under (beginPass).
+	//
+	// It is a function rather than the id itself because cmd/dispatch starts the loops before it
+	// registers the process: registration waits out a live peer whose signing keys do not match
+	// this one's, and a loop must not wait on that. A nil Instance, and one that answers "", is
+	// a pass that records no row at all.
+	Instance func() string
+	// GitHubReads records each pass as the newest attempt of githubreads.CIReconcile, which
+	// GET /healthz answers: whether a GitHub read of the pass failed, and the first failure. It is
+	// a record apart from ci_reconcile_passes, which says how the pass ended: a pass can complete
+	// there and still have failed here, on a head it could not read. Nil records nothing.
+	GitHubReads githubreads.Recorder
+	// VerifyLeases is the lease-pool reservation the verify loop answers its requests under
+	// (Verify, VerifyLease): one of its own, apart from the one the reconcile pass holds its lease
+	// on, since both can be inside a lease at once. Nil answers with no lease, which is a test's
+	// Reconciler.
+	VerifyLeases    duty.Leases
+	VerifyEvery     time.Duration
+	now             func() time.Time
 	passClock       clock.Clock
 	verifyPaceMu    sync.Mutex
 	verifySlotAt    time.Time
@@ -201,9 +245,12 @@ type Reconciler struct {
 	// it, and each pass starts it afresh.
 	recordAge recordAge
 
-	verifyMu          sync.Mutex
-	verifyFailed      map[string]verifyFailure
-	readFailed        map[readFailureKey]verifyFailure
+	verifyMu     sync.Mutex
+	verifyFailed map[string]verifyFailure
+	readFailed   map[readFailureKey]verifyFailure
+	// verifyCurrentness remembers the last named-pull read of an exact verify request, and whether
+	// its episode was retired, so a failed delete can be retried without another read or stop.
+	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
 	// headWaits is the heads the pass left to read again on purpose: a head whose read failed,
 	// one whose records do not carry it after its read (CarriesHead's effective answer), and,
@@ -229,44 +276,59 @@ type Reconciler struct {
 	// (learnGitHubName), keyed by the row's name. startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
-	githubNames     map[string]string
-	appCoverage     delivery.ProjectAppCoverage
-	startRead       bool
-	carriedRepairs  map[headKey]time.Time
-	deferredRollups map[headKey]time.Time
-	held            heldHeads
+	githubNames map[string]string
+	appCoverage delivery.ProjectAppCoverage
+	startRead   bool
 
+	// readRequestsRead counts the read requests this process's verify loop answered with a whole
+	// read since the last pass line, and readRequestCalls the GitHub requests every read of a read
+	// request sent meanwhile, answered or not. The pass line reports both and starts them again
+	// (report). A process that answers read requests and runs no pass never writes a pass line, so
+	// each answer's requests are also on the verify loop's own line for it ("ci verify read a held
+	// head from GitHub"). They are atomic: the verify loop and the pass run apart.
 	readRequestsRead atomic.Int64
 	readRequestCalls atomic.Int64
 }
 
+// stop is the rate limit that ended a pass, or a process's first read of the CI rollups
+// (readRollups): the scope it was found or answered under, and when GitHub will take a request
+// under it again.
 type stop struct {
 	scope string
 	until time.Time
 }
 
+// ended is the failure a pass notes on its attempt (githubreads) when this limit ended it: the
+// limit's scope and end, and where, which says how far the pass had read.
 func (s *stop) ended(where string) error {
 	return s.endedThe("CI reconcile pass " + where)
 }
 
+// endedThe is the failure of what this limit ended: the limit's scope and end, and what.
 func (s *stop) endedThe(what string) error {
 	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
 		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
+// limited reads the shared GitHub rate limits and reports the limit in force on the scopes it is
+// given, nil when none is. A read that fails leaves the pass to GitHub's own answers, as
+// githubapp.Client's own read before every request does: the limits are the database's, and
+// GitHub still answers each process's requests with the limit.
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {
 	return r.limitedBy(ctx, (*ratelimit.Store).InForce, under)
 }
 
+// queryLimited is limited before a GraphQL query: a limit made of REST primary limits alone, which
+// GitHub counts apart from GraphQL points, holds none (ratelimit.Store.SharedInForce), as it holds
+// none of githubapp.Client's own queries.
 func (r *Reconciler) queryLimited(ctx context.Context, under ...string) *stop {
 	return r.limitedBy(ctx, (*ratelimit.Store).SharedInForce, under)
 }
 
-func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (limitstate.Limit, bool, error), under []string) *stop {
+func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, context.Context, ...string) (ratelimit.Limit, bool, error), under []string) *stop {
 	if r.Limits == nil {
 		return nil
 	}
-	r.hooks.runBeforeLedgerRead(under)
 	limit, found, err := read(r.Limits, ctx, under...)
 	if err != nil {
 		r.Logger.Warn("ci reconcile did not read the shared GitHub rate limits", "scopes", under, "error", err)
@@ -275,21 +337,30 @@ func (r *Reconciler) limitedBy(ctx context.Context, read func(*ratelimit.Store, 
 	if !found {
 		return nil
 	}
-	return &stop{scope: limit.Scope, until: r.clock().Add(limit.Wait)}
+	return &stop{scope: limit.Scope, until: limit.Until}
 }
 
+// stopAt is the stop a GitHub error ends the pass at, and nil for every other error.
+// githubapp.Client.recordRESTLimit records GitHub's own limit in the shared ledger, so the pass
+// records nothing here; scope is what the request was budgeted under, which a limit GitHub
+// answered with rather than one already held does not carry. The stop ends the limit's wait after
+// the Reconciler's clock (clock), the clock a test sets, so the end the pass line names is a
+// moment of the test's own.
 func (r *Reconciler) stopAt(err error, scope string) *stop {
 	limited, ok := githubapp.AsRateLimit(err)
 	if !ok {
 		return nil
 	}
-	at := &stop{scope: limited.Scope, until: limited.RetryAt(r.clock())}
+	at := &stop{scope: limited.Scope, until: r.clock().Add(limited.Wait)}
 	if at.scope == "" {
 		at.scope = scope
 	}
 	return at
 }
 
+// scopes is the shared limits a read with an installation token is held by: the App's, and the
+// installation's when this process minted the token (githubapp.Client.TokenScope answers nothing
+// for a token it did not mint).
 func scopes(tokenScope string) []string {
 	if tokenScope == "" {
 		return []string{githubapp.AppScope}
@@ -297,6 +368,8 @@ func scopes(tokenScope string) []string {
 	return []string{githubapp.AppScope, tokenScope}
 }
 
+// remember writes one entry of a map the Reconciler keeps between passes, making the map on the
+// first entry there is.
 func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	if *held == nil {
 		*held = make(map[K]V, 1)
@@ -304,6 +377,7 @@ func remember[K comparable, V any](held *map[K]V, key K, value V) {
 	(*held)[key] = value
 }
 
+// clock is the Reconciler's clock (Reconciler.now).
 func (r *Reconciler) clock() time.Time {
 	if r.now != nil {
 		return r.now()
@@ -311,6 +385,8 @@ func (r *Reconciler) clock() time.Time {
 	return time.Now()
 }
 
+// deadlineClock supplies pass deadlines and pacing gaps. A test can set passClock to advance
+// them together; nil preserves the real clock and its timer semantics.
 func (r *Reconciler) deadlineClock() clock.Clock {
 	if r.passClock != nil {
 		return r.passClock
@@ -325,6 +401,8 @@ func (r *Reconciler) perPass() int {
 	return UnreadPerPass
 }
 
+// period is the period of the loop the pass runs in, the interval it runs the pass on:
+// PassTimeout, which its caller sets to that interval (cmd/dispatch), else Interval.
 func (r *Reconciler) period() time.Duration {
 	if r.PassTimeout > 0 {
 		return r.PassTimeout

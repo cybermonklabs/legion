@@ -27,14 +27,12 @@ workspace_sources(
 # gazelle:build_tags memory
 # gazelle:build_tags multiprocess
 # gazelle:build_tags odatrace
-# gazelle:build_tags ratewindowlong
 # gazelle:build_tags redeliverylong
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
 # gazelle:build_tags versionmeasure
 
 # gazelle:exclude proof_failover_test.go
-# gazelle:exclude rate_windows_long_test.go
 # gazelle:exclude twobuild_redelivery_long_test.go
 # gazelle:exclude version_size_test.go
 # gazelle:exclude versions_repack_check_test.go
@@ -1090,7 +1088,6 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
-        "//packages/envoy/githubrate/githubratetest",  # keep
         "//packages/envoy/githubrateevents",
         "//packages/envoy/githubreceipts",
         "//packages/envoy/going",

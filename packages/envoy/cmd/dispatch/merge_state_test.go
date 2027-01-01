@@ -21,11 +21,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/mergestate"
@@ -215,53 +214,32 @@ func TestMergeStateQueryReadsEveryRepositoryOfTheBatch(t *testing.T) {
 }
 
 type recordedLimits struct {
-	mu   sync.Mutex
-	rows map[string]limitstate.Limit
+	mu    sync.Mutex
+	until map[string]time.Time
 }
 
-func (l *recordedLimits) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
+func (l *recordedLimits) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now()
-	var held limitstate.Limit
-	for _, scope := range scopes {
-		if row := l.rows[scope]; row.Until.After(now) && row.Until.After(held.Until) {
-			held = row
-		}
-	}
-	if held.Until.IsZero() {
-		return held, false, nil
-	}
-	held.Wait = held.Until.Sub(now)
-	return held, true, nil
+	return time.Until(l.until[scope]), time.Now(), nil
 }
 
-func (l *recordedLimits) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
-	return l.InForce(ctx, scopes...)
+func (l *recordedLimits) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return l.Wait(ctx, scope)
 }
 
-func (l *recordedLimits) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
-	held, found, err := l.InForce(ctx, scope)
-	if err != nil || !found {
-		return nil, err
-	}
-	return []limitstate.Limit{held}, nil
-}
-
-func (l *recordedLimits) Record(_ context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+func (l *recordedLimits) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	now := time.Now()
-	held := limitstate.Limit{Scope: scope, Until: now.Add(wait), Wait: wait, Cause: cause, StartedAt: now}
-	l.rows[scope] = held
-	return held, nil
+	l.until[scope] = time.Now().Add(wait)
+	return ratelimit.Limit{Scope: scope, Until: l.until[scope], Wait: wait}, nil
 }
 
-func (l *recordedLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+func (l *recordedLimits) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	return l.Record(ctx, scope, wait, cause)
 }
 
-func (l *recordedLimits) Strike(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
+func (l *recordedLimits) Strike(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
 	return l.Record(ctx, scope, wait, cause)
 }
 
@@ -270,7 +248,7 @@ func TestMergeStateQueryUnderARateLimitNamesItsWait(t *testing.T) {
 	pull := mergestate.PullRequest{Owner: "acme", Repo: "site.io", Number: "1"}
 	rig := func(t *testing.T) (*mergeStateGitHub, appMergeStates) {
 		fake := &mergeStateGitHub{installations: map[string]int64{"acme/site.io": 7}}
-		return fake, newMergeStateGitHub(t, fake, githubapp.WithLimits(&recordedLimits{rows: map[string]limitstate.Limit{}}))
+		return fake, newMergeStateGitHub(t, fake, githubapp.WithLimits(&recordedLimits{until: map[string]time.Time{}}))
 	}
 	t.Run("the query", func(t *testing.T) {
 		t.Parallel()

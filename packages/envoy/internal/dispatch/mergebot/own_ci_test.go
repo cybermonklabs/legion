@@ -435,9 +435,6 @@ func TestOwnCILateDraftRuns(t *testing.T) {
 		{name: "skipped_run_with_no_jobs", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
 			jobs["total_count"], jobs["jobs"] = 0, []any{}
 		}},
-		{name: "skipped_run_with_no_job_attempt", olderPass: true, want: draftOnly, editDraftJobs: func(jobs map[string]any) {
-			delete(jobs["jobs"].([]any)[0].(map[string]any), "run_attempt")
-		}},
 		{name: "skipped_ci_job", olderPass: true, want: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Run: draftRun, Why: "skipped"},
 			editDraftJobs: func(jobs map[string]any) {
 				jobs["jobs"].([]any)[0].(map[string]any)["name"] = mergebot.CICheck

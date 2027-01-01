@@ -23,15 +23,14 @@ const (
 )
 
 type rerunJob struct {
-	name              string
-	id                int64
-	conclusion        string
-	started, ended    string
-	copied            bool
-	noteLost          bool
-	runLost           bool
-	unlisted          bool
-	listedAttemptLost bool
+	name           string
+	id             int64
+	conclusion     string
+	started, ended string
+	copied         bool
+	noteLost       bool
+	runLost        bool
+	unlisted       bool
 }
 
 type rerunAttempt struct {
@@ -135,14 +134,10 @@ func (h *harness) rerunListed(a rerunAttempt, earlier ...rerunAttempt) {
 			if job.unlisted || i < len(earlier) {
 				continue
 			}
-			answer := object{
-				"id": job.id, "name": job.name, "status": status, "head_sha": headSHA,
+			jobs = append(jobs, object{
+				"id": job.id, "name": job.name, "run_attempt": a.number, "status": status, "head_sha": headSHA,
 				"check_run_url": fmt.Sprintf("https://api.github.com/repos/%s/check-runs/%d", gitHubRepository, job.id),
-			}
-			if !job.listedAttemptLost {
-				answer["run_attempt"] = a.number
-			}
-			jobs = append(jobs, answer)
+			})
 		}
 	}
 	status := "completed"
@@ -299,7 +294,6 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 		{"every job ran again, red", rerunAllJobs("failure"), 1, 1, 2, 0},
 		{"the failed jobs ran again, green", rerunFailedJobs("success"), 2, 0, 2, 1},
 		{"the failed jobs ran again, red", rerunFailedJobs("failure"), 1, 1, 2, 1},
-		{"a rerun job's listing names no attempt", rerunFailedJobs("failure").but("test", func(j *rerunJob) { j.listedAttemptLost = true }), 1, 1, 2, 1},
 		{"every job ran again and one job's attempt was lost", rerunAllJobs("success").but("build", func(j *rerunJob) { j.noteLost = true }), 2, 0, 2, 1},
 		{"every job ran again and the failed one's run was lost", rerunAllJobs("failure").but("test", func(j *rerunJob) { j.noteLost, j.runLost = true, true }), 1, 1, 2, 1},
 		{"every job ran again and no webhook of a job arrived", rerunAllJobs("failure").jobsLost(), 1, 1, 2, 1},
@@ -325,28 +319,6 @@ func TestARerunSettlesWithTheJobsItKept(t *testing.T) {
 			})
 		})
 	}
-}
-
-func TestARerunIsHeldWhenAListedKeptJobNamesNoAttempt(t *testing.T) {
-	t.Parallel()
-	rerun := rerunFailedJobs("failure").but("build", func(j *rerunJob) { j.listedAttemptLost = true })
-	eachVerification(t, func(t *testing.T, h *harness, settlements *nats.Subscription) {
-		h.rerunListed(rerun)
-		h.rerunDelivered(rerun)
-		h.wantRerunHeld(settlements, rerunSettlesIn)
-		if statuses := h.github.jobStatuses(); !slices.Equal(statuses, []int{http.StatusOK, http.StatusNotModified}) {
-			t.Fatalf("GitHub answered the run's job listings with statuses %v, want one 200 and one 304", statuses)
-		}
-		reads := h.github.sincePath(0, rerunJobsPath)
-		if len(reads) != 2 {
-			t.Fatalf("GitHub received %d requests for the run's jobs, want 2", len(reads))
-		}
-		first, second := reads[0], reads[1]
-		etag := h.github.etagOf(first.url)
-		if first.url != second.url || first.ifNoneMatch != "" || etag == "" || second.ifNoneMatch != etag {
-			t.Fatalf("job listing requests were %+v and %+v with ETag %q, want an initial read followed by a revalidation of that listing", first, second, etag)
-		}
-	})
 }
 
 func TestARerunSettlesWhereWebhooksOfItsWorkflowRunWereLost(t *testing.T) {
@@ -633,53 +605,6 @@ func TestARerunSettlesOnceGitHubListsItsJobsAgain(t *testing.T) {
 					t.Fatal("the refused list is not logged")
 				}
 			})
-		})
-	}
-}
-
-func TestARerunReadKeepsItsRetryBudgetAcrossARateLimit(t *testing.T) {
-	t.Parallel()
-	for _, hold := range []time.Duration{90 * time.Second, 2 * time.Hour} {
-		t.Run(hold.String(), func(t *testing.T) {
-			t.Parallel()
-			h := newHarnessBeforeTheListener(t, verdictAppID)
-			settlements := h.rerunHarnessSettled(false, rerunFirst())
-			for range rerunJobsTries - 1 {
-				h.github.failNext(rerunJobsPath)
-			}
-			h.rerunListed(rerunFailedJobs("success"))
-			h.rerunDelivered(rerunFailedJobs("success"))
-			h.wantRerunHeld(settlements, 2*time.Minute)
-			if listed := h.github.countPath(rerunJobsPath); listed != rerunJobsTries-1 {
-				t.Fatalf("GitHub was asked for the run's jobs %d times before the limit, want %d", listed, rerunJobsTries-1)
-			}
-			h.github.answerOnce(rerunJobsPath, func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Retry-After", fmt.Sprintf("%d", hold/time.Second))
-				w.WriteHeader(http.StatusTooManyRequests)
-			})
-			h.wantRerunHeld(settlements, 3*time.Minute)
-			requests := h.readRequests()
-			if listed := h.github.countPath(rerunJobsPath); len(requests) != 1 || listed != rerunJobsTries {
-				t.Fatalf("%d read requests wait after %d reads of the list, want 1 request after %d reads", len(requests), listed, rerunJobsTries)
-			}
-			if _, err := h.pool.Exec(h.ctx, `update github_rate_limits set until = now() - interval '1 second'`); err != nil {
-				t.Fatalf("end the rate limit: %v", err)
-			}
-			h.github.failNext(rerunJobsPath)
-			advance := h.clockAt(h.ciClock.Now())
-			advance(hold + time.Second)
-			h.verifyPass()
-			if listed := h.github.countPath(rerunJobsPath); listed != rerunJobsTries+1 {
-				t.Fatalf("GitHub was asked for the run's jobs %d times after the limit, want %d", listed, rerunJobsTries+1)
-			}
-			for _, pending := range h.readRequests() {
-				if pending.Revision == requests[0].Revision {
-					t.Fatalf("read request %d stayed pending after its final failed job list", pending.Revision)
-				}
-			}
-			if !strings.Contains(h.logs.String(), "did not read the jobs of a head's re-run") {
-				t.Fatal("the final failed job list was not logged as passed over")
-			}
 		})
 	}
 }

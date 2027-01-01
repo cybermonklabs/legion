@@ -5,15 +5,13 @@
 // limited may get the integration banned. So a limit one process meets is recorded here, and every
 // process reads it before it sends anything under that scope: githubapp.Client through the Limits
 // it is given. RecordRESTPrimary holds REST alone; Record and Strike can hold both REST and
-// GraphQL. Held reads an installation's scope and its REST window scopes together.
-// Carry transfers the listener's webhook sweep hold.
+// GraphQL. Carry transfers the listener's webhook sweep hold.
 package ratelimit
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"time"
 
@@ -40,6 +38,14 @@ func New(pool *store.Pool) *Store {
 func (s *Store) TakeGraphQLSlot(ctx context.Context, installation int64, bulk bool) (func(), error) {
 	return s.pool.TakeGraphQLSlot(ctx, installation, bulk)
 }
+
+// Cause, Limit and Held are the limit values package limitstate shares with the Envoy listener,
+// which links no store.
+type (
+	Cause = githubrate.Cause
+	Limit = limitstate.Limit
+	Held  = limitstate.Held
+)
 
 type Row struct {
 	limitstate.Limit
@@ -138,27 +144,6 @@ func (s *Store) inForce(ctx context.Context, columns, end string, scopes []strin
 		return limitstate.Limit{}, false, fmt.Errorf("read the GitHub rate limit of %v: %w", scopes, err)
 	}
 	return limit, true, nil
-}
-
-// Held returns every limit in force on scope or on one of its windows (a scope that is scope
-// followed by "/", githubapp.WindowScope), the latest-ending first, none when none is. It is the
-// read githubapp.Client's REST transport makes before every request it sends. The prefix carries
-// its "/" so that one scope's windows are never another scope's: app holds
-// none of app:<id>'s, and installation:7 none of installation:77's.
-func (s *Store) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
-	rows, err := s.pool.Query(ctx, `
-		select `+columns+` from github_rate_limits
-		where (scope = $1 or starts_with(scope, $1 || '/')) and until > now()
-		order by until desc
-	`, scope)
-	if err != nil {
-		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
-	}
-	limits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (limitstate.Limit, error) { return scan(row, nil) })
-	if err != nil {
-		return nil, fmt.Errorf("read the GitHub rate limits of %s and its windows: %w", scope, err)
-	}
-	return limits, nil
 }
 
 // Get returns scope's raw row whether or not its limit is still in force; found is false when
@@ -261,10 +246,6 @@ func (s *Store) record(ctx context.Context, scope string, wait time.Duration, ca
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
-	}
-	if _, err := s.pool.Exec(ctx, `delete from github_rate_limits where position('/' in scope) > 0 and until < now() - interval '1 day'`); err != nil {
-		slog.Warn("dispatch ratelimit: the GitHub rate limit was recorded, and the window rows that ended a day ago were not deleted; the next record deletes them",
-			"scope", scope, "error", err)
 	}
 	return limit, nil
 }

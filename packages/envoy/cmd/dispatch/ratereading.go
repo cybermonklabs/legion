@@ -59,11 +59,25 @@ type readingHeld struct {
 }
 
 type counterResets struct {
-	core, graphql githubrate.Resets
+	core, graphql knownReset
 }
 
-func (c *counterResets) inLastMinute(at time.Time) bool {
-	return c.core.InLastMinute(at) || c.graphql.InLastMinute(at)
+type knownReset struct {
+	at    time.Time
+	tried bool
+}
+
+func (k *knownReset) observe(reset, at time.Time) {
+	if !reset.IsZero() {
+		*k = knownReset{at: reset}
+	}
+	if githubrate.InLastMinute(at, k.at) {
+		k.tried = true
+	}
+}
+
+func (k knownReset) untried(now time.Time) (time.Time, bool) {
+	return k.at, k.at.After(now) && !k.tried
 }
 
 func newRateReading(client *githubapp.Client, log *slog.Logger, process string, clk clock.Clock, beforeReset time.Duration) *rateReading {
@@ -125,7 +139,6 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 			listed = make(map[int64]repositoryName, len(installations))
 			known = make(map[int64]readingHeld, len(installations))
 		}
-		held := r.installations[installation.ID]
 		reading := line
 		reading.Owner = installation.AccountLogin
 		reading.InstallationID = strconv.FormatInt(installation.ID, 10)
@@ -136,11 +149,20 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		if installation.AppSlug != "" {
 			reading.AppSlug = installation.AppSlug
 		}
-		reading = r.readInstallation(ctx, reading, installation.ID, &held)
+		var err error
+		reading.Core, reading.GraphQL, err = r.read(ctx, installation.ID, &reading)
 		if ctx.Err() != nil {
 			return nil
 		}
+		at := r.clock.Now()
+		held := r.installations[installation.ID]
+		held.resets.core.observe(reading.Core.Reset, at)
+		held.resets.graphql.observe(reading.GraphQL.Reset, at)
 		held.owner, held.permissions = installation.AccountLogin, installation.Granted
+		reading.BeforeReset = githubrate.InLastMinute(at, held.resets.core.at, held.resets.graphql.at)
+		if err != nil {
+			reading.Error = err.Error()
+		}
 		reading.AppJWT = r.client.AppJWTCalls()
 		githubrate.Write(r.log, reading)
 		known[installation.ID] = held
@@ -179,9 +201,9 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 		reading := line
 		reading.Owner, reading.Permissions = held.owner, held.permissions
 		reading.InstallationID = strconv.FormatInt(id, 10)
-		reading.BeforeReset = held.resets.inLastMinute(at)
-		held.resets.core.Tried(at)
-		held.resets.graphql.Tried(at)
+		reading.BeforeReset = githubrate.InLastMinute(at, held.resets.core.at, held.resets.graphql.at)
+		held.resets.core.observe(time.Time{}, at)
+		held.resets.graphql.observe(time.Time{}, at)
 		r.installations[id] = held
 		githubrate.Write(r.log, reading)
 	}
@@ -189,7 +211,12 @@ func (r *rateReading) refusedList(line githubrate.Reading, refusal string) {
 
 func (r *rateReading) inLastMinute(at time.Time, installation int64) bool {
 	resets := r.installations[installation].resets
-	return resets.core.UntriedInLastMinute(at) || resets.graphql.UntriedInLastMinute(at)
+	for _, known := range []knownReset{resets.core, resets.graphql} {
+		if reset, untried := known.untried(at); untried && githubrate.InLastMinute(at, reset) {
+			return true
+		}
+	}
+	return false
 }
 
 func lastMinuteFirst(a, b bool) int {
@@ -206,9 +233,16 @@ func lastMinuteFirst(a, b bool) int {
 func (r *rateReading) untriedResets() []time.Time {
 	now := r.clock.Now()
 	var untried []time.Time
-	for _, held := range r.installations {
-		untried = append(untried, held.resets.core.Untried(now)...)
-		untried = append(untried, held.resets.graphql.Untried(now)...)
+	for installation, held := range r.installations {
+		for _, known := range []*knownReset{&held.resets.core, &held.resets.graphql} {
+			if !known.at.After(now) {
+				*known = knownReset{}
+			}
+			if reset, ok := known.untried(now); ok {
+				untried = append(untried, reset)
+			}
+		}
+		r.installations[installation] = held
 	}
 	return untried
 }
@@ -234,27 +268,7 @@ func (r *rateReading) app(ctx context.Context, installations []githubapp.Install
 	r.appSlug = cmp.Or(r.appSlug, slug)
 }
 
-func (r *rateReading) readInstallation(ctx context.Context, line githubrate.Reading, installation int64, held *readingHeld) githubrate.Reading {
-	core, graphql, err := r.read(ctx, installation)
-	coreWindows, graphQLWindows, points, bound := r.client.RateSnapshot(installation)
-	at := r.clock.Now()
-	held.resets.core.Read(coreWindows, core.Reset, at)
-	held.resets.graphql.Read(graphQLWindows, graphql.Reset, at)
-	line.BeforeReset = held.resets.inLastMinute(at)
-	if err == nil && (!at.Before(core.Reset) || !at.Before(graphql.Reset)) {
-		err = errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
-	}
-	if err != nil {
-		line.Error = err.Error()
-		return line
-	}
-	core.Own, graphql.Own = githubrate.OwnOf(coreWindows), githubrate.OwnOf(graphQLWindows)
-	line.Core, line.GraphQL, line.CoreWindows, line.GraphQLWindows = core, graphql, coreWindows, graphQLWindows
-	line.GraphQLPoints, line.GraphQLPointsBound = points, bound
-	return line
-}
-
-func (r *rateReading) read(ctx context.Context, installation int64) (core, graphql githubrate.Bucket, err error) {
+func (r *rateReading) read(ctx context.Context, installation int64, reading *githubrate.Reading) (core, graphql githubrate.Bucket, err error) {
 	if err := r.held(installation); err != nil {
 		return core, graphql, err
 	}
@@ -266,9 +280,9 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if err != nil {
 		return core, graphql, err
 	}
-	if core, err = r.client.RateBucket(installation, githubrate.Core, core); err != nil {
-		return core, graphql, err
-	}
+	accepted, conflict := r.client.RateBucket(installation, githubrate.Core, core)
+	githubrate.WriteConflict(r.log, reading, githubrate.Core, &core, conflict)
+	core = accepted
 	body, status, header, err := r.pastHold(githubapp.Unconditional(ctx), installation, token, "/rate_limit")
 	if err == nil {
 		err = githubapp.CheckResponse(status, header, body)
@@ -280,8 +294,12 @@ func (r *rateReading) read(ctx context.Context, installation int64) (core, graph
 	if err != nil {
 		return core, graphql, fmt.Errorf("read the GraphQL counter: %w", err)
 	}
-	if graphql, err = r.client.RateBucket(installation, githubrate.GraphQL, graphql); err != nil {
-		return core, graphql, err
+	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
+	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
+	graphql = accepted
+	core.Own, graphql.Own, reading.GraphQLPoints, reading.GraphQLPointsBound = r.client.OwnCalls(installation)
+	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
+		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}
 	return core, graphql, nil
 }

@@ -146,7 +146,6 @@ func TestRedeliveryAdmissionChecksBothScopesForTheConfiguredApp(t *testing.T) {
 	for scope, wait := range map[string]time.Duration{
 		githubapp.AppScope:         time.Minute,
 		githubapp.AppIDScope(9999): 4 * time.Minute,
-		githubapp.WindowScope(githubapp.AppIDScope(4242), "core", time.Now()): 3 * time.Minute,
 	} {
 		if _, err := h.limits.RecordRESTPrimary(ctx, scope, wait, githubrate.CausePrimaryLimit); err != nil {
 			t.Fatal(err)

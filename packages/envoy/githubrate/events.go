@@ -55,6 +55,14 @@ type CallerCalls struct {
 	Calls  []CallCount `json:"calls"`
 }
 
+type Window struct {
+	Resource  string    `json:"resource"`
+	Limit     int       `json:"limit"`
+	Remaining int       `json:"remaining"`
+	Used      int       `json:"used"`
+	Reset     time.Time `json:"reset"`
+}
+
 type Hold struct {
 	HoldID    string    `json:"hold_id"`
 	ScopeKind ScopeKind `json:"scope_kind"`
@@ -88,7 +96,6 @@ type callKey struct{ caller, resource, method, class string }
 
 type holdKey struct {
 	scope     string
-	heldScope string
 	kind      ScopeKind
 	id        string
 	stops     Stops
@@ -147,11 +154,7 @@ func (a *Accumulator) AddHold(scope string, hold Hold) {
 }
 
 func holdKeyOf(scope string, hold Hold) holdKey {
-	heldScope := hold.HoldID
-	if at := strings.LastIndexByte(heldScope, '@'); at >= 0 {
-		heldScope = heldScope[:at]
-	}
-	return holdKey{scope: scope, heldScope: heldScope, kind: hold.ScopeKind, id: hold.ScopeID, stops: hold.Stops, stopsName: hold.StopsName, cause: hold.Cause}
+	return holdKey{scope: scope, kind: hold.ScopeKind, id: hold.ScopeID, stops: hold.Stops, stopsName: hold.StopsName, cause: hold.Cause}
 }
 
 func (c *Counter) Refused(ctx context.Context, authorization, resource string) {
@@ -248,7 +251,7 @@ func (c *Counter) Windows(installation string) []Window {
 	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
-		held := slices.Clone(c.resets[counterKey{installation: installation, counter: resource}])
+		held := slices.Clone(c.resets[window{installation: installation, counter: resource}])
 		slices.SortFunc(held, func(a, b *resetUsed) int { return a.reset.Compare(b.reset) })
 		for _, r := range held {
 			if r.limit <= 0 || !now.Before(r.reset) {

@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -25,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -239,13 +238,8 @@ func TestGitHubQuotaDispatchExport(t *testing.T) {
 	send(200, "/repos/fixture/private", "fixture-first-token", "core", 0, 0, reset)
 	send(200, "/repos/fixture/private", "fixture-invalid-token", "core", 99, 100, reset)
 	send(200, "/repos/fixture/private", "fixture-first-token", "private-resource-label", 99, 100, reset)
-	windows, _, _, _ := counter.Snapshot("101")
-	if len(windows) != 2 || !windows[0].Reset.Equal(reset) || windows[0].Own["UNKNOWN"] != 4 ||
-		!windows[1].Reset.Equal(otherReset) || windows[1].Own["UNKNOWN"] != 2 {
-		t.Errorf("core windows = %+v, want four UNKNOWN calls on the first reset (including the idle answer) and two on the second", windows)
-	}
-	if own, _ := counter.Own("101"); len(own) != 1 || own["UNKNOWN"] != 6 {
-		t.Errorf("core counts for requests without a caller = %v, want all six under UNKNOWN and no named caller", own)
+	if own, _ := counter.Own("101"); len(own) != 1 || own["UNKNOWN"] != 4 {
+		t.Errorf("core counts for requests without a caller = %v, want all four under UNKNOWN and no named caller", own)
 	}
 
 	first := `{installation="101",resource="core",source="response",window_slot="0"}`
@@ -880,49 +874,31 @@ func requireQuotaLine(t *testing.T, text, want string) {
 }
 
 type quotaTestHold struct {
-	scope    string
-	wait     time.Duration
-	until    time.Time
-	restOnly bool
+	scope string
+	wait  time.Duration
 }
 
-func (h *quotaTestHold) InForce(_ context.Context, scopes ...string) (limitstate.Limit, bool, error) {
-	if h.wait > 0 && slices.Contains(scopes, h.scope) {
-		return limitstate.Limit{Scope: h.scope, Wait: h.wait, Until: h.until}, true, nil
+func (h *quotaTestHold) Wait(_ context.Context, scope string) (time.Duration, time.Time, error) {
+	if h.scope == scope {
+		return h.wait, time.Time{}, nil
 	}
-	return limitstate.Limit{}, false, nil
+	return 0, time.Time{}, nil
 }
 
-func (h *quotaTestHold) SharedInForce(ctx context.Context, scopes ...string) (limitstate.Limit, bool, error) {
-	if h.restOnly {
-		return limitstate.Limit{}, false, nil
-	}
-	return h.InForce(ctx, scopes...)
+func (h *quotaTestHold) SharedWait(ctx context.Context, scope string) (time.Duration, time.Time, error) {
+	return h.Wait(ctx, scope)
 }
 
-func (h *quotaTestHold) Held(ctx context.Context, scope string) ([]limitstate.Limit, error) {
-	if strings.HasPrefix(h.scope, scope+"/") {
-		scope = h.scope
-	}
-	limit, found, err := h.InForce(ctx, scope)
-	if !found {
-		return nil, err
-	}
-	return []limitstate.Limit{limit}, nil
+func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, _ ratelimit.Cause) (ratelimit.Limit, error) {
+	h.scope, h.wait = scope, wait
+	return ratelimit.Limit{}, nil
 }
 
-func (h *quotaTestHold) Record(_ context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	h.scope, h.wait, h.until, h.restOnly = scope, wait, time.Now().Add(wait), false
-	return limitstate.Limit{Scope: scope, Wait: wait, Until: h.until, Cause: cause}, nil
+func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause ratelimit.Cause) (ratelimit.Limit, error) {
+	return h.Record(ctx, scope, wait, cause)
 }
 
-func (h *quotaTestHold) RecordRESTPrimary(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
-	limit, err := h.Record(ctx, scope, wait, cause)
-	h.restOnly = true
-	return limit, err
-}
-
-func (*quotaTestHold) Strike(context.Context, string, time.Duration, githubrate.Cause) (limitstate.Limit, error) {
+func (*quotaTestHold) Strike(context.Context, string, time.Duration, ratelimit.Cause) (ratelimit.Limit, error) {
 	panic("fixture only answers primary refusals")
 }
 

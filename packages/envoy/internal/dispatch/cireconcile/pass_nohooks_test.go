@@ -30,11 +30,6 @@ func setBeforeClear(t testing.TB, _ *Reconciler, _ func(unreadHead)) {
 	t.Fatal(needsPassHooks)
 }
 
-func setBeforeLedgerRead(t testing.TB, _ *Reconciler, _ func([]string)) {
-	t.Helper()
-	t.Fatal(needsPassHooks)
-}
-
 func setBeforeAnswerWait(t testing.TB, _ *Reconciler, _ func(int)) {
 	t.Helper()
 	t.Fatal(needsPassHooks)

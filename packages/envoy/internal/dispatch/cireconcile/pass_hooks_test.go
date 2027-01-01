@@ -24,10 +24,6 @@ func setBeforeClear(_ testing.TB, r *Reconciler, hook func(unreadHead)) {
 	r.hooks.beforeClear = hook
 }
 
-func setBeforeLedgerRead(_ testing.TB, r *Reconciler, hook func([]string)) {
-	r.hooks.beforeLedgerRead = hook
-}
-
 func setBeforeAnswerWait(_ testing.TB, r *Reconciler, hook func(int)) {
 	r.hooks.beforeAnswerWait = hook
 }

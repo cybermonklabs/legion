@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,9 +27,11 @@ const (
 	BeforeReset = 45 * time.Second
 )
 
-const ResetDrift = 5 * time.Minute
+const resetDrift = 5 * time.Minute
 
 const Msg = "github_rate_reading"
+
+const ConflictMsg = "github_rate_conflict"
 
 const Other = "other"
 
@@ -86,10 +89,9 @@ type Counter struct {
 	mu               sync.Mutex
 	now              func() time.Time
 	tokens           map[[sha256.Size]byte]registration
-	counts           map[counterKey][]*counted
-	resets           map[counterKey][]*resetUsed
+	counts           map[window]*counted
+	resets           map[window][]*resetUsed
 	secondary        map[string]time.Time
-	routes           map[routeKey]routeWindow
 	appJWT           map[string]int
 	recorder         atomic.Pointer[func(Call)]
 	accumulator      atomic.Pointer[Accumulator]
@@ -112,14 +114,31 @@ func (r registration) installationAt(now time.Time) bool {
 	return r.credential == "" && now.Sub(r.at) <= tokenLife
 }
 
+type window struct {
+	installation, counter string
+}
+
+type counted struct {
+	first, reset time.Time
+	byKind       map[string]int
+	ownUsed      int
+	points       map[string]int
+	bound        map[string]int
+}
+
+type resetUsed struct {
+	reset       time.Time
+	used, limit int
+}
+
 func NewCounter() *Counter {
 	return NewCounterWithClock(time.Now)
 }
 
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
-		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[counterKey][]*counted{},
-		resets: map[counterKey][]*resetUsed{}, secondary: map[string]time.Time{}, routes: map[routeKey]routeWindow{}, appJWT: map[string]int{},
+		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[window]*counted{}, resets: map[window][]*resetUsed{},
+		secondary: map[string]time.Time{}, appJWT: map[string]int{},
 	}
 }
 
@@ -231,7 +250,7 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	}
 	if err != nil {
 		if counted && !span.free && !errors.Is(err, errReceiptStreamClosed) {
-			t.counter.count(request, nil, took, span, true, NoLimit, digestBearer(request.Header))
+			t.counter.count(request, nil, took, span, true, digestBearer(request.Header))
 		}
 		return response, err
 	}
@@ -249,14 +268,11 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 		}
 		digest = span.quotaDigest
 	}
-	var kind LimitKind
 	if refusal && digest.present {
-		var whole bool
-		kind, whole = t.counter.noteSecondary(digest.sum, response)
-		span.incomplete = span.incomplete || !whole
+		t.counter.noteSecondary(digest.sum, response)
 	}
 	if counted && (!span.free || span.quota != nil && refusal) {
-		t.counter.count(request, response, took, span, paid, kind, digest)
+		t.counter.count(request, response, took, span, paid, digest)
 	}
 	return response, nil
 }
@@ -265,7 +281,6 @@ type callSpan struct {
 	caller         string
 	sent, answered time.Time
 	free           bool
-	incomplete     bool
 	quota          *QuotaObserver
 	quotaAt        time.Time
 	quotaDigest    bearerDigest
@@ -274,12 +289,6 @@ type callSpan struct {
 }
 
 type callSpanKey struct{}
-
-func Incomplete(ctx context.Context) {
-	if span, _ := ctx.Value(callSpanKey{}).(*callSpan); span != nil {
-		span.incomplete = true
-	}
-}
 
 type receiptTransport struct {
 	counter *Counter
@@ -324,23 +333,15 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 
 const limitPeek = 64 << 10
 
-func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) (LimitKind, bool) {
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
 	if !registered || !held.installationAt(at) {
-		return NoLimit, true
+		return
 	}
-	kind := classifyRefusal(response)
-	whole := true
-	if refusalNeedsBody(response) && response.Body != nil {
-		whole = false
-		if body, ok := response.Body.(quotaBodySnapshotter); ok {
-			_, whole = body.QuotaBodySnapshot()
-		}
-	}
-	if kind == SecondaryLimit {
+	if classifyRefusal(response) == SecondaryLimit {
 		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		extends := until.After(c.secondary[held.installation])
@@ -356,7 +357,6 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response)
 			})
 		}
 	}
-	return kind, whole
 }
 
 func peekBody(response *http.Response) []byte {
@@ -367,20 +367,19 @@ func peekBody(response *http.Response) []byte {
 	if response.Body == nil {
 		return nil
 	}
-	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek+1))
+	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
 	var rest io.Reader = response.Body
 	if err != nil {
 		rest = peekReadError{err}
 	}
-	prefix := head[:min(len(head), limitPeek)]
-	if err != nil {
-		prefix = nil
-	}
 	response.Body = &peekedRefusalBody{
 		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
-		head: prefix, complete: err == nil && len(head) <= limitPeek,
+		head: head, complete: err == nil && len(head) < limitPeek,
 	}
-	return prefix
+	if err != nil {
+		return nil
+	}
+	return head
 }
 
 type peekedRefusalBody struct {
@@ -402,31 +401,21 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, kind LimitKind, digest bearerDigest) {
+func (c *Counter) count(request *http.Request, response *http.Response, took time.Duration, span *callSpan, paid bool, digest bearerDigest) {
 	ctx := request.Context()
 	call := Call{Installation: None, Resource: None, Caller: span.caller, Method: requestMethod(request), StatusClass: StatusError, Duration: took}
 	var headers http.Header
 	if response != nil {
 		headers = response.Header
-		call.StatusClass = statusClass(response.StatusCode)
 		call.Status = response.StatusCode
 	}
 	var answer Bucket
-	var named routeWindow
-	names := false
 	if headers != nil {
+		call.StatusClass = statusClass(response.StatusCode)
 		if resource := headers.Get("X-RateLimit-Resource"); resource != "" {
 			call.Resource = resource
 		}
 		answer = answerBucket(headers)
-	}
-	var route string
-	if paid && headers != nil && digest.present && !span.incomplete && !isRedirect(response.StatusCode, headers) &&
-		(answer.Used > 0 && kind != SecondaryLimit || kind == PrimaryLimit) {
-		named.resource, named.reset, names = NamedWindow(headers)
-		if names {
-			route = routeOf(request)
-		}
 	}
 	app, _ := ctx.Value(appKey{}).(string)
 	quotaInstallation, quotaApp := span.installation, span.app
@@ -436,11 +425,8 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	switch {
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
-		if paid && headers != nil && call.Resource != None {
+		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
 			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
-		}
-		if names {
-			c.noteRoute(routeKey{installation: held.installation, route: route}, named)
 		}
 	case app != "":
 		call.Installation = app
@@ -478,28 +464,28 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 }
 
 func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
-	w, accepted := c.observe(installation, resource, answer, now)
-	if !accepted || w == nil {
+	counts, accepted := c.observe(installation, resource, answer, now)
+	if !accepted || counts == nil {
 		return 0
 	}
-	w.byKind[kind]++
-	if resource != GraphQL || answer.Used <= w.ownUsed {
+	counts.byKind[kind]++
+	if resource != GraphQL || answer.Used <= counts.ownUsed {
 		return 0
 	}
-	rise := answer.Used - w.ownUsed
-	measured := w.ownUsed > 0
-	w.ownUsed = answer.Used
+	rise := answer.Used - counts.ownUsed
+	measured := counts.ownUsed > 0
+	counts.ownUsed = answer.Used
 	if !measured {
-		if w.bound == nil {
-			w.bound = map[string]int{}
+		if counts.bound == nil {
+			counts.bound = map[string]int{}
 		}
-		w.bound[kind] += rise
+		counts.bound[kind] += rise
 		return 0
 	}
-	if w.points == nil {
-		w.points = map[string]int{}
+	if counts.points == nil {
+		counts.points = map[string]int{}
 	}
-	w.points[kind] += rise
+	counts.points[kind] += rise
 	return rise
 }
 
@@ -513,6 +499,125 @@ func statusClass(status int) string {
 		return "3xx"
 	}
 	return "2xx"
+}
+
+func (c *Counter) observe(installation, resource string, bucket Bucket, now time.Time) (*counted, bool) {
+	key := window{installation: installation, counter: resource}
+	c.record(key, bucket, now)
+	counts := c.counts[key]
+	if bucket.Used == 0 {
+		if counts != nil && now.Before(counts.reset) {
+			return counts, true
+		}
+		return nil, true
+	}
+	if counts != nil && !counts.reset.IsZero() {
+		if now.Before(counts.reset) {
+			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
+				return counts, false
+			}
+		} else {
+			if !bucket.Reset.After(now) {
+				return counts, false
+			}
+			counts = nil
+		}
+	}
+	if counts == nil {
+		counts = &counted{byKind: map[string]int{}}
+		c.counts[key] = counts
+	}
+	if counts.first.IsZero() {
+		counts.first = bucket.Reset
+	}
+	if bucket.Reset.After(counts.reset) {
+		counts.reset = bucket.Reset
+	}
+	return counts, true
+}
+
+// record keeps, for each reset GitHub named, the largest used count it named for that reset, and
+// drops every reset that has passed. GitHub names one counter's reset a second apart across
+// answers, so a reader groups resets; merging them here would let arrival order decide a count.
+func (c *Counter) record(key window, answer Bucket, now time.Time) {
+	for k, held := range c.resets {
+		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
+			delete(c.resets, k)
+		} else {
+			c.resets[k] = held
+		}
+	}
+	if answer.Used <= 0 || !now.Before(answer.Reset) {
+		return
+	}
+	r := ownReset(c.resets[key], answer.Reset)
+	if r == nil {
+		r = &resetUsed{reset: answer.Reset}
+		c.resets[key] = append(c.resets[key], r)
+	}
+	r.used = max(r.used, answer.Used)
+	if answer.Limit > 0 {
+		r.limit = answer.Limit
+	}
+}
+
+func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
+	if i := slices.IndexFunc(held, func(r *resetUsed) bool { return r.reset.Equal(reset) }); i >= 0 {
+		return held[i]
+	}
+	return nil
+}
+
+// Observe records GitHub's answer on resource and returns the reading to publish for it: the
+// answer's reset, or the established window's when the answer is idle or conflicts with it, with
+// the largest used count and the limit GitHub named for that exact reset alone. The counter keeps
+// no count of a reset that has passed (record), nor of a reset no answer named a used count above 0
+// for, so when the reading names the reset of GitHub's answer and the counter holds no count of it, the
+// reading carries the answer's own used count and limit, used 0 too. A bucket with a limit of 0 or
+// a used count below 0 (answerBucket's mark of a missing header) is no answer and carries nothing.
+// When no answer GitHub gave names a count for the reading's reset, Used and Limit are 0: GitHub
+// never names a limit of 0 (CoreBucket, GraphQLBucket), so a limit of 0 says the reading has no
+// count. The error says the answer's reset conflicts with the established window.
+func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	counts, accepted := c.observe(installation, resource, bucket, c.now())
+	if counts == nil {
+		return bucket, nil
+	}
+	reset := counts.reset
+	if accepted && bucket.Used > 0 && !bucket.Reset.IsZero() {
+		reset = bucket.Reset
+	}
+	held := Bucket{Reset: reset}
+	if r := ownReset(c.resets[window{installation: installation, counter: resource}], reset); r != nil {
+		held.Used, held.Limit = r.used, r.limit
+	} else if bucket.Limit > 0 && bucket.Used >= 0 && bucket.Reset.Equal(reset) {
+		held.Used, held.Limit = bucket.Used, bucket.Limit
+	}
+	if !accepted {
+		return held, fmt.Errorf("conflicting %s rate reading: reset %s does not match established reset %s",
+			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
+	}
+	return held, nil
+}
+
+func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
+	if conflict == nil {
+		return
+	}
+	log.LogAttrs(context.Background(), slog.LevelWarn, ConflictMsg,
+		slog.String("program", reading.Program),
+		slog.String("process", reading.Process),
+		slog.String("process_started_at", processStartedAt),
+		slog.String("app_id", reading.AppID),
+		slog.String("owner", reading.Owner),
+		slog.String("installation_id", reading.InstallationID),
+		slog.String("counter", resource),
+		slog.Int(resource+"_used", answer.Used),
+		slog.Int(resource+"_limit", answer.Limit),
+		slog.String(resource+"_reset", answer.Reset.UTC().Format(time.RFC3339)),
+		slog.String("conflict", conflict.Error()))
 }
 
 func bearer(authorization string) (string, bool) {
@@ -541,6 +646,42 @@ func epoch(value string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return time.Unix(seconds, 0).UTC(), true
+}
+
+func (c *Counter) Own(installation string) (core, graphql map[string]int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.own(installation, Core), c.own(installation, GraphQL)
+}
+
+func (c *Counter) own(installation, counter string) map[string]int {
+	counts := c.established(installation, counter)
+	if counts == nil {
+		return map[string]int{}
+	}
+	return maps.Clone(counts.byKind)
+}
+
+func (c *Counter) established(installation, counter string) *counted {
+	counts := c.counts[window{installation: installation, counter: counter}]
+	if counts == nil || (!counts.reset.IsZero() && !c.now().Before(counts.reset)) {
+		return nil
+	}
+	return counts
+}
+
+func (c *Counter) OwnWithPoints(installation string, includeCore bool) (core, graphql, points, bound map[string]int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	points, bound = map[string]int{}, map[string]int{}
+	if counts := c.established(installation, GraphQL); counts != nil {
+		maps.Copy(points, counts.points)
+		maps.Copy(bound, counts.bound)
+	}
+	if includeCore {
+		core = c.own(installation, Core)
+	}
+	return core, c.own(installation, GraphQL), points, bound
 }
 
 func (c *Counter) AppJWT() map[string]int {
@@ -602,8 +743,6 @@ type Reading struct {
 	Permissions               map[string]string
 	BeforeReset               bool
 	Core, GraphQL             Bucket
-	CoreWindows               []Window
-	GraphQLWindows            []Window
 	GraphQLPoints             map[string]int
 	GraphQLPointsBound        map[string]int
 	AppJWT                    map[string]int
@@ -636,9 +775,7 @@ func Write(log *slog.Logger, r Reading) {
 		attrs = append(attrs, slog.String("error", Clip(r.Error)))
 	} else {
 		attrs = append(attrs, bucketAttrs(Core, r.Core)...)
-		attrs = append(attrs, slog.Any(Core+"_windows", windowsOf(r.CoreWindows)))
 		attrs = append(attrs, bucketAttrs(GraphQL, r.GraphQL)...)
-		attrs = append(attrs, slog.Any(GraphQL+"_windows", windowsOf(r.GraphQLWindows)))
 		if r.GraphQLPoints != nil {
 			attrs = append(attrs, slog.Any("graphql_points_own", r.GraphQLPoints))
 		}
@@ -668,35 +805,15 @@ func Clip(value string) string {
 }
 
 func bucketAttrs(counter string, b Bucket) []slog.Attr {
-	own := b.Own
-	if own == nil {
-		own = map[string]int{}
-	}
-	return []slog.Attr{
+	attrs := []slog.Attr{
 		slog.Int(counter+"_used", b.Used),
 		slog.Int(counter+"_limit", b.Limit),
 		slog.String(counter+"_reset", b.Reset.UTC().Format(time.RFC3339)),
-		slog.Any(counter+"_own", own),
 	}
-}
-
-type windowLine struct {
-	Used  int            `json:"used"`
-	Limit int            `json:"limit"`
-	Reset string         `json:"reset"`
-	Own   map[string]int `json:"own"`
-}
-
-func windowsOf(windows []Window) []windowLine {
-	lines := make([]windowLine, 0, len(windows))
-	for _, w := range windows {
-		own := w.Own
-		if own == nil {
-			own = map[string]int{}
-		}
-		lines = append(lines, windowLine{Used: w.Used, Limit: w.Limit, Reset: w.Reset.UTC().Format(time.RFC3339), Own: own})
+	if b.Own != nil {
+		attrs = append(attrs, slog.Any(counter+"_own", b.Own))
 	}
-	return lines
+	return attrs
 }
 
 func Next(now time.Time, resets []time.Time) (at time.Time, beforeReset bool) {

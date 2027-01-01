@@ -18,8 +18,6 @@ import (
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -572,55 +570,6 @@ func TestAWholeReadKeepsItsRequestWhereTheLookAfterItsWritesFails(t *testing.T) 
 				t.Fatalf("after the whole read whose look answered the request names %.7s, want it cleared", asked)
 			}
 		})
-	}
-}
-
-func TestAFormerPassCannotClearItsSuccessorsReadStamp(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	pull := head(69)
-	h.listHeads(pull)
-	h.post("check_run", webhookFor("check_run", actionsRun(pull, 1, "ci-ok"), pull.number), "carried-69")
-	h.github.setCheckRuns(gitHubRepository, pull.sha, actionsRun(pull, 1, "ci-ok"))
-	h.github.setWorkflowRuns(gitHubRepository, pull.sha, ciRun())
-	writer := h.bindAnswerWriter()
-	h.pass()
-	stamp := h.ciReadStamp(gitHubRepository, pull.number)
-	if stamp.sha != (pgtype.Text{String: pull.sha, Valid: true}) || !stamp.version.Valid {
-		t.Fatalf("the carried head is stamped %+v, want the head's SHA and version", stamp)
-	}
-	h.askWholeRead(pull)
-
-	h.reconciler.PassTimeout = Interval
-	h.boundByTheTest()
-	writer.failLookAfterWrite = true
-	writer.duringFailedLook = func() {
-		h.endBound()
-		dutytest.LoseLease(t, h.pool, Lease)
-
-		tag, err := h.pool.Exec(h.ctx, `
-			update pull_request_heads set ci_read_sha = null, ci_read_version = null
-			where repo = $1 and number = $2`, gitHubRepository, pull.number)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("leave the head unstamped for the successor: %v, %v", tag, err)
-		}
-		successor := h.replica()
-		if !duty.ExclusiveFenced(h.ctx, nil, storetest.Leases(t, h.pool), Lease, time.Time{}, 0, successor.Pass) {
-			t.Fatal("the successor did not take the former pass's lease")
-		}
-		if got := h.ciReadStamp(gitHubRepository, pull.number); got != stamp {
-			t.Fatalf("the successor's read stamped %+v, want %+v at the same version", got, stamp)
-		}
-		if asked := h.wholeReadAsked(pull); asked != "" {
-			t.Fatalf("the successor's whole read left request %q, want no request", asked)
-		}
-	}
-	duty.ExclusiveFenced(h.ctx, nil, storetest.Leases(t, h.pool), Lease, time.Time{}, 0, h.reconciler.Pass)
-	if writer.duringFailedLook != nil {
-		t.Fatal("the former pass did not reach the look that hands over its lease")
-	}
-	if got := h.ciReadStamp(gitHubRepository, pull.number); got != stamp {
-		t.Fatalf("the former pass cleared its successor's read stamp: got %+v, want %+v", got, stamp)
 	}
 }
 

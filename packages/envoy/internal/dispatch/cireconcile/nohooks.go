@@ -14,8 +14,6 @@ func (passHooks) runAfterHeadLocked(string, int, string) {}
 
 func (passHooks) runBeforeClear(unreadHead) {}
 
-func (passHooks) runBeforeLedgerRead([]string) {}
-
 func (passHooks) runBeforeAnswerWait(int) {}
 
 func (passHooks) runAfterTakenUp(contracts.CIHead, bool) {}

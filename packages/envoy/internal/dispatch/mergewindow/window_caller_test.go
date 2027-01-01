@@ -105,8 +105,7 @@ func TestWindowCallerCountsEveryGitHubCallOfTheWindow(t *testing.T) {
 		}
 	}
 
-	coreWindows, graphqlWindows, _, _ := counted.RateSnapshot(1)
-	core, graphql := githubrate.OwnOf(coreWindows), githubrate.OwnOf(graphqlWindows)
+	core, graphql, _, _ := counted.OwnCalls(1)
 	total := 0
 	for resource, kinds := range map[string]map[string]int{githubrate.Core: core, githubrate.GraphQL: graphql} {
 		for kind, n := range kinds {

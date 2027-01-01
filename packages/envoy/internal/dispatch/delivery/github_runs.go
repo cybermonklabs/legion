@@ -84,13 +84,13 @@ type FetchedRun struct {
 // (`…/check-runs/<id>`), and zero where that URL names none: GitHub does not document that a job's
 // id is its check run's, so the check run is read from that URL alone. HeadSHA is the commit the
 // job ran at. Status is GitHub's status of the job (queued, in_progress, completed, ...), empty
-// where GitHub sent none. RunAttempt is GitHub's run_attempt of the job, nil where GitHub named
-// none.
+// where GitHub sent none. RunAttempt is the attempt of the run GitHub says the job belongs to, 0
+// where it sent none.
 type FetchedJob struct {
 	CheckRunID  int64
 	Name        string
 	HeadSHA     string
-	RunAttempt  *int
+	RunAttempt  int
 	Status      string
 	StartedAt   *time.Time
 	CompletedAt *time.Time
@@ -337,7 +337,7 @@ type jobItem struct {
 	CheckRunURL string     `json:"check_run_url"`
 	Name        string     `json:"name"`
 	HeadSHA     string     `json:"head_sha"`
-	RunAttempt  *int       `json:"run_attempt"`
+	RunAttempt  int        `json:"run_attempt"`
 	Status      string     `json:"status"`
 	Conclusion  *string    `json:"conclusion"`
 	StartedAt   *time.Time `json:"started_at"`

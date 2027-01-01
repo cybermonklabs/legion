@@ -25,7 +25,7 @@ const (
 	hungHeads     int64 = 50000
 	answeredHeads int64 = 60000
 	stampedHeads  int64 = 62000
-	heldHeadsBase int64 = 65000
+	heldHeads     int64 = 65000
 	cleanupHeads  int64 = 70000
 )
 
@@ -297,7 +297,7 @@ func (p leasedPass) run(t *testing.T) (began, ended, due time.Time) {
 	s.opened(hungHeads, p.hung, "open", openKind)
 	s.opened(answeredHeads, p.answered, "open", openKind)
 	s.stampedBefore(stampedHeads, p.stamped)
-	s.heldThroughout(heldHeadsBase, p.held, "open", openHeldKind)
+	s.heldThroughout(heldHeads, p.held, "open", openHeldKind)
 	for i := range int64(p.cleanups) {
 		s.askCleanups(s.clock.Now(), cleanupHeads+2*i)
 	}

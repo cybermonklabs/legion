@@ -433,20 +433,19 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 }
 
 type verifyWait struct {
-	generation    uint64
-	hash          string
-	claimID       string
-	claimedAt     int64
-	requested     uint64
-	stream        int64
-	askedAt       int64
-	since         int64
-	timeouts      int
-	heldAt        int64
-	deferredUntil int64
-	retryAt       int64
-	recovering    bool
-	prepared      bool
+	generation uint64
+	hash       string
+	claimID    string
+	claimedAt  int64
+	requested  uint64
+	stream     int64
+	askedAt    int64
+	since      int64
+	timeouts   int
+	heldAt     int64
+	retryAt    int64
+	recovering bool
+	prepared   bool
 }
 
 func waitFor(state State, now int64) verifyWait {
@@ -579,12 +578,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		z.keepWait(key, wait)
 		return
 	}
-	if wait.stream == 0 {
-		wait.stream = z.waitStream(ctx, logger, st.CIHead)
-	}
-	matchingHold := wait.stream != 0 && st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested
-	deferred := matchingHold && st.VerifyDeferredUntil != 0 && now < st.VerifyDeferredUntil
-	if expired && !deferred {
+	if expired {
 		z.giveUp(ctx, logger, key, st, wait, now, expiryReason)
 		return
 	}
@@ -607,21 +601,14 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		slog.Uint64("verified", st.VerifiedRev),
 		slog.String("waited", (time.Duration(now-wait.since) * time.Millisecond).String()),
 	}
-	switch {
-	case deferred:
-		wait.timeouts = 0
-		if wait.deferredUntil != st.VerifyDeferredUntil {
-			wait.deferredUntil = st.VerifyDeferredUntil
-			logger.Info("checks verify request deferred; Dispatch waits for a GitHub rate limit to end",
-				append(fields, slog.String("until", time.UnixMilli(st.VerifyDeferredUntil).UTC().Format(time.RFC3339Nano)))...)
-		}
-	case matchingHold && st.VerifyDeferredUntil == 0 && st.VerifyHeldAt != wait.heldAt:
-		wait.deferredUntil = 0
+	if wait.stream == 0 {
+		wait.stream = z.waitStream(ctx, logger, st.CIHead)
+	}
+	if st.VerifyHeldStream == wait.stream && st.VerifyHeldRev >= wait.requested && st.VerifyHeldAt != wait.heldAt {
 		wait.heldAt, wait.timeouts = st.VerifyHeldAt, 0
 		logger.Info("checks verify request held; Dispatch read that GitHub still runs a check suite of the head",
 			append(fields, slog.String("held_at", time.UnixMilli(st.VerifyHeldAt).UTC().Format(time.RFC3339Nano)))...)
-	default:
-		wait.deferredUntil = 0
+	} else {
 		wait.timeouts++
 		logger.Warn("checks verify request unanswered; the head is not announced until Dispatch answers", fields...)
 		if wait.timeouts%verifyTimeoutsPerError == 0 {

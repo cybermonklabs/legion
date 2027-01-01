@@ -1,7 +1,6 @@
 package cireconcile
 
 import (
-	"strconv"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -31,17 +30,12 @@ type headWait struct {
 	workflowFailures int
 	readAt           time.Time
 	retryAt          time.Time
-	limitUntil       time.Time
 	stamped          bool
-}
-
-func (w headWait) held(now time.Time) bool {
-	return now.Before(w.limitUntil)
 }
 
 func (w headWait) dueAt(marks bool) time.Time {
 	switch {
-	case !w.retryAt.IsZero():
+	case w.failures > 0 || w.workflowFailures > 0:
 		return w.retryAt
 	case marks:
 		return w.readAt.Add(unrecordedRetryAfter(w.unrecorded))
@@ -81,11 +75,10 @@ type pendingHeads struct {
 	readTimes   []time.Time
 }
 
-func (r *Reconciler) waitingHeads(now time.Time, marks bool, shared []heldKey) pendingHeads {
+func (r *Reconciler) waitingHeads(now time.Time, marks bool) pendingHeads {
 	var pending pendingHeads
-	waited := map[heldKey]bool{}
 	for key, wait := range r.headWaits {
-		if wait.stamped && marks && !wait.held(now) {
+		if wait.stamped && marks {
 			if now.Sub(wait.readAt) > UnrecordedRetryMax {
 				delete(r.headWaits, key)
 			}
@@ -99,7 +92,7 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool, shared []heldKey) p
 				forgetAt = floor
 			}
 		}
-		if !wait.held(now) && now.After(forgetAt) {
+		if now.After(forgetAt) {
 			delete(r.headWaits, key)
 			continue
 		}
@@ -107,7 +100,6 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool, shared []heldKey) p
 			pending.waitRepos = append(pending.waitRepos, key.repo)
 			pending.waitNumbers = append(pending.waitNumbers, int64(key.number))
 			pending.waitSHAs = append(pending.waitSHAs, key.sha)
-			waited[heldKeyOf(key.repo, strconv.Itoa(key.number), key.sha)] = true
 			continue
 		}
 		if !marks {
@@ -116,15 +108,6 @@ func (r *Reconciler) waitingHeads(now time.Time, marks bool, shared []heldKey) p
 			pending.readSHAs = append(pending.readSHAs, key.sha)
 			pending.readTimes = append(pending.readTimes, wait.readAt)
 		}
-	}
-	for _, key := range shared {
-		number, err := strconv.ParseInt(key.number, 10, 64)
-		if err != nil || waited[key] {
-			continue
-		}
-		pending.waitRepos = append(pending.waitRepos, key.repo)
-		pending.waitNumbers = append(pending.waitNumbers, number)
-		pending.waitSHAs = append(pending.waitSHAs, key.sha)
 	}
 	return pending
 }
@@ -147,32 +130,14 @@ func (r *Reconciler) headWorkflowFailed(head unreadHead, now time.Time) {
 	remember(&r.headWaits, head.key(), wait)
 }
 
-func (r *Reconciler) headHeld(head unreadHead, at *stop) {
-	until := holdUntil(at)
-	if until.IsZero() {
-		return
-	}
-	wait := r.headWaits[head.key()]
-	wait.failures = 0
-	wait.readAt, wait.retryAt, wait.limitUntil = r.clock(), until, until
-	remember(&r.headWaits, head.key(), wait)
-	r.noteHeld(head.heldKey(), at)
-}
-
-func (r *Reconciler) headDeferred(head unreadHead, until time.Time) {
-	wait := r.headWaits[head.key()]
-	wait.failures = 0
-	wait.readAt, wait.retryAt = r.clock(), until
-	remember(&r.headWaits, head.key(), wait)
-}
-
 func (r *Reconciler) headRetryNextPass(head unreadHead) {
 	delete(r.headWaits, head.key())
 }
 
 func (r *Reconciler) headUnrecorded(head unreadHead, now time.Time, marks bool) time.Duration {
 	wait := r.headWaits[head.key()]
-	wait.failures, wait.workflowFailures, wait.retryAt = 0, 0, time.Time{}
+	wait.failures = 0
+	wait.workflowFailures = 0
 	wait.unrecorded++
 	wait.readAt = now
 	wait.stamped = false

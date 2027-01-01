@@ -45,7 +45,6 @@ type Writer interface {
 	VerifyPlaces(context.Context, []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error)
 	MarkVerified(context.Context, contracts.CIHead, uint64, int64) (bool, error)
 	MarkHeld(context.Context, contracts.CIHead, uint64, int64) (bool, error)
-	MarkDeferred(context.Context, contracts.CIHead, uint64, int64, time.Time) (bool, error)
 	DoneVerifying(context.Context, contracts.CIVerifyRequest) error
 	RetireVerify(context.Context, contracts.CIVerifyRequest) (cistore.Retirement, uint64, error)
 	ClearVerifyStop(context.Context, contracts.CIHead, cistore.VerifyStop, int64) (bool, error)
@@ -246,9 +245,7 @@ func (r *Reconciler) readRerunJobs(ctx context.Context, head pullHead, held head
 			c.restRequests++
 			jobs, total, err := delivery.DecodeJobsPage(body)
 			for _, job := range jobs {
-				if job.RunAttempt != nil {
-					remember(&answer.attempts, job.CheckRunID, *job.RunAttempt)
-				}
+				remember(&answer.attempts, job.CheckRunID, job.RunAttempt)
 			}
 			return len(jobs), total, err
 		})

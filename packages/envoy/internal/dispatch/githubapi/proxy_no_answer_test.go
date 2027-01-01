@@ -88,65 +88,6 @@ func TestAReadThatFailsWithNoAnswerIsServedFromTheKeptAnswer(t *testing.T) {
 	}
 }
 
-func TestProxyHandlesTruncatedGitHubRefusals(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		upstreamStatus int
-		warm           bool
-		wantStatus     int
-		wantCode       string
-		wantRetryAfter string
-	}{
-		{"429_cold_cache", http.StatusTooManyRequests, false, http.StatusServiceUnavailable, "GITHUB_RATE_LIMITED", "7200"},
-		{"429_warm_cache", http.StatusTooManyRequests, true, http.StatusOK, "", ""},
-		{"404_cold_cache", http.StatusNotFound, false, http.StatusBadGateway, "GITHUB_UPSTREAM", ""},
-		{"404_warm_cache", http.StatusNotFound, true, http.StatusBadGateway, "GITHUB_UPSTREAM", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			client, fake := newProxyRig(t)
-			now := time.Now()
-			cache := clockedCache(&now)
-			var cut atomic.Bool
-			cut.Store(!tc.warm)
-			fake.read = func(w http.ResponseWriter, r *http.Request) {
-				if !cut.Load() {
-					w.Header().Set("ETag", keptETag)
-					answering(keptPull)(w, r)
-					return
-				}
-				w.Header().Set("Retry-After", "7200")
-				w.Header().Set("Content-Length", "100")
-				w.WriteHeader(tc.upstreamStatus)
-				fmt.Fprint(w, `{"message":"cut`)
-				w.(http.Flusher).Flush()
-				panic(http.ErrAbortHandler)
-			}
-			if tc.warm {
-				wantKeptPull(t, cacheRequest(client, cache, upstreamPull), "")
-				now = now.Add(40 * time.Second)
-				cut.Store(true)
-			}
-
-			before := len(fake.seen())
-			got := cacheRequest(client, cache, upstreamPull)
-			wantRequest := "GET /" + upstreamPull + " Bearer ghs_installation_11"
-			if reads := fake.seen()[before:]; len(reads) != 1 || reads[0] != wantRequest {
-				t.Errorf("proxy read made %d upstream repository HTTP requests %q, want exactly one %q", len(reads), reads, wantRequest)
-			}
-			if got.Code != tc.wantStatus {
-				t.Errorf("proxy HTTP status = %d, want %d", got.Code, tc.wantStatus)
-			} else if tc.wantStatus == http.StatusOK {
-				wantKeptPull(t, got, "40")
-			} else {
-				wantProxyError(t, got, tc.wantStatus, tc.wantCode)
-			}
-			if retryAfter := got.Header().Get("Retry-After"); retryAfter != tc.wantRetryAfter {
-				t.Errorf("proxy Retry-After = %q, want %q", retryAfter, tc.wantRetryAfter)
-			}
-		})
-	}
-}
-
 func TestASuspendedInstallationIsA404GitHubAppNotInstalledAndRemembered(t *testing.T) {
 	var lookups atomic.Int32
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

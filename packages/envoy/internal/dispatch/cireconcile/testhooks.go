@@ -16,7 +16,6 @@ type passHooks struct {
 	afterHeadsListed func(heads []unreadHead)
 	afterHeadLocked  func(repo string, number int, sha string)
 	beforeClear      func(head unreadHead)
-	beforeLedgerRead func(scopes []string)
 	beforeAnswerWait func(running int)
 	afterTakenUp     func(head contracts.CIHead, read bool)
 }
@@ -42,12 +41,6 @@ func (h passHooks) runAfterHeadLocked(repo string, number int, sha string) {
 func (h passHooks) runBeforeClear(head unreadHead) {
 	if h.beforeClear != nil {
 		h.beforeClear(head)
-	}
-}
-
-func (h passHooks) runBeforeLedgerRead(scopes []string) {
-	if h.beforeLedgerRead != nil {
-		h.beforeLedgerRead(scopes)
 	}
 }
 

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
@@ -33,7 +31,6 @@ type restOptions struct {
 	scope, accept, etag    string
 	limit                  int64
 	pastHold, raw, oneTrip bool
-	returnLimit            bool
 	wantStatus             int
 }
 
@@ -45,15 +42,13 @@ type restCall struct {
 	bounded context.Context
 	cancel  context.CancelFunc
 	request *http.Request
-	route   string
-	known   map[string]*rememberedHold
+	known   *rememberedHold
 
-	refused       *restPermitRefusal
-	answer        *restAnswer
-	readErr       error
-	terminal      bool
-	replayed      bool
-	authenticated bool
+	refused  *restPermitRefusal
+	answer   *restAnswer
+	readErr  error
+	terminal bool
+	replayed bool
 }
 
 type restAnswer struct {
@@ -71,26 +66,19 @@ func (a *restAnswer) QuotaBodySnapshot() ([]byte, bool) { return a.body, a.compl
 func (*restAnswer) Close() error                        { return nil }
 
 // ResponseReadError preserves GitHub's non-2xx status when its body could not be read.
-// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF.
-// When the headers or bytes already read establish a limit, the rate error wraps the read error.
+// The cause can be a ResponseTooLargeError or a read error such as io.ErrUnexpectedEOF. A
+// refusal whose status and headers name a rate limit is that *RateLimitError instead, its body
+// read or not.
 type ResponseReadError struct {
 	Status int
-	causes [2]error
+	err    error
 }
 
 func (e *ResponseReadError) Error() string {
-	return fmt.Sprintf("GitHub answered %d: %v", e.Status, e.causes[0])
+	return fmt.Sprintf("GitHub answered %d: %v", e.Status, e.err)
 }
 
-func (e *ResponseReadError) Unwrap() []error {
-	if e.causes[1] != nil {
-		return e.causes[:]
-	}
-	if e.causes[0] != nil {
-		return e.causes[:1]
-	}
-	return nil
-}
+func (e *ResponseReadError) Unwrap() error { return e.err }
 
 // FailureKind is what sort of failure of a GitHub read the error is, by the status.
 func (e *ResponseReadError) FailureKind() githubreads.Kind { return kindOfStatus(e.Status) }
@@ -151,23 +139,13 @@ func (c *Client) buildREST() error {
 			if req.Body != nil {
 				_ = req.Body.Close()
 			}
-			resource, _, named := windowOf(held.Scope, call.scope)
-			if !named {
-				resource = restResource(c.apiPath(req.URL))
-			}
-			c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"), resource)
+			c.countRefused(call.caller, call.scope, req.Header.Get("Authorization"),
+				restResource(strings.TrimPrefix(req.URL.EscapedPath(), prefix)))
 			return nil, held
 		}
 		if call != nil && call.bounded == nil {
-			call.route = githubrate.Route(req.Method, c.apiPath(req.URL))
 			known := c.holdInLedger(call.view())
-			var held *RateLimitError
-			var read bool
-			if call.pastHold {
-				held, read = c.heldSharedLimit(call.caller, call.scope)
-			} else {
-				held, read = c.heldRoute(call.caller, call.scope, call.route)
-			}
+			held, read := c.heldLimit(call.caller, call.scope, call.pastHold)
 			if read {
 				call.known = known
 			}
@@ -191,7 +169,7 @@ func (c *Client) buildREST() error {
 				return nil, refused
 			}
 			if call != nil {
-				if held := c.heldSince(call.view(), call.route, call.known); held != nil {
+				if held := c.heldSince(call.view(), call.known); held != nil {
 					return refuse(held)
 				}
 			}
@@ -207,27 +185,17 @@ func (c *Client) buildREST() error {
 		}
 		if call.bounded == nil {
 			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
-			call.bounded = githubrate.WithRoute(call.bounded, call.route)
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil
 		bounded := call.bounded
-		call.authenticated = req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL)
-		if c.rate != nil && call.scope == c.appScope && call.authenticated {
+		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
 			bounded = githubrate.WithApp(bounded, c.rateApp)
 		}
 		response, err := c.conditionalRoundTrip(call, counted, req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))
-			if call.authenticated {
-				endpoint := restEndpoint(call.request.Method, c.apiPath(call.request.URL))
-				c.recordRESTLimit(call.caller, call.scope, endpoint, call.answer.limited, call.answer.primary)
-			}
-		} else if incomplete, ok := call.readErr.(*ResponseReadError); ok {
-			if limited, ok := incomplete.causes[1].(*RateLimitError); ok {
-				endpoint := restEndpoint(call.request.Method, c.apiPath(call.request.URL))
-				c.recordRESTLimit(call.caller, call.scope, endpoint, limited, limited.resource != "")
-			}
+			c.recordRESTLimit(call.caller, call.scope, call.answer.limited, call.answer.primary)
 		}
 		return response, err
 	})
@@ -298,12 +266,8 @@ func followsRedirect(response *http.Response) bool {
 	}
 }
 
-func (c *Client) apiPath(u *url.URL) string {
-	return strings.TrimPrefix(u.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
-}
-
 func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call *restCall) {
-	path := c.apiPath(req.URL)
+	path := strings.TrimPrefix(req.URL.EscapedPath(), strings.TrimSuffix(c.apiOrigin.EscapedPath(), "/"))
 	limit := call.limit
 	if req.Method == http.MethodPost && isMintPath(path) {
 		limit = mintResponseLimit
@@ -324,36 +288,18 @@ func (c *Client) readRESTAnswer(req *http.Request, response *http.Response, call
 	answer := &restAnswer{body: data, status: status, header: response.Header, complete: err == nil}
 	answer.Reset(data)
 	response.Body = answer
-	if err != nil {
-		githubrate.Incomplete(req.Context())
-	}
 	if status == http.StatusForbidden || status == http.StatusTooManyRequests {
 		var kind githubrate.LimitKind
 		answer.limited, kind = classifyLimitAt(status, response.Header, data, c.limitNow())
 		answer.primary = kind == githubrate.PrimaryLimit
 		if answer.limited != nil {
 			answer.limited.Incomplete = !answer.complete || bytes.HasPrefix(bytes.TrimSpace(data), []byte("{")) && !json.Valid(data)
-			if answer.limited.Incomplete && !exhaustedWindow(response.Header) {
-				answer.limited.resource, answer.limited.reset = "", time.Time{}
-			}
-			if err != nil {
-				answer.limited.readErr = &ResponseReadError{Status: status, causes: [2]error{err}}
-			}
 		}
 	}
-	if err != nil && (answer.limited == nil || call.raw && !call.authenticated) {
+	if err != nil && answer.limited == nil {
 		call.readErr = err
 		if status/100 != 2 {
-			incomplete := &ResponseReadError{Status: status, causes: [2]error{err}}
-			if call.authenticated {
-				if limited := rateLimitAt(status, response.Header, data, c.limitNow()); limited != nil {
-					if !exhaustedWindow(response.Header) {
-						limited.resource, limited.reset = "", time.Time{}
-					}
-					incomplete.causes[1] = limited
-				}
-			}
-			call.readErr = incomplete
+			call.readErr = &ResponseReadError{Status: status, err: err}
 		}
 		return
 	}
@@ -454,98 +400,68 @@ func (call *restCall) view() holdView {
 
 type rememberedHold struct {
 	until, recorded time.Time
-	ledgerUntil     time.Time
+	inLedger        bool
 }
 
-func (c *Client) rememberHold(scope, limitScope string, hold rememberedHold, restOnly bool) {
+func (c *Client) holdFor(wait time.Duration, inLedger bool) rememberedHold {
 	now := c.limitNow()
+	return rememberedHold{until: now.Add(wait), recorded: now, inLedger: inLedger}
+}
+
+func (c *Client) rememberHold(scope string, hold rememberedHold, restOnly bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, pastPrimary := range [...]bool{false, true} {
 		if pastPrimary && restOnly {
-			break
+			return
 		}
-		view := holdView{scope: scope, pastPrimary: pastPrimary}
-		holds := c.holds[view]
-		if holds == nil {
-			holds = make(map[string]*rememberedHold)
-			c.holds[view] = holds
+		view, latest := holdView{scope: scope, pastPrimary: pastPrimary}, hold
+		if known := c.holds[view]; known != nil && known.until.After(hold.until) {
+			latest = *known
 		}
-		for key, known := range holds {
-			if !known.until.After(now) {
-				delete(holds, key)
-			}
-		}
-		known := holds[limitScope]
-		if known != nil && !hold.ledgerUntil.IsZero() &&
-			hold.ledgerUntil.Equal(known.ledgerUntil) && hold.recorded.Equal(known.recorded) {
-			continue
-		}
-		if known == nil || known.until.Before(hold.until) ||
-			known.until.Equal(hold.until) && !hold.ledgerUntil.IsZero() && known.ledgerUntil.IsZero() {
-			latest := hold
-			holds[limitScope] = &latest
-		}
+		c.holds[view] = &latest
 	}
 }
 
-func (c *Client) rememberLedgerHold(scope string, row limitstate.Limit) {
-	c.rememberHold(scope, row.Scope, rememberedHold{
-		until: c.limitNow().Add(row.Wait), recorded: row.Recorded(), ledgerUntil: row.Until,
-	}, row.RESTOnly)
-}
-
-func (c *Client) holdInLedger(view holdView) map[string]*rememberedHold {
+func (c *Client) holdInLedger(view holdView) *rememberedHold {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var known map[string]*rememberedHold
-	for scope, hold := range c.holds[view] {
-		if !hold.ledgerUntil.IsZero() {
-			if known == nil {
-				known = make(map[string]*rememberedHold)
-			}
-			known[scope] = hold
-		}
+	if hold := c.holds[view]; hold != nil && hold.inLedger {
+		return hold
 	}
-	return known
+	return nil
 }
 
-func (c *Client) heldSince(view holdView, route string, known map[string]*rememberedHold) *RateLimitError {
+func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError {
 	c.mu.Lock()
-	holds := maps.Clone(c.holds[view])
+	hold := c.holds[view]
 	c.mu.Unlock()
-	now := c.limitNow()
-	var latest *RateLimitError
-	for scope, hold := range holds {
-		if hold == known[scope] || !hold.until.After(now) || !c.routeHolds(view.scope, route, scope) {
-			continue
-		}
-		if latest == nil || hold.until.After(latest.retryAt) {
-			until := hold.ledgerUntil
-			if until.IsZero() {
-				until = hold.until
-			}
-			latest = &RateLimitError{
-				Wait: hold.until.Sub(now), Until: until, Scope: scope, Held: true, Recorded: hold.recorded,
-				retryAt: hold.until,
-			}
-		}
+	if hold == nil || hold == known {
+		return nil
 	}
-	return latest
+	wait := hold.until.Sub(c.limitNow())
+	if wait <= 0 {
+		return nil
+	}
+	return &RateLimitError{Wait: wait, Scope: view.scope, Held: true, Recorded: hold.recorded}
 }
 
-func (c *Client) heldSharedLimit(ctx context.Context, scope string) (*RateLimitError, bool) {
+func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool) {
 	if c.limits == nil || scope == "" {
 		return nil, false
 	}
-	limit, found, err := c.limitInForce(ctx, scope, true)
+	read := Limits.Wait
+	if pastPrimary {
+		read = Limits.SharedWait
+	}
+	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
 		return nil, false
 	}
-	if found {
-		c.rememberLedgerHold(scope, limit)
-		return heldRateLimit(limit), true
+	if wait > 0 {
+		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true
 	}
 	return nil, true
 }
@@ -572,111 +488,25 @@ func restResource(path string) string {
 	return githubrate.Core
 }
 
-func (c *Client) heldRoute(ctx context.Context, scope, route string) (*RateLimitError, bool) {
-	if c.limits == nil || scope == "" {
-		return nil, false
-	}
-	limits, err := c.limitsHeld(ctx, scope)
-	if err != nil {
-		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-		return nil, false
-	}
-	var held *limitstate.Limit
-	for i := range limits {
-		limit := &limits[i]
-		if limit.Wait > 0 && c.routeHolds(scope, route, limit.Scope) && (held == nil || limit.Until.After(held.Until)) {
-			held = limit
-		}
-	}
-	if held == nil {
-		return nil, true
-	}
-	c.rememberLedgerHold(scope, *held)
-	return heldRateLimit(*held), true
-}
-
-func exhaustedWindow(header http.Header) bool {
-	if header.Get("X-RateLimit-Remaining") != "0" {
-		return false
-	}
-	_, _, named := githubrate.NamedWindow(header)
-	return named
-}
-
-func heldRateLimit(row limitstate.Limit) *RateLimitError {
-	return &RateLimitError{Wait: row.Wait, Until: row.Until, Scope: row.Scope, Held: true, Recorded: row.Recorded()}
-}
-
-// routeHolds is whether the hold recorded under limitScope stops a call of route budgeted under
-// scope. The installation's own hold stops every call of it. A hold on one of its windows stops a
-// route whose last answer named that window (MatchesWindow), and every route this client cannot
-// place on a window because no answer named one (LastWindow), as the installation's own hold would:
-// such a call is held, not sent to learn its window.
-func (c *Client) routeHolds(scope, route, limitScope string) bool {
-	if limitScope == scope {
-		return true
-	}
-	resource, reset, ok := windowOf(limitScope, scope)
-	if !ok {
-		return false
-	}
-	installation, ok := installationOfScope(scope)
-	if !ok {
-		return false
-	}
-	if c.rate == nil {
-		return true
-	}
-	if _, _, placed := c.rate.LastWindow(installation, route); !placed {
-		return true
-	}
-	return c.rate.MatchesWindow(installation, route, resource, reset)
-}
-
-// LimitScope is the scope the limit err carries is recorded under for a call budgeted under scope
-// (recordRESTLimit): its window's (WindowScope) where err is GitHub's primary refusal of a call of
-// an installation that names its window (rateLimitAt), and scope for every other error. A caller
-// that classifies a raw read's answer itself (CheckRepositoryResponse), whose *RateLimitError
-// carries no scope, names the limit it met by it.
-func LimitScope(scope string, err error) string {
-	limited, ok := AsRateLimit(err)
-	if !ok || limited.resource == "" {
-		return scope
-	}
-	if _, installation := installationOfScope(scope); !installation {
-		return scope
-	}
-	return WindowScope(scope, limited.resource, limited.reset)
-}
-
-func (c *Client) recordRESTLimit(ctx context.Context, scope, endpoint string, limited *RateLimitError, primary bool) {
-	limitScope := LimitScope(scope, limited)
-	limited.Scope = limitScope
+func (c *Client) recordRESTLimit(ctx context.Context, scope string, limited *RateLimitError, primary bool) {
 	limited.appRESTLimit, limited.restPrimary = scope == AppScope, primary
-	if c.limits == nil || limitScope == "" {
+	if c.limits == nil || scope == "" {
 		return
 	}
-	now := c.limitNow()
-	c.rememberHold(scope, limitScope, rememberedHold{until: now.Add(limited.Wait), recorded: now}, primary)
+	c.rememberHold(scope, c.holdFor(limited.Wait, false), primary)
 	record, cancel := c.limitRecordContext(ctx)
 	defer cancel()
 	write := c.limits.Record
 	if primary {
 		write = c.limits.RecordRESTPrimary
 	}
-	row, err := write(record, limitScope, limited.Wait, limitCause(!primary))
+	recorded, err := write(record, scope, limited.Wait, limitCause(!primary))
 	if err != nil {
-		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", limitScope, "wait", limited.Wait, "error", err)
+		slog.Error("dispatch githubapp: GitHub's rate limit was not recorded; other processes may ask GitHub inside it", "scope", scope, "wait", limited.Wait, "error", err)
 		return
 	}
-	c.rememberLedgerHold(scope, row)
-	limited.useRecordedLimit(row)
-	if limitScope != scope {
-		slog.Warn("dispatch githubapp: GitHub refused a call on one rate window; calls whose last answer named that window wait for the recorded hold to end",
-			"scope", limitScope, "resource", limited.resource, "reset", limited.reset.Format(time.RFC3339), "wait", limited.Wait,
-			"route", endpoint, "caller", githubrate.CallerOf(ctx))
-	}
-	c.reportHold(row, 0)
+	c.rememberHold(scope, c.holdFor(max(limited.Wait, recorded.Wait), true), recorded.RESTOnly)
+	c.reportHold(recorded, 0)
 }
 
 func (c *Client) newRESTRequest(ctx context.Context, method, target, token string, options restOptions, body []byte) (*restCall, error) {
@@ -694,7 +524,7 @@ func (c *Client) newRESTRequest(ctx context.Context, method, target, token strin
 		req.Body, _ = req.GetBody()
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if token != "" && c.isAPIOrigin(req.URL) {
+	if c.isAPIOrigin(req.URL) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	if options.accept == "" {
@@ -740,10 +570,10 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		return nil, 0, nil, call.refused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
-		if answer.limited != nil && answer.limited.Incomplete && (!call.raw || call.authenticated) {
+		if answer.limited != nil && answer.limited.Incomplete {
 			return nil, 0, nil, answer.limited
 		}
-		if answer.limited != nil && (!call.raw || call.returnLimit && call.authenticated) {
+		if answer.limited != nil && !call.raw {
 			return answer.body, answer.status, answer.header, answer.limited
 		}
 		return answer.body, answer.status, answer.header, nil

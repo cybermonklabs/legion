@@ -62,7 +62,7 @@ const (
 	  and (h.event_at is null or h.event_at <= now() - make_interval(secs => $1))
 	  and not exists (
 		select 1 from unnest($2::text[], $3::bigint[], $4::text[]) as w(repo, number, sha)
-		where lower(w.repo) = lower(h.repo) and w.number = h.number and w.sha = h.head_sha)`
+		where w.repo = h.repo and w.number = h.number and w.sha = h.head_sha)`
 
 	owedHeads = `
 	from pull_request_heads h` + headsOpen + headsUnread + headsDue
@@ -213,7 +213,6 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
 	delete(r.headWaits, head.key())
-	delete(r.carriedRepairs, head.key())
 	exists := false
 	if owner, name, ok := r.recordName(head); ok {
 		var err error
@@ -440,7 +439,7 @@ const leaveUnreadTimeout = 2 * time.Second
 func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), leaveUnreadTimeout)
 	defer cancel()
-	if _, err := duty.ExecFenced(write, r.Pool, `
+	if _, err := r.Pool.Exec(write, `
 		update pull_request_heads set ci_read_sha = null, ci_read_version = null
 		where repo = $1 and number = $2 and head_sha = $3 and ci_read_sha = $3
 		  and ci_head_version is not distinct from $4::bigint
@@ -506,8 +505,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 	r.hooks.runAfterExpiryCheck()
 	heads := r.headsToTakeUp(ctx, writer, &c, !c.marks && r.knowsTheLastHour(now), marks)
 	var where string
-	windowHeld := map[int64]bool{}
-	at, where = r.takeUp(ctx, writer, heads, &c, expired, windowHeld)
+	at, where = r.takeUp(ctx, writer, heads, &c, expired)
 	for _, head := range expired {
 		r.leftUnstamped(ctx, writer, head, false)
 	}
@@ -518,9 +516,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 }
 
 func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts, stamped bool, marks bucketMarks) []unreadHead {
-	at := r.clock()
-	shared := r.heldHeadsAt(at)
-	pending := r.waitingHeads(at, c.marks, shared)
+	pending := r.waitingHeads(r.clock(), c.marks)
 	c.held = len(pending.waitRepos)
 	r.readOwed(ctx, UnreadGrace, pending, c)
 	heads, err := r.unreadHeads(ctx, UnreadGrace, r.perPass(), pending, stamped)
@@ -532,73 +528,26 @@ func (r *Reconciler) headsToTakeUp(ctx context.Context, writer Writer, c *counts
 	}
 	if !r.startRead {
 		heads = r.readStart(ctx, writer, heads, c, marks)
-	} else if due := r.dueRollups(heads, r.clock()); len(due) > 0 {
-		r.readStart(ctx, writer, due, c, marks)
 	}
-	for i := range heads {
-		if _, repair := r.carriedRepairs[heads[i].key()]; repair {
-			heads[i].readCarried = true
-			r.carriedRepairs[heads[i].key()] = at
-		}
-	}
-	r.forgetRepairs(at, shared)
 	r.hooks.runAfterHeadsListed(heads)
 	return heads
 }
 
-func (r *Reconciler) forgetRepairs(now time.Time, shared []heldKey) {
-	if len(r.carriedRepairs) == 0 {
-		return
-	}
-	held := make(map[heldKey]bool, len(shared))
-	for _, key := range shared {
-		held[key] = true
-	}
-	for key, listed := range r.carriedRepairs {
-		if now.Sub(listed) <= heldForget {
-			continue
-		}
-		if _, waits := r.headWaits[key]; waits || held[heldKeyOf(key.repo, strconv.Itoa(key.number), key.sha)] {
-			continue
-		}
-		delete(r.carriedRepairs, key)
-	}
-}
-
-func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead, windowHeld map[int64]bool) (at *stop, where string) {
+func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHead, c *counts, expired map[headKey]unreadHead) (at *stop, where string) {
 	for _, head := range heads {
 		if r.cutShort(ctx, c) {
 			return nil, ""
 		}
 		c.unread++
 		delete(expired, head.key())
-		if at := r.takeUpHead(ctx, writer, head, c, windowHeld); at != nil {
-			if installation, window := githubapp.WindowInstallation(at.scope); window {
-				windowHeld[installation] = true
-				r.Logger.Info(installationLeftLine, "installation", installation, "repository", head.repo, "pr", head.number, "sha", head.sha,
-					"rate_limit_scope", at.scope, "rate_limit_until", at.until.UTC().Format(time.RFC3339))
-				continue
-			}
+		if at := r.takeUpHead(ctx, writer, head, c); at != nil {
 			return at, head.repo + "#" + strconv.Itoa(head.number)
 		}
 	}
 	return nil, ""
 }
 
-const installationLeftLine = "ci reconcile takes up no more heads of an installation this pass: a hold on one of its windows stopped a head"
-
-func (r *Reconciler) installationHeld(ctx context.Context, owner, name string, windowHeld map[int64]bool) (bool, *stop) {
-	if len(windowHeld) == 0 {
-		return false, nil
-	}
-	installation, err := r.GitHub.RepositoryInstallation(ctx, owner, name)
-	if at := r.stopAt(err, githubapp.AppScope); at != nil {
-		return true, at
-	}
-	return err != nil || windowHeld[installation], nil
-}
-
-func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts, windowHeld map[int64]bool) *stop {
+func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
@@ -616,11 +565,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return nil
 	}
 	if carried && !head.readCarried && !head.wholeAsked && !head.expired {
-		if until, deferred := r.deferredRollups[head.key()]; deferred {
-			r.headDeferred(head, until)
-			r.leftUnstamped(ctx, writer, head, false)
-			return nil
-		}
 		c.recorded++
 		r.stampRead(ctx, writer, head, c.marks, first.Created, false)
 		return nil
@@ -628,15 +572,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if at := r.limited(ctx, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head, false)
 		return at
-	}
-	if held, at := r.installationHeld(ctx, owner, name, windowHeld); held {
-		r.leftUnstamped(ctx, writer, head, false)
-		return at
-	}
-	if at := r.heldStop(ctx, head.heldKey()); at != nil {
-		r.leftUnstamped(ctx, writer, head, false)
-		r.headHeld(head, at)
-		return nil
 	}
 	if current, err := r.stillCurrent(ctx, r.Pool, head); err != nil || !current {
 		if err != nil && !r.cutShort(ctx, c) {
@@ -662,13 +597,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 			"retry_in", retry.String(), "error", err)
 		r.leftUnstamped(ctx, writer, head, false)
 	}
-	if installation, known := r.GitHub.KnownRepositoryInstallation(owner, name); known {
-		if at := r.limited(ctx, githubapp.InstallationScope(installation)); at != nil {
-			r.leftUnstamped(ctx, writer, head, false)
-			r.headHeld(head, at)
-			return at
-		}
-	}
 	token, statuses, err := r.GitHub.RepositoryTokenWithStatuses(ctx, owner, name)
 	if at := r.stopAt(err, githubapp.AppScope); at != nil {
 		r.leftUnstamped(ctx, writer, head, false)
@@ -683,7 +611,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	scope := r.GitHub.TokenScope(token)
 	if at := r.limited(ctx, scopes(scope)...); at != nil {
 		r.leftUnstamped(ctx, writer, head, false)
-		r.headHeld(head, at)
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, statuses: statuses}
@@ -691,7 +618,6 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
 			r.leftUnstamped(ctx, writer, head, false)
-			r.headHeld(head, at)
 			return at
 		}
 		if !r.cutShort(ctx, c) {
@@ -743,13 +669,11 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.leftUnstamped(ctx, writer, head, false)
 		return nil
 	}
-	delete(r.carriedRepairs, head.key())
 	var clearRefused bool
 	if first.Stopped {
 		stopped := contracts.CIHead{Owner: owner, Repo: name, Number: number, SHA: head.sha}
 		var at *stop
 		if clearRefused, at = r.reactivateHead(ctx, writer, stopped, first, pull, c); at != nil {
-			r.headHeld(head, at)
 			return at
 		}
 		if r.cutShort(ctx, c) {
@@ -1054,7 +978,7 @@ func (r *Reconciler) leaveExpired(ctx context.Context, head unreadHead) (unreadH
 		r.Logger.Warn("ci reconcile did not leave unread a head whose CI record is gone or past its deadline", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		return unreadHead{}, false
 	}
-	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 && !wait.held(r.clock()) {
+	if wait := r.headWaits[head.key()]; wait.failures == 0 && wait.workflowFailures == 0 {
 		delete(r.headWaits, head.key())
 	}
 	return left, true

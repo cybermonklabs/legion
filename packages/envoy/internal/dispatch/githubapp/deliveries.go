@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/nettimeout"
 )
@@ -144,10 +143,10 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	return nil
 }
 
-// RateLimitError reports a GitHub rate limit that refused or held a request. Until is the time the
-// limit ends, and Wait is the remaining wait when that deadline was set. The deadline comes from
-// the shared ledger when the client reads or records a hold there, otherwise from the clock used
-// to classify the refusal. GitHub warns that requests made while limited may get the integration banned.
+// RateLimitError is GitHub refusing a request because the App is over a rate limit. Wait is how
+// long GitHub asks for before the next request, and Until is when that wait ends by the clock that
+// read GitHub's refusal; a held error leaves Until zero. GitHub warns that requests made while
+// limited may get the integration banned.
 //
 // Body is GitHub's refusal, the body it answered the request with, and the error's text carries
 // it only at a status other than 2xx, as StatusText does: a 2xx body is the data the request asked
@@ -179,32 +178,11 @@ type RateLimitError struct {
 	appRESTLimit bool
 	restPrimary  bool
 	wording      string
-	resource     string
-	reset        time.Time
-	retryAt      time.Time
-	readErr      error
 }
 
 // AppRESTLimit reports the classification of a refusal received from the authenticated REST API as the main App.
 func (e *RateLimitError) AppRESTLimit() (primary, ok bool) {
 	return e.restPrimary, e.appRESTLimit
-}
-
-// Unwrap returns the read error that ended an incomplete refusal.
-func (e *RateLimitError) Unwrap() error { return e.readErr }
-
-func (e *RateLimitError) useRecordedLimit(row limitstate.Limit) {
-	e.Until = row.Until
-	e.Wait = max(e.Wait, row.Wait)
-}
-
-// RetryAt preserves a deadline already measured on the client's clock.
-// For a ledger read, it applies the ledger's remaining wait to now.
-func (e *RateLimitError) RetryAt(now time.Time) time.Time {
-	if !e.retryAt.IsZero() {
-		return e.retryAt
-	}
-	return now.Add(e.Wait)
 }
 
 func (e *RateLimitError) Error() string {
@@ -274,11 +252,7 @@ func classifyLimitAt(status int, header http.Header, body []byte, now time.Time)
 	if kind == githubrate.NoLimit {
 		return nil, kind
 	}
-	limited := &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}
-	if kind == githubrate.PrimaryLimit {
-		limited.resource, limited.reset, _ = githubrate.NamedWindow(header)
-	}
-	return limited, kind
+	return &RateLimitError{Status: status, Wait: wait, Until: now.Add(wait), Body: string(body)}, kind
 }
 
 func classifyLimit(status int, header http.Header, body []byte, now time.Time) (githubrate.LimitKind, time.Duration) {

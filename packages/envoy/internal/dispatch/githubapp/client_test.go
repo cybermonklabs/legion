@@ -1248,7 +1248,7 @@ func TestAnErrorThatALoopGivesUpOnTellsItsKind(t *testing.T) {
 		{&StatusError{Status: http.StatusForbidden}, githubreads.Refused},
 		{&StatusError{Status: http.StatusBadGateway}, githubreads.NoAnswer},
 		{&StatusError{Status: http.StatusFound}, ""},
-		{&ResponseReadError{Status: http.StatusUnprocessableEntity, causes: [2]error{io.ErrUnexpectedEOF}}, githubreads.Refused},
+		{&ResponseReadError{Status: http.StatusUnprocessableEntity, err: io.ErrUnexpectedEOF}, githubreads.Refused},
 		{&RateLimitError{Status: http.StatusForbidden}, githubreads.RateLimited},
 		{&mintRefusedError{status: http.StatusForbidden}, githubreads.Refused},
 		{&NoFileError{}, githubreads.NotFound},
@@ -1606,8 +1606,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, "ghs_rate_7_1", "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the refused token: status %d, %v", status, err)
 		}
-		if coreWindows, graphqlWindows, _, _ := client.RateSnapshot(7); len(coreWindows) != 0 || len(graphqlWindows) != 0 {
-			t.Fatalf("installation 7's windows after a read with the refused token are core %+v and GraphQL %+v, want none: no call of its counted", coreWindows, graphqlWindows)
+		if core, graphql, _, _ := client.OwnCalls(7); len(core) != 0 || len(graphql) != 0 {
+			t.Fatalf("installation 7's own calls after a read with the refused token are core %v and GraphQL %v, want none", core, graphql)
 		}
 		fake.answerPermissions(`{"contents":"read","metadata":"read"}`)
 		token, err := client.Token(ctx, 7)
@@ -1617,8 +1617,8 @@ func TestTokenAsksForReadsOnly(t *testing.T) {
 		if _, status, _, err := client.Read(ctx, token, "/repos/acme/web/pulls/1"); err != nil || status != http.StatusOK {
 			t.Fatalf("a read with the accepted token: status %d, %v", status, err)
 		}
-		if coreWindows, _, _, _ := client.RateSnapshot(7); fmt.Sprint(githubrate.OwnOf(coreWindows)) != "map[UNKNOWN:1]" {
-			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[UNKNOWN:1]", githubrate.OwnOf(coreWindows))
+		if core, _, _, _ := client.OwnCalls(7); fmt.Sprint(core) != "map[UNKNOWN:1]" {
+			t.Fatalf("installation 7's own core calls after a read with the accepted token are %v, want map[UNKNOWN:1]", core)
 		}
 	})
 }

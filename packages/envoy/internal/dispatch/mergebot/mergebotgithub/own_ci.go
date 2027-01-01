@@ -206,9 +206,8 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
 		return false
 	}
 	return !slices.ContainsFunc(jobs, func(job delivery.FetchedJob) bool {
-		return job.Name == mergebot.CICheck || job.RunAttempt == nil || *job.RunAttempt != *run.RunAttempt ||
-			job.HeadSHA != run.HeadSHA || job.Status != "completed" || job.Conclusion == nil ||
-			!cievidence.Conclusion(*job.Conclusion).RanNothing()
+		return job.Name == mergebot.CICheck || job.RunAttempt != *run.RunAttempt || job.HeadSHA != run.HeadSHA ||
+			job.Status != "completed" || job.Conclusion == nil || !cievidence.Conclusion(*job.Conclusion).RanNothing()
 	})
 }
 
@@ -224,7 +223,7 @@ func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.F
 	switch {
 	case len(ci) == 0:
 		return fact(mergebot.OwnCINotPassed, "no_ci_job"), nil
-	case len(ci) > 1 || ci[0].RunAttempt == nil || *ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
+	case len(ci) > 1 || ci[0].RunAttempt != attempt || ci[0].HeadSHA != head:
 		return fact(mergebot.OwnCIUnread, "jobs_of_other_attempt"), errors.New("the attempt's jobs are not one job ci of that attempt at the head")
 	case ci[0].Status != "completed" || ci[0].Conclusion == nil || *ci[0].Conclusion != *run.Conclusion:
 		return fact(mergebot.OwnCIUnread, "job_conclusion"), errors.New("the run and its ci job have no matching completed result")

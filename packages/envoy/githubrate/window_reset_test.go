@@ -294,16 +294,12 @@ func TestAReadingCarriesNoCountOfAnotherReset(t *testing.T) {
 	if _, _, err := rig.answer("10:30:00", established, 6000); err != nil {
 		t.Fatal(err)
 	}
-	passed := clockAt(t, "11:00:00")
-	_, read, err := rig.answer("11:00:05", passed, 50)
+	_, read, err := rig.answer("11:00:05", clockAt(t, "11:00:00"), 50)
 	t.Logf("at 11:00:05 an answer of 50 under 11:00:00 reads %d of %d under %s (conflict %v)",
 		read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
-	if err == nil || !read.Reset.Equal(passed) || read.Used != 50 || read.Limit != 15000 {
-		t.Errorf("the reading says %d of %d under %s (conflict %v), want GitHub's own 50 of 15000 under 11:00:00 and a passed-reset error",
-			read.Used, read.Limit, read.Reset.Format(time.TimeOnly), err)
-	}
-	if got := rig.counter.Windows("101"); len(got) != 0 {
-		t.Errorf("the expired windows are %s, want none", windowsText(got))
+	if !read.Reset.Equal(established) || read.Used != 0 || read.Limit != 0 {
+		t.Errorf("the reading says %d of %d under %s, want no count under 11:00:01: the counter keeps none of that passed reset, and the answer's 50 is of 11:00:00",
+			read.Used, read.Limit, read.Reset.Format(time.TimeOnly))
 	}
 }
 
