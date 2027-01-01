@@ -1,7 +1,7 @@
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
+import type { IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -10,6 +10,7 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   pageInkText,
+  pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
@@ -17,7 +18,6 @@ import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote, writeFailure } from "../writes/keyed-write";
-import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
@@ -26,7 +26,6 @@ import { useHeaderAncestors } from "./header-ancestors";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity-block";
 import { pageChrome } from "./page-structure";
@@ -39,7 +38,6 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
-  chipOfLostAction,
   standingDetailsControl,
   ({ lost, root }) =>
     lost.matches(CLOSE_CONTROL) ? root.querySelector<HTMLElement>(REOPEN_CONTROL) : null,
@@ -51,20 +49,16 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
 ];
 
 export function IssueHeader({
-  documentArtifact,
   isClosed,
   issue,
   onOpenField,
-  onOpenLabels,
   priorityWrite,
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   onOpenField: (field: IssueField) => void;
-  onOpenLabels: () => void;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
   writes: IssueHeaderWrites;
@@ -243,15 +237,12 @@ export function IssueHeader({
           </p>
         )}
       </div>
-      <IssuePropertiesRow
-        documentArtifact={documentArtifact}
-        isClosed={isClosed}
-        issue={issue}
-        onOpenLabels={onOpenLabels}
-        writes={writes}
+      <div
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+        data-testid="issue-state-actions"
       >
         {stateLine(narrow ? "pull" : "all")}
-      </IssuePropertiesRow>
+      </div>
       <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
