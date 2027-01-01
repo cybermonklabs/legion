@@ -287,6 +287,7 @@ type window struct {
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
 	peer          []bool
+	takes         []botAnswer
 	informed      Answers
 	informedHeads map[string]bool
 	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
@@ -366,6 +367,13 @@ func (w *window) bestAnswersLayer(p PullRequest, layer Readiness) Readiness {
 }
 
 func (w *window) refreshRanks() {
+	w.takes = nil
+	if w.s.Bot != nil {
+		w.takes = make([]botAnswer, len(w.prs))
+		for i := range w.prs {
+			w.takes[i] = w.readBotTake(i)
+		}
+	}
 	w.sources = make([]rankSources, len(w.prs))
 	w.runSources = make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -810,38 +818,58 @@ func (w *window) botLeavesOut(i int) bool {
 }
 
 func (w *window) botTake(i int) (BotTake, bool) {
-	if w.s.Bot == nil {
+	if w.takes == nil {
 		return BotTake{}, false
 	}
-	excluded := func(p *PullRequest) bool {
-		return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
-	}
-	if excluded(&w.prs[i]) {
-		return BotTake{}, true
+	return w.takes[i].BotTake, w.takes[i].answered
+}
+
+type botAnswer struct {
+	BotTake
+	answered bool
+}
+
+func (w *window) readBotTake(i int) botAnswer {
+	if w.botExcludes(i) {
+		return botAnswer{answered: true}
 	}
 	lowerUnread, lowerNumber := "", 0
 	for layer := range w.reach[i] {
 		if layer == i {
 			continue
 		}
-		p := &w.prs[layer]
-		take, answered := w.s.Bot.Takes[p.Number]
-		if !answered && !p.Queued && !queuePlaceUnread(p) && !w.flying[layer] && !w.running[layer].ok &&
-			w.readiness[layer].Unread != "" && w.unreadLayer[layer].Unread != "" {
-			take.Unread = w.unreadLayer[layer].Unread
+		unread, refused := w.lowerTake(layer)
+		if refused {
+			return botAnswer{answered: true}
 		}
-		if excluded(p) || BotRefuses(*p) != "" || answered && !take.Take && !take.Running && take.Unread == "" {
-			return BotTake{}, true
-		}
-		if take.Unread != "" && (lowerUnread == "" || p.Number < lowerNumber) {
-			lowerUnread, lowerNumber = take.Unread, p.Number
+		if n := w.prs[layer].Number; unread != "" && (lowerUnread == "" || n < lowerNumber) {
+			lowerUnread, lowerNumber = unread, n
 		}
 	}
 	take, answered := w.s.Bot.Takes[w.prs[i].Number]
 	if lowerUnread != "" && (take.Take || take.Running) {
-		return BotTake{Unread: lowerUnread}, true
+		return botAnswer{BotTake: BotTake{Unread: lowerUnread}, answered: true}
 	}
-	return take, answered
+	return botAnswer{BotTake: take, answered: answered}
+}
+
+func (w *window) lowerTake(k int) (unread string, refused bool) {
+	p := &w.prs[k]
+	if w.botExcludes(k) || BotRefuses(*p) != "" {
+		return "", true
+	}
+	if take, answered := w.s.Bot.Takes[p.Number]; answered {
+		return take.Unread, !take.Take && !take.Running && take.Unread == ""
+	}
+	if w.queued(k) || w.flying[k] || w.running[k].ok {
+		return "", false
+	}
+	return w.unreadLayer[k].Unread, false
+}
+
+func (w *window) botExcludes(i int) bool {
+	p := &w.prs[i]
+	return slices.Contains(w.s.Bot.Excluded, HeadRef{Number: p.Number, Head: p.Head})
 }
 
 func (w *window) holderUnread(q int) bool {
@@ -1489,7 +1517,8 @@ func (w *window) holdStands(i int) bool {
 		return false
 	}
 	for u := range w.prs {
-		if !slices.ContainsFunc(w.chain[i], func(layer int) bool { return u == layer || w.reach[u][layer] && w.mayLand(u) }) {
+		above := slices.ContainsFunc(w.chain[i], func(layer int) bool { return w.reach[u][layer] })
+		if !above || !slices.Contains(w.chain[i], u) && !w.mayLand(u) {
 			continue
 		}
 		if w.readiness[u].Unread != "" || !w.trunkKnown[u] || w.stackUnread(u) || w.unstable(u) {

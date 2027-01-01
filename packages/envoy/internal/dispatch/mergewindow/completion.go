@@ -423,18 +423,23 @@ func (c *factCollector) addFacts(i int, rank bool) {
 	if offer != "" {
 		c.add(replayKey{kind: replayOffer, name: offer}, "", i)
 	}
-	if take, _ := w.botTake(i); take.Unread == "" {
+	if take, _ := w.botTake(i); take.Unread == "" && offer == "" {
 		return
 	}
 	for _, k := range slices.Sorted(maps.Keys(w.reach[i])) {
 		if k == i {
 			continue
 		}
-		if take, answered := w.s.Bot.Takes[w.prs[k].Number]; take.Unread != "" {
-			c.add(replayKey{kind: replayOffer, name: take.Unread}, "", k)
-		} else if !answered && w.unreadLayer[k].Unread != "" {
-			c.addPR(k)
+		if unread, _ := w.lowerTake(k); unread == "" {
+			continue
 		}
+		if take, answered := w.s.Bot.Takes[w.prs[k].Number]; answered {
+			c.add(replayKey{kind: replayOffer, name: take.Unread}, "", k)
+			continue
+		}
+		c.addPR(k)
+		c.addQueue(k)
+		c.add(replayKey{kind: replayOffer, name: fmt.Sprintf("whether the merge bot takes #%d", w.prs[k].Number)}, "", k)
 	}
 }
 
