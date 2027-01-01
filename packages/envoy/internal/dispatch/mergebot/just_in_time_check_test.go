@@ -83,10 +83,12 @@ func TestLandingConflictExceptionKeepsAnUnreadWindowDecision(t *testing.T) {
 	subject := *pr
 	subject.Rank = readyPull(1, 30).Rank
 	peer := readyPull(3, 10)
-	peer.GitHubReadiness.Base = "base"
+	peer.Head = fmt.Sprintf("%040x", peer.Number)
+	setStagingGitHubInputs(&peer, "base")
 	peer.Rank = mergewindow.DeliveryRank{Unread: "the Dispatch issue of #3", LinkUnread: true}
 	other := readyPull(9, 5)
-	other.GitHubReadiness.Base = "base"
+	other.Head = fmt.Sprintf("%040x", other.Number)
+	setStagingGitHubInputs(&other, "base")
 	s := w.readiness.Snapshot
 	s.PullRequests = []mergewindow.PullRequest{subject, peer, other}
 	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{9: {Take: true}, 3: {Unread: peer.Rank.Unread}}}
