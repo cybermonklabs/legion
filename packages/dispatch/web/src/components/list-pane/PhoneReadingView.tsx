@@ -1,11 +1,4 @@
-import {
-  type ReactNode,
-  type RefCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import type { OpenAskOwner } from "../../api/types";
@@ -105,9 +98,11 @@ export function PhoneReadingView({
   const [mark, setMark] = useState<HTMLElement | null>(null);
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
   const stripHidden = stripHiddenFor === id;
-  useLayoutEffect(() => {
+  const [stripWas, setStripWas] = useState({ selectionShown, strip });
+  if (stripWas.selectionShown !== selectionShown || stripWas.strip !== strip) {
+    setStripWas({ selectionShown, strip });
     if (!strip || selectionShown) setStripHiddenFor(undefined);
-  }, [selectionShown, strip]);
+  }
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
@@ -138,16 +133,12 @@ export function PhoneReadingView({
       element.removeEventListener("focusin", onFocus);
     };
   }, [id, selectionShown, strip]);
-  const step = (go: ((event: Event) => void) | undefined) =>
-    go === undefined
-      ? undefined
-      : (event: { nativeEvent: Event }) => {
-          const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
-          if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
-          go(event.nativeEvent);
-        };
-  const previous = step(steps.previous);
-  const next = step(steps.next);
+  const stepTo = (go: (event: Event) => void, event: { nativeEvent: Event }) => {
+    const scroller = body.current?.querySelector<HTMLElement>(PANE_SCROLLER_SELECTOR);
+    if (scroller !== null && scroller !== undefined) putTheBoxAt(scroller, 0);
+    go(event.nativeEvent);
+  };
+  const { next, previous } = steps;
   const itemControls = (
     <>
       {/* biome-ignore lint/plugin/native-control: INFRA-8370 R4 legacy: main's Previous item button, moved unchanged from features/inbox; the design check reads a moved file as new */}
@@ -156,7 +147,7 @@ export function PhoneReadingView({
         aria-label="Previous item"
         className={phoneControl}
         data-inbox-previous=""
-        onClick={previous}
+        onClick={previous === undefined ? undefined : (event) => stepTo(previous, event)}
         type="button"
       >
         <PhoneShape shape="previous" />
@@ -167,7 +158,7 @@ export function PhoneReadingView({
         aria-label="Next item"
         className={phoneControl}
         data-inbox-next=""
-        onClick={next}
+        onClick={next === undefined ? undefined : (event) => stepTo(next, event)}
         type="button"
       >
         <PhoneShape shape="next" />
