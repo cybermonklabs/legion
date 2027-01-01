@@ -214,9 +214,15 @@ run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[
 { ((RC == 1)) && grep -qF "the 1x clone $m1inst's second run at multiple 1 (loadgen copy) ended with 1" "$tmp/out"; } || fail "prepare whose clone's second run failed exited $RC, or does not name it: $(tail -n 5 "$tmp/out")"
 [ "$(grep -cx "delete $m1inst" <(scratch_verbs))" = 1 ] && [ ! -f "$fake/lock.json" ] || fail "the failed second run on the clone did not delete the clone once and run down: $(scratch_verbs)"
 [ -z "$(kline 'scale deployment dispatch-m1 --replicas 1')$(kline 'copy -rank -rank-side copy')" ] || fail "prepare went on after the clone's second run had failed"
+prepare_stop_setup "$tmp/root-scrub-first-in-place"
+mkdir -p "$fake/graph-jobs" && echo 1 >"$fake/graph-jobs/prepare-m1-fills.rc"
+echo 'loadgen copy-fills: rows updated in place: search_items holds 7 of them and 3 places that lead on' >"$fake/graph-jobs/prepare-m1-fills.log"
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
+((RC == 1)) && grep -qF "the clone shows rows updated in place: search_items holds 7 of them and 3 places that lead on" "$tmp/out" ||
+  fail "prepare whose clone holds rows updated in place exited $RC, or does not give their two numbers: $(tail -n 5 "$tmp/out")"
 prepare_stop_setup "$tmp/root-scrub-first-refused"
 FAKE_COPY_PROJECTS=ACME,ZULU run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first
 { ((RC == 1)) && grep -qF 'copy: the scrub (loadgen copy -scrub-only) ended with 1' "$tmp/out"; } || fail "prepare whose scrub was refused exited $RC, or does not name it: $(tail -n 5 "$tmp/out")"
 ! grep -q ' clone ' "$fake/scratch-sql-calls" || fail "prepare cloned a copy whose scrub was refused"
-pass "a failed second run on the clone stops prepare --scrub-first, deletes the clone once and starts no server on it, and a refused scrub stops it before the clone is made"
+pass "a failed second run on the clone stops prepare --scrub-first, deletes the clone once and starts no server on it; a fill that found rows updated in place gives their numbers; a refused scrub stops it before the clone is made"
 }

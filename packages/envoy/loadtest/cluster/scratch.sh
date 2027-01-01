@@ -1382,7 +1382,7 @@ prepare_m1_clone() {
 # prepare_m1_job NAME SECONDS WHAT WHILE SCRIPT: a runner job on the 1x clone, for at most SECONDS and until five
 # minutes before the clone's delete time.
 prepare_m1_job() {
-  local name=$1 what=$3 while=$4 end left bound rc
+  local name=$1 what=$3 while=$4 end left bound rc found
   end=$(date -u -d "$PREPARE_M1_DELETE_AFTER" +%s)
   left=$((end - $(now) - PREPARE_M1_MARGIN_SECONDS))
   ((left > 0)) ||
@@ -1394,7 +1394,8 @@ prepare_m1_job() {
   if { [ "$rc" = timeout ] && ((bound == left)); } || (($(now) >= end - PREPARE_M1_MARGIN_SECONDS)); then
     die "prepare: --m1-life reached five minutes before the 1x clone $PREPARE_M1's delete time $PREPARE_M1_DELETE_AFTER while $while"
   fi
-  die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc; see $RUN_DIR/logs/$name.log"
+  found=$(grep -o 'rows updated in place: .*' "$RUN_DIR/logs/$name.log" | tail -n 1)
+  die "prepare: the 1x clone $PREPARE_M1's $what ended with $rc${found:+, since the clone shows $found}; see $RUN_DIR/logs/$name.log"
 }
 
 PREPARE_M1_COPY_DIR=/work/copy-m1
