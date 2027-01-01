@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -14,6 +15,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -63,11 +65,14 @@ func (g *rig) freeze(name, uid string) {
 	})
 }
 
-func (g *rig) neverAnswered(name string) {
+// neverAnswered shows a pod whose container has run for age and was not ready once.
+func (g *rig) neverAnswered(name string, age time.Duration) {
 	g.t.Helper()
 	g.update(g.pod(name), func(p *corev1.Pod) {
 		frozenNow(p)
-		p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt
+		started := metav1.NewTime(g.now.Load().Add(-age))
+		containerStatus(p, runtime.IssuePodContainer).State.Running.StartedAt = started
+		p.Status.Conditions[len(p.Status.Conditions)-1].LastTransitionTime = started
 	})
 	g.eventually("the pod store to hold a pod that never answered", func() bool {
 		pod := g.r.storedPod(name)
@@ -269,18 +274,18 @@ func TestASearchForAnUnrecordedProcessEndsAFrozenPodAndFindsNoneInIt(t *testing.
 	}
 }
 
-// An older launcher never answers the probe, and no launcher is connected right after the daemon's start.
-func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testing.T) {
+// The clock of the daemon does not move here, so each case is also a daemon that has just started.
+func TestASearchEndsAPodThatNeverAnsweredInTheTimeOfAStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
+		age        time.Duration
 		otherWorks bool
-		before     time.Duration
 		ended      bool
 	}{
-		{name: "the daemon has just started", before: time.Second},
-		{name: "another agent's launcher is connected", otherWorks: true},
-		{name: "no launcher connected in the time of a start", ended: true},
+		{name: "its container is younger", age: frozenTestBoot - time.Second},
+		{name: "its container is as old", age: frozenTestBoot, ended: true},
+		{name: "its container is as old and another agent's launcher is connected", age: frozenTestBoot, otherWorks: true, ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -296,9 +301,7 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 			if !tc.otherWorks {
 				dropLauncher(t, g, other.Claim)
 			}
-			g.neverAnswered(name)
-			now := g.r.startedAt.Add(g.r.bootTimeout - tc.before)
-			g.now.Store(&now)
+			g.neverAnswered(name, tc.age)
 
 			_, found, err := g.r.FindTaskProcess(g.ctx, spec.Claim, spec.Generation)
 
@@ -317,16 +320,18 @@ func TestASearchEndsAPodThatNeverAnsweredOnlyWhenNoLauncherOfItConnects(t *testi
 	}
 }
 
-func TestAFailedStartKeepsAPodThatNeverAnsweredWhenItWasCutOrAnotherAgentWorks(t *testing.T) {
+func TestAFailedStartEndsAPodThatNeverAnsweredUnlessTheStartWasCutOrTheContainerIsYoung(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name            string
+		age             time.Duration
 		cut, otherWorks bool
 		ended           bool
 	}{
-		{name: "the daemon stops during the wait", cut: true},
-		{name: "the start runs out and another agent works", otherWorks: true},
-		{name: "the start runs out and no launcher is connected", ended: true},
+		{name: "the daemon stops during the wait", age: time.Hour, cut: true},
+		{name: "the start runs out before the container had its time", age: frozenTestBoot - time.Second},
+		{name: "the start runs out and another agent's launcher is connected", age: time.Hour, otherWorks: true, ended: true},
+		{name: "the start runs out and no launcher is connected", age: time.Hour, ended: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -334,7 +339,7 @@ func TestAFailedStartKeepsAPodThatNeverAnsweredWhenItWasCutOrAnotherAgentWorks(t
 			g.suspendDelay.Store(int64(time.Hour))
 			spec, other := workerSpec(t), rootSpec(t)
 			name := g.spawn(other).Sandbox.Name
-			g.neverAnswered(name)
+			g.neverAnswered(name, tc.age)
 			if !tc.otherWorks {
 				dropLauncher(t, g, other.Claim)
 			}
@@ -365,6 +370,39 @@ func TestAFailedStartKeepsAPodThatNeverAnsweredWhenItWasCutOrAnotherAgentWorks(t
 				t.Errorf("the Sandbox is %s with %v; want the pod ended: %t", g.sandbox(name).mode(), g.sandbox(name).Annotations, tc.ended)
 			}
 		})
+	}
+}
+
+func TestADaemonNamesTheIssuePodsWithoutAProbeWhenItStartsAndEndsNone(t *testing.T) {
+	t.Parallel()
+	logs := &lockedLog{}
+	labels := claimLabels(claim.RoleTester)
+	name, loc := SandboxName(workerToken), rolesLocator(workerToken, recorded)
+	old := podObject(name, recorded, sandboxUID, labels, runningStatus())
+	frozenNow(old)
+	old.Spec.Containers[0].ReadinessProbe = nil
+	asked := podObject("pod-with-the-probe", "uid-pod-with-the-probe", "", labels, runningStatus())
+	frozenNow(asked)
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), old, asked}, withoutController(),
+		withOptions(func(o *Options) {
+			o.Log = slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
+		}))
+	later := rigNow.Add(24 * time.Hour)
+	g.now.Store(&later)
+
+	for range 3 {
+		g.observed(loc)
+		if _, _, err := g.r.FindTaskProcess(g.ctx, workerToken, 1); err != nil && strings.Contains(err.Error(), "ending the pod") {
+			t.Fatalf("the search said %v, want it to end no pod without a probe", err)
+		}
+	}
+
+	if mode := g.sandbox(name).mode(); mode != modeRunning {
+		t.Errorf("the Sandbox is %s, want a pod without a probe to stay", mode)
+	}
+	said := slices.DeleteFunc(strings.Split(logs.String(), "\n"), func(line string) bool { return !strings.Contains(line, "no readiness probe") })
+	if len(said) != 1 || !strings.Contains(said[0], name) || strings.Contains(said[0], asked.Name) {
+		t.Errorf("the log says %q, want one line with pod %s and without %s", said, name, asked.Name)
 	}
 }
 

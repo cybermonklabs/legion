@@ -17,11 +17,16 @@ The daemon reads the mark of the container and not only the mark of the pod.
 When a node stops reporting to Kubernetes, only the pod is marked, so the pods of a silent node stay.
 
 A container that was not ready since its present start is not frozen.
-Only a start of an agent that waits for it in vain ends its pod, when the container has run for longer than `worker_boot_timeout_seconds` and no launcher of the pod is connected to the daemon.
-After a restart, the daemon does not know whether such a start made a process.
-It then looks at the pod again and again, and ends it when `worker_boot_timeout_seconds` have passed since the daemon's own start and no launcher of the pod is connected at that look.
+When it has run for `worker_boot_timeout_seconds` and was never ready, the start of an agent that waits for it has failed, and that start ends the pod.
+After a restart, the daemon looks for the process of a start that it did not record, and ends such a pod by the same rule.
 
 A pod that already runs when this release starts has no probe until it is replaced.
+The daemon never ends such a pod for its silence, and names these pods in one log line when it starts.
+
+The worker image must have a launcher that answers the probe.
+This release adds daemon API contract entry `20270101070937` (`launcher-readiness`), so the daemon refuses a worker image of an earlier contract.
+Take the daemon, the worker image and, for a controller that an operator starts, `legion` and `pi-legion` from the same release, in the order of [Upgrading a deployment with running trees](upgrading-a-deployment-with-running-trees.md).
+
 On a node older than Kubernetes 1.35, a restart of the kubelet marks each container with a readiness probe as not ready until its next answer.
 The daemon then ends the pods of that node, so use nodes of 1.35 or later.
 

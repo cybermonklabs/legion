@@ -8,18 +8,21 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
+
+// probed says that Kubernetes asks the launcher of an issue pod whether it answers.
+func probed(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == runtime.IssuePodContainer && c.ReadinessProbe != nil
+	})
+}
 
 // unanswered says that the launcher of an issue pod does not answer its readiness probe while its
 // container runs. It reads the mark of the container, because Kubernetes marks only the pod when the
 // node is silent.
 func unanswered(pod *corev1.Pod) bool {
-	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning ||
-		!slices.ContainsFunc(pod.Spec.Containers, func(c corev1.Container) bool {
-			return c.Name == runtime.IssuePodContainer && c.ReadinessProbe != nil
-		}) {
+	if pod == nil || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning || !probed(pod) {
 		return false
 	}
 	status := containerStatus(pod, runtime.IssuePodContainer)
@@ -87,19 +90,29 @@ func (r *Runtime) endIf(ctx context.Context, lost func(*corev1.Pod) bool, loc ru
 	}()
 }
 
-// lostToAStart says that the launcher of a pod does not answer and no start needs to wait for it: it is
-// frozen, or it never answered in the time that a start has. An older launcher never answers the probe, also
-// while it works, so a pod that never answered is not lost while a launcher of it is connected.
-func (r *Runtime) lostToAStart(pod *corev1.Pod) bool {
+// lost says that no start needs to wait for the launcher of a pod: it is frozen, or it did not answer once
+// in the time that a start has, counted from the start of its container. Only the pod's own status counts, so
+// a daemon that has just started judges a pod as any other does.
+func (r *Runtime) lost(pod *corev1.Pod) bool {
 	return frozen(pod) || unanswered(pod) &&
-		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout &&
-		!slices.ContainsFunc(r.launchers.Sessions(), func(s *launcherconn.Session) bool { return s.PodUID == string(pod.UID) && s.Ready() })
+		r.now().Sub(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) >= r.bootTimeout
 }
 
-// lostToASearch is lostToAStart for a daemon that did not see the start of the pod. No launcher is connected
-// right after the daemon's own start, so each gets the time that a start has to connect.
-func (r *Runtime) lostToASearch(pod *corev1.Pod) bool {
-	return frozen(pod) || r.lostToAStart(pod) && r.now().Sub(r.startedAt) >= r.bootTimeout
+// logUnprobedPods names the issue pods that an earlier release made without the readiness probe. The daemon
+// cannot see that one of them is frozen, and ends none of them for it.
+func (r *Runtime) logUnprobedPods() {
+	var names []string
+	for _, object := range r.pods.GetStore().List() {
+		pod, ok := object.(*corev1.Pod)
+		if ok && pod.DeletionTimestamp == nil && !terminal(pod) && specContainer(pod, runtime.IssuePodContainer) && !probed(pod) {
+			names = append(names, pod.Name)
+		}
+	}
+	if len(names) > 0 {
+		slices.Sort(names)
+		r.log.Info("sandbox runtime: these issue pods have no readiness probe, so the daemon does not see when one of them stops answering; each gets the probe when it is replaced",
+			"pods", names)
+	}
 }
 
 // endAfterFailedStart ends the pod that a start waited for in vain when its launcher does not answer. A
@@ -110,7 +123,7 @@ func (r *Runtime) endAfterFailedStart(ctx context.Context, loc runtime.Locator, 
 	}
 	ctx, cancel := call(context.WithoutCancel(ctx))
 	defer cancel()
-	return r.endPodThatIs(ctx, r.lostToAStart, loc)
+	return r.endPodThatIs(ctx, r.lost, loc)
 }
 
 func (r *Runtime) endPodThatIs(ctx context.Context, lost func(*corev1.Pod) bool, loc runtime.Locator) error {

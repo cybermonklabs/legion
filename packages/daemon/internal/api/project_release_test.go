@@ -327,7 +327,7 @@ func TestProjectReleaseRefusesEveryStartAndPromptOfARole(t *testing.T) {
 		"POST " + issueRetryPath:                                 "it ends the stop of an issue's pod; each start that follows meets the release's hold",
 		"POST /legion/v1/agents/suspend":                         removed,
 		"POST /legion/v1/agents/resume":                          removed,
-		"POST /legion/v1/gates/register":                         rolesOwn,
+		"POST /legion/v1/gates/register":                         removed,
 		"POST /legion/v1/plans/register":                         rolesOwn,
 		"POST /legion/v1/tasks/take":                             "the task scheduler checks the project's launch permission before the take and again before a task starts",
 		"POST /legion/v1/tasks/stop":                             removed,
