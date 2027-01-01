@@ -589,7 +589,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 func (s *Service) coldLoadFailed(ctx context.Context, room string, err error) error {
 	err = clientEndedLoad(ctx, err)
 	if blamesDocument(err) {
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 	}
 	return editLoadError(err)
 }

@@ -61,6 +61,7 @@ type roomState struct {
 	admitting         int
 	keptUntil         time.Time
 	failed            error
+	failedAt          time.Time
 	failedDone        chan struct{}
 	reloading         bool
 	reservedFor       *crdt.Doc

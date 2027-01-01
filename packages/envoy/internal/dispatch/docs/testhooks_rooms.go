@@ -70,6 +70,7 @@ type testHooks struct {
 	catchUpCauses    map[string]catchUpCause
 	forLoads         map[string]keptForLoad
 	holds            map[string]persistenceHold
+	recoveryHolds    map[string]func()
 	pauses           map[livePauseKey]*livePause
 	lostAnswers      map[string]bool
 	socketPauses     map[socketPauseKey]*livePause
@@ -163,6 +164,7 @@ func newTestHooks() *testHooks {
 		catchUpCauses:    make(map[string]catchUpCause),
 		forLoads:         make(map[string]keptForLoad),
 		holds:            make(map[string]persistenceHold),
+		recoveryHolds:    make(map[string]func()),
 		pauses:           make(map[livePauseKey]*livePause),
 		lostAnswers:      make(map[string]bool),
 		socketPauses:     make(map[socketPauseKey]*livePause),
@@ -170,6 +172,35 @@ func newTestHooks() *testHooks {
 		compactionPauses: make(map[compactionPauseKey]*livePause),
 		taskProgress:     newTaskProgressWorker(),
 		answers:          make(map[string]*answerLog),
+	}
+}
+
+// HoldFailedEviction has the next failed room of artifactID wait for hold before it is evicted, so
+// that it comes back only then. A nil hold disarms it.
+func (s *Service) HoldFailedEviction(artifactID string, hold func()) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.mu.Lock()
+	defer s.hooks.mu.Unlock()
+	if hold == nil {
+		delete(s.hooks.recoveryHolds, artifactID)
+		return nil
+	}
+	s.hooks.recoveryHolds[artifactID] = hold
+	return nil
+}
+
+func (h *testHooks) awaitEvictionHold(room string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	hold := h.recoveryHolds[room]
+	delete(h.recoveryHolds, room)
+	h.mu.Unlock()
+	if hold != nil {
+		hold()
 	}
 }
 

@@ -458,6 +458,26 @@ _GROUP_CI_PARTS = {
 }
 
 # keep
+# Each case of TestMergeBotStagingRuntime starts its own Dispatch server, and the cases run at once.
+# These subtests run in small targets of their own, so that each target runs fewer servers at once.
+# The land subtest stays in dispatch_merge_bot_runtime_test: its skip-merge control waits a whole
+# minute for a landing, and a small target's 60 s deadline stops each wait at about 45 s.
+# Only push-ci checks a staging with //packages/envoy/cmd/merge-bot-check.
+_MERGE_BOT_RUNTIME_PARTS = {
+    "push-ci": dict(
+        name = "dispatch_merge_bot_runtime_push_ci_test",
+        data = _MERGE_BOT_SMALL_RUNTIME["data"] + [
+            "//packages/envoy/cmd/merge-bot-check",
+            "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        ],
+        env = _MERGE_BOT_SMALL_RUNTIME["env"] | {
+            "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        },
+    ),
+    "red": dict(name = "dispatch_merge_bot_runtime_red_test"),
+}
+
+# keep
 _LIVE_TESTS = {
     "deploys_test": ["TestDeploysByGeneration"],
     "github_counts_test": [
@@ -798,17 +818,14 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_MERGE_BOT_RUNTIME_PARTS.keys()),
+        ],
         cases = ["TestMergeBotStagingRuntime"],
         rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-            data = _MERGE_BOT_RUNTIME["data"] + [
-                "//packages/envoy/cmd/merge-bot-check",
-                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-            ],
-            env = _MERGE_BOT_RUNTIME["env"] | {
-                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
-            },
         ),
     ),
     dict(
@@ -854,6 +871,13 @@ _DISPATCH_TEST_PARTS = [
         subtests = [subtest],
     )
     for name, subtest in _GROUP_CI_PARTS.items()
+] + [
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | rule,
+        subtests = [subtest],
+    )
+    for subtest, rule in _MERGE_BOT_RUNTIME_PARTS.items()
 ] + [
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -1248,13 +1272,6 @@ go_test(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/config",
-        "//packages/envoy/internal/cipher/natscallout",
-        "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/policy",
-        "//packages/envoy/internal/cipher/record",
-        "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
@@ -1270,6 +1287,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",
         "//packages/envoy/internal/dispatch/api/core",
+        "//packages/envoy/internal/dispatch/api/core/checkkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/api/documents",
@@ -1290,6 +1308,7 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/brokertokens",
+        "//packages/envoy/internal/dispatch/cichecks",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/cipher",

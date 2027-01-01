@@ -255,6 +255,10 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		return
 	}
 	err = s.uploadRefusal(err)
+	conflicted := AnswersConflict(r, err)
+	if conflicted {
+		err = answeredConflictOf(r).refusal()
+	}
 	if r != nil {
 		err = s.RefuseWriteConflict(r.Context(), err)
 	}
@@ -263,7 +267,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.LogHandlerError(r, slog.LevelWarn, "dispatch: an index refused a value that the request names", err)
 		return
 	}
-	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w)
+	unlogged := accesslog.ClosedByClient(w, err) || callerLogsFailure(w) || conflicted
 	var formRefusal *specFormRefusal
 	if errors.As(err, &formRefusal) {
 		WriteBody(w, r, apicode.SpecForm, 0, func(name string) any {
@@ -612,6 +616,7 @@ func init() {
 		(*Server).WriteEnvoyError,
 		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
+		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
 		refuseFullQueue,
 		WriteError,
