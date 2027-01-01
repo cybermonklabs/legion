@@ -16,13 +16,7 @@ const SIGN_NAMES = {
 } as const satisfies Readonly<Record<AuthorName, string>>;
 
 function AuthorSign({ author }: { readonly author: AuthorName }) {
-  return (
-    <Sign
-      className="size-3 shrink-0 self-center"
-      name={SIGN_NAMES[author]}
-      path={AUTHOR_SIGNS[author]}
-    />
-  );
+  return <Sign className="size-3 shrink-0" name={SIGN_NAMES[author]} path={AUTHOR_SIGNS[author]} />;
 }
 
 function LiveMark({
@@ -91,7 +85,7 @@ export function Person({
   return (
     <span
       {...value.containerDataAttributes}
-      className={`inline-flex min-w-0 max-w-full gap-1 ${mark === "sign" ? "items-baseline" : "items-center"}`}
+      className="inline-flex min-w-0 max-w-full items-center gap-1"
     >
       {mark === "avatar" ? <PersonAvatar value={value} /> : null}
       {mark === "sign" ? <AuthorSign author={author} /> : null}

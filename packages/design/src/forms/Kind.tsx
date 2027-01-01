@@ -44,9 +44,9 @@ export function Kind({ value, markOnly = false, quiet = false }: KindProps) {
   }
   return (
     <span
-      className={`inline-flex items-baseline gap-1 text-xs font-semibold whitespace-nowrap ${colour}`}
+      className={`inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap ${colour}`}
     >
-      <Sign className="size-3 shrink-0 self-center" data-kind-mark={value.kind} path={path} />
+      <Sign className="size-3 shrink-0" data-kind-mark={value.kind} path={path} />
       <span {...value.dataAttributes}>{value.word}</span>
     </span>
   );
