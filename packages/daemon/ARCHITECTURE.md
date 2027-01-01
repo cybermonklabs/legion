@@ -557,6 +557,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The daemon gives no task to a plugin that asks before the wake time.
   The wait survives restarting the same session or replacing its pod.
   News that reaches the session, new work, the wake time, a later declaration or a fresh session can end the wait.
+  The daemon tells Dispatch how a wait on a task launch ended: `deadline` from its wake time on, also where the worker reports the daemon's own message of that time as news before the daemon ends the wait, `interrupted` for news before that time, because nobody compares the news with what the worker waits for, and no reason at an operator's retry.
   Ending the attempt, including through completion, a stop or a new generation, also ends its wait.
   The daemon records the unfinished `blocked_by` dependencies at declaration.
   When none of those dependencies still blocks this generation, the daemon ends the wait and wakes the worker through the same path as the deadline.

@@ -20,7 +20,7 @@ import (
 const deadWaitID = "4b1f3c52-6d1b-4c43-9a43-0f0c1d2e3f40"
 
 // deadWaitDispatch serves the snapshot of the task whose agent died, and ends its wait as Dispatch does: also for a launch
-// whose process ended, and for no other launch.
+// whose process ended, and for no other launch. The daemon ends this wait for its time alone, so it takes no other reason.
 type deadWaitDispatch struct {
 	*repairDispatch
 	f     *secondDeathRepair
@@ -40,9 +40,9 @@ func (d *deadWaitDispatch) DeclareTaskWait(context.Context, string, string, repo
 	return report.TaskWait{}, errors.New("nobody declares a wait here")
 }
 
-func (d *deadWaitDispatch) EndTaskWait(_ context.Context, _, id string, proof report.TaskWaitProof) (report.TaskWait, error) {
-	if id != deadWaitID || proof != d.proof {
-		return report.TaskWait{}, fmt.Errorf("unexpected end of the wait %s with %+v", id, proof)
+func (d *deadWaitDispatch) EndTaskWait(_ context.Context, _, id string, end report.TaskWaitEnd) (report.TaskWait, error) {
+	if id != deadWaitID || end.TaskWaitProof != d.proof || end.EndReason != report.WaitEndDeadline {
+		return report.TaskWait{}, fmt.Errorf("unexpected end of the wait %s with %+v", id, end)
 	}
 	held := *d.f.snapshot.People.Waits[0].TaskWait
 	at := time.Now().UTC()

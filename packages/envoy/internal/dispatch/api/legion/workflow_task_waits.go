@@ -23,7 +23,7 @@ type workflowWaitRequest struct {
 	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
 }
 
-func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, proof report.TaskWaitProof, declaration *report.TaskWaitDeclaration) {
+func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, end report.TaskWaitEnd, declaration *report.TaskWaitDeclaration) {
 	issue := r.PathValue("key")
 	if !s.RequireIssueV2(w, r, issue) {
 		return
@@ -54,7 +54,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := authorizeTaskWait(ctx, tx, workflow, writer, proof, declaration != nil); err != nil {
+	if err := authorizeTaskWait(ctx, tx, workflow, writer, end.TaskWaitProof, declaration != nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -62,7 +62,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 	var wait report.TaskWait
 	var changed bool
 	if declaration == nil {
-		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, proof, now)
+		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
 		declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
 		declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
@@ -77,7 +77,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if changed {
-		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: proof.Task}))
+		event, err := s.Deps.Events.Append(ctx, tx, model.WorkflowTaskChanged.New(core.IssueOwner(issue).Event(writer.Actor), writer.Actor, report.TaskChanged{Task: end.Task}))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

@@ -2010,6 +2010,7 @@ legion.workflowWaitAcknowledgement deadline_event_id none
 legion.workflowWaitAcknowledgement disposition none
 legion.workflowWaitAcknowledgement task_wait.attempt none
 legion.workflowWaitAcknowledgement task_wait.binding_id none
+legion.workflowWaitAcknowledgement task_wait.end_reason none
 legion.workflowWaitAcknowledgement task_wait.launch none
 legion.workflowWaitAcknowledgement task_wait.session none
 legion.workflowWaitAcknowledgement task_wait.task_key none
@@ -2020,6 +2021,7 @@ legion.workflowWaitRequest deadline none
 legion.workflowWaitRequest task_wait.attempt none
 legion.workflowWaitRequest task_wait.binding_id none
 legion.workflowWaitRequest task_wait.launch none
+legion.workflowWaitRequest task_wait.own_job none
 legion.workflowWaitRequest task_wait.session none
 legion.workflowWaitRequest task_wait.task_key none
 legion.workflowWaitRequest task_wait.team_run none
