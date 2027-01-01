@@ -15,8 +15,11 @@ import (
 	"text/tabwriter"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -31,11 +34,17 @@ const redeliverWebhooksUsage = `usage: envoy-dispatch redeliver-webhooks --since
 Runs the webhook redelivery sweep in this process, with or without a Dispatch server: it decides
 admission and records GitHub rate limits and reads in the database DATABASE_URL names, as the
 server decides them for the listener, and keeps the sweep's state in the webhook redelivery bucket
-the listener made, on the NATS servers NATS_URLS or envoy.natsUrls in
-${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json names, with the credential the server uses.
+on the NATS servers NATS_URLS or envoy.natsUrls in ${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json
+names, with the credential the server uses. Where no listener made the bucket, it makes it with
+the listener's ENVOY_NATS_REPLICAS copies (unset, 1), and it raises a bucket that has fewer.
+--continuous keeps the listener's gate open from this process, as the server does, so it sweeps
+while no server runs, and hands the earlier sweep's lease back as it ends; it ends on SIGINT,
+SIGTERM, or once NATS closes its connection for good.
 Signs as the App DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64 name.
 Decides only the deliveries of the hook DISPATCH_REDELIVERY_HOOK names; unset, the App hook's.
 `
+
+var errRedeliveryNATSClosed = errors.New("the NATS connection that holds the sweep's state is closed for good; run the command again")
 
 // localRedelivery answers the sweep's requests to Dispatch (redeliver.DispatchService) in this
 // process, from the database, as the server's webhook redelivery service answers the listener's
@@ -50,9 +59,10 @@ type localRedelivery struct {
 
 func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request bus.DispatchRedeliveryRequest) (bus.DispatchRedeliveryAnswer, error) {
 	if request.Operation == bus.RedeliveryAdmit && l.appHolds != nil {
-		bounded, cancel := context.WithTimeout(ctx, githubapp.AppHoldsTimeout)
-		_, err := l.appHolds(bounded)
-		cancel()
+		release, err := l.appHolds(ctx)
+		if release != nil {
+			release()
+		}
 		if err != nil {
 			return bus.DispatchRedeliveryAnswer{}, fmt.Errorf("read the App limit the listener's sweep owes Dispatch: %w", err)
 		}
@@ -61,6 +71,11 @@ func (l localRedelivery) RequestDispatchRedelivery(ctx context.Context, request 
 	answer.OK = err == nil
 	return answer, err
 }
+
+// KeepsOwedAppHolds is true where the command reports no App limit in the App's github_rate message,
+// which only a server publishes: the sweep then leaves the limits it forwards owed in the
+// listener's bucket, for the server's carry to report (redeliver.OwedAppHoldKeeper).
+func (l localRedelivery) KeepsOwedAppHolds() bool { return l.authority.report == nil }
 
 func redeliverWebhooks(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("redeliver-webhooks", flag.ContinueOnError)
@@ -95,6 +110,11 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 	if err != nil {
 		fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
 		return 2
+	}
+	replicas, err := redeliveryReplicas(env)
+	if err != nil {
+		fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
+		return 1
 	}
 	databaseURL := strings.TrimSpace(env.get("DATABASE_URL"))
 	if databaseURL == "" {
@@ -152,54 +172,37 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 		fmt.Fprintln(stderr, "redeliver-webhooks: no GitHub App private key to sign with: set DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64")
 		return 1
 	}
-	open := openRedeliveryBucket(natsClient)
+	// As main's command ensured the bucket at each open (redeliver.OpenState), this one makes it
+	// where no listener did, with the listener's replica setting, and raises one with fewer copies.
+	open := ensureRedeliveryBucket(natsClient, replicas)
 	if _, err := open(ctx); err != nil {
-		if bus.BucketMissing(err) {
-			fmt.Fprintln(stderr, "redeliver-webhooks: no webhook redelivery bucket: start the listener with webhook redelivery on, which makes it")
-		} else {
-			fmt.Fprintf(stderr, "redeliver-webhooks: open the webhook redelivery bucket: %v\n", err)
-		}
+		fmt.Fprintf(stderr, "redeliver-webhooks: open the webhook redelivery bucket: %v\n", err)
 		return 1
 	}
 	limits := ratelimit.New(database.Pool)
-	appHolds := newListenerAppHolds(natsClient, limits, hook, nil)
-	// As main's command: a manual run obeys and records the configured App's own limit scope, and a
-	// continuous run makes the server's passes, under the App's shared scope.
-	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithAppHolds(appHolds)}
-	if !*continuous && app.ID > 0 {
-		options = append(options, githubapp.WithAppIDScope(app.ID))
-	}
-	github, err := githubapp.New(app, gitHubAPIBase, options...)
-	if err != nil || github == nil {
-		fmt.Fprintf(stderr, "redeliver-webhooks: the App client: %v\n", err)
+	logger := slog.New(logging.NewCloudHandler(stderr))
+	sweeper, err := localSweeper(natsClient, database.Pool, limits, app, gitHubAPIBase, hook, open, *continuous, logger)
+	if err != nil {
+		fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
 		return 1
 	}
-	logger := slog.New(logging.NewCloudHandler(stderr))
-	sweeper := &redeliver.Sweeper{
-		GitHub: github,
-		Dispatch: localRedelivery{appHolds: appHolds, authority: redeliveryAuthority{
-			hook: hook, appID: app.ID, limits: limits, attempts: githubreads.NewAttempts(database.Pool),
-		}},
-		Hook:        hook,
-		Gate:        *continuous,
-		EventWait:   2 * redeliver.Interval,
-		Open:        open,
-		AwaitNATS:   natsClient.AwaitConnected,
-		Logger:      logger,
-		ReportHold:  github.ReportCallerHold(string(githubreads.WebhookRedelivery)),
-		Clock:       clock.Real(),
-		Pace:        time.Second,
-		ListingPace: 200 * time.Millisecond,
-		HoldBackoff: redeliver.HoldBackoff,
-	}
 	if *continuous {
+		callers, err := database.Pool.Leases()
+		if err != nil {
+			fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
+			return 1
+		}
+		leases, err := callers.For(jobs[jobRedeliveryGate].callers[0])
+		if err != nil {
+			fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
+			return 1
+		}
+		carry := newHoldCarry(natsClient, limits, hook)
+		carry.logger = logger
+		gate := newRedeliveryGate(leases, carry)
+		gate.logger = logger
 		sweeper.Holder = "dispatch-redeliver-webhooks/" + rand.Text()
-		runCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		if err := sweeper.RunUntilComplete(runCtx, redeliver.Interval); err != nil {
-			if cause := context.Cause(runCtx); cause != nil && !errors.Is(cause, context.Canceled) {
-				err = cause
-			}
+		if err := redeliverUntilComplete(ctx, sweeper, gate, natsClient.Conn); err != nil {
 			fmt.Fprintf(stderr, "redeliver-webhooks: %v\n", err)
 			return 1
 		}
@@ -216,6 +219,131 @@ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, st
 		return 1
 	}
 	return 0
+}
+
+// redeliveryReplicas is the listener's replica setting (ENVOY_NATS_REPLICAS), read as the
+// listener's redeliver-webhooks reads it: unset, one copy.
+func redeliveryReplicas(env settingValues) (int, error) {
+	setting, _ := env.lookup(bus.ReplicasEnvVar)
+	setting = strings.TrimSpace(setting)
+	if strings.HasPrefix(setting, "+") {
+		return 0, fmt.Errorf("invalid %s %q: want a whole number of copies from 1 to %d", bus.ReplicasEnvVar, setting, bus.MaxReplicas)
+	}
+	return bus.ParseNATSReplicas(setting)
+}
+
+// ensureRedeliveryBucket opens the webhook redelivery bucket as the listener's sweep does
+// (redeliver.OpenState): it makes it where it is missing and raises it to replicas copies.
+func ensureRedeliveryBucket(natsClient *bus.Client, replicas int) func(context.Context) (bus.KeyValue, error) {
+	return func(ctx context.Context) (bus.KeyValue, error) {
+		conn := natsClient.ConnectedConn()
+		if conn == nil {
+			return bus.KeyValue{}, errNATSNotConnected
+		}
+		return redeliver.OpenState(ctx, conn, natsClient.JS(), replicas)
+	}
+}
+
+// localSweeper is the sweep envoy-dispatch redeliver-webhooks runs: the listener's sweep of hook
+// over the bucket open opens, whose requests to Dispatch this process answers from the database
+// (localRedelivery). As main's command: a manual run obeys and records the configured App's own
+// limit scope, and a continuous run makes the server's passes, under the App's shared scope, and
+// waits for the listener's gate (redeliverUntilComplete keeps it open).
+func localSweeper(natsClient *bus.Client, pool *store.Pool, limits *ratelimit.Store, app *auth.AppConfig, apiBase, hook string,
+	open func(context.Context) (bus.KeyValue, error), continuous bool, logger *slog.Logger) (*redeliver.Sweeper, error) {
+	appHolds := newListenerAppHolds(natsClient, limits, hook, nil)
+	options := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithAppHolds(appHolds)}
+	if !continuous && app.ID > 0 {
+		options = append(options, githubapp.WithAppIDScope(app.ID))
+	}
+	github, err := githubapp.New(app, apiBase, options...)
+	if err != nil {
+		return nil, fmt.Errorf("the App client: %w", err)
+	}
+	if github == nil {
+		return nil, errors.New("the App client: no GitHub App private key to sign with")
+	}
+	return &redeliver.Sweeper{
+		GitHub: github,
+		Dispatch: localRedelivery{appHolds: appHolds, authority: redeliveryAuthority{
+			hook: hook, appID: app.ID, limits: limits, attempts: githubreads.NewAttempts(pool),
+		}},
+		Hook:        hook,
+		Gate:        continuous,
+		EventWait:   2 * redeliver.Interval,
+		Open:        open,
+		AwaitNATS:   natsClient.AwaitConnected,
+		Logger:      logger,
+		ReportHold:  github.ReportCallerHold(string(githubreads.WebhookRedelivery)),
+		Clock:       clock.Real(),
+		Pace:        time.Second,
+		ListingPace: 200 * time.Millisecond,
+		HoldBackoff: redeliver.HoldBackoff,
+	}, nil
+}
+
+// redeliverUntilComplete makes sweeper's passes until one completes, as main's command did, while
+// gate keeps the listener's gate open from this process, as the server's worker keeps it
+// (redeliveryGate): it takes the earlier sweep's lease where no server holds it, so the passes go
+// out while no Dispatch server runs, and hands the lease back as the run ends. Main's command took
+// the sweep's database lease itself in the same way. The first pass waits until the gate is open
+// (awaitGate). The run ends on SIGINT or SIGTERM, and once NATS closes conn for good
+// (errRedeliveryNATSClosed), as main's did.
+func redeliverUntilComplete(ctx context.Context, sweeper *redeliver.Sweeper, gate *redeliveryGate, conn *natsgo.Conn) error {
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	closed := conn.StatusChanged(natsgo.CLOSED)
+	defer conn.RemoveStatusListener(closed)
+	go func() {
+		select {
+		case <-closed:
+			cancel(errRedeliveryNATSClosed)
+		case <-ctx.Done():
+		}
+	}()
+	if conn.IsClosed() {
+		cancel(errRedeliveryNATSClosed)
+	}
+	gateCtx, stopGate := context.WithCancel(ctx)
+	go gate.run(gateCtx)
+	defer func() {
+		stopGate()
+		<-gate.stopped
+	}()
+	err := awaitGate(ctx, gate.carry.open, sweeper.Hook)
+	if err == nil {
+		err = sweeper.RunUntilComplete(ctx, redeliver.Interval)
+	}
+	if err != nil {
+		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+			return cause
+		}
+		return err
+	}
+	return nil
+}
+
+const gateAwaitPoll = 250 * time.Millisecond
+
+// awaitGate waits until hook's gate in the bucket open opens is open to a sweep
+// (redeliver.GateState.Open), whichever process keeps it, so that a continuous run's first pass
+// is not gated: after a gated pass the run waits a whole interval before the next
+// (redeliver.Sweeper.RunUntilComplete). It reads the gate once each gateAwaitPoll.
+func awaitGate(ctx context.Context, open func(context.Context) (bus.KeyValue, error), hook string) error {
+	for {
+		if kv, err := open(ctx); err == nil {
+			if gate, _, err := redeliver.ReadGate(kv, hook); err == nil && gate.Open(time.Now()) {
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(gateAwaitPoll):
+		}
+	}
 }
 
 func writeRedeliveryReport(out io.Writer, report redeliver.Report) {

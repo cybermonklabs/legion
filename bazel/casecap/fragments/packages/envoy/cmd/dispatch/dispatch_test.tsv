@@ -283,6 +283,8 @@
 ["TestReadyzWaitsForThisProcessToJoinTheRegistry"]	120
 ["TestRebuildRefsReadsTheServedAndFormerOrigins"]	120
 ["TestRebuildRefsRefusesWithoutServerURL"]	120
+["TestRedeliverWebhooksContinuousRunsWithNoDispatchServer"]	120
+["TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting"]	120
 ["TestResolveBootConfigAcceptsAgentSecretsURLAndTokenFile"]	120
 ["TestResolveBootConfigDefaultsAndValidatesEnvoyURL"]	120
 ["TestResolveBootConfigDevSignInChecksTheAddressItBinds"]	120

@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  Dispatch's App calls and `envoy-dispatch redeliver-webhooks` match main where the webhook
+  redelivery sweep's limits cross processes.
+
+  - An App call reads the redelivery bucket before the database, and a carry writes a limit to the
+    database before it clears it from the bucket. So a call that another process's carry races
+    finds the limit in one of the two and sends nothing.
+  - While a Dispatch process cannot read the bucket (a NATS partition), its App-JWT calls go out
+    one at a time, and each later call reads the limit that GitHub gave the call before it. So
+    GitHub refuses at most 1 App-JWT request per Dispatch process per partition. Calls that GitHub
+    accepts go out as on main.
+  - A carried App limit holds Dispatch for GitHub's wait as the listener measured it, not for the
+    listener's deadline read on Dispatch's clock. The listener records when it met the limit under
+    the hold's `dispatch_at` key. A clock offset under one minute can no longer shorten the hold,
+    and a late carry holds at most one minute past the limit's end.
+  - A process that cannot report an App limit in the App's `github_rate` message
+    (`envoy-dispatch ci-backfill`, `envoy-dispatch redeliver-webhooks`) records a limit that the
+    listener's sweep owes, but leaves it in the bucket. The server's carry then reports it and
+    clears it.
+  - `envoy-dispatch redeliver-webhooks` creates the redelivery bucket if it is missing, and raises
+    its replica count to `ENVOY_NATS_REPLICAS`, as main's command did. `--continuous` keeps the
+    listener's gate open from the command, so it sweeps while no Dispatch server runs, and gives
+    the earlier sweep's lease back when it ends. It stops when NATS closes its connection for good.
+time: 2027-01-01T12:09:10Z
+custom:
+  Issue: INFRA-3663

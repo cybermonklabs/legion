@@ -96,8 +96,9 @@ It checks again after connecting and while connected, and the outbox retries unp
 These startup and read rules hold whatever `ENVOY_STREAMS_OPERATOR_MADE` says.
 
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` on the listener alone.
-Dispatch ignores both settings and warns at startup for each one that is set.
-Dispatch creates and raises no bucket. Its redelivery handoff only opens the existing bucket.
+The Dispatch server ignores both settings and warns at startup for each one that is set.
+The Dispatch server creates and raises no bucket. Its redelivery handoff only opens the existing bucket.
+The operator command `envoy-dispatch redeliver-webhooks` opens the redelivery bucket as the listener's sweep does: it creates the bucket or raises its replica count to `ENVOY_NATS_REPLICAS`, so give the command the listener's value.
 
 With `ENVOY_STREAMS_OPERATOR_MADE` unset or `0`, the [listener's redelivery sweep](/legion/dispatch/server/webhook-redelivery/) can create its bucket or raise its replica count when it opens the bucket.
 With `ENVOY_STREAMS_OPERATOR_MADE=1`, the listener opens the bucket with the configuration the topology Job (`envoy-infra topology apply`) gave it.

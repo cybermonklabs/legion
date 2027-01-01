@@ -504,21 +504,30 @@ func WithAppIDScope(id int64) Option {
 }
 
 // AppHolds carries into the client's shared limits an App limit that another process met and has
-// not yet recorded there, and reports whether it carried one, also where it answers an error after
-// it did. The listener's webhook redelivery sweep keeps such a limit in its bucket until Dispatch
-// acknowledges it; main's Dispatch, which ran the sweep, wrote the limit to the shared limits before
-// the sweep's refusal returned, so each of its other App calls held at once.
-type AppHolds func(ctx context.Context) (carried bool, err error)
+// not yet recorded there. The listener's webhook redelivery sweep keeps such a limit in its bucket
+// until Dispatch acknowledges it; main's Dispatch, which ran the sweep, wrote the limit to the
+// shared limits before the sweep's refusal returned, so each of its other App calls held at once.
+// A carry commits a limit to the shared limits before it clears it where it waited, so a limit
+// another process carries after this read is in the shared limits the client reads next.
+//
+// It answers a release, which the client calls once the call has had GitHub's answer and recorded
+// any limit it gave in the shared limits, or was refused before it went out. Where the holds cannot
+// be read, AppHolds may wait for the release of another call before it answers (the listener's
+// bucket: one App call of the process at a time), so that a limit GitHub answers that call with is
+// in the shared limits the next one reads. It bounds its own reads by AppHoldsTimeout; only that
+// wait lasts as long as ctx allows. An error is logged, and the call goes out as the shared limits
+// allow.
+type AppHolds func(ctx context.Context) (release func(), err error)
 
-// AppHoldsTimeout bounds one read of AppHolds.
+// AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
+// release lasts as long as the caller's context allows.
 const AppHoldsTimeout = 2 * time.Second
 
-// WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope that
-// the shared limits (WithLimits) do not already hold: one read for each such call, and none for a
-// call those limits hold. When holds carried a limit, the client reads the shared limits again, so
-// the call is held as under a limit recorded there; when the read fails having carried none, the
-// call goes out as the shared limits allow, as after a failed read of those limits. A nil holds
-// changes nothing.
+// WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope,
+// and the shared limits (WithLimits) after them: one read of each for each such call, so the call
+// is held as under a limit recorded there, also one another process carried between the two reads.
+// When the read of holds fails, the call goes out as the shared limits allow, as after a failed
+// read of those limits. A nil holds changes nothing.
 func WithAppHolds(holds AppHolds) Option {
 	return func(c *Client) {
 		if holds != nil {
@@ -1741,7 +1750,9 @@ func (c *Client) ReadPastHold(ctx context.Context, token, path string) ([]byte, 
 }
 
 func (c *Client) send(ctx context.Context, scope, target, token string, body []byte, limit int64, times *GraphQLTimes) ([]byte, int, http.Header, error) {
-	if held, _ := c.heldLimit(ctx, scope, true); held != nil {
+	held, _, release := c.heldLimit(ctx, scope, true)
+	defer release()
+	if held != nil {
 		noteFailure(ctx, held)
 		c.countRefused(ctx, scope, "Bearer "+token, githubrate.GraphQL)
 		return nil, 0, nil, held

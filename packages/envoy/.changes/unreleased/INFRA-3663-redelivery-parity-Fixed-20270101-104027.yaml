@@ -1,11 +1,12 @@
 kind: Fixed
 body: |-
   The webhook redelivery sweep in the listener sends GitHub no more than Dispatch's sweep did, and
-  keeps what it did. Before each App call the database does not hold, Dispatch's App clients (the
-  server's, CI polling, merge-state reads, CI repair, the merge bot, the merge window's labels and
+  keeps what it did. Before each App call, Dispatch's App clients (the server's, CI polling,
+  merge-state reads, CI repair, the merge bot, the merge window's labels and
   `envoy-dispatch ci-backfill`) read an App limit the listener's sweep met and still owes Dispatch in
-  the redelivery bucket, record it as the sweep's forward records it, and hold the call: one bucket
-  read per such call. Where Dispatch cannot read the bucket, the call goes out as before. The
+  the redelivery bucket, record it as the sweep's forward records it, and then read the database and
+  hold the call: one bucket read and one database read per such call. Where Dispatch cannot read the
+  bucket, a process's App calls go out one at a time, so GitHub refuses at most one of them. The
   listener keeps the answer to the first page of the delivery listing, with its ETag, under the
   bucket key `validator`, so a restarted listener sends that page conditionally and GitHub answers
   an unchanged listing with a free 304: one read and at most one write of the key a sweep.

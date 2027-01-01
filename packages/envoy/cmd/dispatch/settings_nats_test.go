@@ -105,7 +105,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				got = append(got, record)
 			}
 		}
-		const want = "ENVOY_NATS_REPLICAS is no longer read by Dispatch: Dispatch creates and raises no bucket; the replica count is the listener's setting"
+		const want = "ENVOY_NATS_REPLICAS is no longer read by Dispatch: the Dispatch server creates and raises no bucket; the replica count is the listener's setting, which envoy-dispatch redeliver-webhooks reads only to make or raise the bucket as the listener does"
 		if len(got) != 1 || got[0].Level != slog.LevelWarn || got[0].Message != want {
 			t.Errorf("boot logged %v, want one warning: %s", got, want)
 		}

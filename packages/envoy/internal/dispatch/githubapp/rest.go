@@ -148,7 +148,10 @@ func (c *Client) buildREST() error {
 		}
 		if call != nil && call.bounded == nil {
 			known := c.holdInLedger(call.view())
-			held, read := c.heldLimit(call.caller, call.scope, call.pastHold)
+			held, read, release := c.heldLimit(call.caller, call.scope, call.pastHold)
+			// The next App call that waits on this one's release (AppHolds) goes once GitHub's
+			// answer to this one is recorded below (recordRESTLimit), or once this one is refused.
+			defer release()
 			if read {
 				call.known = known
 			}
@@ -449,9 +452,18 @@ func (c *Client) heldSince(view holdView, known *rememberedHold) *RateLimitError
 	return &RateLimitError{Wait: wait, Scope: view.scope, Held: true, Recorded: hold.recorded}
 }
 
-func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool) {
+// heldLimit reads the shared limit on scope, and answers the release of the call's read of the App
+// holds (AppHolds), which the caller calls once GitHub's answer to the call is recorded.
+func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) (*RateLimitError, bool, func()) {
+	release := func() {}
 	if c.limits == nil || scope == "" {
-		return nil, false
+		return nil, false, release
+	}
+	// The App holds come before the shared limits: a carry commits a limit to the shared limits
+	// before it clears it from the listener's bucket, so a limit another process carries after
+	// this read is in the shared limits read next, and the call is held.
+	if scope == AppScope && c.appHolds != nil {
+		release = c.readAppHolds(ctx, scope)
 	}
 	read := Limits.Wait
 	if pastPrimary {
@@ -460,32 +472,26 @@ func (c *Client) heldLimit(ctx context.Context, scope string, pastPrimary bool) 
 	wait, recorded, err := c.limitWait(ctx, scope, read)
 	if err != nil {
 		slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-		return nil, false
-	}
-	if wait <= 0 && scope == AppScope && c.appHolds != nil && c.carriedAppHold(ctx, scope) {
-		if wait, recorded, err = c.limitWait(ctx, scope, read); err != nil {
-			slog.Warn("dispatch githubapp: the shared GitHub rate limit was not read after a pending App hold was recorded; a permitted request still checks the client's known holds", "scope", scope, "error", err)
-			return nil, false
-		}
+		return nil, false, release
 	}
 	if wait > 0 {
 		c.rememberHold(scope, rememberedHold{until: c.limitNow().Add(wait), recorded: recorded, inLedger: true}, !pastPrimary)
-		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true
+		return &RateLimitError{Wait: wait, Scope: scope, Held: true, Recorded: recorded}, true, release
 	}
-	return nil, true
+	return nil, true, release
 }
 
-// carriedAppHold reads the client's AppHolds within AppHoldsTimeout and reports whether it carried
-// an App limit into the shared limits. A failed read is logged; a limit it carried before it failed
-// still counts.
-func (c *Client) carriedAppHold(ctx context.Context, scope string) bool {
-	bounded, cancel := clock.Real().WithTimeout(ctx, AppHoldsTimeout)
-	defer cancel()
-	carried, err := c.appHolds(bounded)
+// readAppHolds reads the client's AppHolds and answers the release it gave, a no-op where it gave
+// none. A failed read is logged, and the call goes out as the shared limits allow.
+func (c *Client) readAppHolds(ctx context.Context, scope string) func() {
+	release, err := c.appHolds(ctx)
 	if err != nil {
-		slog.Warn("dispatch githubapp: a pending App hold was not read in full; the call goes out as the shared GitHub rate limit allows", "scope", scope, "carried", carried, "error", err)
+		slog.Warn("dispatch githubapp: a pending App hold was not read; the call goes out as the shared GitHub rate limit allows", "scope", scope, "error", err)
 	}
-	return carried
+	if release == nil {
+		return func() {}
+	}
+	return release
 }
 
 func (c *Client) countRefused(ctx context.Context, scope, authorization, resource string) {

@@ -28,6 +28,10 @@ type hold struct {
 	StruckAt time.Time                      `json:"struck_at"`
 	Owed     map[string]time.Time           `json:"owed,omitempty"`
 	Dispatch map[githubrate.Cause]time.Time `json:"dispatch,omitempty"`
+	// DispatchAt is when the sweep met each limit in Dispatch, on the sweep's clock as the Untils in
+	// Dispatch are, so that an Until less its DispatchAt is GitHub's wait, which no offset between
+	// the sweep's clock and Dispatch's changes (CarryAppHolds).
+	DispatchAt map[githubrate.Cause]time.Time `json:"dispatch_at,omitempty"`
 }
 
 func (h hold) struck(now time.Time, wait, backoff time.Duration) hold {
@@ -155,7 +159,7 @@ func (s *Sweeper) redeliveryGate(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !s.now().Add(gateSendBound()).Before(gate.Until) {
+		if !gate.Open(s.now()) {
 			s.Logger.Info("webhook redelivery gate closed: no Dispatch of the release that moved the sweep here holds the lease of the sweep Dispatch ran before, so this sweep sends GitHub nothing",
 				append(s.hookAttrs(), "gate_until", gate.Until.Format(time.RFC3339Nano), "gate_holder", gate.Holder)...)
 			return &heldLimit{gateClosed: true}
@@ -230,6 +234,12 @@ func (g GateState) LastStrikeBy() time.Time {
 	return latest.Add(githubapp.RequestTimeout + strikeWriteBound - gateSendBound())
 }
 
+// Open reports whether a sweep that waits for the gate (Sweeper.Gate) may start a request at now
+// under g: whether now plus the longest a request it starts can take to end is before g.Until.
+func (g GateState) Open(now time.Time) bool {
+	return now.Add(gateSendBound()).Before(g.Until)
+}
+
 func gateSendBound() time.Duration {
 	return githubapp.RequestTimeout + 5*time.Second
 }
@@ -284,12 +294,15 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	defer cancel()
 	owe := func(next hold) hold {
 		if forward && limited.Until.After(next.Dispatch[cause]) {
-			owed := maps.Clone(next.Dispatch)
+			owed, at := maps.Clone(next.Dispatch), maps.Clone(next.DispatchAt)
 			if owed == nil {
 				owed = make(map[githubrate.Cause]time.Time)
 			}
-			owed[cause] = limited.Until
-			next.Dispatch = owed
+			if at == nil {
+				at = make(map[githubrate.Cause]time.Time)
+			}
+			owed[cause], at[cause] = limited.Until, now
+			next.Dispatch, next.DispatchAt = owed, at
 		}
 		return next
 	}
@@ -348,7 +361,7 @@ func (s *Sweeper) forwardAppHolds(ctx context.Context, stored map[githubrate.Cau
 			return fmt.Errorf("forward the App's rate limit to Dispatch: %w", err)
 		}
 		delete(s.unstoredAppHolds, cause)
-		if stored[cause].IsZero() {
+		if stored[cause].IsZero() || keepsOwedAppHolds(s.Dispatch) {
 			continue
 		}
 		clearCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
@@ -361,6 +374,20 @@ func (s *Sweeper) forwardAppHolds(ctx context.Context, stored map[githubrate.Cau
 	return nil
 }
 
+// OwedAppHoldKeeper is a DispatchService that records the App limits a sweep forwards but cannot
+// report them in the App's github_rate message, as Dispatch's server does (envoy-dispatch
+// redeliver-webhooks, which runs with no server). Where KeepsOwedAppHolds is true, a sweep leaves
+// each limit it forwarded owed in its hold, so that the server's carry (CarryAppHolds) records it
+// again, reports it and clears it, as main's server reported the limit its sweep met.
+type OwedAppHoldKeeper interface {
+	KeepsOwedAppHolds() bool
+}
+
+func keepsOwedAppHolds(dispatch DispatchService) bool {
+	keeper, ok := dispatch.(OwedAppHoldKeeper)
+	return ok && keeper.KeepsOwedAppHolds()
+}
+
 // acknowledged clears the App limit of cause that h owes Dispatch once Dispatch has stored it until
 // until, unless a later limit of that cause replaced it meanwhile.
 func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool) {
@@ -368,15 +395,43 @@ func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool)
 		return h, false
 	}
 	delete(h.Dispatch, cause)
+	delete(h.DispatchAt, cause)
 	return h, true
+}
+
+// appHoldClockSkew is the offset between a sweep's clock and Dispatch's that a carried App limit
+// allows for (CarryAppHolds): with the two clocks less than this apart, Dispatch holds the App at
+// least as long as GitHub's wait has left.
+const appHoldClockSkew = time.Minute
+
+// carriedAppHoldWait is how long Dispatch holds the App, from now on its own clock, for a limit a
+// sweep met at at and GitHub ended at until, both on the sweep's clock: what is left of GitHub's
+// wait, at most the whole wait (until less at, which no clock offset changes) and at most until
+// less now plus appHoldClockSkew, so that a limit carried long after it began ends no more than
+// appHoldClockSkew past its end on Dispatch's clock. Main's Dispatch, which ran the sweep, held the
+// App for GitHub's wait from the refusal on the database's clock (ratelimit.Store.Record); here the
+// carry comes later than the refusal, so the hold ends up to appHoldClockSkew later than main's
+// did, and never earlier while the clocks are less than appHoldClockSkew apart. A limit written
+// with no at (an earlier build) holds until less now plus appHoldClockSkew.
+func carriedAppHoldWait(until, at, now time.Time) time.Duration {
+	wait := until.Sub(now) + appHoldClockSkew
+	if !at.IsZero() {
+		wait = min(wait, until.Sub(at))
+	}
+	return wait
 }
 
 // CarryAppHolds hands store each App limit that hook's hold in kv still owes Dispatch: a limit a
 // sweep met whose forward Dispatch did not acknowledge (forwardAppHolds), with whether it is
-// GitHub's primary REST limit and when it ends on the sweep's clock. It clears each limit store
-// kept, unless a later limit of that cause replaced it meanwhile, so a limit stays owed until
-// Dispatch holds the App for it, whether or not a sweep runs again.
-func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func(primary bool, until time.Time) error) error {
+// GitHub's primary REST limit and how long Dispatch holds the App for it from now
+// (carriedAppHoldWait). Where acknowledge is true it then clears each limit store kept, unless a
+// later limit of that cause replaced it meanwhile, so a limit stays owed until Dispatch holds the
+// App for it, whether or not a sweep runs again. store commits each limit before CarryAppHolds
+// clears it, so a process that reads the bucket and then Dispatch's rate limits finds a limit
+// another process carries meanwhile in one or the other. A process that cannot report the limit in
+// the App's github_rate message passes acknowledge false and leaves it owed for the server
+// (OwedAppHoldKeeper).
+func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func(primary bool, wait time.Duration) error, acknowledge bool) error {
 	s := &Sweeper{Hook: hook, state: bucket{KeyValue: kv}}
 	current, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current, false })
 	if err != nil {
@@ -387,8 +442,11 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, store func
 		if until.IsZero() {
 			continue
 		}
-		if err := store(cause == githubrate.CausePrimaryLimit, until); err != nil {
+		if err := store(cause == githubrate.CausePrimaryLimit, carriedAppHoldWait(until, current.DispatchAt[cause], time.Now())); err != nil {
 			return err
+		}
+		if !acknowledge {
+			continue
 		}
 		if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) }); err != nil {
 			return fmt.Errorf("clear the App limit Dispatch stored: %w", bucketErr(err))

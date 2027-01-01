@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redeliver"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const replicasTestClientID = "Iv1.replicas"
+
+// Ported from main's test of the same name (cmd/dispatch/stream_replicas_test.go:25-71 at
+// 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa), whose command ensured the bucket at each open
+// (redeliver.OpenState with ENVOY_NATS_REPLICAS, main's cmd/dispatch/redeliver.go:52-57,143). Here
+// the replica setting is the listener's, read as the listener's command reads it. Fails at
+// 3fc727af, whose command opened the bucket without raising it, and with the control that opens it
+// so again (controls/round2/4a-bucket.patch).
+//
+// If this test fails because it is brittle, delete it.
+func TestRedeliverWebhooksRaisesAnR1RedeliveryBucketToTheReplicaSetting(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	client := envoybustest.TestClient(t, cluster.URL(), envoybustest.AnsweredOnTheWallClock(t, envoybustest.WithEnvironment(bootEnvironment(nil).lookup))...)
+	conn := client.Connection()
+	buckets, err := conn.JetStream(natsgo.MaxWait(envoybustest.RequestTimeout))
+	if err != nil {
+		t.Fatalf("open the JetStream context the listener's sweep uses: %v", err)
+	}
+	start := time.Now()
+	_, err = redeliver.OpenState(t.Context(), conn, buckets, 1)
+	elapsed := time.Since(start)
+	if err != nil {
+		for i, server := range cluster.Servers {
+			t.Logf("member %s logged:\n%s", cluster.Name(i), server.Log())
+		}
+		t.Fatalf("create the R1 redelivery bucket: %v (the call took %s)", err, elapsed.Round(time.Millisecond))
+	}
+	cluster.AwaitBucket(t, envoybustest.WebhookRedeliveryBucket)
+	js := cluster.JetStream(t)
+	stream := "KV_" + envoybustest.WebhookRedeliveryBucket
+	if info := testnats.AwaitSettledStream(t, js, stream); testnats.Copies(info.Cluster) != 1 {
+		t.Fatalf("the redelivery bucket has %d copies, want 1", testnats.Copies(info.Cluster))
+	}
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+	database := storetest.Open(t)
+
+	var stdout logtest.Buffer
+	var stderr bytes.Buffer
+	code := runSubcommand(context.Background(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+		"NATS_URLS":                cluster.URL(),
+		"DATABASE_URL":             database.Pool.Config().ConnString(),
+		"XDG_CONFIG_HOME":          t.TempDir(),
+		"DISPATCH_APP_CLIENT_ID":   replicasTestClientID,
+		"DISPATCH_APP_PEM_B64":     pemText,
+		"DISPATCH_GITHUB_API_BASE": github.URL(),
+		"ENVOY_NATS_REPLICAS":      "3",
+	}), &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("redeliver-webhooks --dry-run: exit %d, stdout %q, stderr %q", code, stdout.String(), stderr.String())
+	}
+	if info := testnats.AwaitSettledStream(t, js, stream); info.Config.Replicas != 3 || testnats.Copies(info.Cluster) != 3 {
+		t.Fatalf("the redelivery bucket has replicas %d with %d copies, want 3", info.Config.Replicas, testnats.Copies(info.Cluster))
+	}
+}
+
+// Main's envoy-dispatch redeliver-webhooks made the webhook redelivery bucket where none was
+// (redeliver.OpenState, main's internal/dispatch/redeliver/sweep.go:63-68), so a manual run worked
+// before any scheduled sweep had run. Here no listener has made the bucket, and the command must
+// make it and sweep. Fails at 3fc727af, whose command exited 1 ("no webhook redelivery bucket"),
+// and with the control that opens the bucket without making it (controls/round2/4a-bucket.patch).
+func TestRedeliverWebhooksSinceMakesAMissingRedeliveryBucket(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	key, pemText := githubtest.Key(t)
+	github := githubtest.NewWebhook(t, &key.PublicKey, replicasTestClientID, nil)
+	github.Record(githubtest.Attempt{GUID: "guid-no-bucket", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	database := storetest.Open(t)
+	var stdout, stderr strings.Builder
+	code := runSubcommand(t.Context(), []string{"redeliver-webhooks", "--since", "1h", "--dry-run"}, envGetter(map[string]string{
+		"NATS_URLS": url, "DATABASE_URL": database.Pool.Config().ConnString(), "XDG_CONFIG_HOME": t.TempDir(),
+		"DISPATCH_APP_CLIENT_ID": replicasTestClientID, "DISPATCH_APP_PEM_B64": pemText, "DISPATCH_GITHUB_API_BASE": github.URL(),
+	}), &stdout, &stderr)
+	if code != 0 || !strings.Contains(stdout.String(), "guid-no-bucket") {
+		t.Fatalf("redeliver-webhooks --since --dry-run with no bucket: exit %d, stdout %q, stderr %q; want 0 and the failed delivery decided", code, stdout.String(), stderr.String())
+	}
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.KeyValue(envoybustest.WebhookRedeliveryBucket); err != nil {
+		t.Fatalf("after the run the redelivery bucket: %v, want the one the command made", err)
+	}
+}
+
+// Main's envoy-dispatch redeliver-webhooks --continuous took the sweep's database lease itself
+// (main's cmd/dispatch/redeliver.go:202-219), so it swept while no Dispatch server ran. Here the
+// listener's sweep sends only while a Dispatch keeps its gate open; with no server, the command
+// must keep it open itself, sweep, redeliver the failed delivery, exit 0, and hand the gate back
+// closed. Fails at 3fc727af, whose command waited for a gate that no process opened, and with the
+// control that keeps no gate (controls/round2/4b-gate.patch).
+func TestRedeliverWebhooksContinuousRunsWithNoDispatchServer(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	failed := h.webhook.Record(githubtest.Attempt{GUID: "guid-continuous", Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	env := envGetter(map[string]string{
+		"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL, "XDG_CONFIG_HOME": t.TempDir(),
+		"DISPATCH_APP_CLIENT_ID": handoffClientID, "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.webhook.URL(),
+	})
+	var stdout, stderr strings.Builder
+	ended := make(chan int, 1)
+	go func() {
+		ended <- runSubcommand(t.Context(), []string{"redeliver-webhooks", "--continuous"}, env, &stdout, &stderr)
+	}()
+	if code := testwait.Receive(t, "the continuous run with no Dispatch server to end", ended); code != 0 {
+		t.Fatalf("redeliver-webhooks --continuous with no Dispatch server exited %d:\n%s\n%s", code, stdout.String(), stderr.String())
+	}
+	if !slices.Contains(h.webhook.Requests(), failed.ID) {
+		t.Fatalf("the run asked GitHub to redeliver %v, want the failed delivery %d\n%s", h.webhook.Requests(), failed.ID, stderr.String())
+	}
+	if gate, _, err := redeliver.ReadGate(h.state, ""); err != nil || gate.Open(time.Now()) {
+		t.Errorf("after the run the gate is %+v (%v), want it handed back closed", gate, err)
+	}
+}
+
+// Ported from main's TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood
+// (cmd/dispatch/redeliver_continuous_test.go:139-166 at
+// 7b9822673f0c1614eae1e2dd56df22ebb6d3e3fa): main's continuous run ended once NATS closed its
+// connection for good (main's cmd/dispatch/redeliver.go:214-238). Here the run's GitHub closes the
+// connection at the first redelivery request, and the run must end with errRedeliveryNATSClosed.
+// Fails at 3fc727af, whose continuous run watched no close, and with the control that drops the
+// watch (controls/round2/4c-closed.patch).
+func TestRedeliverUntilCompleteEndsOnceItsNATSConnectionIsClosedForGood(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	client := connectSettingsBus(t, h.natsURL)
+	h.webhook.SetRedeliver(func(githubtest.Attempt) int {
+		client.Close()
+		return http.StatusOK
+	})
+	for _, guid := range []string{"guid-close-0", "guid-close-1"} {
+		h.webhook.Record(githubtest.Attempt{GUID: guid, Event: "push", Payload: []byte(`{}`)}, "", 7, http.StatusServiceUnavailable, time.Now().Add(-time.Hour))
+	}
+	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
+	sweeper, err := localSweeper(client, h.pool, h.limits, &auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(), h.hook,
+		ensureRedeliveryBucket(client, 1), true, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sweeper.Holder = "close-test"
+	callers, err := h.pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For(jobs[jobRedeliveryGate].callers[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate := newRedeliveryGate(leases, newHoldCarry(client, h.limits, h.hook))
+	ended := make(chan error, 1)
+	go func() { ended <- redeliverUntilComplete(t.Context(), sweeper, gate, client.Conn) }()
+	if err := testwait.Receive(t, "the run to end with its connection", ended); !errors.Is(err, errRedeliveryNATSClosed) {
+		t.Errorf("the run answered %v, want %v", err, errRedeliveryNATSClosed)
+	}
+}

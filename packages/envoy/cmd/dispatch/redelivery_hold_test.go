@@ -295,9 +295,13 @@ func newHandoff(t *testing.T, hook string) *handoff {
 	if err != nil {
 		t.Fatalf("Dispatch's App client: %v", err)
 	}
+	// The carry reports each App limit it records, as the server's does (startup_github_loops.go), so
+	// it clears the limit from the bucket (redeliver.CarryAppHolds).
+	carry := newHoldCarry(connectSettingsBus(t, url), limits, hook)
+	carry.report = func(limitstate.Limit) {}
 	h := &handoff{
 		t: t, pool: database.Pool, limits: limits, state: state, webhook: webhook, clock: fake, app: dispatchApp, hook: hook, natsURL: url, pem: pemText,
-		carry: newHoldCarry(connectSettingsBus(t, url), limits, hook),
+		carry: carry,
 		listener: &redeliver.Sweeper{
 			GitHub: listenerApp, Hook: hook, Clock: fake, Logger: slog.New(slog.NewTextHandler(t.Output(), nil)),
 			Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
@@ -792,7 +796,8 @@ func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testi
 	ctx := t.Context()
 	h := newHandoff(t, "")
 	h.listenerHoldAwaitingForwarding()
-	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, nil)
+	// The holds report what they record, as the server's do (startup_services.go), so they clear it.
+	holds := newListenerAppHolds(connectSettingsBus(t, h.natsURL), h.limits, h.hook, func(limitstate.Limit) {})
 	listed := h.webhook.Listings()
 	if _, err := h.dispatchClient(h.webhook.URL(), holds).DeliveryPage(ctx, ""); err == nil || h.webhook.Listings() != listed {
 		t.Fatalf("Dispatch's App call answered %v after %d GETs, want the listener's held limit and none", err, h.webhook.Listings()-listed)
@@ -810,18 +815,21 @@ func TestADispatchAppCallSendsNothingWhileAListenerHoldAwaitsForwarding(t *testi
 	}
 }
 
-// D1's named limit: where Dispatch cannot read the bucket (its NATS is down) while the listener's
-// App limit waits there, Dispatch's App calls go out as on 7fd6caff (fail-open), each once per the
-// period its answer is cached: a second identical call in the period sends GitHub nothing. Here the
-// repository token's App calls go out once, and the second token comes from the client's cache.
-func TestADispatchAppCallGoesOutOncePerCachePeriodWhileTheBucketCannotBeRead(t *testing.T) {
+// Fail-open: where Dispatch cannot read the bucket (its NATS is down) while the listener's App limit
+// waits there, a Dispatch App call that GitHub accepts goes out as on main, and a repeat of it that
+// the client's caches answer sends GitHub nothing: the repository's installation for
+// installationsCacheTTL, ten minutes (internal/dispatch/githubapp/client.go:649 and 687; 640 and
+// 678 at 3fc727af), and the token until tokenExpirySlack, five minutes, before it expires
+// (client.go:163 and 1486). This shows the caches' reuse, not a bound on refused calls:
+// TestAtMostOneAppCallIsRefusedWhileTheBucketCannotBeRead shows that bound.
+func TestADispatchAppCallGoesOutWhileTheBucketCannotBeRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	h := newHandoff(t, "")
 	h.listenerHoldAwaitingForwarding()
-	down := &listenerAppHolds{open: func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits: h.limits, hook: h.hook}
+	down := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, h.limits, h.hook, nil)
 	github := newAppJWTGitHub(t)
-	client := h.dispatchClient(github.url, down.carry)
+	client := h.dispatchClient(github.url, down.read)
 	first, err := client.RepositoryToken(ctx, "acme", "widgets")
 	sent := github.requests.Load()
 	if err != nil || first == "" || sent == 0 {
