@@ -500,9 +500,13 @@ func recordCredential(ctx context.Context, cred oauth.MachineCredential) (string
 	if !ok {
 		return "", errors.New("the credential is minted in the exchange's transaction")
 	}
-	id, err := (&enroll.Service{}).IssueTokenLoginTx(ctx, tx, enroll.TokenLogin{
+	subjects, err := identities{}.build()
+	if err != nil {
+		return "", err
+	}
+	id, err := (&enroll.Service{Subjects: subjects, Skew: time.Minute}).IssueTokenLoginTx(ctx, tx, enroll.TokenLogin{
 		Subject: cred.Subject, Service: cred.Service, Host: cred.Host, Operator: cred.Operator,
-		TokenExpires: cred.Expires, Thumbprint: cred.Thumbprint, JWK: cred.JWK, Expires: cred.Expires,
+		Issued: cred.Issued, TokenExpires: cred.Expires, Thumbprint: cred.Thumbprint, JWK: cred.JWK, Expires: cred.Expires,
 	})
 	if enroll.KeyHeld(err) {
 		return "", fmt.Errorf("%w: %v", oauth.ErrMachineKeyTaken, err)

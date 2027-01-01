@@ -380,7 +380,7 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 	t.Run("the auth process's clock is in the next second when it fixes the end", func(t *testing.T) {
 		testwait.UntilPolling(t, pathAskEvery, "a sign-in that is held into the second after its request", func() (string, bool) {
 			p, token, unread := begun(t)
-			read := reads.hold("a.active from oauth_access_tokens a")
+			read := reads.hold("a.active and origin.live as active", "from oauth_access_tokens a")
 			next, began := awaitEndOfSecond(t), time.Now()
 			signing := p.signInMeanwhile(token)
 			testwait.Receive(t, "the sign-in to read its token", read.process)

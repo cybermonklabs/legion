@@ -151,6 +151,7 @@ type MachineCredential struct {
 	Host       string
 	Thumbprint string
 	JWK        json.RawMessage
+	Issued     time.Time
 	Expires    time.Time
 }
 
@@ -447,9 +448,21 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
+<<<<<<< ours
 	if err := p.holdAccess(txCtx, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
+=======
+	if err := p.admitTrade(txCtx, subjectTokenType, session); err != nil {
+		p.writeError(ctx, w, request, err)
+		return
+	}
+	if binding.ID != "" {
+		if binding, err = p.lockActorBinding(txCtx, binding.ID); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+>>>>>>> theirs
 	}
 	if subjectTokenType == tokenTypeAccessToken {
 		if err := p.liveCredential(txCtx, subjectClaims.CredentialID); err != nil {
@@ -775,6 +788,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		if claims, refused = p.paneDecision(ctx, request, session.GetDPoPJWKThumbprint(), projects); refused != nil {
 			return "", refused
 		}
+		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
 		kind, refused := p.approverKind(ctx, approver)
@@ -795,6 +809,15 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 				err = p.audience(actorType, actor)
 			}
 		}
+<<<<<<< ours
+=======
+		if err == nil {
+			session.Origin, err = p.platformOrigin(subjectTokenType, subjectToken)
+		}
+		if p.exchange.ActorPilot != nil && tt.Actor != "" && actor["email"] == p.exchange.ActorPilot.Account {
+			return "", oauth2.ErrInvalidGrant.WithHint("The actor pilot account cannot sign a person in.")
+		}
+>>>>>>> theirs
 		if err == nil {
 			claims, err = provider.Decide(identity.Trade{
 				TokenType: subjectTokenType, Subject: subjectToken, Actor: actor, Session: name, Projects: projects,
@@ -1411,6 +1434,7 @@ func (p *Provider) machineCredential(ctx context.Context, r *http.Request, subje
 		Host:       host,
 		Thumbprint: thumbprint,
 		JWK:        key,
+		Issued:     session.Origin.Platform().Issued,
 		Expires:    expires,
 	}
 	id, err := p.exchange.MachineCredentials(ctx, cred)

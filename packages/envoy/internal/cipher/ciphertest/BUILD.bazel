@@ -22,7 +22,11 @@ go_library(
         "//packages/envoy/internal/cipher/hold",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/boot",
+<<<<<<< ours
         "//packages/envoy/internal/cipher/identity/oidcissuer",
+=======
+        "//packages/envoy/internal/cipher/identity/google",
+>>>>>>> theirs
         "//packages/envoy/internal/cipher/machine",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthstore",
