@@ -401,7 +401,7 @@ A row of an ask you only replied on has neither control.
 On the row you are on, `a` presses **Agree** and `r` presses **Change answer**, and `Tab` reaches both.
 
 The right column of an answered ask holds the ask's card. Its head band names the issue or document the ask belongs to, with **Move to Inbox** while its thread is dismissed, and its **More** (⋯) holds **Open page**, which goes to the ask's own page, and **Copy reference**.
-The card says your answer in one result: an option you chose comes first, then your note, then `You answered · just now · Change answer`; the options you did not choose fold under one **N other options** button.
+The card says your answer in one band under the question: who answered and what, such as `You chose Ship` or `You chose 2 of 4`, with the time and **Change answer** at the right, and your note under it. Under the band stand all the options, each with its instruction, and a tick on each one you chose.
 **Agree** and then **Your answers and replies** come last in the card, above its foot; the second lists every answer and reply you gave on the ask, newest first.
 The card leaves that list out when it would only repeat the result: one current answer, which the card shows, and which no agent gave through a token of yours that holds `approve`.
 While the ask's thread is dismissed, the column shows that thread, as the Inbox shows an ask's thread: the card with its replies, and for a decision block's ask, the document under the card.
@@ -712,8 +712,9 @@ block left out of both, so you read what changed outside the questions put to yo
 request, on a document nobody has approved, shows neither.
 
 Once you answer, the card in the Inbox, the Threads pane, the drawer and Done says the result in one
-line, such as `You approved spec.md v2 and verification.md v1 · just now`, with each document a link
-to that version, and the reason under it when you requested changes. The question stays where it was.
+band, such as `You approved` beside `spec.md v2 and verification.md v1` and the time, with each
+document a link to that version, and the reason inside it when you requested changes. Both choices
+and their instructions stay under the band, with a tick on yours. The question stays where it was.
 
 Answering the request is the same review as the **Approve** and **Request changes** buttons on the
 document itself. [Documents](/legion/dispatch/documents/#approvals) covers approval states and what

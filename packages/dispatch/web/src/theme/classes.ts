@@ -371,7 +371,6 @@ registerText("link on callout-info", LINK, CALLOUT_INFO_BG);
 registerText("primary text on selected card", TEXT_PRIMARY, SELECTED_CARD_BG);
 registerText("option description text on selected card", TEXT_OPTION_DESCRIPTION, SELECTED_CARD_BG);
 registerText("link text on selected card", LINK, SELECTED_CARD_BG);
-registerText("primary text on warning callout", TEXT_PRIMARY, CALLOUT_WARNING_BG);
 registerText(
   "muted text (surface-muted shade) on success callout",
   TEXT_MUTED_ON_SURFACE_MUTED,
