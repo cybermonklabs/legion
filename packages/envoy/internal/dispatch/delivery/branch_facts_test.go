@@ -18,7 +18,7 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	answers := map[string]string{
 		"acme/widgets": `{"id":7,"full_name":"acme/widgets","default_branch":"main","fork":true,"visibility":"private"}`,
 		"acme/plain":   `{"full_name":"Acme/Plain","default_branch":"main","fork":false}`,
-		"acme/old":     `{"full_name":"acme/new","default_branch":"main","fork":false}`,
+		"acme/old":     `{"id":9,"full_name":"acme/new","default_branch":"main","fork":false}`,
 	}
 	for repo, answer := range answers {
 		fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
@@ -34,19 +34,24 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	ctx := t.Context()
 	branches := &Branches{}
 	asked := time.Now()
+	// The read keeps the full name and GitHub id GitHub answered for the name: an old name of a
+	// renamed repository answers with the new name and the repository's id.
 	for _, row := range []struct {
 		repo          string
 		fork, renamed bool
+		fullName      string
+		id            int64
 	}{
-		{"acme/widgets", true, false},
-		{"acme/plain", false, false},
-		{"acme/old", false, true},
+		{"acme/widgets", true, false, "acme/widgets", 7},
+		{"acme/plain", false, false, "Acme/Plain", 0},
+		{"acme/old", false, true, "acme/new", 9},
 	} {
 		if branch, read := branches.DefaultBranchOf(ctx, client, nil, row.repo, asked); branch != "main" || read != RepositoryReadable {
 			t.Fatalf("DefaultBranchOf(%s) = %q, %v; want main, %v", row.repo, branch, read, RepositoryReadable)
 		}
-		if facts := branches.RepositoryFacts(nil, row.repo); facts != (RepositoryFacts{Fork: row.fork, Renamed: row.renamed}) {
-			t.Fatalf("RepositoryFacts(%s) = %+v; want fork %v, renamed %v", row.repo, facts, row.fork, row.renamed)
+		want := RepositoryFacts{Fork: row.fork, Renamed: row.renamed, FullName: row.fullName, ID: row.id}
+		if facts := branches.RepositoryFacts(nil, row.repo); facts != want {
+			t.Fatalf("RepositoryFacts(%s) = %+v; want %+v", row.repo, facts, want)
 		}
 	}
 	if facts := branches.RepositoryFacts(nil, "acme/other"); facts != (RepositoryFacts{}) {
@@ -57,8 +62,8 @@ func TestTheRepositoryReadKeepsItsForkAndItsName(t *testing.T) {
 	if _, read := branches.DefaultBranchOf(ctx, client, nil, "acme/widgets", asked.Add(BranchCommitStaleAfter)); read != RepositoryReadFailed {
 		t.Fatalf("DefaultBranchOf(acme/widgets) while GitHub answers 503 = %v, want %v", read, RepositoryReadFailed)
 	}
-	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true}) {
-		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %+v; want the last answer's fork true, renamed false", facts)
+	if facts := branches.RepositoryFacts(nil, "acme/widgets"); facts != (RepositoryFacts{Fork: true, FullName: "acme/widgets", ID: 7}) {
+		t.Fatalf("RepositoryFacts(acme/widgets) after a failed read = %+v; want the last answer's fork true, renamed false, name and id", facts)
 	}
 
 	failing.Store(false)
