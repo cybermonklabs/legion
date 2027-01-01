@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
 import { wordsOf } from "../refs/tree-fragment";

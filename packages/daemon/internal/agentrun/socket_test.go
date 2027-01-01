@@ -125,7 +125,6 @@ var decoders = map[string]func([]byte) error{
 	"ConversationRequest": reads(launcherwire.DecodeConversationAnswer),
 	"StopRequest":         reads(launcherwire.DecodeStopAnswer),
 	"AgentRequest":        reads(launcherwire.DecodeAgentAnswer),
-	"StartTaskRequest":    reads(launcherwire.DecodeStartTaskAnswer),
 	"DeclareWaitRequest":  reads(launcherwire.DecodeDeclareWaitAnswer),
 }
 

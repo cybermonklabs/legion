@@ -850,8 +850,21 @@ func TestTheResumeLetsAnArchitectOnlyPodsOpenRoundReleaseItsCleanDisk(t *testing
 	r.seed(r.root(issue, phase.Implementing), running)
 	r.rt.ScriptIssuePod(issue, running.Locator.Sandbox.PodUID)
 	trace := r.traced()
+	// The round is due from the boot on: its drift breaks the pod. So a sweep soon after the boot
+	// can replace the pod before the pause lands, and that replacement is no fault of the pause. Each
+	// replacement call waits here until the pause has landed, as in TestPauseKeepsThePods. The held
+	// call then replaces nothing: its last word reads the pause, or its bound (orphanSweep) runs out
+	// while it waits. Once the pause has landed the calls no longer wait, so each sweep while paused
+	// meets the checks below unheld. This test is no evidence that the last word reads the pause;
+	// TestAPauseThatLandsAfterTheLastWordReadItKeepsThePod is.
+	landed := make(chan struct{})
+	var land sync.Once
+	defer land.Do(func() { close(landed) })
+	r.rt.HoldReplacePod(func() { <-landed })
+	r.rt.HoldReplaceIssuePod(func() { <-landed })
 	r.boot()
 	paused := r.pauseProject()
+	land.Do(func() { close(landed) })
 	r.runLegacyPauseStop(paused.ID, architect)
 
 	kept := func() string {

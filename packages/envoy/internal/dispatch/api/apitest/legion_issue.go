@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -54,6 +55,23 @@ var (
 	}
 	wireLegionReadMembers = []string{"at", "error", "ok"}
 )
+
+func LegionIssueBody(t *testing.T, handler http.Handler, key string) json.RawMessage {
+	t.Helper()
+	target := "/api/v2/issues/" + key + "?include=legion&exclude=artifacts"
+	return LegionOfIssue(t, "GET "+target, GetBody(t, handler, target))
+}
+
+func LegionOfIssue(t *testing.T, what string, body []byte) json.RawMessage {
+	t.Helper()
+	var issue struct {
+		Legion json.RawMessage `json:"legion"`
+	}
+	if err := json.Unmarshal(body, &issue); err != nil || issue.Legion == nil {
+		t.Fatalf("%s carries no legion member (%v): %s", what, err, body)
+	}
+	return issue.Legion
+}
 
 func DecodeLegionIssue(t *testing.T, raw []byte) WireLegionIssue {
 	t.Helper()

@@ -498,7 +498,8 @@ func TestEvaluatorAddsTheHistoryNoticeOnlyWithAnotherChange(t *testing.T) {
 
 func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
 	t.Parallel()
-	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}})}
+	v := HeadVerdict{PullRequests: []PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}}}
+	v.Summary = summary(v.PullRequests)
 	got := queueStaySummary(v, []int{1, 2})
 	if len(got) > 60_000 || strings.Count(got, "filter=all") != 1 ||
 		!strings.Contains(got, "check_name=merge-window") || !strings.Contains(got, "#1 and #2") {

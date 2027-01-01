@@ -25,8 +25,8 @@ func codeOwnerReview(rules *[]branchRule) (int64, bool) {
 	return 0, false
 }
 
-func (c *apiClient) readCodeOwners(ctx context.Context, repo string, paths []string) (*codeOwnersRead, error) {
-	sha, err := c.mainSHA(ctx, repo)
+func (c *apiClient) readCodeOwners(ctx context.Context, repo string, paths []string, branch string) (*codeOwnersRead, error) {
+	sha, err := c.mainSHA(ctx, repo, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (c *apiClient) readCodeOwnersFile(ctx context.Context, repo, location, ref 
 	return file
 }
 
-func checkCodeOwners(out *result, rules *[]branchRule, read *codeOwnersRead) {
+func checkCodeOwners(out *result, rules *[]branchRule, read *codeOwnersRead, target githubStackTarget) {
 	ruleset, required := codeOwnerReview(rules)
 	switch {
 	case !required:
@@ -99,7 +99,7 @@ func checkCodeOwners(out *result, rules *[]branchRule, read *codeOwnersRead) {
 		for _, path := range read.Paths {
 			if line := ownerLine(lines, path); line != nil && !named[line.number] {
 				named[line.number] = true
-				out.unread("%s line %d gives %s a code owner (pattern %q), and main's rules require a code owner's review (ruleset %d): a code owner is a user or a team, so App %d's approval is not one", location, line.number, path, line.pattern, ruleset, legionAppID)
+				out.unread("%s line %d gives %s a code owner (pattern %q), and %s's rules require a code owner's review (ruleset %d): a code owner is a user or a team, so App %d's approval is not one", location, line.number, path, line.pattern, target.MainRef, ruleset, target.AppID)
 			}
 		}
 		return

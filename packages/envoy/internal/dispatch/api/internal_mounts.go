@@ -10,14 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // InternalMount is a call under core.InternalPrefix whose handler package routes mounts itself, so no
 // row states its facts. The document of the internal calls describes it from these.
 type InternalMount struct {
 	Programs    []core.Program
-	Caller      core.Caller
+	Caller      routing.Caller
 	Method      string
 	Pattern     string
 	Description string
@@ -32,7 +33,7 @@ type InternalMount struct {
 // agent's token as it answers nobody, with NO_IDENTITY, and no caller rule of a row does.
 var RUMForward = InternalMount{
 	Programs:         []core.Program{core.WebPage},
-	Caller:           core.Caller{Kind: core.CallerBrowserSignIn},
+	Caller:           routing.Caller{Kind: routing.CallerBrowserSignIn},
 	Method:           http.MethodPost,
 	Pattern:          core.InternalPrefix + "/rum/forward",
 	Description:      "Forwards a signed-in browser's RUM batch to the configured RUM intake.",
@@ -73,7 +74,7 @@ func (mount InternalMount) operation(e *openAPIEmitter) (*openapi31.Operation, e
 	responses := &openapi31.Responses{}
 	responses.WithMapOfResponseOrReferenceValuesItem("2XX", openapi31.ResponseOrReference{
 		Response: (&openapi31.Response{Headers: openAPIAnswerHeaders()}).WithDescription(mount.Answer)})
-	responses.WithDefault(refusalResponse(apirefusal.ProblemContentType, refusal, problemRefusalDescription))
+	responses.WithDefault(refusalResponse(refusalform.ProblemContentType, refusal, problemRefusalDescription))
 	operation.Responses = responses
 	return operation, nil
 }

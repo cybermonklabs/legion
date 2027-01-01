@@ -38,9 +38,29 @@ const (
 	attestationRepositoryID = 3570
 )
 
+// A check of a join starts at the joined input, not at the last input that Dispatch lists. Dispatch lists
+// a check's inputs by attempt id, so each case fixes the ids of A, C and D and puts the joined input D
+// before a part. The rule that took the last listed input starts such a check at a part's head.
 func TestIndependentReviewsAndJoinedChecksAttestTheirNamedInputs(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		order []string
+	}{
+		{name: "joined input first", order: []string{"d", "a", "c"}},
+		{name: "joined input between its parts", order: []string{"c", "d", "a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			joinedChecksAttestTheirNamedInputs(t, tc.order)
+		})
+	}
+}
+
+// joinedChecksAttestTheirNamedInputs runs the case. The attempts of the tasks in order get ascending ids.
+func joinedChecksAttestTheirNamedInputs(t *testing.T, order []string) {
 	r, client := newAttestationRig(t)
+	orderAttemptIDs(r, order...)
 	base := r.repo.Head(t, "main")
 	headA := r.repo.Commit(t, "input-a", map[string]string{"shared.txt": "A\n"}, "Implement A")
 	verification := r.document("verification.md", `:::check{#joined-proof when="before_merge" surface="cli" run="check joined inputs" negative_control="One missing input fails the check."}
@@ -171,9 +191,18 @@ Test the joined A and C at D's head.
 	resultD := d.submit(t, client, report.Facts{Summary: "Joined A and C.", Commit: joined, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})
 	d.worker.endTurn()
+	ids := map[string]string{"a": resultA.Run, "c": resultC.Run, "d": resultD.Run}
+	for i := 1; i < len(order); i++ {
+		if earlier, later := ids[order[i-1]], ids[order[i]]; earlier >= later {
+			t.Fatalf("the attempt of %s is %s and the attempt of %s is %s, want them in the order %v", order[i-1], earlier, order[i], later, order)
+		}
+	}
 
 	reviewD := takeAttestationTask(r, client, "review-d", claim.RoleReviewer, joined, pull)
 	testD := takeAttestationTask(r, client, "test-d", claim.RoleTester, joined, 0)
+	if inputs := attestationAttempt(t, readTypedPlan(t, client, r.key), testD.start.Run).Inputs; len(inputs) == 0 || inputs[len(inputs)-1].Attempt == resultD.Run {
+		t.Fatalf("Dispatch lists the inputs of test-d as %+v, want the joined input %s before the last", inputs, resultD.Run)
+	}
 	want := []dispatch.WorkflowInput{{Attempt: resultA.Run, Attests: true}, {Attempt: resultC.Run, Attests: true}, {Attempt: resultD.Run, Attests: true}}
 	wantIndependent := []string{
 		attestationAttempt(t, view, resultA.Run).TaskKey,
@@ -1040,6 +1069,41 @@ func attestationPull(r *tasksRig, branch, head, base string) (*pgx.Conn, int) {
 	db := attestationProvider(r)
 	recordAttestationPull(r, db, pull.Number, pull.ID, title, branch, head, base, pull.UpdatedAt)
 	return db, pull.Number
+}
+
+// orderAttemptIDs makes the scratch Dispatch give the attempts of the named tasks ids that ascend in
+// the given order. Dispatch lists a check's inputs by attempt id, so their order is then fixed. The
+// attempts of other tasks keep random ids.
+func orderAttemptIDs(r *tasksRig, order ...string) {
+	t := r.t
+	t.Helper()
+	args := make([]string, len(order))
+	for i, task := range order {
+		if i >= 15 || task == "" || strings.Trim(task, "abcdefghijklmnopqrstuvwxyz-") != "" {
+			t.Fatalf("cannot order the attempts of task %q", task)
+		}
+		args[i] = "'" + task + "'"
+	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatalf("connect to the scratch Dispatch database: %v", err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	if _, err := db.Exec(t.Context(), `create function ordered_attempt_id() returns trigger language plpgsql as $$
+		begin
+			for i in 0 .. tg_nargs - 1 loop
+				if tg_argv[i] = new.task_id then
+					new.id := overlay(gen_random_uuid()::text placing to_hex(i + 1) || '0000000' from 1 for 8)::uuid;
+				end if;
+			end loop;
+			return new;
+		end $$`); err != nil {
+		t.Fatalf("define the ordered attempt ids: %v", err)
+	}
+	if _, err := db.Exec(t.Context(), `create trigger ordered_attempt_ids before insert on workflow_task_attempts
+		for each row execute function ordered_attempt_id(`+strings.Join(args, ", ")+`)`); err != nil {
+		t.Fatalf("order the attempt ids of %v: %v", order, err)
+	}
 }
 
 // attestationProvider opens the scratch provider mirror. The scratch Dispatch has no installed GitHub

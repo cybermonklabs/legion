@@ -236,7 +236,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 func (r *workerAloneRig) seedOutbox() {
 	for i, issue := range []string{"ACME-1", "ACME-2"} {
 		kind := []string{"issue.created", "issue.updated"}[i]
-		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
+		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueSubject("ACME", issue, kind))
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -369,12 +369,6 @@ func (r *workerAloneRig) checkSuggestion() {
 	r.waitSQL(`select event_id >= $1 from suggestion_outcome_cursor`, r.high)
 	r.waitSQL(`select exists (select from write_suggestions where source_issue_key = 'ACME-5' and suggested_id = 'ACME-6'
 		and outcome = 'acted_on' and outcome_detail = 'the suggested issue was updated directly')`)
-}
-
-func (r *workerAloneRig) checkDeliveryChangesAge() {
-	r.waitFor("/metrics to hold the age of the oldest waiting delivery change", func() bool {
-		return strings.Contains(scrapeMetrics(r.t, r.p), "\nenvoy_dispatch_delivery_changes_waiting_oldest_seconds ")
-	})
 }
 
 const workerAloneBuild = "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"

@@ -1,5 +1,5 @@
+import type { DispatchEvent } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
-
 import {
   type BoardCount,
   type BoardFilters,
@@ -7,7 +7,6 @@ import {
   boardProjectKey,
 } from "./board-reads";
 import type { RefreshTarget } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 function holdsIssue(data: unknown, issues: ReadonlySet<string>): boolean {
   const pages = (data as BoardPages | undefined)?.pages;

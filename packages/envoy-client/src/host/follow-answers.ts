@@ -29,15 +29,27 @@ const STOPPING: ReadonlyMap<string, string> = new Map<FollowTool, string>([
   ["envoy_unsubscribe", "this session is stopping, so it unsubscribes nothing"],
 ]);
 
+const TOPICS_UNREAD =
+  "Envoy's listener does not answer yet, so this session cannot say what it follows, and nothing changed; try again in a minute";
+
 export function inboundOffText(why: string): string {
   return `inbound messages are off for this session: ${why}`;
 }
 
 export function followRefusal(
   tool: string,
-  { stopping, off }: { readonly stopping: boolean; readonly off?: string | undefined }
+  {
+    stopping,
+    off,
+    topicsUnread,
+  }: {
+    readonly stopping: boolean;
+    readonly off?: string | undefined;
+    readonly topicsUnread?: boolean;
+  }
 ): string | undefined {
   if (stopping) return STOPPING.get(tool);
+  if (topicsUnread && tool === "envoy_unsubscribe") return TOPICS_UNREAD;
   return tool === "envoy_subscribe" && off !== undefined ? inboundOffText(off) : undefined;
 }
 

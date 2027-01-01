@@ -237,7 +237,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	batch, guarded, err := cutStoredRows(rows)
 	if err != nil {
 		err = fmt.Errorf("prepare the stored updates: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	applied, open, err := s.applyRemoteBatch(room, live, batch, guarded, slices.Max(versions))
@@ -247,7 +247,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	s.countTakenUpdates(room, instance.resident, updates...)
 	if err != nil {
 		err = fmt.Errorf("apply the stored updates: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	taken := slices.Max(versions)
@@ -271,7 +271,7 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 	if err := s.srv.BroadcastUpdate(withOwnerVerified(WithoutRecoveryWait(context.WithoutCancel(ctx))), room, applied); err != nil &&
 		!errors.Is(err, websocket.ErrRoomNotFound) && !errors.Is(err, websocket.ErrServerShutdown) && !errors.Is(err, ErrServiceUnavailable) {
 		err = fmt.Errorf("broadcast the applied stored updates: %w", err)
-		s.failRoom(room, err)
+		s.failRoomOf(store.RoomAttemptFrom(ctx), room, err)
 		return 0, err
 	}
 	return catchUpApplied, nil

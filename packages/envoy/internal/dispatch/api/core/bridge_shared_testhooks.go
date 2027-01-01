@@ -19,15 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/clock"
-
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -38,8 +35,6 @@ import (
 type AdmittedCallerKeyForTest = admittedCallerKey
 
 const AgentTokenUseForTest = agentTokenUse
-
-const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -58,6 +53,8 @@ type ApiRouteFieldsForTest struct {
 }
 
 type ApiRouteForTest = ApiRoute
+
+var ApiRouteKeyedForTest = ApiRoute.Keyed
 
 var ApiRoutePolicyForTest = ApiRoute.Policy
 
@@ -78,6 +75,8 @@ const ApiV2ForTest = ApiV2
 type ApiVersionForTest = ApiVersion
 
 const ArtifactByIDStatementForTest = ArtifactByIDStatement
+
+var ArtifactMetadataForTest = ArtifactMetadata
 
 const AsOfParameterForTest = AsOfParameter
 
@@ -117,6 +116,8 @@ func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
 
 type BroadcastExclusionForTest = BroadcastExclusion
 
+type BroadcastRecoveryForTest = BroadcastRecovery
+
 var CallerKindFactsOfForTest = CallerKindFactsOf
 
 func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.Refuses }
@@ -124,8 +125,6 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
 var CallerRuleRefusalCodeForTest = CallerRuleRefusalCode
-
-type CapabilityStepAnswerForTest = CapabilityStepAnswer
 
 type CheckStatePullRequestFieldsForTest struct {
 	IsFormer  bool
@@ -170,7 +169,7 @@ const CompressibleMinimumForTest = CompressibleMinimum
 type GoingRouteMutationFieldsForTest struct {
 	Following *bool
 	Item      string
-	Keep      func(context.Context, pgx.Tx, *goingplan.Effect, int) error
+	Keep      func(context.Context, pgx.Tx, GoingKept) error
 	Sequence  *int
 	Session   string
 }
@@ -224,12 +223,6 @@ type DeliveryLiveEncodedForTest = deliveryLiveEncoded
 func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
 
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
-
-type DeliveryLiveSpecFieldsForTest struct {
-	Issue   string
-	Kind    string
-	Project string
-}
 
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }
 
@@ -308,17 +301,13 @@ type HeldRequestKeyFieldsForTest struct {
 	Status   *int
 }
 
-func HubGenerationChangeForTest(v *hubGeneration) *delivery.ChangeCursor { return &v.change }
-
 func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubHeardChangesForTest(v *hubHeard) *bool { return &v.changes }
-
 func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
 
-func HubHeardEventsForTest(v *hubHeard) *bool { return &v.events }
+func HubHeardEventsForTest(v *hubHeard) bool { return v.events }
 
 func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 
@@ -330,13 +319,9 @@ type InboxCountRowForTest = InboxCountRow
 
 var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 
-var IsDependencyWriteForTest = isDependencyWrite
-
 type IssueCloseRecordForTest = IssueCloseRecord
 
 type IssueDesignGateForTest = IssueDesignGate
-
-const IssueHeldQueryForTest = IssueHeldQuery
 
 var IssueOwnerForTest = IssueOwner
 
@@ -347,11 +332,8 @@ func KeyedAnswerBodyForTest(v *KeyedAnswer) *bytes.Buffer { return &v.Body }
 type KeyedAnswerFieldsForTest struct {
 	Request *http.Request
 	W       http.ResponseWriter
+	Unkeyed bool
 }
-
-func JudgedRouteJudgeOfForTest(v judgedRoute) CapabilityJudge { return v.Judge }
-
-var JudgedRoutesForTest = JudgedRoutes
 
 const KeyedAnswerKeptForTest = KeyedAnswerKept
 
@@ -451,8 +433,6 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-func NamedTargetDocumentForTest(v *NamedTarget) string { return v.Document }
-
 var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
@@ -461,10 +441,6 @@ func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 
 func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
-}
-
-func NewDeliveryLiveSpecForTest(f DeliveryLiveSpecFieldsForTest) *deliveryLiveSpec {
-	return &deliveryLiveSpec{issue: f.Issue, kind: f.Kind, project: f.Project}
 }
 
 func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
@@ -476,7 +452,7 @@ func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 }
 
 func NewKeyedAnswerForTest(f KeyedAnswerFieldsForTest) *KeyedAnswer {
-	return &KeyedAnswer{Request: f.Request, W: f.W}
+	return &KeyedAnswer{Request: f.Request, W: f.W, Unkeyed: f.Unkeyed}
 }
 
 func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
@@ -507,10 +483,6 @@ func NewReceivingKeyForTest(f ReceivingKeyFieldsForTest) *ReceivingKey {
 	return &ReceivingKey{Key: f.Key, Login: f.Login}
 }
 
-func NewRefusedRowForTest(f RefusedRowFieldsForTest) *RefusedRow {
-	return &RefusedRow{Err: f.Err}
-}
-
 func NewRequestKeyClaimForTest(f RequestKeyClaimFieldsForTest) *RequestKeyClaim {
 	return &RequestKeyClaim{Attempt: f.Attempt, CreatedAt: f.CreatedAt, Key: f.Key, Login: f.Login}
 }
@@ -532,7 +504,7 @@ func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
 }
 
 func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
-	return &RuleStep{Body: f.Body, Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
+	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
 func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
@@ -549,6 +521,10 @@ func NewSpecScopeForTest(f SpecScopeFieldsForTest) *specScope {
 
 func NewV2RequestForTest(f V2RequestFieldsForTest) *V2Request {
 	return &V2Request{Body: f.Body, BodyRead: f.BodyRead, Members: f.Members, Raw: f.Raw}
+}
+
+func NewWriteConflictCaseForTest(f WriteConflictCaseFieldsForTest) *WriteConflictCase {
+	return &WriteConflictCase{Attempt: f.Attempt, Fault: f.Fault, Id: f.Id, Route: f.Route}
 }
 
 const OptionIncludeChildrenForTest = OptionIncludeChildren
@@ -637,7 +613,7 @@ type ReasoningCallerFieldsForTest struct {
 type ReasoningNodeFieldsForTest struct {
 	Attributes graphstore.Attributes
 	Id         string
-	Kind       string
+	Type       graphstore.NodeType
 	ParentID   string
 	ParentKind string
 	Tuples     []graphstore.Tuple
@@ -649,10 +625,6 @@ var ReceivingBodiesStartForTest = (*ReceivingBodies).Start
 type ReceivingKeyFieldsForTest struct {
 	Key   string
 	Login string
-}
-
-type RefusedRowFieldsForTest struct {
-	Err error
 }
 
 var ReplayKeptMembersForTest = replayKeptMembers
@@ -733,8 +705,6 @@ type RouteRowForTest = RouteRow
 
 type RouteShapeForTest = RouteShape
 
-type RuleAtCallForTest = RuleAtCall
-
 func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
 
 type RuleCallerFieldsForTest struct {
@@ -750,7 +720,6 @@ type RuleCallerForTest = RuleCaller
 var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
-	Body     []byte
 	Decoded  *V2Request
 	Path     PathValues
 	Route    *ApiRoute
@@ -778,6 +747,10 @@ var ServiceAccountCredentialForTest = serviceAccountCredential
 const SideQuestionWaitForTest = SideQuestionWait
 
 var SightIssueStatementForTest = sightIssueStatement
+
+var SightIssueNowStatementForTest = sightIssueNowStatement
+
+var SightArtifactNowStatementForTest = sightArtifactNowStatement
 
 func SightRowKindForTest(v *sightRow) string { return v.Kind }
 
@@ -828,10 +801,6 @@ type SpecScopeFieldsForTest struct {
 	Root  *string
 	Scope string
 }
-
-func StandInIdForTest(v *StandIn) string { return v.Id }
-
-func StandInNamesForTest(v *StandIn) *NamedTarget { return v.Names }
 
 type StatusChangeAnswerForTest = StatusChangeAnswer
 
@@ -888,6 +857,27 @@ var ViewerFromForTest = ViewerFrom
 var WithHeldViewerForTest = WithHeldViewer
 
 var WithRequestViewerForTest = WithRequestViewer
+
+type WriteAttemptTraceForTest = WriteAttemptTrace
+
+func WriteAttemptTraceRouteForTest(v *WriteAttemptTrace) string { return v.Route }
+
+type WriteConflictCaseFieldsForTest struct {
+	Attempt int
+	Fault   store.ConflictFault
+	Id      string
+	Route   string
+}
+
+type WriteConflictCaseForTest = WriteConflictCase
+
+func WriteConflictCaseIdForTest(v *WriteConflictCase) string { return v.Id }
+
+func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { return &v.Cases }
+
+func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
+
+func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
 
 var WriteErrorForTest = WriteError
 

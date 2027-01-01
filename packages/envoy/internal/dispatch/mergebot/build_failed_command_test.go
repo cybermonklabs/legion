@@ -314,6 +314,43 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 	}
 }
 
+// Each Bazel command of a part Job starts Bazel's server with the heap that main's CI gives, as
+// each of the plan Job's does.
+func TestBuildPartGivesBazelTheHeapOfMainsCI(t *testing.T) {
+	t.Parallel()
+	fixture := prepareFailedPartCommand(t)
+	tmp, uploads, logs := t.TempDir(), t.TempDir(), t.TempDir()
+	partcommandtest.Write(t, logs, "gazelle_test/test.log", "--- BUILD.bazel\n+++ BUILD.bazel\n@@ -1 +1 @@\n-# before\n+# after\n")
+	attempts := []map[string]any{{"run": 1, "shard": 1, "attempt": 1, "status": "FAILED", "uri": "file://" + filepath.Join(logs, "gazelle_test", "test.log")}}
+	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--test_output=errors"},
+		WriterPin: map[string]WriterPin{BuildArchNative: {URL: partcommandtest.WriterURL, SHA256: fixture.Digest}}}
+	req := buildJobRequest{Name: "mbb-1-part", Role: BuildRolePart, Arch: BuildArchNative, Part: 1, Parts: 1, Commit: fixture.Commit, Base: strings.Repeat("b", 40)}
+	calls := filepath.Join(tmp, "bazel-calls")
+	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(req))
+	cmd.Dir = fixture.Checkout
+	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+fixture.Bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp, "FAKE_UPLOADS="+uploads,
+		"SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+fixture.Archive, "SPECIMEN_EMPTY_INPUTS=false",
+		"SPECIMEN_ATTEMPTS="+string(mustJSON(attempts)), "SPECIMEN_FAILURE=null", "SPECIMEN_BAZEL_LOG="+calls)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the part command: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var commands []string
+	for _, call := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' }) {
+		startup, command, _ := splitBazelCall(call)
+		if !slices.Equal(startup, []string{"--host_jvm_args=-Xmx4g"}) {
+			t.Errorf("the part's bazel %s has the startup options %q, want only --host_jvm_args=-Xmx4g", command, startup)
+		}
+		commands = append(commands, command)
+	}
+	if !slices.Contains(commands, "test") {
+		t.Fatalf("control: the part's Bazel commands are %q, with no bazel test", commands)
+	}
+}
+
 func TestBuildServicePartCarriesTheFailureDetailAndStderr(t *testing.T) {
 	t.Parallel()
 	fixture := prepareFailedPartCommand(t)
