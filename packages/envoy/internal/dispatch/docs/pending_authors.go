@@ -19,6 +19,7 @@ import (
 
 type inflightCredit struct {
 	seq        uint64
+	at         roomPoint
 	authors    map[string]model.Actor
 	lastActor  *model.Actor
 	askAuthors map[string]model.Actor

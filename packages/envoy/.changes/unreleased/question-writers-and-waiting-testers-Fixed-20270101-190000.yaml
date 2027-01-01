@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A question that somebody writes in a document under the block id of an earlier question names its
+  writer as its author. It could name the earlier writer, or whoever edited the document last.
+  A question that somebody rewrites while its issue closes, or while an agent's edit gives it a new
+  id, keeps the author of the text that the close or the edit read.
+  A document has one token whether an attribute of it is `0` or `-0`, so an edit that names the token
+  is not refused for that difference.
+  The notice to an architect about a tester report that still waits for its decision is stored again
+  when a block schema is installed at that moment, so its blocks are indexed under that schema.
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: question-writers-and-waiting-testers

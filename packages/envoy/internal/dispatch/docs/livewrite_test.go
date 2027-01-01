@@ -810,12 +810,13 @@ func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "Context.\n")
 	settleCurrentGeneration(t, service, artifactID)
+	const unstorable = "commit\x00credit"
 	author := model.Actor{Kind: "user", ID: "pending-author"}
 	editAsBrowserPeer(t, service, artifactID, 1, author,
-		appendBlocks(t, ":::ask{#commit-credit urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n"))
+		appendBlockWithCraftedID(t, ":::ask{urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n", unstorable))
 	waitForLandedAppends(t, service, artifactID)
 	state := service.lockState(artifactID)
-	source, held := state.askAuthors["commit-credit"]
+	source, held := state.askAuthors[unstorable]
 	service.unlockState(artifactID, state)
 	if !held || !source.SameAs(author) {
 		t.Fatalf("the pending block's in-memory author = %+v, %t, want its typist", source, held)
@@ -826,14 +827,14 @@ func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.
 		t.Fatalf("begin preparation: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	var beforeHeld, afterHeld bool
+	var beforeHeld bool
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
 	if err := service.PrepareIssueClose(joined, "DOC-1", nil); err != nil {
 		t.Fatalf("prepare the pending ask: %v", err)
 	}
 	state.mu.Lock()
-	_, beforeHeld = state.askAuthors["commit-credit"]
+	_, beforeHeld = state.askAuthors[unstorable]
 	state.mu.Unlock()
 	if !beforeHeld {
 		t.Fatal("preparation consumed the ask's author before commit")
@@ -841,14 +842,14 @@ func TestJoinedClosePreparationConsumesAskAuthorsOnlyWhenCommitLands(t *testing.
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit preparation: %v", err)
 	}
-	state.mu.Lock()
-	_, afterHeld = state.askAuthors["commit-credit"]
-	state.mu.Unlock()
-	if afterHeld {
-		t.Fatal("committed preparation left the indexed ask's author pending")
-	}
-	if ask := blockAskOn(t, service, artifactID, "commit-credit"); !ask.Author.SameAs(author) {
-		t.Fatalf("the indexed ask credits %+v, want %+v", ask.Author, author)
+	waitFor(t, 0, "committed preparation left the indexed ask's author pending", func() bool {
+		state.mu.Lock()
+		defer state.mu.Unlock()
+		_, held := state.askAuthors[unstorable]
+		return !held
+	})
+	if credited := askAuthorByQuestion(t, service, artifactID, "Ship it?"); credited != author {
+		t.Fatalf("the indexed ask credits %+v, want %+v", credited, author)
 	}
 }
 

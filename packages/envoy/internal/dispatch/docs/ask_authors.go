@@ -71,46 +71,15 @@ func stampAskBlockIDsWith(tree *pmdoc.Node, mint func() string) (int, []stampedA
 	return minted, stamped
 }
 
-func (state *roomState) recordStampedAskBlocks(stamped []stampedAsk) {
-	for _, ask := range stamped {
-		if state.askBlocks != nil {
-			state.askBlocks[ask.minted] = struct{}{}
-			if !ask.copied {
-				delete(state.askBlocks, ask.previous)
-			}
-		}
-		author, recorded := state.askAuthors[ask.previous]
-		if !recorded || ask.copied {
-			delete(state.askAuthors, ask.minted)
-			continue
-		}
-		state.askAuthors[ask.minted] = author
-		if state.pendingAskAuthors == nil {
-			state.pendingAskAuthors = make(map[string]model.Actor)
-		}
-		state.pendingAskAuthors[ask.minted] = author
-	}
-}
-
-func (state *roomState) registerPendingAskAuthor(id string, actor model.Actor) {
-	if _, registered := state.pendingAskAuthors[id]; registered {
+func renameAskBlocks(held map[string]struct{}, stamped []stampedAsk) {
+	if held == nil {
 		return
 	}
-	if state.pendingAskAuthors == nil {
-		state.pendingAskAuthors = make(map[string]model.Actor)
-	}
-	state.pendingAskAuthors[id] = actor
-}
-
-func (state *roomState) registerAskAuthors(ids map[string]struct{}, actor model.Actor) {
-	for id := range ids {
-		state.registerPendingAskAuthor(id, actor)
-	}
-}
-
-func (state *roomState) registerCarriedAskAuthors(authors map[string]model.Actor) {
-	for id, author := range authors {
-		state.registerPendingAskAuthor(id, author)
+	for _, ask := range stamped {
+		held[ask.minted] = struct{}{}
+		if !ask.copied {
+			delete(held, ask.previous)
+		}
 	}
 }
 
@@ -120,34 +89,17 @@ func (state *roomState) observeAskBlocks(ids map[string]struct{}, author *model.
 			delete(state.askAuthors, id)
 		}
 	}
-	for id := range ids {
-		registered, pending := state.pendingAskAuthors[id]
-		if !pending {
-			continue
-		}
-		delete(state.pendingAskAuthors, id)
-		if state.askAuthors == nil {
-			state.askAuthors = make(map[string]model.Actor)
-		}
-		state.askAuthors[id] = registered
-	}
 	var attributed map[string]model.Actor
 	if state.askBlocks != nil && author != nil {
 		for id := range ids {
 			if _, seen := state.askBlocks[id]; seen {
 				continue
 			}
-			if _, already := state.askAuthors[id]; already {
-				continue
+			written := map[string]model.Actor{id: *author}
+			mergeInto(&attributed, written)
+			if !storableID(id) {
+				mergeInto(&state.askAuthors, written)
 			}
-			if state.askAuthors == nil {
-				state.askAuthors = make(map[string]model.Actor)
-			}
-			state.askAuthors[id] = *author
-			if attributed == nil {
-				attributed = make(map[string]model.Actor)
-			}
-			attributed[id] = *author
 		}
 	}
 	state.askBlocks = ids
@@ -169,21 +121,18 @@ type askBlockSources struct {
 	recorded map[string]model.Actor
 }
 
-func (state *roomState) askSources() askBlockSources {
-	return askBlockSources{observed: maps.Clone(state.askBlocks), authors: state.unstoredAskAuthors()}
+func (state *roomState) askSources(through roomPoint, stamped []stampedAsk) askBlockSources {
+	observed := maps.Clone(state.askBlocks)
+	renameAskBlocks(observed, stamped)
+	return askBlockSources{observed: observed, authors: state.unstoredAskAuthors(through)}
 }
 
-func (state *roomState) unstoredAskAuthors() map[string]model.Actor {
-	unstored := make(map[string]model.Actor)
-	for _, held := range []map[string]model.Actor{state.askAuthors, state.pendingAskAuthors} {
-		for id, author := range held {
-			if !storableID(id) {
-				unstored[id] = author
-			}
-		}
-	}
+func (state *roomState) unstoredAskAuthors(through roomPoint) map[string]model.Actor {
+	unstored := maps.Clone(state.askAuthors)
 	for _, seq := range slices.Sorted(maps.Keys(state.inflight)) {
-		maps.Copy(unstored, state.inflight[seq].askAuthors)
+		if record := state.inflight[seq]; record.at.cursor == through.cursor && record.at.seq <= through.seq {
+			mergeInto(&unstored, record.askAuthors)
+		}
 	}
 	return unstored
 }

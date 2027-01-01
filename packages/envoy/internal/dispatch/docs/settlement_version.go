@@ -71,7 +71,6 @@ func (st *settlement) commitVersion(ctx context.Context) settleOutcome {
 		if err != nil {
 			return
 		}
-		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
 		}

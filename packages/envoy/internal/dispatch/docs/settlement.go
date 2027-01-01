@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,7 +61,6 @@ type settlement struct {
 	full           bool
 	gone           bool
 	renamed        []stampedAsk
-	unstored       map[string]model.Actor
 	reconciled     *pmdoc.Node
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
@@ -334,7 +334,7 @@ func (st *settlement) storeWithoutRepairs(ctx context.Context, next settleOutcom
 			return outcome
 		}
 	}
-	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.unstored); err != nil {
+	if err := recordStampedAskAuthors(ctx, tx, room, st.renamed, st.credit.askSources.authors); err != nil {
 		return st.abandon(err)
 	}
 	if err := recordChosenAskAuthors(ctx, tx, room, st.reconciliation.askAuthors); err != nil {
@@ -445,8 +445,8 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 	}
 
 	state.mu.Lock()
-	st.unstored = state.unstoredAskAuthors()
-	state.recordStampedAskBlocks(st.renamed)
+	st.credit.askSources = state.askSources(roomPoint{cursor: st.cursor, seq: math.MaxUint64}, st.renamed)
+	renameAskBlocks(state.askBlocks, st.renamed)
 	if s.stopping.Load() || state.failed != nil {
 		s.unlockState(room, state)
 		s.discardSuppressedPersistence(room, st.slots...)
@@ -464,9 +464,8 @@ func (st *settlement) applyStamp(ctx context.Context) (settleStep, settleOutcome
 		}
 		return settleDone, st.storeWithoutRepairs(ctx, settleOutcome{})
 	}
-	st.credit.askSources = state.askSources()
 	state.mu.Unlock()
-	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.unstored); err != nil {
+	if err := recordStampedAskAuthors(ctx, st.tx, room, st.renamed, st.credit.askSources.authors); err != nil {
 		return settleDone, st.abandon(err)
 	}
 	return settleOn, settleOutcome{}

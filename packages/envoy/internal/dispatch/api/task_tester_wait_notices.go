@@ -128,6 +128,12 @@ func (s *server) noticeTesterWaits(ctx context.Context, now time.Time, issueBoun
 }
 
 func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff time.Time, turnWait time.Duration) (int, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (int, error) {
+		return s.noticeTesterWaitsUnderSchema(ctx, issue, cutoff, turnWait)
+	})
+}
+
+func (s *server) noticeTesterWaitsUnderSchema(ctx context.Context, issue string, cutoff time.Time, turnWait time.Duration) (int, error) {
 	var receipts []string
 	var told int
 	var events []model.Event
@@ -141,10 +147,13 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 			return nil
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			tx = docs.FenceTransactionSchema(ctx, tx)
 			if len(receipts) > 0 {
-				told, events, err = s.appendTesterWaitNotices(ctx, tx, issue, receipts)
+				if told, events, err = s.appendTesterWaitNotices(ctx, tx, issue, receipts); err != nil {
+					return err
+				}
 			}
-			return err
+			return tx.Commit(ctx)
 		},
 	})
 	if err != nil {

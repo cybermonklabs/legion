@@ -132,10 +132,9 @@ func (l *Ledger) releasedAuthors() map[string]map[string]struct{} {
 }
 
 func (l *Ledger) creditRooms() {
-	for artifactID, seed := range l.seeds {
+	for artifactID := range l.seeds {
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		state.registerAskAuthors(seed.askBlocks, seed.actor)
 		l.service.unlockState(artifactID, state)
 	}
 	for _, artifactID := range l.order {
@@ -145,9 +144,10 @@ func (l *Ledger) creditRooms() {
 		}
 		state := l.service.lockState(artifactID)
 		state.creditSeq.Add(1)
-		if write.actor != nil {
-			state.registerCarriedAskAuthors(write.carriedAskAuthors)
-			state.registerAskAuthors(write.addedAskBlockIDs, *write.actor)
+		// A room that takes the write without a reading of its questions would credit them to the next browser edit.
+		if state.askBlocks != nil {
+			maps.Copy(state.askBlocks, write.addedAskBlockIDs)
+			maps.Copy(state.askBlocks, write.renamedAskBlockIDs)
 		}
 		l.service.unlockState(artifactID, state)
 	}

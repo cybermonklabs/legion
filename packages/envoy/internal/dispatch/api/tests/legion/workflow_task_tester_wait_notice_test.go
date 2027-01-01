@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -231,6 +233,26 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 	}
 	if notices := w.notices(t); len(notices) != 1 {
 		t.Fatalf("the architect holds %q, want the one notice", notices)
+	}
+}
+
+// An install of a block schema while the notice commits leaves one notice, written again under the
+// installed schema.
+//
+//nolint:paralleltest // it installs a process-wide block schema.
+func TestATesterWaitNoticeThatAnInstallOvertakesIsWrittenAgainOnce(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
+	w := newTesterWait(t, true)
+	testserver.AwaitSettledDocuments(t, w.f.Database)
+	checks := apitest.InstallAtDirectCommit(t, pmdoctest.CalloutKindCreatableSince(t, 1))
+	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
+		t.Fatalf("the pass that an install overtook sent %d notices, want one", sent)
+	}
+	if got := checks.Load(); got < 2 {
+		t.Errorf("the pass reached %d commit checks, want one that the install overtakes and one after it", got)
+	}
+	if notices := w.notices(t); len(notices) != 1 || !strings.Contains(notices[0], w.receipt.ID) {
+		t.Fatalf("the architect holds %q, want one notice for receipt %s", notices, w.receipt.ID)
 	}
 }
 
