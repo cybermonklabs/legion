@@ -179,6 +179,7 @@ export function trimEvent(raw: WireEvent): RawEvent {
     "child_key",
     "assignee",
     "asked_of",
+    "holders",
   ])
     if (field in payload)
       keep[field] =
@@ -456,7 +457,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   let logs = 0;
   await pool([...raws.keys()], 4, async (key) => {
     // The cache name carries the form of the kept fields: a change of that form reads anew.
-    const path = join(cacheDir, `events-v4-${safe(key)}.json`);
+    const path = join(cacheDir, `events-v5-${safe(key)}.json`);
     const cached = (await readJson<RawEvent[]>(path)) ?? [];
     const events = [...cached];
     let after = events.at(-1)?.seq ?? 0;

@@ -236,6 +236,34 @@ describe("issueRecord", () => {
     ]);
   });
 
+  // Fails if a role a daemon gave is not kept, is kept twice, or takes the event's time over the
+  // time the daemon recorded the role.
+  test("each role a daemon gave a session, once, from when it was recorded", () => {
+    const daemon = { kind: "session", id: "legion-daemon:DEMO" };
+    const holder = (role: string, session: string, hour: number) => ({
+      role,
+      session,
+      recorded_at: new Date(ms(hour)).toISOString(),
+    });
+    const record = issueRecord(
+      issue(),
+      [
+        event("issue.role_holders_changed", 2, daemon, {
+          holders: [holder("architect", "s-1", 1)],
+        }),
+        event("issue.role_holders_changed", 4, daemon, {
+          holders: [holder("architect", "s-1", 1), holder("implementer", "s-2", 3)],
+        }),
+        event("issue.role_holders_changed", 5, daemon, { holders: [{ role: 7 }, null] }),
+      ],
+      origin
+    );
+    expect(record.roleHolders).toEqual([
+      { session: "s-1", role: "architect", at: ms(1) },
+      { session: "s-2", role: "implementer", at: ms(3) },
+    ]);
+  });
+
   test("spec and plan versions come from their documents; other documents only count as work", () => {
     const record = issueRecord(issue(), [], origin);
     expect(record.versions.map((version) => [version.doc, version.number, version.at])).toEqual([

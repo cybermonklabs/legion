@@ -205,12 +205,19 @@ export function issueRows(input: RowsInput): IssueRows {
   };
 
   // Each session's records.
-  type Session = { records: Timed[]; wrote: Votes; host: string | null; title: string | null };
+  type Session = {
+    records: Timed[];
+    wrote: Votes;
+    host: string | null;
+    title: string | null;
+    /** The roles Legion daemons gave the session. */
+    held: { role: string; at: number }[];
+  };
   const sessions = new Map<string, Session>();
   const sessionOf = (id: string) => {
     let held = sessions.get(id);
     if (!held) {
-      held = { records: [], wrote: new Map(), host: null, title: null };
+      held = { records: [], wrote: new Map(), host: null, title: null, held: [] };
       sessions.set(id, held);
     }
     return held;
@@ -226,6 +233,12 @@ export function issueRows(input: RowsInput): IssueRows {
         at: claim.from,
         names: onIssue(record.key, 1),
       });
+    // A role a daemon gave the session on an issue ties it to that issue when it was given.
+    for (const holder of record.roleHolders ?? []) {
+      const session = sessionOf(holder.session);
+      session.held.push({ role: holder.role, at: holder.at });
+      session.records.push({ at: holder.at, names: onIssue(record.key, 1) });
+    }
     for (const artifact of record.artifacts ?? []) {
       if (!artifact.by) continue;
       const session = sessionOf(artifact.by.session);
@@ -300,7 +313,10 @@ export function issueRows(input: RowsInput): IssueRows {
         host: session.host,
         issue: leaders(session.wrote)[0] ?? root,
       }),
-      role: roleWords[title?.[1] ?? ""] ?? "unknown",
+      role:
+        roleWords[title?.[1] ?? ""] ??
+        roleWords[session.held.sort((a, b) => a.at - b.at).at(-1)?.role ?? ""] ??
+        "unknown",
       spans,
     });
   }
@@ -401,7 +417,7 @@ export function issueRows(input: RowsInput): IssueRows {
           {
             what: `The role of ${roleless} agent sessions`,
             reason:
-              "A role shows only where a Legion session's title names one of plan, implement, test, review, accept or merge; an architect's title names none of them. The others say unknown.",
+              "A role shows only where a Legion session's title, or else the newest role a Legion daemon gave it on an issue of the tree, is one of plan, implement, test, review, accept or merge; an architect's is none of them. The others say unknown.",
           },
         ]
       : []),

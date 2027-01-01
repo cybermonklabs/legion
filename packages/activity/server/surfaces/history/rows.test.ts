@@ -340,6 +340,28 @@ describe("issueRows: agent sessions", () => {
     });
   });
 
+  // Fails if a role a daemon gave is not read, a title does not come first, or the role's record
+  // does not tie the session to its issue.
+  test("without a Legion title, the newest role a daemon gave the session is its role", () => {
+    const { issues } = tree();
+    const three = issues.get("DEMO-3") as IssueRecord;
+    issues.set("DEMO-3", {
+      ...three,
+      roleHolders: [
+        { session: s(5), role: "implementer", at: h(4) },
+        { session: s(5), role: "reviewer", at: h(6) },
+        { session: s(7), role: "implementer", at: h(2) },
+      ],
+    });
+    const rows = build({ issues }).rows;
+    expect(agentRow(rows, s(5))).toMatchObject({
+      role: "review",
+      spans: [record(3, 7, "task-a")],
+    });
+    // Its title names the tester role.
+    expect(agentRow(rows, s(7)).role).toBe("test");
+  });
+
   // Fails if hours come from record spans, idle time counts, or a session with one named span
   // counts as tied to nothing.
   test("the file counts sessions and spans tied to nothing, and hours only from transcripts", () => {

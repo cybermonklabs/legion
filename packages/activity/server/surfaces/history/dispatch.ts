@@ -55,7 +55,6 @@ export const skippedEventTypes = [
   "ask.follower_added",
   "ask.follower_removed",
   "block.repaired",
-  "issue.role_holders_changed",
   "document.retired",
   "ask.rewriting",
 ] as const;
@@ -137,6 +136,8 @@ export type IssueRecord = {
   sessions: { id: string; times: number[] }[];
   /** When each session held the issue: from its claim until it released it, or still. */
   claims: { session: string; from: number; to: number | null; ref: Ref }[];
+  /** Each role a Legion daemon gave a session on the issue, from when the daemon recorded it. */
+  roleHolders?: { session: string; role: string; at: number }[];
   /** Set when the issue's event log was not read: why. Its time then shows as not known. */
   unread?: string;
 };
@@ -388,6 +389,19 @@ export function issueRecord(
 
   const sessions = new Map<string, number[]>();
   const claims: IssueRecord["claims"] = [];
+  const roleHolders = new Map<string, { session: string; role: string; at: number }>();
+  for (const item of sorted) {
+    if (item.type !== "issue.role_holders_changed" || !Array.isArray(item.payload.holders))
+      continue;
+    for (const holder of item.payload.holders as unknown[]) {
+      if (typeof holder !== "object" || holder === null) continue;
+      const { role, session, recorded_at } = holder as Record<string, unknown>;
+      if (typeof role !== "string" || typeof session !== "string") continue;
+      const at = typeof recorded_at === "string" ? time(recorded_at) : time(item.created_at);
+      if (!roleHolders.has(`${session} ${role}`))
+        roleHolders.set(`${session} ${role}`, { session, role, at });
+    }
+  }
   for (const item of sorted) {
     if (item.actor.kind !== "session") continue;
     const at = time(item.created_at);
@@ -438,6 +452,7 @@ export function issueRecord(
     childJoins,
     sessions: [...sessions].map(([id, times]) => ({ id, times })),
     claims,
+    roleHolders: [...roleHolders.values()],
     // Every issue has at least its creation event: with none, its history cannot be known.
     ...(sorted.length === 0
       ? { unread: "Dispatch returned no events for it, not even its creation" }

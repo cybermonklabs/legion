@@ -615,7 +615,7 @@ describe("readTree: event logs", () => {
     }
     expect(first.issues.get("EX-1")?.comments).toHaveLength(450);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached).toHaveLength(450);
     expect(cached.some((event) => event.type === "check.state_changed")).toBe(false);
@@ -641,7 +641,7 @@ describe("readTree: event logs", () => {
     expect(dispatch.eventReads("EX-1").map((page) => page.after)).toEqual(["453"]);
     expect(second.issues.get("EX-1")?.comments).toHaveLength(453);
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached.map((event) => event.seq).slice(-4)).toEqual([453, 454, 455, 456]);
   });
@@ -1112,7 +1112,7 @@ describe("readTree: pull requests", () => {
     ]);
     // The cache keeps the pull request links of the creation and the update of the links only.
     const cached = JSON.parse(
-      await readFile(join(cache, "events-v4-EX-1.json"), "utf8")
+      await readFile(join(cache, "events-v5-EX-1.json"), "utf8")
     ) as RawEvent[];
     expect(cached.map((event) => event.payload.external_links)).toEqual([
       [url(early)],
