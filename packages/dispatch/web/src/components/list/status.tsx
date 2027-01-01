@@ -166,7 +166,15 @@ export function StatusBadge({ status }: { status: string }): ReactNode {
   );
 }
 
-export function StatusMark({ status, testId }: { status: string; testId?: string }): ReactNode {
+export function StatusMark({
+  labelled = false,
+  status,
+  testId,
+}: {
+  labelled?: boolean;
+  status: string;
+  testId?: string;
+}): ReactNode {
   const words = statusText(status);
   return (
     <>
@@ -179,7 +187,7 @@ export function StatusMark({ status, testId }: { status: string; testId?: string
       >
         <StatusGlyph decorative status={status} testId={false} />
       </span>
-      <span className="sr-only">{words}</span>
+      <span className="sr-only">{labelled ? `Status: ${words}` : words}</span>
     </>
   );
 }
