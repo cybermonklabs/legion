@@ -2951,15 +2951,6 @@ case $verb in
           printf '%s time=%s level=INFO msg="%s" relations=2 bytes=7340032 seconds=288.4 unread=search_items_bm25\n' "$FAKE_SEARCH_READ" "$FAKE_SEARCH_READ" "${FAKE_SEARCH_READ_LINE:-}"
         fi
         ;;
-      *" -c envoy-dispatch -since-time="*" -timestamps ")
-        since=${*##*-since-time=} jobs=outbox
-        since=${since%% *}
-        [ "${FAKE_DECISIONS_STEP:-done}" = absent ] || jobs="decision step, outbox"
-        at=$(date -u -d "@$(($(date -u -d "${since:-2026-12-22T10:00:00Z}" +%s) + 47))" +%FT%T.5Z)
-        printf '%s time=%s level=INFO msg="dispatch: jobs" jobs="room sync, %s"\n' "$at" "$at" "$jobs"
-        [ "$jobs" = outbox ] || printf '%s time=%s level=INFO msg="dispatch: decisions step finished tick" tick_started=%s backfill_status=not_run succeeded=%s error=<nil>\n' \
-          "$at" "$at" "$at" "$([ "${FAKE_DECISIONS_STEP:-done}" = failed ] && echo false || echo true)"
-        ;;
       *" -c envoy-dispatch -positions -timestamps -"* | *" -c envoy-dispatch -since-time="*)
         pod=$(awk '{ for (i = 1; i < NF; i++) if ($i == "logs") { print $(i + 1); exit } }' <<<"$*")
         live=$FAKE_DIR/livelog.$pod since="" tail=0 times=false positions=false from=0 follows=false most=0 how="" per_second=1
@@ -4219,6 +4210,7 @@ case $file in
     printf '%s\n' "${FAKE_COPY_CHECK:-comments|author|12|0}"
     [ -z "${FAKE_COPY_CHECK_FAIL:-}" ] || { echo "psql:$file:9: ERROR:  57014" >&2; exit 3; }
     exit 0
+    ;;
   */scope-questions.sql)
     [ -n "${FAKE_SCOPE_FILL_FAIL:-}" ] || {
       printf '%s\n' 'a question of the copy|1' "left out: its scope is owed an indexing|2" 'written: no question|5'
@@ -4381,13 +4373,8 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
-  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER FAKE_SCRUBBED_DUMP FAKE_MIGRATE_APPLIES
-  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER \
-  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES
+  FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_COPY_FILE_SEARCH FAKE_LEDGER_LATER FAKE_SCRUBBED_DUMP FAKE_MIGRATE_APPLIES \
   FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES \
-  FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_DATABASE_START FAKE_DATABASE_SETTING
-  FAKE_READY_UNWRITTEN FAKE_SCOPE_COUNTS FAKE_SCOPE_FILL_FAIL FAKE_READY_COMPACTION FAKE_SEARCH_WRITE_OUT FAKE_KEYWORD_INDEXES \
-  FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_DATABASE_START
   FAKE_SEARCH_READ FAKE_SEARCH_READ_FROM FAKE_SEARCH_READ_LINE FAKE_SEARCH_READ_REFUSED FAKE_DATABASE_START FAKE_DATABASE_SETTING
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -4812,8 +4799,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown "
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown start-tables-search-read-kept "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals campaign-end-start campaign-end-kept campaign-end-ends campaign-end-waits campaign-end-clock campaign-end-deletes campaign-end-nodes campaign-end-instances campaign-end-names campaign-end-unknown start-tables-search-read-kept "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -13195,8 +13181,7 @@ shape_prewarm_run() {
 }
 
 shape_prewarm_own() {
-  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|fixed-calculation)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
-  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|start-tables)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
+  local plain=' (judge-input|meta|summary|graphs-warm|fleet|images|layout|stand-ins|hub-store|background-start|background-end|meaning-graphs|bus-stream|attribution-passes|ci-lane|fixed-calculation|start-tables)\.json( |$)| prewarm-(log\.txt|rate\.json)( |$)'
   [ "$(scratch_verbs)" = "clone $prep $part $da
 set $inst --tier db-custom-N4-48-393216 --edition ENTERPRISE --storage-type HYPERDISK_BALANCED --iops 60000 --throughput 1200 --insights$1
 delete $inst" ] || fail "shape's tool calls are not the clone, the set, each prewarm step's and the delete: $(scratch_verbs)"
@@ -13229,8 +13214,7 @@ shape_prewarm_logs() {
 }
 
 shape_prewarm_later_files() {
-  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation'
-  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane start-tables'
+  local k=$1 sfx f own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation start-tables'
   sfx=${k#prewarm-} sfx=${sfx//./\\.}
   grep -qxE "$k [^ ]+ judge-input-$sfx\.json meta-$sfx\.json summary-$sfx\.json prewarm-log-$sfx\.txt prewarm-rate-$sfx\.json graphs-warm-$sfx\.json $(for f in $own; do printf '%s ' "$f-$sfx\\.json"; done | sed 's/ $//')" "$fake/job-files-runs" ||
     fail "the later step $k's job-files does not ship its judge, prewarm and graph wait files and its own files under its id: $(cat "$fake/job-files-runs")"
@@ -13259,8 +13243,7 @@ readonly prewarm_settings='DISPATCH_MEANING_VECTOR_ARMS=off,DISPATCH_MEANING_PRE
 
 part_shape_prewarm_headroom() {
 
-local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation'
-local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane start-tables'
+local run_dir at f r s k batch own='route-answers fleet images layout stand-ins hub-store background-start background-end meaning-graphs bus-stream attribution-passes ci-lane fixed-calculation start-tables'
 printf '{"version":3,"sample":1}\n' >"$tmp/shape-search-profile.json"
 shape_prewarm_run "$tmp/root-shape" 1.2,1.5 "" --search-profile "$tmp/shape-search-profile.json" --search-replace-missing
 [ "$(grep -cF -- '/work/loadgen copy -check-visibility public -target cloudsql ' "$fake/kubectl.log")" = 4 ] ||
@@ -15216,21 +15199,14 @@ printf 'the neighbour-profile file\n' | gzip -n >"${files[neighbour-profile]}"
 printf 'the mark\n' >"$tmp/rj-mark.sql"
 printf 'the guard\n' >"$tmp/rj-guard.sql"
 printf 'the check\n' >"$tmp/rj-copy-check.sql"
+printf 'the fill\n' >"$tmp/rj-scope.sql"
 run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
-  prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
+  prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --scope-questions-sql "$tmp/rj-scope.sql" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
   --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --copy-check-sql "$tmp/rj-copy-check.sql" --public-projects "$public_projects"
 ((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
 run_job_doc
 jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n" and .data["copy-check-sql"] == "the check\n"' <<<"$cm" >/dev/null ||
-printf 'the fill\n' >"$tmp/rj-scope.sql"
-run_cluster run-job --name lt-20261222t010101-ab12 --namespace dispatch-scratch --image "$image" --active-deadline-seconds 14400 -- \
-  prepare --before-multiply-sql "$before1" --before-multiply-sql "$before2" --scope-questions-sql "$tmp/rj-scope.sql" --neighbour-profile "${files[neighbour-profile]}" --neighbour-schema "$tmp/rj-schema.json.gz" \
-  --mark-sql "$tmp/rj-mark.sql" --guard-sql "$tmp/rj-guard.sql" --public-projects "$public_projects"
-((RC == 0)) || fail "run-job -- prepare exited $RC: $(cat "$tmp/out")"
-run_job_doc
-jq -e '(.data["before-multiply-sql"] | rtrimstr("\n")) == "the first SQL" and (.data["before-multiply-sql-2"] | rtrimstr("\n")) == "the second SQL"
-  and .data["scope-questions-sql"] == "the fill\n" and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n"' <<<"$cm" >/dev/null ||
+  and .data["scope-questions-sql"] == "the fill\n" and .data["mark-sql"] == "the mark\n" and .data["guard-sql"] == "the guard\n" and .data["copy-check-sql"] == "the check\n"' <<<"$cm" >/dev/null ||
   fail "the Job's ConfigMap does not carry each --before-multiply-sql under a key of its own, the neighbour files and the mark and guard: $(jq -c .data <<<"$cm")"
 if jq -e '.binaryData | has("neighbour-schema")' <<<"$cm" >/dev/null; then
   jq -er '.binaryData["neighbour-schema"]' <<<"$cm" | base64 -d >"$tmp/rj-schema-mounted.json.gz" ||
@@ -15244,8 +15220,7 @@ cmp -s "$tmp/rj-schema.json.gz" "$tmp/rj-schema-mounted.json.gz" ||
 [ "$(jq -r '.binaryData["neighbour-profile"] // ""' <<<"$cm" | base64 -d | cksum)" = "$(cksum <"${files[neighbour-profile]}")" ] ||
   fail "the Job's ConfigMap does not carry the gzip bytes of --neighbour-profile: $(jq -c '{data, binaryData}' <<<"$cm")"
 jq -e --arg d "$mountdir" '[.spec.template.spec.containers[0].args[] | select(startswith($d))] == [($d + "/before-multiply-sql/rj-before-1.sql"), ($d + "/before-multiply-sql-2/rj-before-2.sql"),
-  ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/copy-check-sql/rj-copy-check.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
-  ($d + "/scope-questions-sql/rj-scope.sql"), ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
+  ($d + "/scope-questions-sql/rj-scope.sql"), ($d + "/neighbour-profile/rj-neighbour.json.gz"), ($d + "/neighbour-schema/rj-schema.json.gz"), ($d + "/mark-sql/rj-mark.sql"), ($d + "/guard-sql/rj-guard.sql"), ($d + "/copy-check-sql/rj-copy-check.sql"), ($d + "/public-projects/public-projects.json")]' <<<"$job" >/dev/null ||
   fail "the Job's --before-multiply-sql, neighbour, mark, guard and public projects args are not each its own mounted path, in order: $(jq -c '.spec.template.spec.containers[0].args' <<<"$job")"
 printf '{"name": "example-scratch-r1"}\n' >"$tmp/rj-instance.json"
 mkdir -p "$tmp/rj-check" "$tmp/rj-inputs"

@@ -1946,9 +1946,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_COPY_SCRUBBED_ORDER_CASES),
-    ],
-        anchored(_RESTORE_UNWRITTEN_CASES),
+        anchored(_COPY_SCRUBBED_ORDER_CASES + _RESTORE_UNWRITTEN_CASES),
     ],  # keep
     data = [
         "//bazel/postgres",
@@ -1999,6 +1997,10 @@ go_test_part(
     deadline = 120,
     shared = True,
     tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
     name = "loadtest_restore_unwritten_test",
     of = "loadtest_copy_restore_test",
     args = [
