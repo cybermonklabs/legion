@@ -335,6 +335,18 @@ func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
 	records.delivery.returned.ctx = nil
 	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
 	records.putReturned(t, session, rig.streamID(t), rig.store(t, otherTopic), func(*native.TransferStart) {})
+	whileTheFirstLookBegins(t, records, func() {
+		if err := records.delivery.takeReturnBeforeRemoval(testwait.Context(t), rig.deps, session, []string{otherTopic}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); err != nil || row.Stay != 2 {
+		t.Fatalf("before the topic leaves it, the row is %+v, %v; want the one of the stay 2, which no look takes over again", row, err)
+	}
+}
+
+func whileTheFirstLookBegins(t *testing.T, records *moveRecords, act func()) {
+	t.Helper()
 	begun, released := make(chan struct{}), make(chan struct{})
 	var asked atomic.Int64
 	wait := func(ctx context.Context) {
@@ -351,14 +363,34 @@ func TestATopicThatIsEndedDuringTheFirstLookStaysOut(t *testing.T) {
 		}
 	}
 	records.reads.wait.Store(&wait)
-	if err := records.delivery.takeReturnBeforeRemoval(testwait.Context(t), rig.deps, session, []string{otherTopic}); err != nil {
-		t.Fatal(err)
-	}
+	act()
 	records.reads.wait.Store(nil)
 	close(released)
-	if row, _, err := rig.deps.registry.RefreshAtLeader(testwait.Context(t), session); err != nil || row.Stay != 2 {
-		t.Fatalf("before the topic leaves it, the row is %+v, %v; want the one of the stay 2, which no look takes over again", row, err)
+}
+
+func TestAListenerThatStartsRepairsNoNewerConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_repaired_at_the_start"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	rig.subscribe(t, consumerRegistration(session, "epoch-1", otherTopic))
+	rig.store(t, otherTopic)
+	back := bus.SessionReturn{Stay: 2, Start: rig.store(t, otherTopic), Log: rig.streamID(t)}
+	records.putReturned(t, session, back.Log, back.Start, func(*native.TransferStart) {})
+	other, err := bus.ConnectSessionConsumers([]string{rig.url}, 0, nil, bus.WithReplicas(1))
+	if err != nil {
+		t.Fatal(err)
 	}
+	t.Cleanup(other.Close)
+	other.SetReturns(func(string) bus.SessionReturn { return back })
+	if _, err := other.Ensure(testwait.Context(t), session, rig.filters(t, session), 0); err != nil {
+		t.Fatal(err)
+	}
+	made := rig.created(t, session)
+	whileTheFirstLookBegins(t, records, func() {
+		records.delivery.repairRegistered(testwait.Context(t), rig.deps, session, repairFloor{}, repairAfterRegistration)
+	})
+	rig.requireSameConsumer(t, session, made)
 }
 
 func TestTopicsThatASessionEndedStayOutThoughItsKnownRecordIsDamaged(t *testing.T) {

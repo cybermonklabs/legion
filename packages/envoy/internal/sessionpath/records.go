@@ -105,21 +105,33 @@ func New(o Options) *Records {
 // Ask reads the session's record at the leader of its stream. It waits for two seconds at most, so that an
 // act with a budget of five can go on by the rule for a record that cannot be read. Once a read got no
 // answer, it waits for 200 ms at most until the hub answers any read again, since restarts take turns and
-// each would hold its turn for the whole wait.
+// each would hold its turn for the whole wait. Where a look that reads every record anew begins during the
+// read, it reads again within the same time, so that the answer and the memory name one stay.
 func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
 	if _, err := native.TransferKey(sessionID); err != nil {
 		side, lack := Decide(Read{Found: NoRecord}, told, Seen{})
 		return Answer{Side: side, Lack: lack}
 	}
 	r.mu.Lock()
-	learned, pass, limit := r.learned, r.pass, askLimit
+	limit := askLimit
 	if r.silent {
 		limit = silentLimit
 	}
 	r.mu.Unlock()
-
 	read, cancel := clock.WithShownTimeout(r.clock, ctx, limit)
 	defer cancel()
+	for {
+		if answer, done := r.askOnce(ctx, read, sessionID, told); done {
+			return answer
+		}
+	}
+}
+
+func (r *Records) askOnce(ctx, read context.Context, sessionID string, told *Told) (answer Answer, done bool) {
+	r.mu.Lock()
+	learned, pass := r.learned, r.pass
+	r.mu.Unlock()
+
 	got, err := r.readOne(read, sessionID)
 
 	r.mu.Lock()
@@ -127,16 +139,17 @@ func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer 
 	if err != nil {
 		found := failure(err)
 		r.silent = found == Unread && (r.silent || ctx.Err() == nil)
-		return r.answer(sessionID, told, Read{Found: found})
+		return r.answer(sessionID, told, Read{Found: found}), true
 	}
 	r.answered, r.silent = true, false
 	if held := r.sessions[sessionID]; held != nil && held.learned > learned && (pass != r.pass || held.seq > got.seq) {
-		return r.answer(sessionID, told, held.read)
+		return r.answer(sessionID, told, held.read), true
 	}
-	if pass == r.pass {
-		r.take(sessionID, got)
+	if pass != r.pass {
+		return Answer{}, false
 	}
-	return r.answer(sessionID, told, got.read)
+	r.take(sessionID, got)
+	return r.answer(sessionID, told, got.read), true
 }
 
 // Last answers from memory and never waits. The last read of the session's record stands while the scan
