@@ -313,21 +313,11 @@ impl<'t> Headers<'t> {
 
 /// `work` for each number below `count`, on several threads, in their order.
 pub fn side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    in_parts(count, 64, work)
-}
-
-/// The same for work that takes far longer for each than a thread takes to start.
-pub fn few_side_by_side<T: Send>(count: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    in_parts(count, 4, work)
-}
-
-/// The same in parts of `least` or more.
-fn in_parts<T: Send>(count: usize, least: usize, work: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    if count <= least.min(16) {
+    if count <= 16 {
         return (0..count).map(work).collect();
     }
     let threads = std::thread::available_parallelism().map_or(1, usize::from).min(8);
-    let size = count.div_ceil(threads).max(least);
+    let size = count.div_ceil(threads).max(64);
     let part = |from: usize| (from..(from + size).min(count)).map(&work).collect::<Vec<T>>();
     let part = &part;
     std::thread::scope(|scope| {

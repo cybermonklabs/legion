@@ -6,23 +6,24 @@ use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
+use crate::left;
 use crate::links;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
 use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs;
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{self, ErrorKind, Read as _, Write as _};
 use std::os::fd::{AsRawFd as _, FromRawFd as _};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{FileExt as _, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileExt as _, MetadataExt as _, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -49,13 +50,14 @@ const WRITES_WITHIN: Duration = Duration::from_secs(1);
 pub const LOOKED_AT: usize = 16;
 
 /// A time in milliseconds since 1970.
-fn millis(time: SystemTime) -> u64 {
+pub(crate) fn millis(time: SystemTime) -> u64 {
     let since = time.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Who made the records of a file. The engine compares `plugin` and `version`; the rest is for a reader.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Who made the records of a file. The engine compares `plugin` and `version`, and what [`crate::ability`] notes in `by`; the rest is
+/// for a reader.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Maker {
     /// The plug-in.
@@ -126,6 +128,203 @@ impl Record {
     /// The name of the record of the run.
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Whether it is taken out of the store with others at this moment, or was when a process stopped ([`Store::give_up`]).
+    pub fn is_given_up(&self) -> bool {
+        matches!(&self.complete, Complete::No(why) if why.to_string() == GIVEN_UP)
+    }
+}
+
+/// Why a record that is given up may miss something.
+const GIVEN_UP: &str = "it is taken out of the store with others of its unit";
+thread_local! {
+    /// How many records this thread read after their files were taken in ([`read_later`]).
+    static READ_LATER: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many records this thread read since it began, each where somebody looked at it first, after the store had taken in its
+/// file: a file is checked whole when it is taken in, and its records are read one by one where they are looked at. A decision
+/// looks at the newest of a unit, and at an older one only where none of those holds.
+pub fn read_later() -> u64 {
+    READ_LATER.with(Cell::get)
+}
+
+/// A record in the store: read, or only gone past and checked ([`file::Unread::glance`]) until somebody looks at it.
+struct Slot {
+    read: OnceCell<Rc<Record>>,
+    /// Its file, and where it lies there, where it was not read whole when it came.
+    lies: Option<(Rc<file::Shared>, file::Glance)>,
+    /// [`Record::id`].
+    id: String,
+    /// [`Record::of`].
+    of: Option<String>,
+    /// [`Record::at_ms`].
+    at_ms: u64,
+    /// Whether its unit ended well.
+    done: bool,
+}
+
+impl Slot {
+    /// A record that is read already.
+    fn new(record: Record) -> Self {
+        let (id, of, at_ms, done) = (record.id.clone(), record.of.clone(), record.at_ms, record.ended == Ended::Done);
+        Self { read: OnceCell::from(Rc::new(record)), lies: None, id, of, at_ms, done }
+    }
+
+    /// A record that lies in its file until somebody looks at it.
+    fn in_file(shared: &Rc<file::Shared>, of: Option<String>, glance: file::Glance) -> Self {
+        let id = format!("{}:{}", shared.name, glance.place);
+        Self {
+            read: OnceCell::new(),
+            lies: Some((shared.clone(), glance)),
+            id,
+            of,
+            at_ms: shared.at_ms,
+            done: glance.done,
+        }
+    }
+
+    /// The record, which is read from its file the first time.
+    fn record(&self) -> &Rc<Record> {
+        self.read.get_or_init(|| {
+            let (shared, glance) = self.lies.as_ref().expect("a record that was not read lies in its file");
+            READ_LATER.with(|count| count.set(count.get() + 1));
+            profile::note("records_read_later", 1);
+            // The file was checked whole when it was taken in, as reading all of it checks it.
+            Rc::new(shared.record(glance).expect("a record that was gone past and checked can be read"))
+        })
+    }
+
+    /// [`Record::first`].
+    fn first(&self) -> &str {
+        self.of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Where it stands among the records of its unit ([`order`]).
+    fn order(&self) -> (u64, (&str, usize), (&str, usize)) {
+        order(self.at_ms, self.first(), &self.id)
+    }
+
+    /// Its outputs in the order of their names ([`left::Written`]), in place of what was there. One that was not read gives them
+    /// from its file, and stays as it is.
+    fn outputs<'e>(&'e self, into: &mut Vec<left::Written<'e>>) {
+        into.clear();
+        match (self.read.get(), &self.lies) {
+            (Some(record), _) => into.extend(record.outputs.values().map(|kept| match kept {
+                Kept::Text(content) => (None, content.as_str()),
+                Kept::Path(path, content) => (Some((path.place.as_str(), path.path.as_str())), content.as_str()),
+            })),
+            (None, Some((shared, glance))) => into.extend(shared.outputs_of(glance)),
+            (None, None) => {}
+        }
+    }
+}
+
+/// The records of one unit, the newest first.
+#[derive(Default)]
+struct OfUnit {
+    /// Files come in no order, and each record goes in between others: a box is moved, and not all that is known of a record.
+    #[allow(clippy::vec_box)]
+    all: Vec<Box<Slot>>,
+    /// The first [`LOOKED_AT`] of them, read.
+    newest: OnceCell<Vec<Rc<Record>>>,
+    /// All of them, read.
+    whole: OnceCell<Vec<Rc<Record>>>,
+    /// [`Store::made_by`].
+    made: OnceCell<Made>,
+}
+
+impl OfUnit {
+    fn newest(&self) -> &[Rc<Record>] {
+        self.newest.get_or_init(|| self.all.iter().take(LOOKED_AT).map(|entry| entry.record().clone()).collect())
+    }
+
+    fn whole(&self) -> &[Rc<Record>] {
+        if self.all.len() <= LOOKED_AT {
+            return self.newest();
+        }
+        self.whole.get_or_init(|| self.all.iter().map(|entry| entry.record().clone()).collect())
+    }
+
+    /// A record came or went: what was worked out of them all goes.
+    fn changed(&mut self) {
+        self.newest.take();
+        self.whole.take();
+        self.made.take();
+    }
+
+    fn made(&self) -> &Made {
+        self.made.get_or_init(|| {
+            let (mut made, mut known) = (Made::default(), HashMap::<(&str, &str), usize>::new());
+            let (mut had, mut now) = (Vec::new(), Vec::new());
+            for (place, slot) in self.all.iter().enumerate() {
+                slot.outputs(&mut now);
+                made.unlike |= place > 0 && !left::leaves_nothing_written(&had, &now);
+                for (at, path) in now.iter().filter(|_| slot.done).filter_map(|(path, _)| *path) {
+                    let place = *known.entry((at, path)).or_insert_with(|| {
+                        made.places.push(Below { place: at.to_owned(), path: path.to_owned() });
+                        made.places.len() - 1
+                    });
+                    made.paths.push(place);
+                }
+                std::mem::swap(&mut had, &mut now);
+            }
+            made
+        })
+    }
+}
+
+/// Where the results of a unit put something, as who orders the units reads it ([`crate::reads::Reads`]): each output at a path of
+/// each result that ended well, the newest first, and whether one result had a file where the next older one has nothing, or a link
+/// where that one has another thing ([`left::leaves_nothing`]). It is worked out from the files of the records that were not read,
+/// and reads none of them.
+#[derive(Default)]
+pub struct Made {
+    places: Vec<Below>,
+    paths: Vec<usize>,
+    /// Whether two results one after the other do not leave the same ([`left::leaves_nothing`]).
+    pub unlike: bool,
+}
+
+impl Made {
+    /// The path of each output of each result that ended well, the newest first, as often as they have it.
+    pub fn paths(&self) -> impl Iterator<Item = &Below> {
+        self.paths.iter().map(|place| &self.places[*place])
+    }
+}
+
+/// A record of a unit as a decision first looks at it ([`Store::listed`]): who made it, when, and its first list of notes come from
+/// its file where it was not read, and the record is read only where somebody asks for it.
+#[derive(Clone, Copy)]
+pub(crate) struct Listed<'s>(&'s Slot);
+
+impl<'s> Listed<'s> {
+    /// [`Record::maker`].
+    pub(crate) fn maker(self) -> &'s Rc<Maker> {
+        match &self.0.lies {
+            Some((shared, _)) => shared.maker(),
+            None => &self.0.record().maker,
+        }
+    }
+
+    /// [`Record::at_ms`].
+    pub(crate) fn at_ms(self) -> u64 {
+        self.0.at_ms
+    }
+
+    /// The first list of [`Record::notes`], which each record has.
+    pub(crate) fn first_list(self) -> &'s Notes {
+        let in_file = match (self.0.read.get(), &self.0.lies) {
+            (None, Some((shared, glance))) => shared.lists_of(glance).next(),
+            _ => None,
+        };
+        in_file.unwrap_or_else(|| &self.0.record().notes[0])
+    }
+
+    /// The record, read where it was not.
+    pub(crate) fn record(self) -> &'s Rc<Record> {
+        self.0.record()
     }
 }
 
@@ -225,14 +424,45 @@ struct Waiting {
     withdrawn: Option<Rc<Withdrawn>>,
 }
 
+/// What stays of a result whose record a collection took out ([`Store::leave_what_they_had`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Had {
+    /// Who made it, or nothing where nobody knows it any more. Then it can be anybody.
+    pub maker: Option<Rc<Maker>>,
+    /// When its record was written, in milliseconds since 1970, or the first of them where this is what stays of several.
+    pub at_ms: u64,
+    /// Its files. Each can have a content of which nobody knows any more what it was ([`world::any_of`]). Nothing where all results of
+    /// the unit have the same places, so nearly always: then these are the places of each result that the store has of it.
+    pub outputs: Option<BTreeMap<String, Kept>>,
+}
+
+/// The outputs of a result, by their names.
+type Outputs = BTreeMap<String, Kept>;
+
+/// Of how many results with the same places the contents stay once these are gone, and how many of their makers are told apart.
+const LEFT_OF_EACH: usize = 16;
+
+/// The file with that of one store.
+struct Left {
+    dir: PathBuf,
+    /// Which file that was: its number, its size and its time.
+    file: (u64, u64, SystemTime),
+    had: HashMap<String, Vec<Had>>,
+}
+
 /// A store in a directory.
 pub struct Store {
     dir: PathBuf,
     /// The stores whose results serve here too ([`Store::also_from`]).
     others: Vec<PathBuf>,
-    records: HashMap<String, Vec<Rc<Record>>>,
+    /// The records of each unit.
+    by_unit: HashMap<String, OfUnit>,
+    /// [`Record::first`] of each of these, and maybe of some that went since: a record of another name states none anew.
+    firsts: HashSet<Box<str>>,
     takes: Takes,
     waiting: Vec<Waiting>,
+    /// What results had whose records a collection took out, here and in each other store ([`Store::leave_what_they_had`]).
+    left: Vec<Left>,
     /// The time of the last record in all files that this has read, or read the time of.
     newest: u64,
     /// The files of which it read the time alone ([`Store::last_time`]).
@@ -241,6 +471,10 @@ pub struct Store {
     is_passed: bool,
     withdrawn: RefCell<Rc<Withdrawn>>,
     files: HashSet<String>,
+    /// The stores whose results serve here too, in the order in which they were given first ([`Store::also_from`]).
+    given: Vec<PathBuf>,
+    /// The store of each file of another store that was read, by its name.
+    other_files: HashMap<String, PathBuf>,
     /// For each file, the records in it that count by what a later file says of them, by [`Record::first`].
     stated_again: HashMap<String, HashSet<String>>,
     /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
@@ -249,10 +483,30 @@ pub struct Store {
     added: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
-    checked: RefCell<HashSet<String>>,
-    used: RefCell<BTreeSet<String>>,
+    /// Each object that this process or an earlier run found to have its content ([`world::check`]), or that the store wrote
+    /// itself, by its digest: the stamp that it had then, and the most links since. It is read again where what is there now
+    /// has another stamp ([`Store::is_checked`]): only a name that the store made itself moves the stamp that is kept here
+    /// ([`Store::link_object`]).
+    checked: RefCell<HashMap<String, (world::Stamp, u64)>>,
+    /// The path and the stamps of each file right before and right after a name that the store made of it itself, which moved
+    /// nothing but its time of a change, since this was asked last ([`Store::named`]).
+    named: RefCell<Vec<(PathBuf, world::Stamp, world::Stamp)>>,
+    /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
+    /// ([`Store::copies_are`]).
+    copies: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
+    /// (the output's, and the host's own): the stamp, links and digest as the read found them, before the store's name of it moved
+    /// its time of a change ([`Store::read_before`]).
+    read_before: RefCell<Vec<(PathBuf, world::Stamp, u64, String)>>,
+    /// The path of the file whose stamp [`Store::put_stamped`] takes as the store reads it, and that stamp once it has one.
+    stamp_read: RefCell<Option<(PathBuf, Option<world::Stamp>)>>,
+    /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
+    file_device: Cell<Option<u64>>,
+    /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
+    object_damaged: RefCell<Option<(PathBuf, PathBuf)>>,
     /// What the last [`Store::restore`] put, as it wrote it ([`Store::stamps_put`]).
     put: RefCell<Option<Vec<(PathBuf, world::Stamp)>>>,
+    used: RefCell<BTreeSet<String>>,
     written_to: RefCell<Vec<PathBuf>>,
     /// What [`Store::most_runs`] found.
     runs: Cell<Option<usize>>,
@@ -267,6 +521,8 @@ pub struct Store {
     stamps_in: Option<PathBuf>,
     /// Whether the records of other versions were taken in too ([`Store::meet`]).
     took_others: bool,
+    /// The objects that no store here holds, but whose bytes the host checked it can bring ([`Store::promise`]).
+    promised: HashSet<String>,
 }
 
 /// A record by itself ([`Store::packed`]).
@@ -310,28 +566,39 @@ impl Store {
         let mut store = Self {
             dir,
             others: Vec::new(),
-            records: HashMap::new(),
+            by_unit: HashMap::new(),
+            firsts: HashSet::new(),
             takes,
             waiting: Vec::new(),
+            left: Vec::new(),
             newest: 0,
             timed: HashSet::new(),
             is_passed: false,
             withdrawn: RefCell::default(),
             files: HashSet::new(),
+            given: Vec::new(),
+            other_files: HashMap::new(),
             stated_again: HashMap::new(),
             forgotten: 0,
             added: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
+            named: RefCell::default(),
+            copies: RefCell::default(),
+            read_before: RefCell::default(),
+            stamp_read: RefCell::default(),
+            file_device: Cell::default(),
+            object_damaged: RefCell::default(),
+            put: RefCell::default(),
             written_to: RefCell::default(),
             used: RefCell::default(),
-            put: RefCell::default(),
             runs: Cell::default(),
             facts: Facts::default(),
             refused: Vec::new(),
             unread: None,
             stamps_in: None,
             took_others: false,
+            promised: HashSet::new(),
         };
         store.read_all(&store.dir.clone(), None)?;
         Ok(store)
@@ -358,6 +625,9 @@ impl Store {
         self.used.get_mut().clear();
         self.written_to.get_mut().clear();
         self.checked.get_mut().clear();
+        self.named.get_mut().clear();
+        self.copies.get_mut().clear();
+        self.object_damaged.get_mut().take();
         *self.withdrawn.get_mut() = Rc::default();
         self.runs.set(None);
         self.stamps_in = None;
@@ -394,7 +664,7 @@ impl Store {
     /// and what it read then says after which others.
     pub fn meet<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
         let is_there = |unit: &str| self.waiting.iter().any(|one| one.file.has(unit));
-        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.records.contains_key(unit) && is_there(unit))
+        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.by_unit.contains_key(unit) && is_there(unit))
         {
             self.take_waiting(true);
         }
@@ -422,15 +692,28 @@ impl Store {
         }
     }
 
+    /// Takes in the questions and notes of a file, and its records where they lie, each checked: a record is read where somebody
+    /// looks at it first ([`Slot::record`]).
     fn take(&mut self, Waiting { file, dir, withdrawn }: Waiting) {
-        match file.records(&mut self.facts).on(dir.join("records").join(&file.name).display()) {
-            Ok(records) => {
-                let serves =
-                    |record: &Record| withdrawn.as_ref().is_none_or(|all| all.forbids(record.first()).is_none());
-                records.into_iter().filter(serves).for_each(|record| self.add(record));
+        let (name, path) = (file.name.clone(), dir.join("records").join(&file.name));
+        match file.glance(&mut self.facts).on(path.display()) {
+            Ok((shared, glanced)) => {
+                for file::Glanced { unit, of, at_once, glance } in glanced {
+                    let slot = Slot::in_file(&shared, of, glance);
+                    if at_once {
+                        let _ = slot.read.get_or_init(|| {
+                            Rc::new(
+                                shared.record(&glance).expect("a record that was gone past and checked can be read"),
+                            )
+                        });
+                    }
+                    if withdrawn.as_ref().is_none_or(|all| all.forbids(slot.first()).is_none()) {
+                        self.add_slot(unit, slot);
+                    }
+                }
             }
             Err(error) => {
-                self.files.remove(&file.name);
+                self.files.remove(&name);
                 self.refuse(error);
             }
         }
@@ -456,6 +739,11 @@ impl Store {
     /// `records/`, these objects below `objects/`, and what was withdrawn below `withdrawals/`, which can be empty, is a store
     /// that [`Store::also_from`] reads. It is given also where it may not be used here, and then with the reason.
     pub fn packed(&self, unit: &str) -> Result<Option<Packed>> {
+        self.packed_without(unit, &[])
+    }
+
+    /// [`Store::packed`], where these keys of [`Maker::by`] do not go along: what the caller says of itself only here.
+    pub fn packed_without(&self, unit: &str, without: &[&str]) -> Result<Option<Packed>> {
         let Some(record) = self.records(unit).iter().find(|record| record.ended == Ended::Done) else {
             return Ok(None);
         };
@@ -469,7 +757,9 @@ impl Store {
         let withdrawn = self.withdrawn()?;
         let (of_it, off) = (withdrawn.records.get(&first).cloned(), withdrawn.forbids_all());
         let carried = Record { of: Some(first.clone()), ..(**record).clone() };
-        let (name, bytes) = file::write_records(&self.facts, &record.maker, record.at_ms, &[carried]);
+        let mut maker = Maker::clone(&record.maker);
+        maker.by.retain(|key, _| !without.contains(&key.as_str()));
+        let (name, bytes) = file::write_records(&self.facts, &maker, record.at_ms, &[carried]);
         Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect(), first, withdrawn: of_it, off }))
     }
 
@@ -483,6 +773,9 @@ impl Store {
     /// store is only read: what is written goes here. What was withdrawn there until now does not serve, and nothing does
     /// where that can't be told: the store is not there, or not all of it is.
     pub fn also_from(&mut self, dir: &Path) -> Result<()> {
+        if !self.given.iter().any(|given| given == dir) {
+            self.given.push(dir.to_owned());
+        }
         if !Self::is_whole(dir)? {
             return Ok(());
         }
@@ -521,7 +814,7 @@ impl Store {
                 self.forget(&read, dir, withdrawn.is_some())?;
                 read.clear();
             } else if new.is_empty() {
-                return Ok(());
+                return self.read_left(dir);
             } else {
                 new.iter().for_each(|name| self.read_one(dir, name, withdrawn.as_ref()));
                 // Also one that went before it was read: the next list says so.
@@ -530,13 +823,53 @@ impl Store {
         }
     }
 
+    /// Reads what results had whose records are gone. It comes after the records: a collection writes it before it takes the first of
+    /// them out, so what a record said that is not there any more is here.
+    ///
+    /// Where it can't be read, nobody can tell whose a file in a project is, and a unit could be kept that looks at one. So that is an
+    /// error.
+    fn read_left(&mut self, dir: &Path) -> Result<()> {
+        let path = dir.join(LEFT);
+        let read = |mut from: fs::File| {
+            let there = from.metadata()?;
+            let file = (there.ino(), there.len(), there.modified()?);
+            if self.left.iter().any(|one| one.dir == dir && one.file == file) {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            from.read_to_end(&mut bytes)?;
+            Ok(Some((file, bytes)))
+        };
+        let read = match fs::File::open(&path).and_then(read) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                self.left.retain(|one| one.dir != dir);
+                return Ok(());
+            }
+            read => read.on(path.display())?,
+        };
+        let Some((file, bytes)) = read else { return Ok(()) };
+        profile::bytes(Class::Records, bytes.len());
+        let had = file::read_left(&bytes).map_err(|why| {
+            let what = "it says which files in a project units left there. Without it nobody can tell, so remove the whole store";
+            Error::new(format!("{}: {why}: {what}", path.display()))
+        })?;
+        self.left.retain(|one| one.dir != dir);
+        self.left.push(Left { dir: dir.to_owned(), file, had });
+        // These count too where all results are gone through.
+        self.added += 1;
+        Ok(())
+    }
+
     /// Forgets the records of files that are gone, and what was read of each directory, so that all is read again: a record can
     /// be in a file beside them that was passed over, because it was known. The directory that is read now, of another store or
     /// not, is left to who reads it.
     fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
         self.forgotten += 1;
-        self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
-        self.records.retain(|_, all| !all.is_empty());
+        for of_unit in self.by_unit.values_mut() {
+            of_unit.all.retain(|slot| !gone.contains(file_of_id(&slot.id)));
+            of_unit.changed();
+        }
+        self.by_unit.retain(|_, of_unit| !of_unit.all.is_empty());
         self.waiting.clear();
         self.files.clear();
         self.stated_again.clear();
@@ -566,6 +899,8 @@ impl Store {
                 }
                 if withdrawn.is_none() {
                     self.files.insert(name.to_owned());
+                } else {
+                    self.other_files.insert(name.to_owned(), dir.to_owned());
                 }
                 let one = Waiting { file, dir: dir.to_owned(), withdrawn: withdrawn.cloned() };
                 if self.serves(&one.file.maker) { self.take(one) } else { self.waiting.push(one) }
@@ -599,48 +934,173 @@ impl Store {
     }
 
     fn add(&mut self, record: Record) {
+        self.add_slot(record.unit.clone(), Slot::new(record));
+    }
+
+    fn add_slot(&mut self, unit: String, slot: Slot) {
         self.added += 1;
-        self.newest = self.newest.max(record.at_ms);
-        let of_unit = self.records.entry(record.unit.clone()).or_default();
-        if let Some(place) = of_unit.iter().position(|other| other.first() == record.first()) {
-            let other = &of_unit[place];
-            let is_older = order(other) < order(&record);
-            let older = if is_older { &**other } else { &record };
-            if file_of(other) != file_of(&record) {
-                self.stated_again.entry(file_of(older).to_owned()).or_default().insert(older.first().to_owned());
+        self.newest = self.newest.max(slot.at_ms);
+        let of_unit = self.by_unit.entry(unit).or_default();
+        // A unit can have a great many, so they are searched only where one of them has this name.
+        let is_there = !self.firsts.insert(slot.first().into());
+        let find = || of_unit.all.iter().position(|other| other.first() == slot.first());
+        if let Some(place) = is_there.then(find).flatten() {
+            let other = &of_unit.all[place];
+            let is_older = other.order() < slot.order();
+            let older = if is_older { &**other } else { &slot };
+            if file_of_id(&other.id) != file_of_id(&slot.id) {
+                self.stated_again.entry(file_of_id(&older.id).to_owned()).or_default().insert(older.first().to_owned());
             }
             if !is_older {
                 return;
             }
-            of_unit.remove(place);
+            of_unit.all.remove(place);
         }
-        let place = of_unit.partition_point(|other| order(other) > order(&record));
-        of_unit.insert(place, Rc::new(record));
+        // The names decide only between two of one moment.
+        let place = of_unit.all.partition_point(|other| {
+            let by_time = other.at_ms.cmp(&slot.at_ms);
+            by_time.then_with(|| other.order().cmp(&slot.order())).is_gt()
+        });
+        of_unit.all.insert(place, Box::new(slot));
+        of_unit.changed();
+    }
+
+    /// Whether a record is of this store, and not of another one whose results serve here too ([`Store::also_from`]).
+    pub fn is_own(&self, record: &Record) -> bool {
+        self.files.contains(file_of(record))
+    }
+
+    /// The place of the store of a record in the order in which the stores whose results serve here too were given
+    /// ([`Store::also_from`]), where it is of one of them.
+    pub fn given_from(&self, record: &Record) -> Option<usize> {
+        let dir = self.other_files.get(file_of(record)).filter(|_| !self.is_own(record))?;
+        self.given.iter().position(|given| given == dir)
+    }
+
+    /// How many stores were given whose results serve here too ([`Store::also_from`]).
+    pub fn given(&self) -> usize {
+        self.given.len()
     }
 
     /// The newest records of a unit, the newest first.
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
-        let all = self.all(unit);
-        &all[..all.len().min(LOOKED_AT)]
+        self.by_unit.get(unit).map_or(&[], OfUnit::newest)
+    }
+
+    /// Each record of a unit that a decision can use, the newest first, read where it is looked at: [`Store::all`], one at a time.
+    pub(crate) fn each(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> + Clone {
+        self.by_unit.get(unit).into_iter().flat_map(|of_unit| of_unit.all.iter().map(|slot| slot.record()))
+    }
+
+    /// How many records of a unit a decision can use.
+    pub(crate) fn count(&self, unit: &str) -> usize {
+        self.by_unit.get(unit).map_or(0, |of_unit| of_unit.all.len())
+    }
+
+    /// Whether a unit has records older than its newest ([`Store::older`]).
+    pub(crate) fn has_older(&self, unit: &str) -> bool {
+        self.count(unit) > LOOKED_AT
+    }
+
+    /// The oldest record of a unit that a decision can use.
+    pub(crate) fn oldest(&self, unit: &str) -> Option<&Rc<Record>> {
+        self.by_unit.get(unit)?.all.last().map(|slot| slot.record())
+    }
+
+    /// Where the results of a unit put something ([`Made`]).
+    pub(crate) fn made_by(&self, unit: &str) -> Option<&Made> {
+        self.by_unit.get(unit).map(OfUnit::made)
+    }
+
+    /// Each record of a unit that a decision can use, the newest first, as [`Listed`] has it: read only where somebody looks at more.
+    pub(crate) fn listed(&self, unit: &str) -> impl Iterator<Item = Listed<'_>> + Clone {
+        self.by_unit.get(unit).into_iter().flat_map(|of_unit| of_unit.all.iter().map(|slot| Listed(slot)))
+    }
+
+    /// Shows each list of notes of each record of a unit, the newest record first, as [`Record::notes`] has them: also of a record
+    /// that nobody looked at, which stays in its file.
+    pub(crate) fn each_list<'s>(&'s self, unit: &str, mut show: impl FnMut(&'s Notes)) {
+        for slot in self.by_unit.get(unit).into_iter().flat_map(|of_unit| &of_unit.all) {
+            match (slot.read.get(), &slot.lies) {
+                (Some(record), _) => record.notes.iter().for_each(&mut show),
+                (None, Some((shared, glance))) => shared.lists_of(glance).for_each(&mut show),
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// Each record that a decision can use, of each unit.
+    fn each_record(&self) -> impl Iterator<Item = &Rc<Record>> {
+        self.by_unit.values().flat_map(|of_unit| of_unit.whole())
     }
 
     /// The units of which there are records, of whichever version. One can come more than once.
     pub fn units(&self) -> impl Iterator<Item = &String> {
-        self.records.keys().chain(self.waiting.iter().flat_map(|one| one.file.units()))
+        let waiting = self.waiting.iter().flat_map(|one| one.file.units());
+        self.by_unit.keys().chain(waiting).chain(self.left.iter().flat_map(|one| one.had.keys()))
     }
 
-    /// The outputs of this unit in the records of other versions that were not taken in.
+    /// The outputs of this unit in the records of other versions that were not taken in, and in those that a collection took out. Of
+    /// some of these only the places are known ([`world::any_of`]).
     pub fn waiting(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
-        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).collect()
+        let mut all = self.all_left(unit, |_| true);
+        all.extend(self.waiting.iter().flat_map(|one| one.file.outputs(unit)));
+        all
+    }
+
+    /// The same without the places that results have which the store still has ([`Store::has_forgotten`]).
+    pub fn waiting_apart(&self, unit: &str) -> Vec<BTreeMap<String, Kept>> {
+        let apart = self.left(unit).filter_map(|had| had.outputs.clone());
+        self.waiting.iter().flat_map(|one| one.file.outputs(unit)).chain(apart).collect()
+    }
+
+    /// Whether [`Store::waiting_apart`] gives something.
+    pub fn is_waiting(&self, unit: &str) -> bool {
+        self.waiting.iter().any(|one| one.file.has(unit)) || self.left(unit).any(|had| had.outputs.is_some())
+    }
+
+    /// Whether this unit had other contents than those that are known at the places of its results.
+    pub fn has_forgotten(&self, unit: &str) -> bool {
+        self.left(unit).any(|had| had.outputs.is_none())
+    }
+
+    /// What those results of this unit had that count and whose records a collection took out.
+    pub fn all_left(&self, unit: &str, counts: impl Fn(&Had) -> bool) -> Vec<BTreeMap<String, Kept>> {
+        let mut all: Vec<BTreeMap<String, Kept>> = Vec::new();
+        let mut add = |outputs: BTreeMap<String, Kept>| {
+            if !all.contains(&outputs) {
+                all.push(outputs);
+            }
+        };
+        for had in self.left(unit).filter(|had| counts(had)) {
+            match &had.outputs {
+                Some(outputs) => add(outputs.clone()),
+                // The same places as those that stay, of whichever version these are.
+                None => {
+                    self.all(unit).iter().for_each(|record| add(places_of(&record.outputs)));
+                    let waiting = self.waiting.iter().flat_map(|one| one.file.outputs(unit));
+                    waiting.for_each(|outputs| add(places_of(&outputs)));
+                }
+            }
+        }
+        all
+    }
+
+    /// What results of this unit had whose records a collection took out.
+    pub fn left(&self, unit: &str) -> impl Iterator<Item = &Had> {
+        self.left.iter().flat_map(move |one| one.had.get(unit).into_iter().flatten())
     }
 
     /// Shows the outputs of each record that there is, of whichever version, with its unit.
     pub fn each_output(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>)) {
-        for (unit, all) in &self.records {
+        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
             all.iter().for_each(|record| show(unit, &record.outputs));
         }
         for one in &self.waiting {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs));
+        }
+        for (unit, had) in self.left.iter().flat_map(|one| &one.had) {
+            had.iter().filter_map(|had| had.outputs.as_ref()).for_each(|outputs| show(unit, outputs));
         }
     }
 
@@ -676,7 +1136,7 @@ impl Store {
 
     /// Every record of a unit that a decision can use, the newest first.
     pub(crate) fn all(&self, unit: &str) -> &[Rc<Record>] {
-        self.records.get(unit).map_or(&[], Vec::as_slice)
+        self.by_unit.get(unit).map_or(&[], OfUnit::whole)
     }
 
     /// When the run of this record began, at the latest, in milliseconds since 1970: the record was written after the run, up to a
@@ -694,11 +1154,25 @@ impl Store {
 
     /// Shows the outputs of all results, each with its unit and [`Store::began`].
     pub(crate) fn each_result(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>, Option<u64>)) {
-        for (unit, all) in &self.records {
+        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
             all.iter().for_each(|record| show(unit, &record.outputs, self.began(record)));
         }
         for one in &self.waiting {
             one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, None));
+        }
+        for (unit, had) in self.left.iter().flat_map(|one| &one.had) {
+            had.iter().filter_map(|had| had.outputs.as_ref()).for_each(|outputs| show(unit, outputs, None));
+            // Of a link or a directory that is an output now another one can have been there.
+            let is_forgotten = had.iter().any(|had| had.outputs.is_none());
+            let is_link_or_tree = |kept: &Kept| match kept {
+                Kept::Path(_, content) => matches!(world::kind_of(content).0, Kind::Link | Kind::Tree),
+                Kept::Text(_) => false,
+            };
+            for record in self.all(unit).iter().filter(|_| is_forgotten) {
+                if record.outputs.values().any(is_link_or_tree) {
+                    show(unit, &places_of(&record.outputs), None);
+                }
+            }
         }
     }
 
@@ -899,7 +1373,7 @@ impl Store {
 
     /// The names of the records of runs that a decision can use.
     pub fn names(&self) -> HashSet<&str> {
-        self.records.values().flatten().map(|record| record.first()).collect()
+        self.by_unit.values().flat_map(|of_unit| &of_unit.all).map(|slot| slot.first()).collect()
     }
 
     /// The lists of each file of the store in this directory. One that was made of a single record has none.
@@ -1039,27 +1513,102 @@ impl Store {
         if own.exists() { own } else { of_others().unwrap_or(own) }
     }
 
-    /// Where the store has the object of this file, without a look at what is in it: `None` for a directory and a link.
+    /// Where the store has the object of this file with the bytes of its digest ([`Store::sound`]): `None` for a directory
+    /// and a link, and where it has none or one with other bytes.
     pub fn file_of(&self, content: &str) -> Option<PathBuf> {
-        let (kind, digest) = world::kind_of(content);
-        matches!(kind, Kind::File | Kind::Program).then(|| self.object_of_any(digest)).filter(|object| object.exists())
+        self.file(content)
     }
 
-    /// Where the store has a file with this content, if it has one that is as it was.
+    /// Where the store has a file with this content, with the bytes of its digest ([`Store::sound`]). One that has the stamp
+    /// now that it had when it was found so is not read again.
     pub fn file(&self, content: &str) -> Option<PathBuf> {
         let (kind, digest) = world::kind_of(content);
-        if matches!(kind, Kind::Tree | Kind::Link) {
+        if !matches!(kind, Kind::File | Kind::Program) {
             return None;
         }
         let object = self.object_of_any(digest);
-        if !object.exists() {
-            return None;
+        self.sound(&object, digest, true).ok().flatten().map(|_| object)
+    }
+
+    /// The one way out of the store for the bytes of a file: the stamp and links of the object at `object` where it has the
+    /// bytes that `digest` says. It was found so before, by this process or an earlier run, and has the same stamp now
+    /// ([`Store::is_checked`]), or it is read whole now. One with other bytes goes out of the store's way
+    /// ([`Store::set_aside`]) and gives `None`, with a line where `tells`; else [`Store::damaged_object`] names it. So the store
+    /// never hands out bytes that are not those of their digest.
+    fn sound(&self, object: &Path, digest: &str, tells: bool) -> io::Result<Option<(world::Stamp, u64)>> {
+        let there = fs::metadata(object)?;
+        if self.is_checked(digest, &there) {
+            return Ok(Some((world::Stamp::of(&there), there.nlink())));
         }
-        if !self.checked.borrow().contains(digest) {
-            world::copy(&object, None).ok().filter(|now| now == digest)?;
-            self.checked.borrow_mut().insert(digest.to_owned());
+        let Some(checked) = world::check(object, digest)? else {
+            let place = self.set_aside(object, digest, tells);
+            *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
+            return Ok(None);
+        };
+        self.checked.borrow_mut().insert(digest.to_owned(), checked);
+        Ok(Some(checked))
+    }
+
+    /// Whether the object with this digest was found to have its content, by this process or an earlier run, and has the
+    /// same stamp now. Each name that is made or removed of it moves its time of a change, and so does an edit that puts the
+    /// times back: only the store's own names move the stamp that is kept ([`Store::link_object`]), and any other move is read.
+    fn is_checked(&self, digest: &str, there: &fs::Metadata) -> bool {
+        let mut checked = self.checked.borrow_mut();
+        let Some((stamp, links)) = checked.get_mut(digest) else { return false };
+        *links = there.nlink().max(*links);
+        *stamp == world::Stamp::of(there)
+    }
+
+    /// Moves an object with other bytes than its digest says out of the store's way, to `damaged/` in this store: nothing is
+    /// put back from it again, the unit runs or its result is fetched, and whoever wants to know what came into it finds it
+    /// there. Each other name of the file stays as it is: a person's file that is one of them is his. One of another store,
+    /// or one that can not be moved, stays where it is. With `tells`, one line says so. Gives where it is now.
+    fn set_aside(&self, object: &Path, digest: &str, tells: bool) -> PathBuf {
+        self.checked.borrow_mut().remove(digest);
+        let dir = self.dir.join("damaged");
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+        let place = dir.join(format!("{digest}-{}", since.as_millis()));
+        let is_own = *object == self.object(digest);
+        let moved = is_own && fs::create_dir_all(&dir).and_then(|()| fs::rename(object, &place)).is_ok();
+        let place = if moved { place } else { object.to_owned() };
+        if tells {
+            crate::aside::tell(&damaged_line(object, &place));
         }
-        Some(object)
+        place
+    }
+
+    /// Each object of this store that was found or made with the bytes of its digest in this process, with its stamp then
+    /// and that digest: what is stored for later runs keeps those that still have that stamp ([`Store::know_checked`]).
+    pub fn checked(&self) -> Vec<(PathBuf, world::Stamp, String)> {
+        let checked = self.checked.borrow();
+        checked.iter().map(|(digest, (stamp, _))| (self.object(digest), *stamp, digest.clone())).collect()
+    }
+
+    /// Takes from what was stored for this run the objects of this store that an earlier run found or made with the bytes of
+    /// their digest ([`Store::checked`]): one that has the same stamp now is not read again.
+    pub fn know_checked(&self, stamps: &world::Stamps) {
+        let objects = self.dir.join("objects");
+        let mut checked = self.checked.borrow_mut();
+        for (path, known) in &stamps.files {
+            let Some(digest) = known.content.as_deref() else { continue };
+            if path.parent() == Some(objects.as_path()) && path.file_name() == Some(OsStr::new(digest)) {
+                checked.entry(digest.to_owned()).or_insert((known.stamp, known.links));
+            }
+        }
+    }
+
+    /// The path and the stamps of each file right before and right after a name that the store made of it itself since this
+    /// was asked last, which moved nothing but its time of a change ([`world::is_named_between`]).
+    pub fn named(&self) -> Vec<(PathBuf, world::Stamp, world::Stamp)> {
+        std::mem::take(&mut *self.named.borrow_mut())
+    }
+
+    /// Takes that the host has a file with the same bytes as each of these files of the outputs that are kept now, by their
+    /// whole paths ([`crate::message::Ran::copies`]), in place of those that it named before.
+    pub fn copies_are(&self, copies: &BTreeMap<PathBuf, PathBuf>) {
+        let mut ours = self.copies.borrow_mut();
+        ours.clear();
+        ours.extend(copies.iter().map(|(path, copy)| (path.clone(), copy.clone())));
     }
 
     /// The output with this name of each good run that has a record here, with its unit and the file of the store that has its
@@ -1073,7 +1622,7 @@ impl Store {
         if !self.waiting.is_empty() {
             return Err(Error::new("the store was opened for a run, and records of another version were not taken in"));
         }
-        let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+        let good = self.each_record().filter(|record| record.ended == Ended::Done);
         let of = |record: &Rc<Record>| match record.outputs.get(name)? {
             Kept::Path(_, content) => Some((record.unit.clone(), self.file(content)?)),
             Kept::Text(_) => None,
@@ -1083,7 +1632,8 @@ impl Store {
 
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
-        self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+        let mut all = self.by_unit.values().flat_map(|of_unit| &of_unit.all);
+        all.find(|slot| slot.id == id || slot.first() == id).map(|slot| &**slot.record())
     }
 
     /// Whether the version before wrote this record into this store. That of another store is only read: what somebody withdraws
@@ -1122,6 +1672,13 @@ impl Store {
         std::mem::take(&mut *self.written_to.borrow_mut())
     }
 
+    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
+    /// (the output's, and the host's own): the stamp, links and digest as its read found them. The name that the store made of it
+    /// later moved its time of a change.
+    pub fn read_before(&self) -> Vec<(PathBuf, world::Stamp, u64, String)> {
+        std::mem::take(&mut *self.read_before.borrow_mut())
+    }
+
     /// Copies what is at this path into the store, and looks in its bytes for the places. Gives its content as the engine
     /// answers it, or `None` where nothing is there. A symbolic link is kept as the link, where it leads in its content: what
     /// it leads to is no part of the output, and whoever reads through it asks for that.
@@ -1134,6 +1691,27 @@ impl Store {
         self.put_through(path, search)
     }
 
+    /// As [`Store::put`], and the stamp of the file at the path as the store's read found it: that of the open file right before
+    /// the read, where it still had that one right after it. `None` where no such file was read there: a directory, a link, or a
+    /// file whose stamp moved during the read. It costs a look at the open file before the read and one after.
+    pub fn put_stamped(&self, path: &Path, search: &mut Search) -> (Result<Option<String>>, Option<world::Stamp>) {
+        *self.stamp_read.borrow_mut() = Some((path.to_owned(), None));
+        let put = self.put(path, search);
+        (put, self.stamp_read.borrow_mut().take().and_then(|(_, stamp)| stamp))
+    }
+
+    /// Whether the file at this path is the one whose stamp [`Store::put_stamped`] takes.
+    fn takes_stamp(&self, path: &Path) -> bool {
+        self.stamp_read.borrow().as_ref().is_some_and(|(wanted, _)| wanted == path)
+    }
+
+    /// Takes the stamp that the read of that file found.
+    fn found_stamp(&self, stamp: Option<world::Stamp>) {
+        if let Some((_, found)) = &mut *self.stamp_read.borrow_mut() {
+            *found = stamp;
+        }
+    }
+
     /// As [`Store::put`], but a symbolic link at the path is kept as what it leads to: where a host's checkout put it there.
     pub fn put_through(&self, path: &Path, search: &mut Search) -> Result<Option<String>> {
         match world::content(path, &mut |object| self.put_object(object, search)) {
@@ -1144,11 +1722,21 @@ impl Store {
     }
 
     fn put_object(&self, object: Object, search: &mut Search) -> io::Result<String> {
+        if let Object::File(path) = object
+            && let Some(digest) = self.put_beside(path, search)?
+        {
+            return Ok(digest);
+        }
         let scratch = self.scratch();
         let digest = match object {
             Object::File(path) => {
                 search.begin();
-                let (digest, is_written_to) = world::take_in(path, &scratch, &mut |part| search.part(part))?;
+                let stamps = self.takes_stamp(path);
+                let (digest, is_written_to, stamp) =
+                    world::take_in_stamped(path, &scratch, stamps, &mut |part| search.part(part))?;
+                if stamps {
+                    self.found_stamp(stamp);
+                }
                 if is_written_to {
                     self.written_to.borrow_mut().push(path.to_owned());
                 }
@@ -1160,12 +1748,94 @@ impl Store {
                 world::digest(bytes)
             }
         };
-        fs::rename(&scratch, self.object(&digest))?;
+        let placed = self.object(&digest);
+        // The store wrote it itself, under a name that nobody else has. The look right before the rename, the clock, the
+        // rename, the clock, the look after: where only its time of a change moved, and within the two clocks, it still has
+        // the bytes that were written ([`world::is_named_between`]). Else the first use reads it. Once renamed, the object has
+        // a name that anybody can find, and who writes it then and puts its times back moves no more than the rename does:
+        // so the store holds a lease for reading of it from before the first look to after the last, and the looks count only
+        // where nobody waited to open it for writing in between ([`world::lease_own`]). Without a lease the first use reads it.
+        let held = fs::File::open(&scratch).ok().filter(world::lease_own);
+        let before = fs::metadata(&scratch).ok().map(|there| world::Stamp::of(&there));
+        let from = SystemTime::now();
+        fs::rename(&scratch, &placed)?;
+        let to = SystemTime::now();
+        if let Some(held) = &held
+            && let Some(before) = before
+            && let Ok(there) = fs::metadata(&placed)
+            && world::is_named_between(&before, &world::Stamp::of(&there), from, to)
+            && world::is_still_leased(held)
+        {
+            self.checked.borrow_mut().insert(digest.clone(), (world::Stamp::of(&there), there.nlink()));
+        }
+        drop(held);
         Ok(digest)
     }
 
+    /// Keeps the file of the host's that it says has the same bytes as the one at `path` ([`Store::copies_are`]) as the object,
+    /// in place of a copy, where that is so ([`world::take_in_beside`]): both are one file then, and nothing is written. An
+    /// object with that digest that is another file goes, as it would for a copy. Gives `None` where the host named no such
+    /// file or it can't be kept, and the caller copies.
+    /// The object then has every name the host's file has (its cache's copy, say, and a project file that a checkout linked to
+    /// it) and one more, in this store's private directory, and since a file is kept so only where nobody may write to it
+    /// (no write bit), only someone who first makes it writable (or root) can change its bytes through that private name, which
+    /// then changes what a push or a checkout of the host's file gives just as a write through the host's own names does
+    /// without this.
+    fn put_beside(&self, path: &Path, search: &mut Search) -> io::Result<Option<String>> {
+        let Some(beside) = self.copies.borrow().get(path).cloned() else { return Ok(None) };
+        let Some(device) = self.file_device() else { return Ok(None) };
+        let scratch = self.scratch();
+        search.begin();
+        let objects = self.dir.join("objects");
+        let stamps = self.takes_stamp(path);
+        let (taken, stamped) =
+            world::take_in_beside(path, &beside, &objects, device, &scratch, stamps, &mut |part| search.part(part))?;
+        let world::Beside::Same { digest, is_written_to, at_scratch, named, read } = taken else {
+            return Ok(None);
+        };
+        if stamps {
+            self.found_stamp(stamped);
+        }
+        let object = self.object(&digest);
+        if at_scratch {
+            fs::rename(&scratch, &object)?;
+        }
+        // The clock after the name and the rename, the look: where only the time of a change moved, and within the two
+        // clocks, the store moved it itself, and the file holds what the read found.
+        let to = SystemTime::now();
+        if let Some((before, from)) = named
+            && let Ok(now) = fs::metadata(&object)
+            && world::is_named_between(&before, &world::Stamp::of(&now), from, to)
+        {
+            let after = world::Stamp::of(&now);
+            self.checked.borrow_mut().insert(digest.clone(), (after, now.nlink()));
+            self.named.borrow_mut().push((beside.clone(), before, after));
+        }
+        if is_written_to {
+            self.written_to.borrow_mut().push(path.to_owned());
+        }
+        let mut read_before = self.read_before.borrow_mut();
+        read_before.push((path.to_owned(), read.0, read.1, digest.clone()));
+        read_before.push((beside, read.0, read.1, digest.clone()));
+        Ok(Some(digest))
+    }
+
+    /// The device that `stat` gives a file of `scratch/`, and so of `objects/`, to which each one goes by a rename. It is not
+    /// always that of the directory: on an overlay a file has the device of the layer that holds it, and a directory that of
+    /// the overlay. `None` where no file can be written there: the store copies then.
+    fn file_device(&self) -> Option<u64> {
+        if self.file_device.get().is_none() {
+            let probe = self.scratch();
+            let device = fs::File::create(&probe).and_then(|file| file.metadata()).map(|there| there.dev());
+            let _ = fs::remove_file(&probe);
+            self.file_device.set(device.ok());
+        }
+        self.file_device.get()
+    }
+
     /// Puts this content at a path, in place of what is there. `None` where the store does not have all of it as it was;
-    /// nothing is changed then. `Refused` where the system refused a step in the project, with the path that it names.
+    /// nothing is changed then, and [`Store::damaged_object`] names an object that is there with other bytes. `Refused` where
+    /// the system refused a step in the project, with the path that it names.
     ///
     /// `there` is what the engine found at the path as it decided ([`World::stands`](crate::world::World::stands)), and only
     /// that goes. Anything else is somebody's and lies beside the path then, which a line has to say ([`tell_beside`]).
@@ -1173,13 +1843,17 @@ impl Store {
     /// A directory that stands at the path is removed only with `dir_goes`, which the caller gives where it is the
     /// unit's own ([`crate::engine::Engine::dir_is_its_own`]); else it stays, with all that is in it, and the refusal
     /// says `EISDIR`, as an open of a directory does.
+    /// With `by_link`, each file of it is put there as another name of the store's file where it can be
+    /// ([`crate::message::PutAnswer::Link`]), and else as a copy.
     pub fn restore(
         &self,
         content: &str,
         path: &Path,
         dir_goes: bool,
+        by_link: bool,
         there: &Expect,
     ) -> Result<std::result::Result<Option<Outcome>, Refused>> {
+        self.object_damaged.borrow_mut().take();
         self.put.borrow_mut().take();
         let Some(parent) = path.parent() else {
             let error = io::Error::new(ErrorKind::InvalidInput, "it has no directory");
@@ -1190,8 +1864,8 @@ impl Store {
         }
         let beside = away::private_name(path);
         let note = Note::of(&self.halves(), &beside).on(self.halves().display())?;
-        match self.build_beside(content, path, &beside, dir_goes) {
-            Ok(Some(built)) => Ok(self.come_in(note, path, &beside, there, built).map(Some)),
+        match self.build_beside(content, path, &beside, dir_goes, by_link) {
+            Ok(Some(built)) => Ok(self.come_in(note, content, path, &beside, there, built).map(Some)),
             // What was built beside goes where the output could not take it: the note stays only where it could not go.
             not => {
                 if remove_refused(&beside).is_ok() {
@@ -1202,10 +1876,83 @@ impl Store {
         }
     }
 
+    /// The object that the last [`Store::restore`] found with other bytes than its digest says, where it found one, and where
+    /// it is now ([`Store::set_aside`]): something wrote to it, through another name of the file, say.
+    pub fn damaged_object(&self) -> Option<(PathBuf, PathBuf)> {
+        self.object_damaged.borrow_mut().take()
+    }
+
+    /// Each file, link and directory that the last [`Store::restore`] put, by its path, with the stamp that the store's own write
+    /// left on it, which it took right after that write: what is there with another stamp later is not what the store wrote. A
+    /// later look can't say that, as somebody can have written in between. `None` where nothing was put, or where something else
+    /// than the store moved what it put, right as it came to its place.
+    pub fn stamps_put(&self) -> Option<Vec<(PathBuf, world::Stamp)>> {
+        self.put.borrow_mut().take()
+    }
+
+    /// Reads the objects of these contents, several at once, where they were not found sound yet ([`Store::sound`]): the
+    /// files of what one round puts back, before any of them goes out. The compare comes before the name, never after it.
+    /// Of a directory, each file in it. One with other bytes goes out of the store's way at once, with one line, and the
+    /// unit whose output it is runs. An object that can not be read is left to the restore, which names it.
+    ///
+    /// One that somebody may write never goes out by another name ([`Store::link_object`]), and a copy of it is compared as it is
+    /// written, so it is not read before.
+    pub fn sound_all(&self, contents: &[&str]) {
+        let mut digests = BTreeSet::new();
+        for content in contents {
+            self.digests_of_files(content, &mut digests);
+        }
+        let open = |digest: String| {
+            let object = self.object_of_any(&digest);
+            let there = fs::metadata(&object).ok()?;
+            (there.mode() & 0o222 == 0 && !self.is_checked(&digest, &there)).then_some((object, digest))
+        };
+        let todo: Vec<(PathBuf, String)> = digests.into_iter().filter_map(open).collect();
+        let threads =
+            std::thread::available_parallelism().map_or(1, std::num::NonZero::get).clamp(1, 16).min(todo.len());
+        if threads == 0 {
+            return;
+        }
+        let size = todo.len().div_ceil(threads);
+        let read = |(object, digest): &(PathBuf, String)| world::check(object, digest);
+        let found: Vec<_> = std::thread::scope(|scope| {
+            let reads: Vec<_> = todo
+                .chunks(size)
+                .map(|part| (part, scope.spawn(move || part.iter().map(read).collect::<Vec<_>>())))
+                .collect();
+            // A thread that stopped read none of its part for sure: each of them is left to the restore.
+            let stopped = |part: &[(PathBuf, String)]| -> Vec<io::Result<_>> {
+                part.iter().map(|_| Err(io::Error::other("unread"))).collect()
+            };
+            reads.into_iter().flat_map(|(part, read)| read.join().unwrap_or_else(|_| stopped(part))).collect()
+        });
+        for ((object, digest), found) in todo.iter().zip(found) {
+            match found {
+                Ok(Some(checked)) => drop(self.checked.borrow_mut().insert(digest.clone(), checked)),
+                Ok(None) => drop(self.set_aside(object, digest, true)),
+                Err(_) => {}
+            }
+        }
+    }
+
+    /// The digests of the objects of the files of this content: its own where it is a file, each file's in it where it is a
+    /// directory whose list the store has.
+    fn digests_of_files(&self, content: &str, digests: &mut BTreeSet<String>) {
+        let Ok(Some(entries)) = self.entries(content) else { return };
+        for (_, entry) in entries {
+            if let Entry::File(content) = entry
+                && let (Kind::File | Kind::Program, digest) = world::kind_of(&content)
+            {
+                digests.insert(digest.to_owned());
+            }
+        }
+    }
+
     /// Puts files at places below `root` at which nothing is, several at a time ([`crate::store::threads`]). Each gets its name only once
     /// all of it is there with a checked digest, so whoever kills this program leaves no half of one, and nothing is ever replaced.
     ///
-    /// What can not come in this way is left to [`Store::restore`], which says why it can not come at all.
+    /// What can not come in this way is left to [`Store::restore`], which says why it can not come at all, and puts an object with other
+    /// bytes out of the store's way.
     pub fn fill(&self, root: &Path, files: &[Fill<'_>]) -> Vec<Filled> {
         let Ok(top) = fs::File::open(root) else { return files.iter().map(|_| Filled::Not).collect() };
         let dirs: BTreeSet<&Path> = files.iter().filter_map(|file| file.at.strip_prefix(root).ok()?.parent()).collect();
@@ -1219,6 +1966,26 @@ impl Store {
     pub fn has_object(&self, content: &str) -> bool {
         let (kind, digest) = world::kind_of(content);
         kind == Kind::Link || self.object_of_any(digest).exists()
+    }
+
+    /// Takes the digests of objects that no store here holds, but whose bytes the host checked it can bring, as from
+    /// another machine's store, for a look that does not bring them: what it foresees put back counts them as there and
+    /// whole ([`Store::has_or_promised`], [`Store::can_restore_or_promised`]). Nothing that puts an output back counts
+    /// them. Only the bytes of a file or of a program are promised: a directory is there only where its list is, as what it
+    /// holds is read from its list.
+    pub fn promise(&mut self, digests: impl IntoIterator<Item = String>) {
+        self.promised.extend(digests);
+    }
+
+    /// Whether this content is the bytes of a file or a program whose object is promised ([`Store::promise`]).
+    fn is_promised(&self, content: &str) -> bool {
+        let (kind, digest) = world::kind_of(content);
+        matches!(kind, Kind::File | Kind::Program) && self.promised.contains(digest)
+    }
+
+    /// [`Store::has_object`], where a promised object ([`Store::promise`]) counts too. Only for what a look foresees.
+    pub fn has_or_promised(&self, content: &str) -> bool {
+        self.has_object(content) || self.is_promised(content)
     }
 
     /// What lies at the place of an output and below it once this content is put there, each by its path below it, the
@@ -1259,27 +2026,67 @@ impl Store {
 
     /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
     pub fn can_restore(&self, content: &str) -> Result<bool> {
-        self.has_whole(content).on(content)
+        self.has_whole(content, false).map_err(|refused| refused.error).on(content)
     }
 
-    fn has_whole(&self, content: &str) -> io::Result<bool> {
+    /// [`Store::can_restore`], where a promised object ([`Store::promise`]) that no store here holds counts as there and
+    /// whole. One that a store holds is read as always: a damaged one is not made good by a promise. The list of a
+    /// directory is read as always. Only for what a look foresees: nothing is put back from a promise. Where the system
+    /// refuses a read of an object, that object and the error, as [`Store::restore`] names them there.
+    pub fn can_restore_or_promised(&self, content: &str) -> std::result::Result<bool, Refused> {
+        self.has_whole(content, true)
+    }
+
+    /// Whether a look counts this content as there only because another place holds an object of it ([`Store::promise`]):
+    /// the object of a file or a program is not here and is promised, or that of one below the list of a directory is. It
+    /// reads no bytes of a file. Only for what a look foresees, after [`Store::can_restore_or_promised`] said yes.
+    pub fn rests_on_promise(&self, content: &str) -> Result<bool> {
+        self.only_promised(content).on(content)
+    }
+
+    fn only_promised(&self, content: &str) -> io::Result<bool> {
         let (kind, digest) = world::kind_of(content);
         if kind == Kind::Link {
-            return Ok(true);
+            return Ok(false);
         }
         let object = self.object_of_any(digest);
         if !object.exists() {
-            return Ok(false);
+            return Ok(self.is_promised(content));
         }
         if kind != Kind::Tree {
-            return Ok(world::copy(&object, None)? == digest);
+            return Ok(false);
         }
         let list = fs::read(&object)?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
             return Ok(false);
         };
         for (_, content) in entries {
-            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content))? {
+            if !content.starts_with(world::LINK) && self.only_promised(&String::from_utf8_lossy(&content))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn has_whole(&self, content: &str, or_promised: bool) -> std::result::Result<bool, Refused> {
+        let (kind, digest) = world::kind_of(content);
+        if kind == Kind::Link {
+            return Ok(true);
+        }
+        let object = self.object_of_any(digest);
+        if !object.exists() {
+            return Ok(or_promised && self.is_promised(content));
+        }
+        let refused = |error| Refused { path: object.clone(), error };
+        if kind != Kind::Tree {
+            return Ok(world::copy(&object, None).map_err(refused)? == digest);
+        }
+        let list = fs::read(&object).map_err(refused)?;
+        let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            return Ok(false);
+        };
+        for (_, content) in entries {
+            if !content.starts_with(world::LINK) && !self.has_whole(&String::from_utf8_lossy(&content), or_promised)? {
                 return Ok(false);
             }
         }
@@ -1394,13 +2201,14 @@ impl Store {
         path: &Path,
         beside: &Path,
         dir_goes: bool,
+        by_link: bool,
     ) -> std::result::Result<Option<Built>, Refused> {
         // The system names the half beside the output, which nobody knows of: the output is what it is about.
         let named = |refused: Refused| match refused.path == beside {
             true => Refused { path: path.to_owned(), ..refused },
             false => refused,
         };
-        if !self.build(content, beside).map_err(named)? {
+        if !self.build(content, beside, by_link).map_err(named)? {
             return Ok(None);
         }
         // Not through a link: a link that is put back replaces what is at the path, and nothing where it leads.
@@ -1413,21 +2221,34 @@ impl Store {
         Ok(Some(stamps(beside.to_owned(), &mut built).ok().map(|()| built)))
     }
 
-    /// Puts what was built beside its place there. The step moves the time of a change of what is at the top, and of nothing in
-    /// it.
+    /// Puts what was built beside its place there ([`Note::put_in`]). The step moves the time of a change of what is at the top,
+    /// and of nothing in it. Where that is a name of the store's object, it moves the object's time of a change too: the look
+    /// right before, the clock, the step, the clock, the look after, with nothing between them, note that move as the store's
+    /// own ([`Store::named`]), as for the name itself ([`Store::link_object`]).
     fn come_in(
         &self,
         note: Note,
+        content: &str,
         path: &Path,
         beside: &Path,
         there: &Expect,
         built: Built,
     ) -> std::result::Result<Outcome, Refused> {
-        let before = built.as_ref().and_then(|built| built.first()).map(|(_, stamp)| *stamp);
+        let (kind, digest) = world::kind_of(content);
+        let checked = self.checked.borrow().get(digest).map(|(stamp, _)| *stamp);
+        let before = fs::symlink_metadata(beside).ok().map(|there| world::Stamp::of(&there));
+        let is_object = matches!(kind, Kind::File | Kind::Program) && before.is_some() && before == checked;
         let from = SystemTime::now();
         let outcome = note.put_in(path, there, Other::Beside).map_err(|error| Refused::of(path, error))?;
         let to = outcome.moved.unwrap_or(from);
-        let after = fs::symlink_metadata(path).ok().map(|there| world::Stamp::of(&there));
+        let now = fs::symlink_metadata(path).ok();
+        let after = now.as_ref().map(world::Stamp::of);
+        if let (true, Some(before), Some(now), Some(after)) = (is_object, before, &now, after)
+            && world::is_named_between(&before, &after, from, to)
+        {
+            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.named.borrow_mut().push((path.to_owned(), before, after));
+        }
         // Some file systems move no time at all with a rename.
         let is_moved = |before: world::Stamp, after: world::Stamp| {
             before == after || world::is_named_between(&before, &after, from, to)
@@ -1442,15 +2263,73 @@ impl Store {
         Ok(outcome)
     }
 
-    /// Each file, link and directory that the last [`Store::restore`] put, by its path, with the stamp that the store's own write
-    /// left on it, which it took right after that write: what is there with another stamp later is not what the store wrote. A
-    /// later look can't say that, as somebody can have written in between. `None` where nothing was put, or where something else
-    /// than the store moved what it put, right as it came to its place.
-    pub fn stamps_put(&self) -> Option<Vec<(PathBuf, world::Stamp)>> {
-        self.put.borrow_mut().take()
+    /// Puts the object of a file or a program at a path as another name of it ([`crate::message::PutAnswer::Link`]):
+    /// `Some(true)` where it is there so, `Some(false)` where the object has other bytes than its digest says, which
+    /// [`Store::damaged_object`] names then, and nothing is made; `None` where it is to be copied: nobody may write the
+    /// object only where it has no right to write, it may be run where a program is put and only then, and the system lets
+    /// the name be made only on the object's file system and up to as many names as it allows.
+    /// The object is compared with its digest before the name, never after it ([`Store::sound`]): one that the project got
+    /// before is a way to write it, and who writes through it and puts its times and its rights back leaves a stamp that
+    /// differs only in its time of a change. So only a stamp that this store saw with those bytes counts, and the name that
+    /// it makes now moves it as its own: the look right before, the clock, the name, the clock, the look after, with nothing
+    /// between them ([`world::is_named_between`]). Where anything else moved it too, the bytes are read once more through the
+    /// new name; other ones there and the name goes again.
+    fn link_object(
+        &self,
+        object: &Path,
+        digest: &str,
+        kind: Kind,
+        path: &Path,
+    ) -> std::result::Result<Option<bool>, Refused> {
+        // A read of the store's object that the system refuses names that object, as the copy of `build` names it; what
+        // is done at the place names the place
+        let of_object = |error| Refused { path: object.to_owned(), error };
+        let at = |error| Refused::of(path, error);
+        let there = fs::metadata(object).map_err(of_object)?;
+        let runs = there.mode() & 0o100 != 0;
+        if there.mode() & 0o222 != 0 || runs != (kind == Kind::Program) {
+            return Ok(None);
+        }
+        let Some((mut sound, _)) = self.sound(object, digest, false).map_err(of_object)? else {
+            return Ok(Some(false));
+        };
+        let mut before = world::Stamp::of(&fs::metadata(object).map_err(of_object)?);
+        if before != sound {
+            let Some((again, _)) = self.sound(object, digest, false).map_err(of_object)? else {
+                return Ok(Some(false));
+            };
+            (sound, before) = (again, world::Stamp::of(&fs::metadata(object).map_err(of_object)?));
+            if before != sound {
+                return Ok(None);
+            }
+        }
+        let from = SystemTime::now();
+        let linked = fs::hard_link(object, path);
+        let to = SystemTime::now();
+        if let Err(error) = linked {
+            return match error.raw_os_error() {
+                Some(libc::EXDEV | libc::EMLINK | libc::EPERM) => Ok(None),
+                _ => Err(at(error)),
+            };
+        }
+        let now = fs::symlink_metadata(path).map_err(at)?;
+        let after = world::Stamp::of(&now);
+        if world::is_named_between(&before, &after, from, to) {
+            self.checked.borrow_mut().insert(digest.to_owned(), (after, now.nlink()));
+            self.named.borrow_mut().push((path.to_owned(), before, after));
+            return Ok(Some(true));
+        }
+        if let Some(checked) = world::check(path, digest).map_err(at)? {
+            self.checked.borrow_mut().insert(digest.to_owned(), checked);
+            return Ok(Some(true));
+        }
+        fs::remove_file(path).map_err(at)?;
+        let place = self.set_aside(object, digest, false);
+        *self.object_damaged.borrow_mut() = Some((object.to_owned(), place));
+        Ok(Some(false))
     }
 
-    fn build(&self, content: &str, path: &Path) -> std::result::Result<bool, Refused> {
+    fn build(&self, content: &str, path: &Path, by_link: bool) -> std::result::Result<bool, Refused> {
         if let Some(to) = world::link_target(content) {
             std::os::unix::fs::symlink(OsStr::from_bytes(&to), path).map_err(|error| Refused::of(path, error))?;
             return Ok(true);
@@ -1462,12 +2341,24 @@ impl Store {
         }
         let at = |error| Refused::of(path, error);
         if kind != Kind::Tree {
-            let same = world::copy(&object, Some(path)).map_err(at)? == digest;
+            if by_link && let Some(linked) = self.link_object(&object, digest, kind, path)? {
+                return Ok(linked);
+            }
+            // A read of the store's object that the system refuses names that object, not the output's place: nothing at
+            // the place keeps the output out
+            let copied = world::copy_into(&object, path).map_err(|error| Refused { path: object.clone(), error })?;
+            let same = copied.map_err(at)? == digest;
             fs::File::open(path).and_then(|file| finish(&file, kind)).map_err(at)?;
+            if !same {
+                let place = self.set_aside(&object, digest, false);
+                *self.object_damaged.borrow_mut() = Some((object, place));
+            }
             return Ok(same);
         }
         let list = fs::read(&object).map_err(|error| Refused { path: object.clone(), error })?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
+            let place = self.set_aside(&object, digest, false);
+            *self.object_damaged.borrow_mut() = Some((object, place));
             return Ok(false);
         };
         fs::create_dir(path).map_err(at)?;
@@ -1476,12 +2367,19 @@ impl Store {
             if let Some(to) = content.strip_prefix(world::LINK) {
                 std::os::unix::fs::symlink(OsStr::from_bytes(to), &below)
                     .map_err(|error| Refused::of(&below, error))?;
-            } else if !self.build(&String::from_utf8_lossy(&content), &below)? {
+            } else if !self.build(&String::from_utf8_lossy(&content), &below, by_link)? {
                 return Ok(false);
             }
         }
         Ok(true)
     }
+}
+
+/// The words for an object of the store that had other bytes than its digest says, at `was`, and is now at `now`: in
+/// `damaged/` of its store, or where it was where it could not go ([`Store::set_aside`]).
+pub fn damaged_line(was: &Path, now: &Path) -> String {
+    let line = format!("the store's file {} has other bytes than it had", was.display());
+    if was == now { line } else { format!("{line}, and goes to {}", now.display()) }
 }
 
 /// Each part of what [`Store::restore`] built beside its place, by its path, with its stamp. `None` where it could not be asked.
@@ -1499,9 +2397,7 @@ pub struct Fill<'f> {
 pub enum Filled {
     /// It is there. Beside it what the system said of it right after it had its name, and whether nobody had changed it by then.
     Came(fs::Metadata, bool),
-    /// The store does not have all of it as it was.
-    Lost,
-    /// Something is at the place, a link is on the way, or the system refused a step.
+    /// Something is at the place, a link is on the way, the system refused a step, or the store does not have all of it as it was.
     Not,
 }
 
@@ -1514,9 +2410,9 @@ fn fill(stores: &[PathBuf], root: &Path, top: &fs::File, file: &Fill<'_>) -> io:
     let dir = links::open_without_links(top, below.parent().unwrap_or(Path::new("")))?;
     let unnamed = open_in(&dir, c".", libc::O_TMPFILE | libc::O_WRONLY)?;
     let object = stores.iter().map(|objects| objects.join(digest)).find(|object| object.exists());
-    let Some(object) = object else { return Ok(Filled::Lost) };
+    let Some(object) = object else { return Ok(Filled::Not) };
     if world::copy_object(&object, &unnamed)? != digest {
-        return Ok(Filled::Lost);
+        return Ok(Filled::Not);
     }
     finish(&unnamed, kind)?;
     let before = world::Stamp::of(&unnamed.metadata()?);
@@ -1647,6 +2543,72 @@ pub struct Collected {
     pub objects: usize,
 }
 
+/// What [`Store::collect_by`] would remove, as [`Store::would_collect`] tells it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WouldGo {
+    /// Files of records that would go with all that is in them, as [`Collected::records`] counts them.
+    pub records: usize,
+    /// Each output that [`Store::outputs_named`] gives now and would not give after the collection: its name, its unit and the
+    /// file of its content. Only records that would go have it.
+    pub outputs: BTreeSet<(String, String, PathBuf)>,
+}
+
+/// What [`Store::give_up`] writes, by plug-in and version, and the names of the records that it gives up.
+type GivenUp = (Vec<(Rc<Maker>, Vec<Record>)>, HashSet<String>);
+
+/// What the caller of [`Store::collect_by`] promises to the records whose maker has its key in [`Maker::by`]: for each text
+/// of the key, how many of the newest records of a unit stay, and since when a unit stays that nobody used. The engine
+/// gives the key no meaning of its own.
+#[derive(Clone, Debug, Default)]
+pub struct Keeps {
+    /// The key.
+    pub key: String,
+    /// Each text with its number and since when ([`Since`]).
+    pub of: HashMap<String, (usize, Since)>,
+}
+
+/// Since when a unit counts as used for a collection ([`Store::collect_by`]): where a file of its records was written or used
+/// at that moment or after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// So long before the clock that the collection reads once it holds the lock of the records: a caller that measured the
+    /// age from its own clock, read earlier, gets a limit that much later.
+    Age(Duration),
+    /// This moment, which the caller read, as it is: the collection reads no clock for it.
+    At(SystemTime),
+}
+
+impl Since {
+    /// The moment, where the collection's own clock says `now`.
+    fn at(self, now: SystemTime) -> SystemTime {
+        match self {
+            Since::Age(age) => now.checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH),
+            Since::At(at) => at,
+        }
+    }
+}
+
+impl From<Duration> for Since {
+    fn from(age: Duration) -> Self {
+        Since::Age(age)
+    }
+}
+
+/// A result that the caller still uses of a unit ([`Store::collect_by`]). The engine gives it no meaning of its own.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Used {
+    /// Some of its outputs, by name, with the content that [`Kept::Path`] says of each. `None`: the caller can't tell which
+    /// result of the unit it uses, so all of the unit stays that can be it.
+    pub outputs: Option<BTreeMap<String, String>>,
+    /// Who uses it: texts of the caller's key ([`Keeps`]). Where no record of the unit has the outputs, or they are `None`,
+    /// each record of the unit stays whose maker says one of these texts, and each one that says none.
+    #[serde(default)]
+    pub by: BTreeSet<String>,
+}
+
+/// The results that the caller still uses, by unit ([`Used`]).
+pub type InUse = HashMap<String, Vec<Used>>;
+
 impl Store {
     /// Removes the files of records that were refused when the store was opened. Another version may have written them.
     pub fn drop_refused(&mut self) -> Result<()> {
@@ -1679,8 +2641,9 @@ impl Store {
     ///   is younger than that, none of the unit's `newest` goes, however old it is. A record was used last when any of its file
     ///   was.
     ///
-    /// Beside these it keeps each record without which nobody knew what a result of the unit left in a project
-    /// ([`keep_who_left_something`]).
+    /// What each record had that goes stays: the places of its files, and where these are not always the same also their digests
+    /// ([`Store::leave_what_they_had`]). Else nobody knew that a unit made a file that still lies in a project, and whoever reads it would be
+    /// kept.
     ///
     /// Units share files. What goes is taken out of a file that another unit keeps too ([`Store::take_out`]).
     ///
@@ -1689,51 +2652,52 @@ impl Store {
     /// * An object that a run writes again just after this looked at its age is removed all the same.
     /// * A record that nobody used for `age` goes also while a run decides by it, because a run marks what it used at its end.
     ///
-    /// So `collect(Duration::ZERO, _)` still empties the store, and a unit that lives keeps the results the caller promised.
+    /// So `collect(Duration::ZERO, _)` still empties the store, also of what results had, and a unit that lives keeps the results the
+    /// caller promised.
     pub fn collect(&mut self, age: Duration, newest: usize) -> Result<Collected> {
+        self.collect_by(age, newest, None, &InUse::new())
+    }
+
+    /// [`Store::collect`], where the caller promises results for each text of one key of [`Maker::by`] by itself
+    /// ([`Keeps`]), and where `since` takes the place of the age: an age as there ([`Since::Age`]), or a moment that the
+    /// caller read ([`Since::At`]), so that a unit used at the start of the oldest run the caller keeps stays, however late
+    /// this reads its clock. A record whose maker has the key is kept by the promise for its text: the newest of its unit,
+    /// plug-in, version and text, and its unit and text used since the promise's [`Since`]. A record with a text that has no
+    /// promise (a maker that the caller does not answer for) is kept as a record without the key while its file was written
+    /// or used within the last day, and goes after that: the caller may not know a maker yet that wrote a moment ago. A
+    /// record without the key is kept by `newest` and `since`, among all records of its unit, plug-in and version, as by
+    /// [`Store::collect`]: so a store of such records alone is collected as there, and later records with the key put them
+    /// out of the newest.
+    ///
+    /// Beside all that, it keeps for each result in `in_use` the newest record of its unit that has those outputs, whatever its
+    /// age and its text. Where two records have them, the older one is not kept by that. Where those that have them are not
+    /// complete, did not end well or were withdrawn, none is kept by that, and an empty map of outputs keeps nothing. Where no
+    /// record of the unit has them, or the caller can't tell which result it uses ([`Used::outputs`] is `None`), nobody knows
+    /// which record it is. Then every record of the unit stays whose maker says one of the texts of [`Used::by`], or no text
+    /// of the key, whatever it is: in doubt, a record stays. An unknown unit keeps nothing.
+    pub fn collect_by(
+        &mut self,
+        since: impl Into<Since>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<Collected> {
+        let since = since.into();
         let dir = self.dir.join("records");
         // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
         let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
-        self.refresh()?;
-        self.take_waiting(true);
-        if let Some(refused) = self.refused.first() {
-            let what = "nothing is removed, because a file cannot be read and may name what is in use";
-            return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
-        }
-        let newest = newest.max(self.most_runs()?);
-        let since = |age| SystemTime::now().checked_sub(age).unwrap_or(SystemTime::UNIX_EPOCH);
-        let oldest = since(age);
-        // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
-        let mut used_at: HashMap<String, SystemTime> = HashMap::new();
-        self.sweep("records", |name, used| {
-            used_at.insert(name.to_owned(), used);
-            false
-        })?;
-        let within = |record: &Record| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
-        let mut goes: HashSet<String> = HashSet::new();
-        for all in self.records.values() {
-            let is_used = all.iter().any(|record| within(record));
-            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
-            for record in all {
-                let ranks = ranks.entry((record.maker.plugin.as_str(), record.maker.version.as_str())).or_default();
-                let is_complete = record.complete == Complete::Yes;
-                if !(is_used && is_complete && ranks.newer_than(record) < newest) {
-                    goes.insert(record.id.clone());
-                }
-            }
-            if is_used {
-                keep_who_left_something(all, &mut goes);
-            }
-        }
+        let now = SystemTime::now();
+        let goes = self.goes(now, since, newest, keeps, in_use, None)?;
+        let oldest = since.at(now);
         let mut named = HashSet::new();
-        for record in self.records.values().flatten().filter(|record| !goes.contains(&record.id)) {
+        for record in self.each_record().filter(|record| !goes.contains(&record.id)) {
             for kept in record.outputs.values() {
                 if let Kept::Path(_, content) = kept {
                     self.name(content, &mut named)?;
                 }
             }
         }
-        let day = since(DAY);
+        let day = Since::Age(DAY).at(now);
         let live_views = self.name_views(&goes, oldest, &mut named)?;
         self.sweep("views", |name, written| !live_views.contains(name) && written < day)?;
         self.sweep("layers", |_, written| written < oldest)?;
@@ -1744,13 +2708,320 @@ impl Store {
                 self.name(&content, &mut named)?;
             }
         }
+        // Who empties the store means all of it. A moment is none that empties it.
+        let is_all = matches!(since, Since::Age(age) if age.is_zero()) && keeps.is_none() && in_use.is_empty();
+        if !is_all {
+            self.leave_what_they_had(&goes)?;
+            // Of a directory that went the list stays that says what was in it. This comes last: where a list is named, all below it is.
+            let left =
+                self.left.iter().flat_map(|one| one.had.values().flatten()).filter_map(|had| had.outputs.as_ref());
+            for kept in left.flat_map(BTreeMap::values) {
+                if let Kept::Path(_, content) = kept {
+                    self.name_lists(content, &mut named)?;
+                }
+            }
+        }
         for part in OLDER_PARTS {
             remove(&self.dir.join(part))?;
         }
         let records = self.take_out(&goes)?;
-        let objects = self.sweep("objects", |name, written| !named.contains(name) && written < day)?;
-        self.sweep("scratch", |_, written| written < day)?;
+        if is_all {
+            remove(&self.dir.join(LEFT))?;
+            self.left.clear();
+        }
+        let objects = self.sweep_shared("objects", |name, written| !named.contains(name) && written < day)?;
+        self.sweep_shared("scratch", |_, written| written < day)?;
         Ok(Collected { records, objects })
+    }
+
+    /// What [`Store::collect_by`] would remove with these, by the same rule, and nothing is removed or written: as many files
+    /// of records as it counts ([`Collected::records`]), and each output that [`Store::outputs_named`] gives now and would not
+    /// give after it. One that shows what a collection would leave reads [`Store::outputs_named`] less these.
+    ///
+    /// Beside a run it has the limits of [`Store::collect_by`]: what a run writes or uses after this looked is not in it.
+    pub fn would_collect(
+        &mut self,
+        since: impl Into<Since>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<WouldGo> {
+        let goes = self.goes(SystemTime::now(), since.into(), newest, keeps, in_use, None)?;
+        let (_, given_up) = self.giving_up(&goes)?;
+        let all = self.each_record();
+        let go: HashSet<&str> = all
+            .filter(|record| goes.contains(&record.id) || given_up.contains(record.first()))
+            .map(|record| record.id.as_str())
+            .collect();
+        // A file goes when all of its records go ([`Store::take_out`])
+        let mut whole: HashMap<&str, bool> = self.files.iter().map(|name| (name.as_str(), true)).collect();
+        for record in self.each_record() {
+            if let Some(all_go) = whole.get_mut(file_of(record)) {
+                *all_go &= go.contains(record.id.as_str());
+            }
+        }
+        let records = whole.values().filter(|all_go| **all_go).count();
+        // As [`Store::outputs_named`] reads them, now and after
+        let given = |after: bool| -> BTreeSet<(&str, &str, &str)> {
+            let good = self.each_record().filter(|record| record.ended == Ended::Done);
+            let good = good.filter(|record| !after || !go.contains(record.id.as_str()));
+            good.flat_map(|record| {
+                record.outputs.iter().filter_map(|(name, kept)| match kept {
+                    Kept::Path(_, content) => Some((name.as_str(), record.unit.as_str(), content.as_str())),
+                    Kept::Text(_) => None,
+                })
+            })
+            .collect()
+        };
+        let outputs = given(false)
+            .difference(&given(true))
+            .filter_map(|(name, unit, content)| Some(((*name).to_owned(), (*unit).to_owned(), self.file(content)?)))
+            .collect();
+        Ok(WouldGo { records, outputs })
+    }
+
+    /// Removes the records of these units beyond the caller's count, by the rule of [`Store::collect_by`] for counts alone, as
+    /// a run's end does for the units that it wrote: so the store holds what the caller promised and no more between two
+    /// collections, at the cost of those units alone. Here no unit goes for its age, no record of another unit goes, nor one
+    /// whose text of the key the caller makes no promise for (another project's), nor, where the caller gives a key, one
+    /// without it, and no object goes: a collection removes those that nothing names any more. A record that `in_use` names
+    /// stays. What the records that go had in a project is written to `left` before the first of them goes, by the function
+    /// that [`Store::collect_by`] uses ([`Store::leave_what_they_had`]), so that a unit that reads a file one of them left
+    /// starts as it does after a collection. How many files of records went whole.
+    ///
+    /// Beside a run it has the limits of [`Store::collect_by`]: a record beyond the count that another run decides by goes all
+    /// the same, which costs that run one more run of the unit.
+    pub fn prune(
+        &mut self,
+        units: &HashSet<String>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+    ) -> Result<usize> {
+        self.prune_with(units, newest, keeps, in_use, |_| ())
+    }
+
+    /// [`Store::prune`], which calls `between` with the store's directory where what the records that go had is in `left` and
+    /// none of them went yet: so a test can read the store at that seam too.
+    #[doc(hidden)]
+    pub fn prune_with(
+        &mut self,
+        units: &HashSet<String>,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+        between: impl FnOnce(&Path),
+    ) -> Result<usize> {
+        let dir = self.dir.join("records");
+        // Who takes records out goes by what is there, and nobody else does it meanwhile ([`Store::take_out`]).
+        let _lock = fs::File::open(&dir).and_then(|dir| dir.lock().map(|()| dir)).on(dir.display())?;
+        // Each record counts as used, so that only the counts decide
+        let always = Since::At(SystemTime::UNIX_EPOCH);
+        let keeps = keeps.map(|keeps| Keeps {
+            key: keeps.key.clone(),
+            of: keeps.of.iter().map(|(text, (newest, _))| (text.clone(), (*newest, always))).collect(),
+        });
+        let mut goes = self.goes(SystemTime::now(), always, newest, keeps.as_ref(), in_use, Some(units))?;
+        if let Some(keeps) = &keeps {
+            let own =
+                |record: &&Rc<Record>| text_of(record, Some(keeps)).is_some_and(|text| keeps.of.contains_key(text));
+            let of_units =
+                self.by_unit.iter().filter(|(unit, _)| units.contains(*unit)).flat_map(|(_, of_unit)| of_unit.whole());
+            let mine: HashSet<&str> = of_units.filter(own).map(|record| record.id.as_str()).collect();
+            goes.retain(|id| mine.contains(id.as_str()));
+        }
+        if !goes.is_empty() {
+            self.leave_what_they_had(&goes)?;
+        }
+        between(&self.dir);
+        self.take_out(&goes)
+    }
+
+    /// The names of the records that [`Store::collect_by`] removes by its rule, before [`Store::give_up`] adds those that go with
+    /// them. Nothing is removed or written here. Where a file was refused, it refuses, because nobody knows what that names.
+    fn goes(
+        &mut self,
+        now: SystemTime,
+        since: Since,
+        newest: usize,
+        keeps: Option<&Keeps>,
+        in_use: &InUse,
+        units: Option<&HashSet<String>>,
+    ) -> Result<HashSet<String>> {
+        self.refresh()?;
+        self.take_waiting(true);
+        if let Some(refused) = self.refused.first() {
+            let what = "nothing is removed, because a file cannot be read and may name what is in use";
+            return Err(Error::new(format!("{what}; --drop-refused removes that file: {refused}")));
+        }
+        let most = self.most_runs()?;
+        let newest = newest.max(most);
+        let oldest = since.at(now);
+        let a_day_ago = Since::Age(DAY).at(now);
+        // When each file of records was last written or used. Nothing is removed here: the two rules below read it.
+        let mut used_at: HashMap<String, SystemTime> = HashMap::new();
+        self.sweep("records", |name, used| {
+            used_at.insert(name.to_owned(), used);
+            false
+        })?;
+        let used_since =
+            |record: &Record, oldest: SystemTime| used_at.get(file_of(record)).is_none_or(|used| *used >= oldest);
+        // What the caller promised to the records of a text: how many of the newest, and since when one has to be used.
+        let promised = |text: &str| {
+            let (newest, since) = *keeps?.of.get(text)?;
+            Some((newest.max(most), since.at(now)))
+        };
+        let withdrawn = self.withdrawn()?;
+        let mut goes: HashSet<String> = HashSet::new();
+        let named = |unit: &String| units.is_none_or(|units| units.contains(unit));
+        for (unit, all) in
+            self.by_unit.iter().filter(|(unit, _)| named(unit)).map(|(unit, of_unit)| (unit, of_unit.whole()))
+        {
+            let is_used = all.iter().any(|record| used_since(record, oldest));
+            let mut used_of: HashSet<&str> = HashSet::new();
+            for record in all {
+                let text =
+                    text_of(record, keeps).filter(|text| promised(text).is_some_and(|(_, at)| used_since(record, at)));
+                if let Some(text) = text {
+                    used_of.insert(text);
+                }
+            }
+            let mut ranks: HashMap<(&str, &str), Ranks> = HashMap::new();
+            let mut ranks_of: HashMap<(&str, &str, &str), Ranks> = HashMap::new();
+            for record in all {
+                let (plugin, version) = (record.maker.plugin.as_str(), record.maker.version.as_str());
+                let stays = record.complete == Complete::Yes && {
+                    let newer = ranks.entry((plugin, version)).or_default().newer_than(record);
+                    match text_of(record, keeps) {
+                        None => is_used && newer < newest,
+                        Some(text) => match promised(text) {
+                            Some((most, _)) => {
+                                let newer = ranks_of.entry((plugin, version, text)).or_default().newer_than(record);
+                                used_of.contains(text) && newer < most
+                            }
+                            // In doubt for a day, as without the key
+                            None => used_since(record, a_day_ago) && is_used && newer < newest,
+                        },
+                    }
+                };
+                if !stays {
+                    goes.insert(record.id.clone());
+                }
+            }
+            for used in in_use.get(unit).into_iter().flatten() {
+                let found = match &used.outputs {
+                    Some(outputs) if outputs.is_empty() => continue,
+                    Some(outputs) => {
+                        let has = |record: &Record| {
+                            outputs.iter().all(|(name, content)| {
+                                matches!(record.outputs.get(name), Some(Kept::Path(_, its)) if its == content)
+                            })
+                        };
+                        let is_good = |record: &&Rc<Record>| {
+                            record.complete == Complete::Yes
+                                && record.ended == Ended::Done
+                                && !withdrawn.records.contains_key(record.first())
+                        };
+                        let with_them: Vec<&Rc<Record>> = all.iter().filter(|record| has(record)).collect();
+                        match with_them.iter().copied().find(is_good) {
+                            Some(record) => Some(vec![record]),
+                            // A record that has them and may not be used is the one in use all the same: nothing else stays
+                            None if !with_them.is_empty() => Some(Vec::new()),
+                            None => None,
+                        }
+                    }
+                    None => None,
+                };
+                // In doubt, all that can be the result in use stays
+                let stays = found.unwrap_or_else(|| {
+                    let is_of = |record: &&Rc<Record>| text_of(record, keeps).is_none_or(|text| used.by.contains(text));
+                    all.iter().filter(is_of).collect()
+                });
+                for record in stays {
+                    goes.remove(&record.id);
+                }
+            }
+        }
+        Ok(goes)
+    }
+
+    /// Leaves what each of these records had that go: which files, at which places and with which contents, and none of its answers and of
+    /// what was in the files. A unit makes a file and can write elsewhere in a later run. Then only its earlier results say that nobody
+    /// made the file that still lies in a project, and a unit that reads it must not be kept
+    /// ([`Engine::note_left`](crate::engine::Engine::note_left)). So what goes can lead to one more run, and never to a unit that is kept.
+    ///
+    /// It does not grow with the number of results that go. Of those of a unit with the same places the contents of the latest stay
+    /// ([`LEFT_OF_EACH`]), and of the ones before only the places: whatever lies there counts as left then, and is not taken away. Nearly
+    /// all results of a unit have the same places, and of these only that stays, as one short entry for the unit. All this goes when the
+    /// whole store is emptied, and not before: a file can lie in a project for years, and nobody knows all projects with this store.
+    ///
+    /// It is on the disk before the first record goes, and one who reads the store reads the records first ([`Store::read_left`]).
+    fn leave_what_they_had(&mut self, goes: &HashSet<String>) -> Result<()> {
+        let mut left: BTreeMap<String, Vec<Had>> = BTreeMap::new();
+        for unit in self.units().collect::<BTreeSet<_>>() {
+            let all = self.all(unit);
+            let before = self.left.iter().filter(|one| one.dir == self.dir);
+            let before: Vec<&Had> = before.flat_map(|one| one.had.get(unit).into_iter().flatten()).collect();
+            if before.is_empty() && !all.iter().any(|record| goes.contains(&record.id)) {
+                continue;
+            }
+            let (go, stay): (Vec<_>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
+            // A run that failed and has nothing says nothing.
+            let says = |record: &&Rc<Record>| record.ended == Ended::Done || !places_of(&record.outputs).is_empty();
+            let mut had: Vec<(Option<Rc<Maker>>, u64, Outputs)> = go
+                .into_iter()
+                .filter(says)
+                .map(|record| (Some(record.maker.clone()), record.at_ms, files_of(&record.outputs)))
+                .collect();
+            for one in before {
+                let outputs = match &one.outputs {
+                    Some(outputs) => vec![outputs.clone()],
+                    None => all.iter().map(|record| places_of(&record.outputs)).collect(),
+                };
+                had.extend(outputs.into_iter().map(|outputs| (one.maker.clone(), one.at_ms, outputs)));
+            }
+            let stay: HashSet<_> = stay.into_iter().map(|record| places_of(&record.outputs)).collect();
+            let places: HashSet<_> =
+                had.iter().map(|(.., outputs)| places_of(outputs)).chain(stay.iter().cloned()).collect();
+            // One that had nothing says something only beside one that had a file.
+            if places.iter().all(BTreeMap::is_empty) {
+                continue;
+            }
+            // The latest come first, and of two that are equal the earlier time says more of whose it is.
+            had.sort_by_key(|(_, at_ms, _)| std::cmp::Reverse(*at_ms));
+            let mut known: HashMap<Outputs, HashSet<Outputs>> = HashMap::new();
+            let mut makers: HashSet<Rc<Maker>> = HashSet::new();
+            let mut found: Vec<Had> = Vec::new();
+            for (mut maker, at_ms, mut outputs) in had {
+                let at = places_of(&outputs);
+                let of_these = known.entry(at.clone()).or_default();
+                let is_one_more = !of_these.contains(&outputs) && of_these.len() == LEFT_OF_EACH;
+                if places.len() == 1 || outputs == at || is_one_more {
+                    outputs = at;
+                    // Whoever comes before these can be anybody.
+                    maker = maker.filter(|one| {
+                        makers.contains(one) || makers.len() < LEFT_OF_EACH && makers.insert(one.clone())
+                    });
+                } else {
+                    of_these.insert(outputs.clone());
+                }
+                let outputs = Some(outputs).filter(|outputs| places.len() > 1 || !stay.contains(outputs));
+                match found.iter_mut().find(|one| one.maker == maker && one.outputs == outputs) {
+                    Some(one) => one.at_ms = at_ms,
+                    None => found.push(Had { maker, at_ms, outputs }),
+                }
+            }
+            left.insert(unit.clone(), found);
+        }
+        if left.is_empty() && !self.left.iter().any(|one| one.dir == self.dir) {
+            return Ok(());
+        }
+        let (path, scratch, bytes) = (self.dir.join(LEFT), self.scratch(), file::write_left(&left));
+        let write = |mut to: fs::File| to.write_all(&bytes).and_then(|()| to.sync_all());
+        fs::File::create(&scratch).and_then(write).on(scratch.display())?;
+        fs::rename(&scratch, &path).on(path.display())?;
+        fs::File::open(&self.dir).and_then(|dir| dir.sync_all()).on(self.dir.display())?;
+        self.read_left(&self.dir.clone())
     }
 
     /// Removes the records with these names. A file goes when none of its records stays. Else those that stay are written into a
@@ -1767,12 +3038,12 @@ impl Store {
         let goes = &self.give_up(goes)?;
         let mut files: HashMap<String, Vec<Rc<Record>>> =
             self.files.iter().map(|name| (name.clone(), Vec::new())).collect();
-        for record in self.records.values().flatten() {
+        for record in self.each_record() {
             files.entry(file_of(record).to_owned()).and_modify(|all| all.push(record.clone()));
         }
         let mut files: Vec<(String, Vec<Rc<Record>>)> = files.into_iter().collect();
         files.sort_by_key(|(name, all)| (all.first().map(|record| record.at_ms), name.clone()));
-        let all = self.records.values().flatten();
+        let all = self.each_record();
         let first: HashSet<String> =
             all.filter(|record| goes.contains(&record.id)).map(|record| record.first().to_owned()).collect();
         let mut count = 0;
@@ -1783,7 +3054,10 @@ impl Store {
                 continue;
             }
             for record in go.iter().chain(&stay) {
-                self.records.entry(record.unit.clone()).and_modify(|all| all.retain(|one| one.id != record.id));
+                if let Some(of_unit) = self.by_unit.get_mut(&record.unit) {
+                    of_unit.all.retain(|one| one.id != record.id);
+                    of_unit.changed();
+                }
             }
             count += usize::from(stay.is_empty() && there.contains(&name));
             if !stay.is_empty() {
@@ -1794,19 +3068,44 @@ impl Store {
             self.files.remove(&name);
             self.stated_again.remove(&name);
         }
-        self.records.retain(|_, all| !all.is_empty());
+        self.by_unit.retain(|_, of_unit| !of_unit.all.is_empty());
         Ok(count)
     }
 
+    /// Names the list of this directory and those of the ones in it, and none of the files.
+    fn name_lists(&self, content: &str, named: &mut HashSet<String>) -> Result<()> {
+        let (kind, digest) = world::kind_of(content);
+        if kind != Kind::Tree || world::is_any(content) || !named.insert(digest.to_owned()) {
+            return Ok(());
+        }
+        let list = match fs::read(self.object(digest)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            list => list.on(self.object(digest).display())?,
+        };
+        let entries = world::read_list(&list).unwrap_or_default();
+        entries.into_iter().try_for_each(|(_, content)| self.name_lists(&String::from_utf8_lossy(&content), named))
+    }
+
     /// Says of the records of a unit that go that they may miss something, where one of them could hold with another one gone and
-    /// does not now ([`Store::holds_without_one`]), or could be put back beside a file of which nobody knows any more
-    /// ([`leaves_something`]). It is written first, in one file for each plug-in and version, which comes at
+    /// does not now ([`Store::holds_without_one`]). It is written first, in one file for each plug-in and version, which comes at
     /// once and goes last: from then on none of these records holds, and none counts as a run. Gives the names of the records
     /// that go now.
     fn give_up(&mut self, goes: &HashSet<String>) -> Result<HashSet<String>> {
+        let (of_maker, given_up) = self.giving_up(goes)?;
+        for (maker, records) in of_maker {
+            self.write(&maker, records)?;
+        }
+        let all = self.each_record();
+        let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
+        Ok(go.map(|record| record.id.clone()).collect())
+    }
+
+    /// What [`Store::give_up`] writes, by plug-in and version, and the names of the records that it gives up, which go with
+    /// all that states them anew. Nothing is written here.
+    fn giving_up(&self, goes: &HashSet<String>) -> Result<GivenUp> {
         let runs = self.most_runs()?;
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
-        for all in self.records.values() {
+        for all in self.by_unit.values().map(OfUnit::whole) {
             let mut makers: HashMap<(&str, &str), (Ranks, Vec<Ranked>)> = HashMap::new();
             for record in all.iter().filter(|record| record.complete == Complete::Yes) {
                 let of_these = (record.maker.plugin.as_str(), record.maker.version.as_str());
@@ -1817,13 +3116,12 @@ impl Store {
                 }
             }
             let go = makers.into_values().map(|(_, go)| go);
-            let go = go.filter(|go| self.holds_without_one(go, runs) || leaves_something(all, goes, go));
+            let go = go.filter(|go| self.holds_without_one(go, runs));
             for (_, record) in go.flatten() {
-                let why = "it is taken out of the store with others of its unit";
                 let given_up = Record {
                     id: String::new(),
                     of: Some(record.first().to_owned()),
-                    complete: Complete::No(why.into()),
+                    complete: Complete::No(GIVEN_UP.into()),
                     notes: record.notes[..1].to_vec(),
                     carried: Vec::new(),
                     sees: None,
@@ -1837,12 +3135,7 @@ impl Store {
         }
         let given_up: HashSet<String> =
             of_maker.iter().flat_map(|(_, all)| all).filter_map(|one| one.of.clone()).collect();
-        for (maker, records) in of_maker {
-            self.write(&maker, records)?;
-        }
-        let all = self.records.values().flatten();
-        let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
-        Ok(go.map(|record| record.id.clone()).collect())
+        Ok((of_maker, given_up))
     }
 
     /// Whether one of these records of a unit, which all go, the oldest first, can hold on the way and did not before, where
@@ -1930,7 +3223,7 @@ impl Store {
         oldest: SystemTime,
         named: &mut HashSet<String>,
     ) -> Result<HashSet<String>> {
-        let records = self.records.values().flatten().filter(|record| !goes.contains(&record.id));
+        let records = self.each_record().filter(|record| !goes.contains(&record.id));
         let sees: Vec<Sees> = records.filter_map(|record| record.sees.clone()).collect();
         named.extend(sees.iter().filter_map(|sees| sees.keys.clone()));
         let mut open: Vec<Digest> = sees.into_iter().map(|sees| sees.view).collect();
@@ -1989,12 +3282,26 @@ impl Store {
         Ok(())
     }
 
-    fn sweep(&self, part: &str, mut goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+    fn sweep(&self, part: &str, goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+        self.sweep_by(part, fs::Metadata::modified, goes)
+    }
+
+    /// As [`Store::sweep`], for `objects` and `scratch`, where a file can be one that the host has too ([`written_or_named`]).
+    fn sweep_shared(&self, part: &str, goes: impl FnMut(&str, SystemTime) -> bool) -> Result<usize> {
+        self.sweep_by(part, written_or_named, goes)
+    }
+
+    fn sweep_by(
+        &self,
+        part: &str,
+        age: fn(&fs::Metadata) -> io::Result<SystemTime>,
+        mut goes: impl FnMut(&str, SystemTime) -> bool,
+    ) -> Result<usize> {
         let dir = self.dir.join(part);
         let mut count = 0;
         for entry in fs::read_dir(&dir).on(dir.display())? {
             let entry = entry.on(dir.display())?;
-            let written = match entry.metadata().and_then(|there| there.modified()) {
+            let written = match entry.metadata().and_then(|there| age(&there)) {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 written => written.on(entry.path().display())?,
             };
@@ -2005,6 +3312,21 @@ impl Store {
         }
         Ok(count)
     }
+}
+
+/// When a file of `objects` or `scratch` was written, for its age: the later of its time of a modification and its time of a
+/// change where it has other names. A run that keeps a host's file as the object ([`Store::put_beside`]) gives it a name here,
+/// which moves only its time of a change, however long ago the host wrote it, and names it in a record only later. A file of
+/// the store's own has one name, and its time of a modification says when the store wrote it, also in a store that was copied
+/// with its times. Another name or a change of its mode only makes a file younger: it goes later, never earlier.
+fn written_or_named(there: &fs::Metadata) -> io::Result<SystemTime> {
+    let written = there.modified()?;
+    if there.nlink() < 2 {
+        return Ok(written);
+    }
+    let seconds = u64::try_from(there.ctime()).unwrap_or(0);
+    let changed = SystemTime::UNIX_EPOCH + Duration::new(seconds, u32::try_from(there.ctime_nsec()).unwrap_or(0));
+    Ok(written.max(changed))
 }
 
 /// A thread is not started for fewer files than these: that costs about as much as to read two.
@@ -2031,7 +3353,12 @@ fn on_threads<T: Send>(names: &[String], read: impl Fn(&String) -> T + Sync) -> 
 
 /// The name of the file that has a record.
 fn file_of(record: &Record) -> &str {
-    record.id.split(':').next().unwrap_or_default()
+    file_of_id(&record.id)
+}
+
+/// The name of the file that has the record of this name.
+fn file_of_id(id: &str) -> &str {
+    id.split(':').next().unwrap_or_default()
 }
 
 /// Its place in that file.
@@ -2076,97 +3403,31 @@ impl Ranks {
 /// that it states ([`Record::first`]), then its own name. A file that is written anew keeps the time and the record of the run
 /// of each record in it, and so its place among records of the same millisecond, which two engines at once can write. The own
 /// name decides only between two statements of one record.
-fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
-    (record.at_ms, name_and_place(record.first()), name_and_place(&record.id))
+fn order<'r>(at_ms: u64, first: &'r str, id: &'r str) -> (u64, (&'r str, usize), (&'r str, usize)) {
+    (at_ms, name_and_place(first), name_and_place(id))
 }
 
-/// A place in a project, and the path below it.
-type At<'r> = (&'r str, &'r str);
+/// The files among these outputs.
+fn files_of(outputs: &BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
+    outputs
+        .iter()
+        .filter(|(_, kept)| matches!(kept, Kept::Path(..)))
+        .map(|(name, kept)| (name.clone(), kept.clone()))
+        .collect()
+}
 
-/// Where each output of this record is, what it has there, and whether that is a directory.
-fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
-    let place = |kept: &'r Kept| match kept {
-        Kept::Path(at, content) => {
-            Some(((at.place.as_str(), at.path.as_str()), (content.as_str(), world::kind_of(content).0 == Kind::Tree)))
-        }
+/// The places of these outputs, each with a content of which nobody knows what it was.
+fn places_of(outputs: &BTreeMap<String, Kept>) -> BTreeMap<String, Kept> {
+    let place = |(name, kept): (&String, &Kept)| match kept {
+        Kept::Path(path, content) => Some((name.clone(), Kept::Path(path.clone(), world::any_of(content)))),
         Kept::Text(_) => None,
     };
-    record.outputs.values().filter_map(place).collect()
+    outputs.iter().filter_map(place).collect()
 }
 
-/// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
-///
-/// Where a result is put back, the engine takes away what others left, or says that it was left, so that nobody is kept who looks
-/// there. It knows that from their records alone, whether they are complete or not, and only of what is as one of them had it: a file
-/// or a directory at a place where this result has nothing, and a directory at the place of an output that is none in this result,
-/// without which it could not be put back at all. So a record stays where one of those that stay would need to know what it left,
-/// and none of them has the same content there. One that stays by this counts with the others then, so this goes on until none is
-/// found. Where all results of a unit have files at the same places, whichever is put back writes over the other one, and none
-/// stays by this. Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can
-/// have other places.
-///
-/// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
-/// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
-/// until then.
-fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
-    let all: Vec<_> = all.iter().map(|record| (record.id.as_str(), places_of(record))).collect();
-    // Of those that stay: how many have each place, where one has something else than a directory, and what they have there.
-    let mut there: HashMap<At, usize> = HashMap::new();
-    let mut no_dirs: HashSet<At> = HashSet::new();
-    let mut said: HashSet<(At, &str)> = HashSet::new();
-    let mut new: Vec<_> = all.iter().filter(|(name, _)| !goes.contains(*name)).collect();
-    let mut count = 0;
-    loop {
-        for (_, places) in new {
-            count += 1;
-            for (at, (content, is_dir)) in places {
-                *there.entry(*at).or_default() += 1;
-                said.insert((*at, content));
-                if !is_dir {
-                    no_dirs.insert(*at);
-                }
-            }
-        }
-        let is_needed = |at: &At, is_dir: bool| {
-            is_dir && no_dirs.contains(at) || there.get(at).is_none_or(|records| *records < count)
-        };
-        let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
-            let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
-                is_needed(at, *is_dir) && !said.contains(&(*at, *content))
-            };
-            goes.contains(*name) && places.iter().any(says)
-        };
-        let Some(one) = all.iter().find(says_alone) else { return };
-        goes.remove(one.0);
-        new = vec![one];
-    }
-}
-
-/// Whether one of these records, which are complete and go, could be put back on the way when nobody knows any more what
-/// another result of the unit left, or could not be for that ([`keep_who_left_something`]). `all` are those of the unit, and
-/// the oldest go first.
-fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -> bool {
-    let (going, staying): (Vec<&Rc<Record>>, Vec<_>) = all.iter().partition(|record| goes.contains(&record.id));
-    let staying = staying.into_iter().flat_map(|record| places_of(record));
-    let known: HashSet<(At, &str)> = staying.map(|(at, (content, _))| (at, content)).collect();
-    // Each place of which something goes that no other record says, with whether that is a directory, and since when.
-    let mut open: HashMap<(At, bool), u64> = HashMap::new();
-    for record in going {
-        for (at, (content, is_dir)) in places_of(record) {
-            if !known.contains(&(at, content)) {
-                let since = open.entry((at, is_dir)).or_insert(record.at_ms);
-                *since = record.at_ms.min(*since);
-            }
-        }
-    }
-    go.iter().any(|(_, record)| {
-        let own = places_of(record);
-        let needs = |at: &At, is_dir: bool| match own.get(at) {
-            None => true,
-            Some((_, has_dir)) => is_dir && !has_dir,
-        };
-        open.iter().any(|((at, is_dir), since)| *since <= record.at_ms && needs(at, *is_dir))
-    })
+/// The text of the caller's key in the maker of a record ([`Keeps`]), where both are there.
+fn text_of<'r>(record: &'r Record, keeps: Option<&Keeps>) -> Option<&'r str> {
+    keeps.and_then(|keeps| record.maker.by.get(&keeps.key)).map(String::as_str)
 }
 
 /// Where the layers of a version of a plug-in are.
@@ -2178,6 +3439,9 @@ fn layers_of(maker: &Maker) -> String {
 fn for_version(kind: &str, maker: &Maker) -> String {
     format!("{kind}-{}", world::digest(format!("{}\0{}", maker.plugin, maker.version).as_bytes()))
 }
+
+/// The file of a store with what results had whose records a collection took out ([`Store::leave_what_they_had`]).
+const LEFT: &str = "left";
 
 /// The file of a store with the time of its last record. Who writes records has it locked meanwhile.
 const LAST_TIME: &str = "last-time";

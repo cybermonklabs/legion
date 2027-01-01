@@ -2,6 +2,7 @@
 
 use crate::decide::holds;
 use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
+use crate::left::Marks;
 use crate::message::{Answer, Asker, Complete, Fact, Full, Given, Handed, Kept, Question};
 use crate::place::{Below, Search};
 use crate::plugin::Plugin;
@@ -9,7 +10,7 @@ use crate::store::{Maker, Store, output};
 use crate::world::{Moment, Since, Ways, World, digest};
 use crate::{Error, Result};
 use serde_json::Value;
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::SystemTime;
@@ -55,6 +56,34 @@ pub struct Grounds<'t> {
     facts: Option<&'t Facts>,
     /// The questions that rest on it nowhere and are not it.
     without: Set<QuestionNo>,
+}
+
+/// The highest number that `own` gives for this question or for one to which `below` leads from it. `known` keeps what each question
+/// came to, for the next call with the same two. One that leads to itself comes to the highest number that there is.
+pub fn highest(
+    first: QuestionNo,
+    known: &mut Map<QuestionNo, usize>,
+    mut own: impl FnMut(QuestionNo) -> usize,
+    below: impl Fn(QuestionNo, &mut Vec<QuestionNo>),
+) -> usize {
+    let (mut open, mut under) = (vec![(first, false)], Vec::new());
+    while let Some((question, has_all_below)) = open.pop() {
+        if !has_all_below && known.contains_key(&question) {
+            continue;
+        }
+        under.clear();
+        below(question, &mut under);
+        if has_all_below {
+            let highest = under.iter().filter_map(|one| known.get(one).copied()).chain([own(question)]).max();
+            known.insert(question, highest.unwrap_or(usize::MAX));
+        } else {
+            // Until it has its own number.
+            known.insert(question, usize::MAX);
+            open.push((question, true));
+            open.extend(under.iter().map(|one| (*one, false)));
+        }
+    }
+    known.get(&first).copied().unwrap_or(usize::MAX)
 }
 
 impl Grounds<'_> {
@@ -107,6 +136,8 @@ pub struct Settled {
     pub at: Option<Moment>,
     /// The outputs.
     pub outputs: BTreeMap<String, Kept>,
+    /// What those can be, once somebody asks where a file of another result is ([`Marks`]).
+    pub marks: OnceCell<Marks>,
 }
 
 /// What a plug-in wants back with an answer.
@@ -170,6 +201,16 @@ pub struct Today {
     unlayered: Map<Key, Set<QuestionNo>>,
     /// The answers of this run of which the plug-in does not say all on which they rest.
     partly: Set<Key>,
+    /// Whether a layer was found in this run ([`Today::has_learned`]).
+    has_learned: bool,
+    /// The rights on which an answer of the plug-in in this attempt rests, and at which the engine looked only after that
+    /// answer came. The plug-in may have seen another right than the engine then did: one that went between the two looks,
+    /// with something written after it, shows the same answer at both of the engine's looks and times that say nothing but
+    /// a write. So only the times of what such a right is about say whether it is the same ([`since_of`]), and where they
+    /// moved the decision gets its one more attempt, in which the looks that are kept come before the plug-in's. Where looks
+    /// are not kept from one attempt to the next, as for a host while units of others run, that attempt looks after the
+    /// plug-in again, so a unit whose right only had content written to it runs: a needless start, never a wrong keep.
+    late: Set<QuestionNo>,
 }
 
 /// An answer of a layer that holds, to which the plug-in has another one.
@@ -232,6 +273,11 @@ impl Today {
         Ok(Self { layers, askers, ..Self::default() })
     }
 
+    /// Whether the plug-in said in this run on what an answer rests, so that more is known of that than when the run began.
+    pub fn has_learned(&self) -> bool {
+        self.has_learned
+    }
+
     /// Keeps the layers in the store, but none that rests on the load of the project, by itself or through another layer:
     /// what the load read is known only at the end of a run, and nothing keeps it for the next one (contract, draft 34). In
     /// this run such a layer still serves, as the answer to the load stays the same in it.
@@ -284,7 +330,15 @@ impl Today {
         self.ended = ended;
         self.found = Map::default();
         self.given = Set::default();
+        self.late = Set::default();
         self.began = Some(now);
+    }
+
+    /// Forgets what the plug-in and a host said in this attempt, and keeps what the engine itself found. What is asked again then
+    /// comes in one request, so no answer of an earlier request stands beside one of a later request in one decision.
+    pub fn forget_said(&mut self, facts: &Facts) {
+        self.found.retain(|(_, question), _| World::answers(facts.questions.get(*question)));
+        self.given = Set::default();
     }
 
     /// Which changes count for nothing among the answers of this attempt. A unit can end between two of them.
@@ -343,11 +397,15 @@ impl Today {
             // that sees the list, the engine looks at once for all units (`Engine::look_at_seen`).
             Question::View(_) if from.lists.contains_key(&key.1) => Since::Same,
             Question::MayKeep(_) | Question::Made(()) | Question::View(_) => Since::CannotTell,
-            _ => match from.world.since(question, moment, is_known && self.is_steady(key.1)) {
-                Since::Same => Since::Same,
-                _ if made == Made::All && from.is_made(question) => Since::Same,
-                is => is,
-            },
+            _ => {
+                let then = self.for_all(key.1).map(|found| &found.answer);
+                let is_late = self.late.contains(&key.1);
+                match since_of(from, question, then, moment, is_known && self.is_steady(key.1), is_late) {
+                    Since::Same => Since::Same,
+                    _ if made == Made::All && from.is_made(question) => Since::Same,
+                    is => is,
+                }
+            }
         };
         seen.insert(key, is);
         is
@@ -359,7 +417,8 @@ impl Today {
     /// What the engine answers itself is read again, and only another answer counts: a new stamp with the same content,
     /// kind, mode and target is no change, as when another environment hard-links the same file (contract, draft 29). An
     /// answer of the plug-in that rests on a file that changed since the attempt began still counts as changed: the plug-in
-    /// may have read other content than the engine did, and nobody can compare that.
+    /// may have read other content than the engine did, and nobody can compare that. A right is no content: what rests on
+    /// one counts as changed only where the right does ([`since_of`]).
     ///
     /// Where looks are kept, what the engine found with them is the answer of the look, and is not asked again.
     pub fn changed(&self, from: &Sources) -> Set<Key> {
@@ -372,7 +431,12 @@ impl Today {
                 if !is_same {
                     other.insert(*key);
                 }
-                seen.insert(*key, if is_same { from.world.since(question, began, true) } else { Since::Changed });
+                let since = if is_same {
+                    since_of(from, question, Some(&self.found[key].answer), began, true, self.late.contains(&key.1))
+                } else {
+                    Since::Changed
+                };
+                seen.insert(*key, since);
             }
         }
         let changed = |key: &&Key| {
@@ -557,6 +621,11 @@ impl Today {
     pub fn is_grounded(&self, asker: Option<AskerNo>, question: QuestionNo) -> bool {
         self.layers_of(asker, question).any(|layer| !layer.found.by_asker)
             || self.unlayered.contains_key(&(asker, question)) && !self.partly.contains(&(asker, question))
+    }
+
+    /// Whether an answer that is known now for this asker, whoever else asks, is another one than this.
+    pub fn is_another(&self, asker: Option<AskerNo>, question: QuestionNo, answer: &Answer) -> bool {
+        self.layers_of(asker, question).any(|layer| !layer.found.by_asker && layer.found.answer != *answer)
     }
 
     /// The answer for this asker. What nobody found is not known.
@@ -810,6 +879,15 @@ impl Today {
                     let rests_on: Vec<QuestionNo> = rests_on.map(number).collect();
                     if is_complete {
                         self.partly.remove(&key);
+                        // A right that the engine has not looked at yet, it looks at after this answer came
+                        for &rest in &rests_on {
+                            if matches!(from.store.facts.questions.get(rest), Question::May(..))
+                                && self.for_all(rest).is_none()
+                                && !self.found.contains_key(&(asker, rest))
+                            {
+                                self.late.insert(rest);
+                            }
+                        }
                         found.under = Some(rests_on.iter().copied().collect());
                         below.extend(&rests_on);
                         layers.push((key, found, rests_on, is_layer));
@@ -918,7 +996,8 @@ impl Today {
                 steady = steady && answer != Answer::Unknown && since == Some(Since::Same);
                 notes.push(from.store.facts.notes.number(Note { question: rest, answer, for_all: None }));
             }
-            if !(steady && is_layer) && !rests_on.is_empty() {
+            // A steady one that rests on nothing is noted too: then that is known.
+            if !is_layer && steady || !steady && !rests_on.is_empty() {
                 self.unlayered.entry(key).or_default().extend(rests_on);
             }
             if !steady {
@@ -931,6 +1010,7 @@ impl Today {
                 continue;
             }
             self.layers.insert(key, Layer { found, notes });
+            self.has_learned = true;
         }
     }
 
@@ -963,6 +1043,30 @@ impl Sources<'_> {
         let question = self.world.question(output, content);
         matches!(self.world.has(output, content), Ok(true))
             && unit.at.is_some_and(|at| self.world.since(&question, at, true) == Since::Same)
+    }
+}
+
+/// How an answer of the engine's own is since a moment, `then` being the answer of its look, where `is_known` says that this
+/// answer was looked up at that moment and is the same now ([`World::since`]). The kernel answers a right from the mode,
+/// owner and access list of what it is about, not from its times, so somebody who writes to a file leaves its rights as
+/// they were: where its times moved, the right is looked at once more, and only another answer counts
+/// ([`World::right_since`]). Rights are asked of each unit's record, and of what the plug-in answers about them, and this
+/// is so for both, but for a right that is `late` ([`Today::late`]): the engine's look at it came after the plug-in's, so
+/// its answer says nothing of what the plug-in saw, and only the times count.
+fn since_of(
+    from: &Sources,
+    question: &Question,
+    then: Option<&Answer>,
+    moment: Moment,
+    is_known: bool,
+    is_late: bool,
+) -> Since {
+    match (question, then) {
+        (Question::May(..), Some(then)) if !is_late => match from.world.since(question, moment, false) {
+            Since::Same => Since::Same,
+            _ => from.world.right_since(question, then, moment),
+        },
+        _ => from.world.since(question, moment, is_known && !is_late),
     }
 }
 
@@ -1306,5 +1410,30 @@ mod tests {
         assert_eq!(have, [true, true, true, true, false, false, false]);
         let of_none = looked.borrow().iter().filter(|question| **question > 4).count();
         assert_eq!(of_none, 2, "{looked:?}");
+    }
+
+    /// `1` leads to `2` and `3`, and both to `4`; `5` leads to itself by way of `6`, and `7` to `5` and `4`. The way below each is gone
+    /// once, however many lead to it. What leads to itself has the highest number that there is, and all that lead to it.
+    #[test]
+    fn the_highest_number_below_a_question_is_found_once_for_all_that_lead_to_it() {
+        let below = |question: QuestionNo, to: &mut Vec<QuestionNo>| match question {
+            1 => to.extend([2, 3]),
+            2 | 3 => to.push(4),
+            5 => to.push(6),
+            6 => to.push(5),
+            7 => to.extend([5, 4]),
+            _ => {}
+        };
+        let asked = RefCell::new(Vec::new());
+        let own = |question: QuestionNo| {
+            asked.borrow_mut().push(question);
+            [0, 10, 20, 30, 40, 1, 1, 1, 80][question as usize]
+        };
+        let mut known = Map::default();
+        let all = [4, 1, 2, 3, 8, 7, 5, 6, 1].map(|question| highest(question, &mut known, own, below));
+        let most = usize::MAX;
+        assert_eq!(all, [40, 40, 40, 40, 80, most, most, most, 40]);
+        asked.borrow_mut().sort_unstable();
+        assert_eq!(*asked.borrow(), [1, 2, 3, 4, 5, 6, 7, 8]);
     }
 }

@@ -1,5 +1,6 @@
 //! A plug-in, and the program that is one.
 
+use crate::ability::Ability;
 use crate::clock::Clock;
 use crate::drive::End;
 use crate::foreseen::Entry;
@@ -11,11 +12,11 @@ use crate::place::Places;
 use crate::profile::{self, Class, Span};
 use crate::reason::News;
 use crate::start::{ACCEPTED, PLUG_IN, Plain, Seen, Start, Started};
-use crate::world::Stamps;
+use crate::world::{Stamp, Stamps};
 use crate::{Error, On, Result};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,10 @@ pub trait Plugin {
     fn name(&self) -> &str;
     /// Its version. Nothing that another version made is used.
     fn version(&self) -> &str;
+    /// What it hears and checks that an earlier one of the same version did not ([`Reply::Plugin::abilities`]).
+    fn abilities(&self) -> Vec<Ability> {
+        Vec::new()
+    }
     /// How many `run` requests it can have open.
     fn takes(&self) -> usize;
     /// The places that it names, each with its path from the root ([`Reply::Plugin::places`]).
@@ -82,6 +87,10 @@ pub trait Plugin {
     }
     /// Asks it to run these units.
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()>;
+    /// The engine looks at nothing that the units of these requests used any more for their records ([`Request::Taken`]).
+    fn taken(&mut self, _requests: &[u64]) -> Result<()> {
+        Ok(())
+    }
     /// The next thing that it says of the units that run. `None` where it says nothing until then.
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>>;
     /// Asks for each of these units that no other run in this project writes what it reads or makes, until
@@ -94,6 +103,11 @@ pub trait Plugin {
     fn let_go(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
     }
+    /// Whether this unit, which it lists no more and which was settled in this run, is another run's now: that one made it
+    /// anew, and as this run knows the unit it would put its own result over that. The unit keeps the end that it had.
+    fn leaves(&mut self, _unit: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Whether a run of its units replaces an output whose content can't be read, for another reason than that it is not there.
     /// A unit whose result would be kept or put back runs then. Else it fails, and nothing is put over that output. It is one
     /// answer for all units.
@@ -103,6 +117,14 @@ pub trait Plugin {
     /// These units have their end in this pass, and nobody had to run them. It comes as soon as that is so, for whoever shows
     /// how far the run is. A later pass can decide each of them again, and run it ([`crate::drive::drive`]).
     fn ended_without_run(&mut self, _units: Vec<WithoutRun>) -> Result<()> {
+        Ok(())
+    }
+    /// The store made these names itself, of files that the plug-in may have looked at, in the order in which it made them:
+    /// of each, the stamp right before the step and right after it, with nothing between them but the step ([`OwnName`]). Only
+    /// the time of a change moved, so what the plug-in found out about the file with the one stamp holds with the other.
+    /// They come right before [`Plugin::let_go`] and [`Plugin::ended_without_run`], and when the engine writes what it
+    /// found, and never none.
+    fn named(&mut self, _names: Vec<OwnName>) -> Result<()> {
         Ok(())
     }
 
@@ -115,6 +137,25 @@ pub trait Plugin {
     /// ([`crate::engine::Engine::look_back`]).
     fn starts_next_run(&mut self, _units: &[StartsLater]) -> Result<bool> {
         Ok(false)
+    }
+    /// The results of these units may be out of date as the run ends: each read at a path that another unit changed in this
+    /// run, and holds what was there before, or nobody knows which of the two it holds. Nobody had said that the unit reads there,
+    /// or the run had ordered the two. It comes once, with all of them, when the run ends, and not where there are none. True says that the plug-in tells it to whoever has to know. Else
+    /// the engine says one line of them all. The run is no failure by that.
+    fn out_of_date(&mut self, _units: &[OutOfDate]) -> Result<bool> {
+        Ok(false)
+    }
+    /// Whether it says which units the project does not have any more ([`Plugin::gone`]).
+    fn says_who_is_gone(&self) -> bool {
+        false
+    }
+    /// Only where it says so ([`Plugin::says_who_is_gone`]): those of these units that the project certainly does not have any more. Each
+    /// has a result of this project in the store, and this pass did not settle it: in a status that is so of a unit that would run too.
+    /// One of which it cannot say that is left out: a unit of a part of the project that it did not read, or one that another unit makes which did not run. The engine asks in a run and in
+    /// a status, at the end of each pass, right before it looks for what units left ([`crate::engine::Engine::has_only`]), and not where
+    /// there is no such unit.
+    fn gone(&mut self, _units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        Ok(BTreeSet::new())
     }
     /// Only a status calls this: a run would put this output of `unit` back, which is not in its place now. `entries` is
     /// what lies there then, each by its path below that place, the place itself by the empty path ([`World::foresee`]). It
@@ -143,13 +184,6 @@ pub trait Plugin {
     /// is killed after this leaves no outputs in their places without it.
     fn outputs_come_back(&mut self, _units: &[&str]) -> Result<()> {
         Ok(())
-    }
-    /// The files that [`Plugin::outputs_come_back`] writes for these units, each by its whole path. It comes right before that.
-    /// What is at these places after it, with each directory made for them, is the engine's own side's. All else that is
-    /// written there counts as somebody else's, and all is decided once more for it where the host looks back
-    /// ([`crate::engine::Engine::look_back`]).
-    fn writes_beside(&self, _units: &[&str]) -> Vec<PathBuf> {
-        Vec::new()
     }
     /// What it says of each output of `unit` that the run would put back in its place, in their order, which is that of
     /// `puts`: [`PutAnswer::Put`], or [`PutAnswer::Refuse`] with its words, where what stands there or beside it is
@@ -196,6 +230,19 @@ pub struct StartsLater {
     pub news: News,
 }
 
+/// A unit whose result may be out of date as the run ends ([`Plugin::out_of_date`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OutOfDate {
+    /// Its name.
+    pub unit: String,
+    /// A path at which it read, as it asked for it: what has to be declared as an input of the unit.
+    pub path: String,
+    /// A unit that writes there.
+    pub by: String,
+    /// How many more such paths it read.
+    pub more: usize,
+}
+
 /// How a unit ended that nobody had to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WithoutRun {
@@ -207,6 +254,18 @@ pub struct WithoutRun {
     pub restored: Vec<String>,
     /// How long that took, with the look at those that were in their place.
     pub took: Duration,
+}
+
+/// A name that the store made itself of a file ([`Plugin::named`]): one more name of an object of the store in the project,
+/// the rename of such a name into the place of an output, or a host's copy that the store keeps as its object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnName {
+    /// Where the file has the name.
+    pub path: PathBuf,
+    /// Its stamp right before the step.
+    pub before: Stamp,
+    /// Its stamp right after the step, which differs from `before` in its time of a change alone.
+    pub after: Stamp,
 }
 
 /// What a plug-in says of the units that run.
@@ -262,6 +321,7 @@ impl Names {
                 files: part.files,
                 asked: self.asked(part.asked)?,
                 start: part.start,
+                after: self.asked(part.after)?,
                 by: part.by,
                 unless: part.unless,
             })
@@ -271,16 +331,30 @@ impl Names {
             ended: ran.ended,
             word: ran.word,
             outputs: ran.outputs,
+            left: ran.left,
+            copies: ran.copies,
             asked: self.asked(ran.asked)?,
             parts: parts.collect::<Result<_>>()?,
             used: ran.used,
             touched: ran.touched,
+            only_made: ran.only_made,
             own: ran.own,
             sets: ran.sets.into_iter().map(|one| self.question(one)).collect::<Result<_>>()?,
             shared: ran.shared,
+            replaced: ran
+                .replaced
+                .into_iter()
+                .map(|(one, before, after)| Ok((self.question(one)?, before, after)))
+                .collect::<Result<_>>()?,
+            added: ran
+                .added
+                .into_iter()
+                .map(|(one, answer)| Ok((self.question(one)?, answer)))
+                .collect::<Result<_>>()?,
             complete: ran.complete,
             observed_by: ran.observed_by,
             took_ms: ran.took_ms,
+            read: ran.read,
             said_at: ran.said_at,
         })
     }
@@ -330,9 +404,11 @@ pub struct Program {
     name: String,
     version: String,
     takes: usize,
+    taken: bool,
     askers: bool,
     places: BTreeMap<String, String>,
     load: Option<Load>,
+    abilities: Vec<Ability>,
     ended: u64,
     /// When this process of the program started, and how many processes of it started: its first line has to come within
     /// [`greeting_limit`] of its start.
@@ -386,10 +462,12 @@ impl Program {
             name,
             version: String::new(),
             takes: 1,
+            taken: false,
             askers: false,
             places: BTreeMap::new(),
             ended: 0,
             load: None,
+            abilities: Vec::new(),
             launched,
             launched_at,
             starts: 1,
@@ -425,12 +503,25 @@ impl Program {
             );
         };
         match first {
-            Reply::Plugin { speaks: SPEAKS, name, version, takes, numbers, askers, places, hears, load } => {
+            Reply::Plugin {
+                speaks: SPEAKS,
+                name,
+                version,
+                takes,
+                taken,
+                numbers,
+                askers,
+                places,
+                hears,
+                load,
+                abilities,
+            } => {
                 (self.name, self.version, self.takes, self.askers) = (name, version, takes.max(1), askers);
+                self.taken = taken;
                 let mut named = Places::new(self.root.clone());
                 named.name(places.clone())?;
                 self.process.greeted(named.locations(), hears);
-                (self.places, self.load) = (places, load);
+                (self.places, self.load, self.abilities) = (places, load, abilities);
                 self.sent = numbers.then(HashMap::new);
                 Ok(())
             }
@@ -495,7 +586,7 @@ impl Program {
                     return Err(self.wrong(&format!("it says that {} ended, which does not run", ran.unit)));
                 }
                 self.ended += 1;
-                let ran = self.said.ran(ran)?;
+                let ran = self.said.ran(*ran)?;
                 self.watched(ran)
             }
             Reply::Done(id) => match self.open.remove(&id) {
@@ -584,6 +675,10 @@ impl Plugin for Program {
         self.takes
     }
 
+    fn abilities(&self) -> Vec<Ability> {
+        self.abilities.clone()
+    }
+
     fn places(&self) -> BTreeMap<String, String> {
         self.places.clone()
     }
@@ -645,6 +740,14 @@ impl Plugin for Program {
         self.ask(&Request::Run { id, units })
     }
 
+    fn taken(&mut self, requests: &[u64]) -> Result<()> {
+        // One that was told to end needs no such line.
+        if !self.taken || self.to.is_none() {
+            return Ok(());
+        }
+        requests.iter().try_for_each(|id| self.ask(&Request::Taken(*id)))
+    }
+
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
         loop {
             if let Some(event) = self.events.pop_front() {
@@ -693,7 +796,7 @@ fn spawn(
     let mut process = starter.start(command, root).on(format_args!("the plug-in {}", program.display()))?;
     let (to, from) = process.pipes().ok_or_else(|| Error::new("the plug-in has no input or no output"))?;
     let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-        |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+        |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
     Ok((process, BufWriter::new(to), read_lines(from, Arc::clone(clock), ran)))
 }
 
@@ -705,31 +808,42 @@ pub fn watched(
     events: &mut VecDeque<Event>,
     mut ran: Ran,
 ) -> Event {
-    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all of it counts.
+    let whole = |path: &String| root.join(path).components().collect::<PathBuf>();
+    let named: Vec<String> = ran.parts.iter().map(|part| part.files.join(", ")).collect();
+    // Where the unit looked at what says that its memory can have given the result of work that nobody saw, all counts that the
+    // memory had. For what it did not have, the unit did the work itself.
     for part in ran.parts.iter_mut().filter(|part| !part.unless.is_empty()) {
-        let files: Vec<PathBuf> = part.unless.iter().map(|path| root.join(path).components().collect()).collect();
-        if process.looked_at(&ran.unit, &files) {
-            part.files.clear();
+        let shown: Vec<PathBuf> = part.unless.iter().map(whole).collect();
+        if process.looked_at(&ran.unit, &shown) {
+            let files: Vec<PathBuf> = part.files.iter().map(whole).collect();
+            part.files = process.missed(&ran.unit, &files, &shown);
         }
     }
-    // Of a part of the start only those files go out that its program used for nothing else.
+    // Of a part of the start only those files go out that its program used for nothing else, or that the plug-in can say the
+    // bytes of.
     for part in ran.parts.iter_mut().filter(|part| part.start) {
         let files: Vec<PathBuf> = part.files.iter().map(|path| root.join(path)).collect();
         part.files = process.at_start(&ran.unit, &files);
+        if !part.after.is_empty() {
+            let mut used_again = process.unchanged(&ran.unit, &files);
+            used_again.retain(|path| !part.files.contains(path));
+            if !used_again.is_empty() {
+                part.files.extend(used_again);
+                part.asked.append(&mut part.after);
+            }
+        }
     }
     // The memory of some programs goes out only where no other one used it. What the record then does not have can't say
     // which program it was.
-    let whole = |path: &String| root.join(path).components().collect::<PathBuf>();
     let left_out: Vec<PathBuf> = ran.parts.iter().flat_map(|part| &part.files).map(whole).collect();
     let has_bytes = |program: &PathBuf| {
         let real = program.canonicalize().unwrap_or_else(|_| program.clone());
         !left_out.iter().any(|at| program.starts_with(at) || real.starts_with(at))
     };
     let mut answers_for: Vec<String> = Vec::new();
-    for part in ran.parts.iter_mut().filter(|part| !part.by.is_empty()) {
+    for (part, named) in ran.parts.iter_mut().zip(named).filter(|(part, _)| !part.by.is_empty()) {
         let files: Vec<PathBuf> = part.files.iter().map(whole).collect();
         let programs: Vec<PathBuf> = part.by.iter().map(whole).filter(has_bytes).collect();
-        let named = part.files.join(", ");
         part.files = process.used_by(&ran.unit, &files, &programs);
         if !part.files.is_empty() {
             answers_for.push(format!("what {} used of {named}", part.by.join(", ")));
@@ -877,7 +991,7 @@ mod tests {
         crate::clock::settle(std::slice::from_ref(&out));
         let (mut to, from) = UnixStream::pair().unwrap();
         let ran: fn(&mut Reply) -> Option<&mut Ran<Named>> =
-            |reply| if let Reply::Ran(ran) = reply { Some(ran) } else { None };
+            |reply| if let Reply::Ran(ran) = reply { Some(&mut **ran) } else { None };
         let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
         let lines = read_lines(from, Arc::new(Mutex::new(Some(clock))), ran);
         writeln!(to, r#"{{"ran": {{"unit": "u", "ended": "done", "outputs": {{"o": {{"path": "out"}}}}}}}}"#).unwrap();

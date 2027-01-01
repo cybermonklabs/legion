@@ -7,10 +7,10 @@ use common::*;
 use incremental::drive::{End, drive, rerun, status};
 use incremental::engine::Engine;
 use incremental::message::{
-    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Observer, Question, Unit, Verdict, Why,
+    Answer, Asked, Asker, Before, Complete, Ended, Full, Given, Kept, Observer, Question, Unit, Verdict, Why,
 };
 use incremental::plugin::{Event, Plugin, Program};
-use incremental::store::{LOOKED_AT, Maker, Store, Withdrawal};
+use incremental::store::{InUse, Keeps, LOOKED_AT, Maker, Since, Store, Used, Withdrawal};
 use incremental::world::{Moment, NO_DIRECTORY, World};
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -635,6 +635,35 @@ fn a_file_is_read_again_only_when_its_stamp_changed() {
     assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the older record holds");
 }
 
+/// An earlier engine asked less before it kept a digest for a stamp, so its digests can be wrong. It wrote them under an earlier number.
+#[test]
+fn the_digests_that_an_earlier_engine_kept_for_stamps_do_not_count() {
+    let scratch = Scratch::new();
+    scratch.write("in", "1");
+    std::thread::sleep(Duration::from_millis(60));
+    let run = |name: &str| done(name, vec![Asked::Alone(file("in"))]);
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    runs_then_keeps(&scratch, &mut plugin);
+    let mut stamps = scratch.store().stamps().unwrap();
+    stamps.files.get_mut(&scratch.path("in")).expect("the file is among the stamps").content =
+        Some(incremental::world::digest(b"2"));
+    scratch.store().keep_stamps(&stamps).unwrap();
+    let path = scratch.store_dir().join("stamps");
+    let kept = fs::read(&path).unwrap();
+    let end = kept.iter().position(|byte| *byte == b'\n').unwrap();
+    let (first, rest) = (std::str::from_utf8(&kept[..end]).unwrap(), &kept[end..]);
+    let (_, content) = first.rsplit_once(' ').unwrap();
+    for earlier in ["1", "2"] {
+        fs::write(&path, [format!("incremental stamps {earlier} {content}").as_bytes(), rest].concat()).unwrap();
+        assert_eq!(scratch.drive(&mut plugin)["u"], KEPT, "the file holds what the unit read, and it is read again");
+    }
+    fs::write(&path, &kept).unwrap();
+    assert!(
+        matches!(scratch.drive(&mut plugin)["u"], End::Ran(Why::Changed { .. }, _)),
+        "the same with the number of now"
+    );
+}
+
 /// Settles all units with a new engine whose store keeps its stamps in this file of the host's ([`Store::keep_stamps_in`]).
 fn drive_with_stamps_in(scratch: &Scratch, plugin: &mut Closures, stamps: &std::path::Path) -> BTreeMap<String, End> {
     plugin.root = Some(scratch.path(""));
@@ -875,6 +904,503 @@ fn a_unit_that_was_used_keeps_its_old_records_and_one_that_nobody_used_goes() {
     assert_eq!(left("still"), 0, "nobody wrote or used any record of this unit for the age");
 }
 
+/// The file of the newest record of `unit`.
+fn file_of_newest(scratch: &Scratch, unit: &str) -> std::path::PathBuf {
+    let name = scratch.store().records(unit)[0].id.split(':').next().unwrap_or_default().to_owned();
+    scratch.store_dir().join("records").join(name)
+}
+
+/// Sets the file of the newest record of `unit` to have been used at `moment`, and gives the moment as the file system
+/// keeps it, which may be coarser.
+fn used_at(scratch: &Scratch, unit: &str, moment: std::time::SystemTime) -> std::time::SystemTime {
+    let path = file_of_newest(scratch, unit);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(moment).unwrap();
+    fs::metadata(&path).unwrap().modified().unwrap()
+}
+
+/// A caller that read its clock before the collection did gives the moment itself ([`Since::At`]): a unit whose file of
+/// records was written or used at exactly that moment stays, and one used a nanosecond before it goes, however late the
+/// collection reads its own clock. The moment is two hours ago and between two seconds, which no age in whole seconds says.
+#[test]
+fn a_collection_from_a_moment_keeps_a_unit_used_at_it_and_drops_one_used_a_nanosecond_before() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out/{name}"), &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "0");
+    scratch.drive(&mut plugin);
+    let moment = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60) + Duration::from_nanos(123_456_789);
+    let at = used_at(&scratch, "u", moment);
+    let after = at + Duration::from_nanos(1);
+    let would = |since: Since| scratch.store().would_collect(since, LOOKED_AT, None, &InUse::new()).unwrap().records;
+    assert_eq!((would(Since::At(at)), would(Since::At(after))), (0, 1), "a dry run counts as the collection does");
+
+    scratch.store().collect_by(Since::At(at), LOOKED_AT, None, &InUse::new()).unwrap();
+
+    assert_eq!(scratch.store().records("u").len(), 1, "a unit used at the moment stays");
+    let used = fs::metadata(file_of_newest(&scratch, "u")).unwrap().modified().unwrap();
+    assert_eq!(used, at, "the collection did not mark the unit as used");
+
+    scratch.store().collect_by(Since::At(after), LOOKED_AT, None, &InUse::new()).unwrap();
+
+    assert_eq!(scratch.store().records("u").len(), 0, "a unit used a nanosecond before the moment goes");
+}
+
+/// The promise for a text of the caller's key takes a moment too: a text whose unit was used at the moment keeps its newest
+/// record, and one used a nanosecond before it does not. The unit counts as unused by the limit of all records, so that only
+/// the promise can keep the record: a used unit keeps the one record that says what it left (the store's
+/// `keep_who_left_something`).
+#[test]
+fn a_promise_from_a_moment_keeps_the_text_used_at_it_and_not_one_used_a_nanosecond_before() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "a0");
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let moment = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60) + Duration::from_nanos(987_654_321);
+    let at = used_at(&scratch, "u", moment);
+    let after = Since::At(at + Duration::from_nanos(1));
+    let promise = |since: Since| Keeps { key: "project".to_owned(), of: [("a".to_owned(), (1, since))].into() };
+
+    scratch.store().collect_by(after, 1, Some(&promise(Since::At(at))), &InUse::new()).unwrap();
+
+    assert_eq!(projects_of(&scratch, "u"), ["a"], "a text used at the moment keeps its newest");
+
+    scratch.store().collect_by(after, 1, Some(&promise(after)), &InUse::new()).unwrap();
+
+    assert!(projects_of(&scratch, "u").is_empty(), "a text used a nanosecond before the moment keeps nothing");
+}
+
+/// A run's end prunes the units that it wrote to the caller's count ([`Store::prune`]): the oldest records of the caller's text
+/// beyond that count go, and nothing else does: not a record of another unit, not one of another text of the key, not one
+/// that a result in use names, and no object.
+#[test]
+fn a_prune_takes_only_the_callers_oldest_records_of_the_units_it_names() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write(&format!("out-{name}"), &format!("{name} made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", &format!("out-{name}"))
+    };
+    let mut plugin = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
+    for (project, text) in [("a", "a0"), ("b", "b0"), ("a", "a1"), ("a", "a2"), ("b", "b1"), ("a", "a3")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "b", "a", "a", "b", "a"]);
+    let objects = names(&scratch.store_dir().join("objects")).len();
+    // a0, the oldest, is the result that a lock of `a` names
+    let a0 = contents_of(&scratch, "u")[5].clone();
+    let in_use = InUse::from([("u".to_owned(), vec![used(Some(&[("all", a0.as_str())]), &["a"])])]);
+    let keeps = Keeps { key: "project".to_owned(), of: [("a".to_owned(), (2, Since::Age(Duration::ZERO)))].into() };
+
+    let whole = scratch.store().prune(&["u".to_owned()].into(), 2, Some(&keeps), &in_use).unwrap();
+
+    assert_eq!(
+        projects_of(&scratch, "u"),
+        ["a", "b", "a", "b", "a"],
+        "a1 goes: a's two newest and the one in use stay"
+    );
+    assert_eq!(contents_of(&scratch, "u")[4], a0, "the record in use is the oldest");
+    assert_eq!(scratch.store().records("v").len(), 6, "a unit that is not named keeps all");
+    assert_eq!(names(&scratch.store_dir().join("objects")).len(), objects, "no object goes");
+    assert_eq!(whole, 0, "each file of records holds a record of v too");
+}
+
+/// Settles all units with a new engine whose records say `project` under the key `project` of their maker's `by`, or say
+/// nothing there.
+fn drive_by(scratch: &Scratch, plugin: &mut Closures, project: Option<&str>) {
+    plugin.root = Some(scratch.path(""));
+    let by = project.map(|name| BTreeMap::from([("project".to_owned(), name.to_owned())])).unwrap_or_default();
+    let maker = Maker { by, ..Maker::default() };
+    let mut engine = Engine::new(World::new(scratch.path("")), scratch.store(), Some(plugin), maker).unwrap();
+    drive(&mut engine, &[], 4).unwrap();
+}
+
+/// The texts of the key `project` of the records of a unit, the newest first; "" for a record without the key.
+fn projects_of(scratch: &Scratch, unit: &str) -> Vec<String> {
+    let records = scratch.store().records(unit).to_vec();
+    records.iter().map(|record| record.maker.by.get("project").cloned().unwrap_or_default()).collect()
+}
+
+fn keeps(of: &[(&str, usize)]) -> Keeps {
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    Keeps {
+        key: "project".to_owned(),
+        of: of.iter().map(|(text, newest)| ((*text).to_owned(), (*newest, Since::Age(month)))).collect(),
+    }
+}
+
+#[test]
+fn a_collection_keeps_the_newest_of_each_text_of_the_callers_key_by_itself() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [("a", "a0"), ("a", "a1"), ("b", "b0"), ("b", "b1"), ("b", "b2")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b", "b", "a", "a"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 2), ("b", 2)])), &InUse::new()).unwrap();
+
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b", "a", "a"], "b's later runs push out none of a's two newest");
+    // The control: counted together, the two newest of the unit are b's.
+    scratch.store().collect(month, 2).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b", "b"]);
+}
+
+#[test]
+fn a_text_without_a_promise_and_a_record_without_the_key_are_counted_among_all() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [(Some("gone"), "g0"), (None, "n0"), (None, "n1"), (Some("a"), "a0")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, project);
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "", "gone"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
+
+    // "gone" has no promise and counts among all; n1 is among the two newest of the unit, and n0 and "gone" are not.
+    assert_eq!(projects_of(&scratch, "u"), ["a", ""]);
+}
+
+/// A maker that the caller does not answer for may be one that the caller does not know yet, which wrote a moment ago, as a
+/// project that is not in a register yet: its records count among all of the unit, as those without the key do, while their
+/// file was written or used within the last day. After that they go.
+#[test]
+fn a_text_without_a_promise_is_kept_among_all_for_a_day_and_then_goes() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    let runs = [(Some("a"), "a0"), (None, "n0"), (Some("new"), "w0"), (None, "n1"), (Some("a"), "a1")];
+    for (project, text) in runs {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, project);
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "new", "", "a"]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 3, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
+
+    // a keeps its newest; of all records of the unit, n1 and w0 are among the three newest, and n0 is not.
+    assert_eq!(projects_of(&scratch, "u"), ["a", "", "new"]);
+    // Nobody wrote or used the file of w0 for two days: it goes, and nothing else does.
+    let records = scratch.store().records("u").to_vec();
+    let new = records.iter().find(|record| record.maker.by.get("project").is_some_and(|text| text == "new")).unwrap();
+    let path = scratch.store_dir().join("records").join(new.id.split(':').next().unwrap_or_default());
+    let two_days_ago = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 60 * 60);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(two_days_ago).unwrap();
+    scratch.store().collect_by(month, 3, Some(&keeps(&[("a", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["a", ""]);
+}
+
+#[test]
+fn a_store_of_records_without_the_key_is_collected_as_without_a_key() {
+    let run_in = |scratch: &Scratch, keyed: bool| {
+        let run = |name: &str| {
+            scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        for text in ["0", "1", "2", "3"] {
+            scratch.write("in", text);
+            drive_by(scratch, &mut plugin, None);
+        }
+        let month = Duration::from_secs(30 * 24 * 60 * 60);
+        if keyed {
+            scratch.store().collect_by(month, 2, Some(&keeps(&[("a", 5), ("b", 1)])), &InUse::new()).unwrap();
+        } else {
+            scratch.store().collect(month, 2).unwrap();
+        }
+        scratch.store().records("u").iter().map(|record| format!("{:?}", record.outputs)).collect::<Vec<_>>()
+    };
+    let (plain, keyed) = (Scratch::new(), Scratch::new());
+    let before = run_in(&plain, false);
+    assert_eq!(before.len(), 2);
+    assert_eq!(run_in(&keyed, true), before, "promises for texts that no record has change nothing");
+}
+
+/// The content of the output `all` of each record of the unit, the newest first.
+/// A result in use ([`Used`]): these outputs, or `None` where the caller can't tell which, of whoever says these texts.
+fn used(outputs: Option<&[(&str, &str)]>, by: &[&str]) -> Used {
+    Used {
+        outputs: outputs
+            .map(|all| all.iter().map(|(name, content)| ((*name).to_owned(), (*content).to_owned())).collect()),
+        by: by.iter().map(|text| (*text).to_owned()).collect(),
+    }
+}
+
+fn contents_of(scratch: &Scratch, unit: &str) -> Vec<String> {
+    let records = scratch.store().records(unit).to_vec();
+    let content = |record: &incremental::store::Record| match record.outputs.get("all") {
+        Some(Kept::Path(_, content)) => content.clone(),
+        other => panic!("the output `all` is {other:?}"),
+    };
+    records.iter().map(|record| content(record)).collect()
+}
+
+#[test]
+fn a_record_in_use_stays_whatever_its_age_and_its_text_and_of_two_with_those_outputs_the_newer() {
+    let scratch = Scratch::new();
+    // Two inputs that begin alike give the same output.
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", &scratch.read("in")[..1]));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    for (project, text) in [("gone", "y0"), ("gone", "x0"), ("a", "x1"), ("a", "z0")] {
+        scratch.write("in", text);
+        drive_by(&scratch, &mut plugin, Some(project));
+    }
+    assert_eq!(projects_of(&scratch, "u"), ["a", "a", "gone", "gone"]);
+    let [z, x1, x0, y] = <[String; 4]>::try_from(contents_of(&scratch, "u")).unwrap();
+    assert_eq!((x1 == x0, z == x1, y == x1), (true, false, false));
+    let one = |content: &str| used(Some(&[("all", content)]), &[]);
+    let in_use = InUse::from([
+        ("u".to_owned(), vec![one(&y), one(&x1), used(Some(&[]), &["a", "gone"])]),
+        ("not a unit".to_owned(), vec![one(&z)]),
+    ]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1)])), &in_use).unwrap();
+
+    // "gone" has no promise, and its y is in use; of the two records with x, the newer one stays.
+    assert_eq!(contents_of(&scratch, "u"), [z.clone(), x1.clone(), y.clone()]);
+    assert_eq!(projects_of(&scratch, "u"), ["a", "a", "gone"]);
+
+    // Whatever its age: a collection with no age and no promise keeps what is in use alone.
+    scratch.store().collect_by(Duration::ZERO, 1, None, &in_use).unwrap();
+    assert_eq!(contents_of(&scratch, "u"), [x1.clone(), y.clone()]);
+
+    // A withdrawn record is not kept by it.
+    let first = scratch.store().records("u")[1].first().to_owned();
+    scratch.store().withdraw(&Withdrawal::Record { id: first, why: "a doubt".to_owned() }).unwrap();
+    scratch.store().collect_by(Duration::ZERO, 1, None, &in_use).unwrap();
+    assert_eq!(contents_of(&scratch, "u"), [x1]);
+
+    // The control: nothing in use, nothing stays.
+    scratch.store().collect_by(Duration::ZERO, 1, None, &InUse::new()).unwrap();
+    assert!(contents_of(&scratch, "u").is_empty());
+}
+
+/// Where the caller can't tell which record of a unit is the result in use, as where the lock of a project is in other bytes than
+/// those the record has or a writer has it open, every record of the unit stays that can be it: each one of a text that it names,
+/// and each one without the key. Those of the other texts are kept as by their promise alone.
+#[test]
+fn a_result_in_use_that_no_record_has_keeps_every_record_of_its_unit_for_those_texts() {
+    // Five records of one unit, each of another input, the newest first: "a" v, "b" z, "a" y, "a" x, and w without the key
+    let five = || {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+        for (project, text) in [(None, "w"), (Some("a"), "x"), (Some("a"), "y"), (Some("b"), "z"), (Some("a"), "v")] {
+            scratch.write("in", text);
+            drive_by(&scratch, &mut plugin, project);
+        }
+        drop(plugin);
+        scratch
+    };
+    let all = contents_of(&five(), "u");
+    assert_eq!(projects_of(&five(), "u"), ["a", "b", "a", "a", ""]);
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    let collect = |in_use: &InUse| {
+        let scratch = five();
+        assert_eq!(contents_of(&scratch, "u"), all);
+        scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), in_use).unwrap();
+        (projects_of(&scratch, "u"), contents_of(&scratch, "u"))
+    };
+
+    // The control: the newest of each text stays, and the record without the key goes with the newest of the others.
+    let control = collect(&InUse::new());
+    assert_eq!(control, (vec!["a".to_owned(), "b".to_owned()], vec![all[0].clone(), all[1].clone()]));
+    // Outputs that a record has keep that one alone.
+    let named = collect(&InUse::from([("u".to_owned(), vec![used(Some(&[("all", all[3].as_str())]), &["a"])])]));
+    assert_eq!(named.1, [all[0].clone(), all[1].clone(), all[3].clone()]);
+    // Outputs that no record has, and no outputs: every record of the unit of the text "a" stays, and the one without the key.
+    for outputs in [Some(&[("all", "no record has this")][..]), None] {
+        let in_doubt = collect(&InUse::from([("u".to_owned(), vec![used(outputs, &["a"])])]));
+        assert_eq!(in_doubt.0, ["a", "b", "a", "a", ""], "{outputs:?}");
+        assert_eq!(in_doubt.1, all, "{outputs:?}");
+    }
+    // Of no text: only the one without the key stays beside what the promises keep.
+    let of_nobody = collect(&InUse::from([("u".to_owned(), vec![used(None, &[])])]));
+    assert_eq!(of_nobody.1, [all[0].clone(), all[1].clone(), all[4].clone()]);
+    // An empty map of outputs keeps nothing.
+    assert_eq!(collect(&InUse::from([("u".to_owned(), vec![used(Some(&[]), &["a"])])])), control);
+}
+
+/// Each file below `dir`, with its bytes and when it was written, and each directory with when it was written.
+fn every_file(dir: &std::path::Path) -> BTreeMap<std::path::PathBuf, (Option<Vec<u8>>, std::time::SystemTime)> {
+    let mut all = BTreeMap::new();
+    let mut open = vec![dir.to_owned()];
+    while let Some(at) = open.pop() {
+        for entry in fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            let there = fs::symlink_metadata(&path).unwrap();
+            let bytes = if there.is_dir() {
+                open.push(path.clone());
+                None
+            } else {
+                Some(fs::read(&path).unwrap_or_default())
+            };
+            all.insert(path, (bytes, there.modified().unwrap()));
+        }
+        all.insert(at.clone(), (None, fs::metadata(&at).unwrap().modified().unwrap()));
+    }
+    all
+}
+
+/// A collection that would be ([`Store::would_collect`]) removes and writes nothing, and tells what the collection then
+/// removes with the same promises: as many files of records, and each output that `outputs_named` gave and gives no more.
+/// Two units, `u` and `v`, run together, so a file of records holds one record of each, and a result in use of one of them
+/// keeps a part of a file. Each output is one file: the store gives no file for the content of a directory.
+#[test]
+fn a_collection_that_would_be_removes_nothing_and_tells_what_the_collection_removes() {
+    let scene = || {
+        let scratch = Scratch::new();
+        let run = |name: &str| {
+            scratch.write(&format!("out-{name}"), &format!("{name} made of {}", scratch.read("in")));
+            with_path(done(name, vec![Asked::Alone(file("in"))]), "all", &format!("out-{name}"))
+        };
+        let mut plugin = Closures::new(vec![unit("u"), unit("v")], |_, asked| yes(asked), run);
+        for (project, text) in [(None, "w"), (Some("a"), "x"), (Some("a"), "y"), (Some("b"), "z"), (Some("a"), "v")] {
+            scratch.write("in", text);
+            drive_by(&scratch, &mut plugin, project);
+        }
+        drop(plugin);
+        scratch
+    };
+    let all = contents_of(&scene(), "v");
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    let in_use_v = InUse::from([("v".to_owned(), vec![used(Some(&[("all", all[3].as_str())]), &["a"])])]);
+    let cases: Vec<(&str, Duration, usize, Option<Keeps>, InUse)> = vec![
+        ("promises", month, 1, Some(keeps(&[("a", 1), ("b", 1)])), InUse::new()),
+        ("a part of a file in use", month, 1, Some(keeps(&[("a", 1), ("b", 1)])), in_use_v),
+        ("the newest two", month, 2, None, InUse::new()),
+        ("no age", Duration::ZERO, 1, None, InUse::new()),
+        ("all promised", month, LOOKED_AT, None, InUse::new()),
+    ];
+    let mut told_some = (false, false);
+    for (case, age, newest, keeps, in_use) in cases {
+        let scratch = scene();
+        let mut store = scratch.store();
+        let before = every_file(&scratch.store_dir());
+
+        let would = store.would_collect(age, newest, keeps.as_ref(), &in_use).unwrap();
+
+        assert_eq!(every_file(&scratch.store_dir()), before, "{case}: nothing is removed or written");
+        let names: std::collections::BTreeSet<String> =
+            would.outputs.iter().map(|(name, _, _)| name.clone()).chain(["all".to_owned()]).collect();
+        let given: Vec<_> = names.iter().map(|name| scratch.store().outputs_named(name).unwrap()).collect();
+        let collected = store.collect_by(age, newest, keeps.as_ref(), &in_use).unwrap();
+        assert_eq!(would.records, collected.records, "{case}: the files of records that go");
+        for (name, given) in names.iter().zip(given) {
+            let left = scratch.store().outputs_named(name).unwrap();
+            let gone: std::collections::BTreeSet<_> = given.difference(&left).cloned().collect();
+            let told: std::collections::BTreeSet<_> = would
+                .outputs
+                .iter()
+                .filter(|(of, _, _)| of == name)
+                .map(|(_, unit, file)| (unit.clone(), file.clone()))
+                .collect();
+            assert_eq!(told, gone, "{case}: the outputs named {name} that go");
+        }
+        told_some.0 |= would.records > 0;
+        told_some.1 |= !would.outputs.is_empty();
+        if case == "all promised" {
+            assert_eq!((would.records, would.outputs.len()), (0, 0), "the control: nothing goes");
+        }
+    }
+    assert_eq!(told_some, (true, true), "the cases have files and outputs that go");
+}
+
+/// Two projects that share one store. A run writes at most one file of records for each maker: its own, where a unit of it
+/// ran, and that of each record that it states anew, which keeps the maker that it had first. So a collection counts such a
+/// record under the text of the project that ran it.
+#[test]
+fn a_record_stated_anew_in_a_run_of_another_project_keeps_its_first_maker_in_a_file_of_its_own() {
+    let scratch = Scratch::new();
+    let (all, view) = (Cell::new("1"), Cell::new("x"));
+    let mut plugin = sees(&all, &view, true);
+    let files = || names(&scratch.store_dir().join("records"));
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let first = files();
+    assert_eq!((first.len(), projects_of(&scratch, "u")), (1, vec!["a".to_owned()]));
+
+    // The answer for all changes, and the run of `b` keeps `u`: it states a's record anew.
+    all.set("2");
+    drive_by(&scratch, &mut plugin, Some("b"));
+    let stated = files();
+    assert_eq!(stated.len(), 2, "one file, of a's maker");
+    let again = scratch.store().records("u")[0].clone();
+    assert!(again.of.is_some(), "the record was stated anew: {again:?}");
+    assert_eq!(projects_of(&scratch, "u"), ["a"]);
+
+    // The view changes, and `u` runs in b's run: one more file, of b's own maker.
+    view.set("y");
+    drive_by(&scratch, &mut plugin, Some("b"));
+    assert_eq!(files().len(), 3);
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"]);
+
+    let month = Duration::from_secs(30 * 24 * 60 * 60);
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("a", 1), ("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b", "a"], "each keeps its newest");
+    scratch.store().collect_by(month, 1, Some(&keeps(&[("b", 1)])), &InUse::new()).unwrap();
+    assert_eq!(projects_of(&scratch, "u"), ["b"], "the record stated anew in b's run is a's");
+}
+
+#[test]
+fn a_record_packed_without_the_callers_key_packs_again_to_the_same_file_after_a_pull() {
+    let scratch = Scratch::new();
+    let run = |name: &str| {
+        scratch.write("out/text", &format!("made of {}", scratch.read("in")));
+        with_path(done(name, vec![Asked::Alone(file("in"))]), "all", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    scratch.write("in", "a0");
+    drive_by(&scratch, &mut plugin, Some("a"));
+    let with = scratch.store().packed("u").unwrap().unwrap();
+    let packed = scratch.store().packed_without("u", &["project"]).unwrap().unwrap();
+    // The control: the key is in the bytes where it goes along, so the next line can fail.
+    assert!(String::from_utf8_lossy(&with.bytes).contains("project"));
+    assert!(!String::from_utf8_lossy(&packed.bytes).contains("project"));
+    assert_ne!(with.name, packed.name);
+
+    // A pull on the same machine puts the packed file into the store.
+    fs::write(scratch.store_dir().join("records").join(&packed.name), &packed.bytes).unwrap();
+    let store = scratch.store();
+    let again = store.packed_without("u", &["project"]).unwrap().unwrap();
+
+    assert_eq!(store.records("u").len(), 1, "the record and its packed statement count once");
+    assert_eq!((&again.name, &again.first), (&packed.name, &packed.first), "a second push sends the same file");
+    assert_eq!(names(&scratch.store_dir().join("records")).len(), 2);
+    // A withdrawal under its first name finds it, also as it came back.
+    scratch.store().withdraw(&Withdrawal::Record { id: packed.first.clone(), why: "a doubt".to_owned() }).unwrap();
+    let withdrawn = scratch.store().packed_without("u", &["project"]).unwrap().unwrap().withdrawn;
+    assert_eq!(withdrawn.as_deref(), Some("a doubt"));
+}
+
 /// Linux 6.18 gives a file that somebody looked at another time with each change, so there no two texts have the time of one
 /// tick, and only the second part can fail. On Linux 6.6 both can.
 #[test]
@@ -971,7 +1497,7 @@ fn the_status_says_what_holds_and_changes_nothing() {
     assert_eq!(now(&mut plugin, &[]), "a: Holds(PlugIn), b: Holds(PlugIn), c: Holds(PlugIn), d: Holds(PlugIn)");
     fs::remove_file(scratch.path("c")).unwrap();
     // The run puts `c` back, and `d` is decided by what it puts there.
-    let restores = r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#;
+    let restores = r#"a: Holds(PlugIn), b: Holds(PlugIn), c: Restores(PlugIn, ["text"], []), d: Holds(PlugIn)"#;
     assert_eq!(now(&mut plugin, &[]), restores);
     assert!(!scratch.path("c").exists());
     scratch.write("in", "2");
@@ -995,7 +1521,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_what_it_would_put_b
     };
     for lost in [true, false] {
         fs::remove_file(scratch.path("c")).unwrap();
-        assert_eq!(now(&mut plugin), r#"c: Restores(PlugIn, ["text"]), d: Holds(PlugIn)"#, "the store has it");
+        assert_eq!(now(&mut plugin), r#"c: Restores(PlugIn, ["text"], []), d: Holds(PlugIn)"#, "the store has it");
         let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
         let object = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"made")).collect::<Vec<_>>();
         assert_eq!(object.len(), 1, "the object of the output");
@@ -1023,7 +1549,7 @@ fn the_status_says_a_unit_runs_where_the_store_does_not_have_a_file_of_a_directo
     scratch.drive(&mut plugin);
     let now = |plugin: &mut Closures| format!("{:?}", status(&mut scratch.engine(plugin), &[]).unwrap());
     fs::remove_dir_all(scratch.path("e")).unwrap();
-    assert_eq!(now(&mut plugin), r#"{"e": Restores(PlugIn, ["text"])}"#, "the store has it");
+    assert_eq!(now(&mut plugin), r#"{"e": Restores(PlugIn, ["text"], [])}"#, "the store has it");
     let objects = fs::read_dir(scratch.store_dir().join("objects")).unwrap().map(|entry| entry.unwrap().path());
     let inner = objects.filter(|path| fs::read(path).is_ok_and(|bytes| bytes == b"inner")).collect::<Vec<_>>();
     assert_eq!(inner.len(), 1, "the object of the file in the directory");
@@ -1422,9 +1948,10 @@ fn askers_are_asked_side_by_side_and_no_further_than_an_answer_that_differs() {
     assert!(ran_for(&ends["B"], &own("q", "100")), "{ends:?}");
     assert_eq!(ends["C"], KEPT);
     let round = |askers: &[&str], size| askers.iter().map(|asker| ((*asker).to_owned(), size)).collect::<Vec<_>>();
-    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know.
+    // At the end of a run each unit that ran beside others is asked for what its run said, up to what that did not know. `C`
+    // was kept before the two ended, by answers of which the plug-in does not say on what they rest: they are asked too.
     let first = round(&["A", "B", "C"], 200);
-    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200)];
+    let last = vec![("A".to_owned(), 3), ("B".to_owned(), 200), ("C".to_owned(), 200)];
     assert_eq!(*plugin.many.borrow(), [first, round(&["A", "B", "C"], 64), round(&["B", "C"], 136), last]);
 }
 

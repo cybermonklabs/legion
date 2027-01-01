@@ -2,13 +2,17 @@
 that are gone, and reads no file of records again that it read before. A file of records is written once, under the digest
 of what it holds.
 
-`asked` reads that store too, where it has the records of each version that are in the store.
+What only reads a store (`asked`, `packed`, `given_by_hand`, `incomplete`, `outputs_in_place`, `outputs_named`,
+`answers_now`) reads that one too, where it has the records of each version that are in the store. Else the store that was
+opened to be read stays open for the next of these. `noted` reads no store: it says what the record that the last call of
+the process kept a unit from asked, so a record that another process wrote since is not in it.
 
 Each session runs in a process of its own, which writes the engine's profile line after each run (`INCREMENTAL_PROFILE`):
 its count `record_files_read` says how many files of records were read, and `store_kept_open` how often a run or `asked`
 took the store that the run before left. Both count since the line before, so a run after `asked` counts both.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -48,6 +52,10 @@ class Host:
     def answer(self, asked: list[Any], look: int | None) -> list[Any]:
         return [self._answer(question) for question in asked]
 
+    def _own(self, text: str) -> list[Any]:
+        """A question of the host's own, for `noted`, where the session has the step `says`."""
+        return [{"own": ["said", text]}] if (self.root / "says").exists() else []
+
     def _answer(self, question: Any) -> Any:
         if "units" in question:
             return {"value": [{"unit": "u0", "needs": []}], "complete": True}
@@ -55,12 +63,20 @@ class Host:
             text = (self.root / "in").read_text()
             return {
                 "value": {
-                    "asks": [{"file": "in"}, {"file": f"in.{text}"}],
+                    "asks": [
+                        {"file": "in"},
+                        {"file": f"in.{text}"},
+                        *self._own(text),
+                    ],
                     "complete": True,
                 }
             }
         if "may_keep" in question:
             return "yes"
+        if "own" in question:
+            text = (self.root / "in").read_text()
+            is_so = "yes" if question["own"][1] == text else "no"
+            return {"answer": is_so, "complete": True}
         return {"answer": "a", "text": "", "complete": True}
 
     def run(self, work: Any) -> None:
@@ -91,6 +107,15 @@ def settle(root: pathlib.Path, store: pathlib.Path, version: str = "1") -> list[
         command=[], name="host", version=version, host=host, loaded=[], loaded_since=(0, time.time_ns()),
     )  # fmt: skip
     return host.ran
+
+
+def look(root: pathlib.Path, store: pathlib.Path, version: str = "1") -> None:
+    """One look of the plug-in `host` of `version`, as a status: it runs nothing."""
+    root.mkdir(parents=True, exist_ok=True)
+    _module().settle(
+        does_run=False, store=str(store), root=str(root), wanted=[], jobs=1, watch=False, given=[], accepted=[],
+        command=[], name="host", version=version, host=Host(root), loaded=[], loaded_since=(0, time.time_ns()),
+    )  # fmt: skip
 
 
 def _counts(profile: pathlib.Path) -> dict[str, int]:
@@ -128,10 +153,34 @@ def _hold(path: pathlib.Path, seconds: float) -> subprocess.Popen[str]:
     return holder
 
 
+def _readers(root: pathlib.Path, store: pathlib.Path) -> dict[str, Any]:
+    """What each function that only reads the store at `store` says of `u0` and of `u1`, which never had a record, and what
+    `noted` says of them."""
+    module, at, units = _module(), str(store), ["u0", "u1"]
+    packed = module.packed(at, "u0")
+    return {
+        "noted": module.noted(at, "said", units),
+        "noted of another kind": module.noted(at, "never said", units),
+        "packed": packed
+        and {**packed, "bytes": hashlib.sha256(packed["bytes"]).hexdigest()},
+        "packed of u1": module.packed(at, "u1"),
+        "given_by_hand": module.given_by_hand(at, units),
+        "incomplete": module.incomplete(at, units),
+        "outputs_in_place": module.outputs_in_place(at, str(root), units),
+        "outputs_named": sorted(
+            [unit, str(path)] for unit, path in module.outputs_named(at, "a")
+        ),
+        "answers_now": module.answers_now(str(root), [{"file": "in"}], store=at),
+    }
+
+
 def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
     """Runs STEPS in this process, on the project `where/root` and the store `where/store`:
-    `in TEXT` writes `in`; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
-    `asked` asks what the newest record of `u0` asked; `collect AGE NEWEST` collects the store; `remove` removes the
+    `in TEXT` writes `in`; `says` lets the host ask a question of its own from then on; `settle` runs; `other VERSION` runs once in another process, as that version of the plug-in;
+    `asked` asks what the newest record of `u0` asked; `answered` gives every record of `u0` and of `u1` with its answers
+    (`answered`); `readers` calls all else that only reads the store (`_readers`); `look` looks as a status does, and runs nothing;
+    `noted` gives what `noted` says of `u0` and `u1`; `collect AGE NEWEST` collects the store; `other-collect AGE NEWEST` does
+    that in another process; `remove` removes the
     store; `hold SECONDS` lets another process hold the lock of the writers of records for so long, once it has it;
     `cd DIR` goes into `where/DIR`; `store PATH` names the store by PATH from then on, from the directory of the process;
     `link NAME TARGET` makes `where/NAME` a link to `where/TARGET`, or turns it there. For
@@ -152,6 +201,8 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
         if kind == "in":
             (root / "in").write_text(rest)
             time.sleep(0.05)
+        elif kind == "says":
+            (root / "says").write_text("")
         elif kind == "settle":
             before, began = _counts(profile), _now()
             ran = settle(root, store)
@@ -185,9 +236,26 @@ def session(where: pathlib.Path, steps: list[str]) -> list[dict[str, Any]]:
             )
         elif kind == "asked":
             said.append({"asked": _module().asked(str(store), ["u0"]).get("u0")})
+        elif kind == "look":
+            look(root, store)
+        elif kind == "noted":
+            said.append({"noted": _module().noted(str(store), "said", ["u0", "u1"])})
+        elif kind == "answered":
+            said.append({"answered": _module().answered(str(store), ["u0", "u1"])})
+        elif kind == "readers":
+            said.append(_readers(root, store))
         elif kind == "collect":
             age, newest = rest.split()
             _module().collect(str(store), int(age), int(newest))
+        elif kind == "other-collect":
+            age, newest = rest.split()
+            program = f"import test_store_stays_open as t; t._module().collect({str(store)!r}, {int(age)}, {int(newest)})"
+            env = {
+                name: value
+                for name, value in os.environ.items()
+                if name != "INCREMENTAL_PROFILE"
+            }
+            subprocess.run([sys.executable, "-c", program], env=env, check=True, capture_output=True)
         elif kind == "remove":
             shutil.rmtree(store)
         elif kind == "cd":
@@ -343,6 +411,102 @@ def test_asked_beside_records_of_another_version_opens_the_store(
     )
 
 
+def test_answered_gives_every_record_with_the_answers_of_its_run_also_beyond_the_newest_sixteen(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Eighteen runs of `u0`, each for another `in`: `answered` gives eighteen records, the newest first, also the two beyond
+    the sixteen that a decision reads, each with when it was written, who vouches for it and its questions with the answers
+    that its run got: the digest of what `in` held then, and `false` for `in.N`, which is not there; none of the engine's own
+    questions, and nothing of `u1`, which has no record. `asked`, of the newest record alone, is the control: it has `in.18`
+    and the engine's `may_keep`."""
+    steps = [step for number in range(1, 19) for step in (f"in {number}", "settle")]
+    *runs, answered, asked = _session(tmp_path, [*steps, "answered", "asked"])
+
+    assert [run["ran"] for run in runs] == [["u0"]] * 18, runs
+    assert "in.18" in asked["asked"] and "may_keep" in asked["asked"], asked
+    assert set(answered["answered"]) == {"u0"}, answered
+    records = json.loads(answered["answered"]["u0"])
+    held = lambda number: hashlib.sha256(str(number).encode()).hexdigest()  # noqa: E731
+    assert [record["asked"] for record in records] == [
+        [[{"file": "in"}, held(number)], [{"file": f"in.{number}"}, False]]
+        for number in range(18, 0, -1)
+    ], records
+    assert {record["observed_by"] for record in records} == {"plug-in"}, records
+    times = [record["at_ms"] for record in records]
+    assert times == sorted(times, reverse=True), times
+
+
+def test_each_reader_takes_the_store_that_stayed_open_with_what_came_since(
+    tmp_path: pathlib.Path,
+) -> None:
+    """After the first run, another process runs `u0` for the new `in`. Each reader says of that record from the store that
+    stayed open what it says in a process that opens the store, and all of them read only its file. The last run is in a
+    store of its own and only gives the counts: nothing writes to the first one after the readers."""
+    steps = ["says", "in 1", "settle", "readers", "in 2", "other 1", "readers"]
+    steps += [f"store {tmp_path / 'apart'}", "settle"]
+    _, before, now, last = _session(tmp_path, steps)
+
+    assert before["noted"] == now["noted"] == {}, ("`u0` ran, and no call of this process kept it since", before, now)
+    assert before["packed"]["name"] != now["packed"]["name"]
+    assert len(now["outputs_named"]) == 2, "each good run has its output"
+    [anew] = _session(tmp_path, ["readers"])
+    odd = {name: (now[name], anew[name]) for name in now if now[name] != anew[name]}
+    assert odd == {}, "a process that opens the store is the control"
+    assert last["read"] == 1, "all readers read the one file that came since"
+
+
+def test_readers_without_a_run_read_each_file_once(tmp_path: pathlib.Path) -> None:
+    """Where no run left a store open, the first reader opens the store, and the others take that one with what came since:
+    also a record that another process writes between them, of whichever version."""
+    steps = ["says", "in 1", "other 1", "in 2", "other 2", "readers", "readers"]
+    steps += ["in 3", "other 2", "readers", f"store {tmp_path / 'apart'}", "settle"]
+    *said, last = _session(tmp_path, steps)
+
+    assert [one["noted"] for one in said] == [{}, {}, {}], ("no call of this process settled units", said)
+    names = [one["packed"]["name"] for one in said]
+    assert names[0] == names[1] != names[2], ("the readers take the record that another process wrote between them", said)
+    assert said[0] == said[1]
+    [anew] = _session(tmp_path, ["readers"])
+    odd = {
+        name: (said[2][name], anew[name])
+        for name in anew
+        if said[2][name] != anew[name]
+    }
+    assert odd == {}, "a process that opens the store is the control"
+    assert last["read"] == 3, "each file once for all readers"
+
+
+def test_readers_beside_records_of_another_version_open_the_store_once(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The store that the run left does not take the records of another version, so the readers open one that does, once."""
+    steps = ["says", "in 1", "settle", "in 2", "other 2", "readers", "readers"]
+    steps += [f"store {tmp_path / 'apart'}", "settle"]
+    _, one, two, last = _session(tmp_path, steps)
+
+    assert one["noted"] == {} and one == two, (one, two)
+    assert last["read"] == 1 + 2, (
+        "the run's store reads the new file, the readers' both"
+    )
+
+
+def test_readers_say_nothing_of_a_store_that_was_removed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """And what a store in the same place has that was made since then, and nothing of it for the store at another path."""
+    steps = ["says", "in 1", "other 1", "readers", "remove", "readers"]
+    steps += ["in 2", "other 1", "readers", f"store {tmp_path / 'none'}", "readers"]
+    first, gone, new, none = _session(tmp_path, steps)
+
+    assert first["noted"] == new["noted"] == {}, ("no call of this process settled units", first, new)
+    assert first["packed"]["name"] != new["packed"]["name"], (first, new)
+    assert gone["noted"] == {} and gone["outputs_named"] == [] and not gone["packed"]
+    assert len(new["outputs_named"]) == 1, (
+        "the output of the removed store is not named"
+    )
+    assert none["noted"] == {} and none["outputs_named"] == [] and not none["packed"]
+
+
 def test_a_run_waits_for_another_writer_of_records_also_after_a_run_that_did_not(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -396,3 +560,59 @@ def test_a_path_through_a_link_names_the_store_that_the_link_leads_to_now(
     steps = ["cd .", "store l/store", "link l s2", "in 1", "other 1", "link l s1"]
     steps += ["in 2", "settle", "link l s2", "asked", "in 3", "settle"]
     _names_the_store_there(tmp_path, steps, "s1", "s2")
+
+
+def test_noted_after_a_look_says_what_the_record_that_the_look_kept_asked(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A look, as a status, then `noted`: what the record that `u0` holds on asked. Then another process writes a newer record
+    of `u0`, and then collects the store so that the one that the look kept goes: `noted` still says what the look kept, since
+    a status line of the look is of that record. A process that looked at nothing says nothing. (Another process runs `u0`
+    twice first: here a run right after the first run of a unit runs it once more, and a look then says that it runs.)"""
+    steps = ["says", "in 1", "other 1", "other 1", "look", "noted", "in 2", "other 1", "noted"]
+    steps += ["other-collect 0 1", "noted"]
+    one, two, three = _session(tmp_path, steps)
+
+    assert one["noted"] == {"u0": "1"}, one
+    assert two["noted"] == {"u0": "1"}, ("not the record that the other process wrote since", two)
+    assert three["noted"] == {"u0": "1"}, ("nor what a process that opens the store anew would read", three)
+    [anew] = _session(tmp_path, ["noted"])
+    assert anew["noted"] == {}, anew
+
+
+def test_noted_after_a_look_says_what_the_record_that_holds_asked_not_the_newest(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Runs of `u0` for `1` and for `2`, then `in` holds 1 again: the look puts back the result of the record of 1, which holds,
+    and `noted` says what that one asked, not what the newest record asked. Where `in` holds 3, `u0` would run: `noted` says
+    nothing of it. (The first run of `u0` is followed by one more, as a run right after the first run of a unit runs it once
+    more: the record of that first run would not hold.)"""
+    steps = ["says", "in 1", "other 1", "other 1", "in 2", "other 1", "in 1", "look", "noted", "in 3", "look", "noted"]
+    put_back, runs = _session(tmp_path, steps)
+
+    assert put_back["noted"] == {"u0": "1"}, put_back
+    assert runs["noted"] == {}, ("a unit that would run holds on no record", runs)
+
+
+def test_noted_after_a_run_says_what_the_record_that_it_kept_asked(
+    tmp_path: pathlib.Path,
+) -> None:
+    """A run that runs `u0` keeps nothing of it, so `noted` says nothing; the next run keeps it, and `noted` says what the record
+    that it kept asked. (Another process ran it first: here a run right after the first run of a unit runs it once more.)"""
+    steps = ["says", "in 1", "other 1", "settle", "noted", "settle", "noted"]
+    ran, after_the_run, kept_run, kept = _session(tmp_path, steps)
+
+    assert ran["ran"] == ["u0"] and kept_run["ran"] == [], (ran, kept_run)
+    assert after_the_run == {"noted": {}}, ("it ran", after_the_run)
+    assert kept["noted"] == {"u0": "1"}, kept
+
+
+def test_noted_after_a_look_reads_no_store(tmp_path: pathlib.Path) -> None:
+    """After a look, `noted` says what the look kept, and opens and reads no store. The last run is in a store of its own and
+    only gives the counts."""
+    steps = ["says", "in 1", "other 1", "in 2", "other 1", "look", "noted"]
+    steps += [f"store {tmp_path / 'apart'}", "settle"]
+    noted, last = _session(tmp_path, steps)
+
+    assert noted["noted"] == {"u0": "2"}, noted
+    assert last["kept"] == 0 and last["read"] == 0, last

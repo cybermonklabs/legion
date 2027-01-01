@@ -163,7 +163,10 @@ impl Had {
         store: &'h Store,
         is: impl Fn(&Below, &Path) -> bool + Copy + 'h,
     ) -> impl Iterator<Item = &'h One> {
-        let links = self.links.get(&link.content).into_iter().flatten().filter(move |one| is(&one.path, &link.at));
+        // Of some results nobody knows any more where their link led.
+        let any = self.links.get(&world::any_of(&link.content)).into_iter().flatten();
+        let links = self.links.get(&link.content).into_iter().flatten().chain(any);
+        let links = links.filter(move |one| is(&one.path, &link.at));
         let above = link.at.ancestors().skip(1);
         let trees = above.flat_map(move |above| {
             let all = above.file_name().and_then(|name| self.trees.get(name)).into_iter().flatten();
@@ -175,7 +178,7 @@ impl Had {
 
 /// Whether the directory with this content, which is at this path, has this link.
 fn has_link(store: &Store, content: &str, at: &Path, link: &Link) -> bool {
-    link.at.strip_prefix(at).is_ok_and(|below| has_in(store, content, below, &link.content))
+    world::is_any(content) || link.at.strip_prefix(at).is_ok_and(|below| has_in(store, content, below, &link.content))
 }
 
 /// Whether the directory with this content has a file or a link with that content at this path in it.

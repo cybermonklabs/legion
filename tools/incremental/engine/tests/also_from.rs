@@ -222,3 +222,32 @@ fn a_record_that_was_carried_to_another_machine_serves_there() {
     let packed = scratch.store().packed("u").unwrap().unwrap();
     assert_eq!((packed.withdrawn, packed.off), (why("wrong"), why("reuse is switched off: a doubt")));
 }
+
+/// Settles the unit with the store in `dir`, beside which the results of the store in `other` serve where it is there.
+fn settle_beside(scratch: &Scratch, plugin: &mut Closures, dir: &str, other: &str) -> End {
+    let mut store = Store::open(&scratch.path(dir)).unwrap();
+    store.also_from(&scratch.path(other)).unwrap();
+    let mut engine = Engine::new(World::new(scratch.path("")), store, Some(plugin), Maker::default()).unwrap();
+    drive(&mut engine, &[], 1).unwrap().remove("u").unwrap()
+}
+
+/// Without a key of the host, each store hides the values of variables with a key of its own. A record of another store
+/// that serves here holds such a value under that store's key: nobody can tell whether the value changed, so the unit runs.
+#[test]
+fn a_variable_noted_with_the_key_of_another_store_does_not_hold() {
+    let scratch = Scratch::new();
+    // Cargo sets it for each test, and no system has it: its value is hidden with a key.
+    let name = "CARGO_MANIFEST_DIR";
+    let run = |unit: &str| {
+        scratch.write("out", "made");
+        with_path(done(unit, vec![Asked::Alone(Question::Variable(name.to_owned()))]), "text", "out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
+    assert!(matches!(settle_beside(&scratch, &mut plugin, "apart", "main"), End::Ran(..)), "there is no record yet");
+    assert_eq!(settle_beside(&scratch, &mut plugin, "apart", "main"), KEPT, "the control: with its own key it holds");
+
+    let end = settle_beside(&scratch, &mut plugin, "main", "apart");
+    assert!(matches!(&end, End::Ran(Why::Changed { question: Question::Variable(_), .. }, _)), "{end:?}");
+    let key = |dir: &str| fs::read(scratch.path(dir).join("key")).unwrap();
+    assert_ne!(key("main"), key("apart"));
+}

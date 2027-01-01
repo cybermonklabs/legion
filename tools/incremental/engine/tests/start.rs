@@ -7,10 +7,10 @@ mod common;
 use common::*;
 use incremental::drive::{Now, status_from};
 use incremental::foreseen::{START, StartPut};
-use incremental::message::{Asked, Question};
+use incremental::message::{Asked, Question, Why};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
 
 /// A file of the host's cache, outside the project, with this text.
@@ -210,4 +210,110 @@ fn a_directory_output_is_put_back_where_the_start_makes_its_directory_writable()
     assert_eq!(mode & 0o200, 0, "a status sets no bit");
     assert_eq!(scratch.store().records("tree").len(), records, "a status writes no record");
     assert!(!scratch.path("out/tree").exists(), "a status puts nothing back");
+}
+
+/// `use` read `f` through `d/l/../../f`, where the link `d/l` leads to `../o/s`. Where the start removes `d`, the kernel
+/// finds no `d` before it gets to a `..`, so the run finds nothing at that path and runs `use`. The status says so too, with
+/// that question, and does not wait for the start.
+#[test]
+fn a_unit_that_reads_up_out_of_what_the_start_removes_runs_as_the_run_finds_nothing_there() {
+    let scratch = Scratch::new();
+    let question = file("d/l/../../f");
+    let mut plugin = reader(&scratch, question.clone());
+    scratch.write("f", "F");
+    scratch.write("o/s/x.txt", "x");
+    scratch.write("d/own.txt", "own");
+    symlink("../o/s", scratch.path("d/l")).unwrap();
+    runs_then_keeps(&scratch, &mut plugin);
+    // The control: from the disk as it is, the unit holds.
+    let said = now_after(&scratch, &mut plugin, Vec::new());
+    assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+    let said = now_after(&scratch, &mut plugin, vec![(scratch.path("d"), StartPut::Gone)]);
+    let Now::Runs(Why::Changed { question: changed, .. }) = &said["use"] else { panic!("{said:?}") };
+    assert_eq!(*changed, question);
+    assert_eq!(scratch.read("d/own.txt"), "own", "a status removes nothing");
+    fs::remove_dir_all(scratch.path("d")).unwrap();
+    let ends = scratch.drive(&mut plugin);
+    assert!(ran_for(&ends["use"], &question), "the run after that start: {ends:?}");
+}
+
+/// `use` read `d/a.txt` through `d/sub/../a.txt`. The start puts `d` back, and makes `d/sub` on the way to a file in it: the
+/// kernel goes up out of `d/sub`, a directory, so the status finds `d/a.txt` as the start leaves it.
+#[test]
+fn a_unit_that_reads_up_out_of_a_directory_that_the_start_puts_finds_what_the_start_puts_above_it() {
+    let scratch = Scratch::new();
+    let mut plugin = reader(&scratch, file("d/sub/../a.txt"));
+    scratch.write("d/a.txt", "A");
+    scratch.write("d/sub/b.txt", "B");
+    runs_then_keeps(&scratch, &mut plugin);
+    let (a, b) = (object(&scratch, "a", "A"), object(&scratch, "b", "B"));
+    fs::remove_dir_all(scratch.path("d")).unwrap();
+    let puts = |at_a: &PathBuf| {
+        vec![
+            (scratch.path("d"), StartPut::Dir),
+            (scratch.path("d/a.txt"), StartPut::File(at_a.clone(), false)),
+            (scratch.path("d/sub/b.txt"), StartPut::File(b.clone(), false)),
+        ]
+    };
+    let said = now_after(&scratch, &mut plugin, puts(&a));
+    assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+    let said = now_after(&scratch, &mut plugin, puts(&b));
+    assert!(matches!(said["use"], Now::Runs(_)), "{said:?}");
+}
+
+/// `use` read through `d/..`, where the start puts the directory `d`: the kernel goes up out of `d` to what really lies
+/// above it. That is the disk for `d/../f.txt`, and the file that the start puts for `d/../e/x.txt`, a second place that it
+/// writes. Each answer is found there, and not in `d`.
+#[test]
+fn a_unit_that_reads_up_out_of_the_place_of_what_the_start_puts_finds_what_lies_above_it() {
+    for path in ["d/../f.txt", "d/../e/x.txt"] {
+        let scratch = Scratch::new();
+        let mut plugin = reader(&scratch, file(path));
+        scratch.write("d/a.txt", "A");
+        scratch.write("f.txt", "X");
+        scratch.write("e/x.txt", "X");
+        runs_then_keeps(&scratch, &mut plugin);
+        let (a, x, y) = (object(&scratch, "a", "A"), object(&scratch, "x", "X"), object(&scratch, "y", "Y"));
+        fs::remove_dir_all(scratch.path("d")).unwrap();
+        let puts = |at_e: &PathBuf| {
+            vec![
+                (scratch.path("d"), StartPut::Dir),
+                (scratch.path("d/a.txt"), StartPut::File(a.clone(), false)),
+                (scratch.path("e/x.txt"), StartPut::File(at_e.clone(), false)),
+            ]
+        };
+        let said = now_after(&scratch, &mut plugin, puts(&x));
+        assert!(matches!(said["use"], Now::Holds(_)), "{path}: {said:?}");
+        // Other bytes on the disk at `f.txt`, and from the start at `e/x.txt`.
+        scratch.write("f.txt", "Y");
+        let said = now_after(&scratch, &mut plugin, puts(&y));
+        assert!(matches!(said["use"], Now::Runs(_)), "{path}: {said:?}");
+        // The bytes that `use` read: from the start at `e/x.txt`, where the disk has none.
+        scratch.write("f.txt", "X");
+        fs::remove_file(scratch.path("e/x.txt")).unwrap();
+        let said = now_after(&scratch, &mut plugin, puts(&x));
+        assert!(matches!(said["use"], Now::Holds(_)), "{path}: {said:?}");
+    }
+}
+
+/// `use` read `o/f` through `d/l/../f`, where the link `d/l` leads to `../o/s`. Where the start puts that link, the kernel
+/// follows it before it goes up: the status finds `o/f`, as the run does. Where the start puts a link to `../p/s`, it finds
+/// `p/f`, of other bytes.
+#[test]
+fn a_unit_that_reads_up_through_a_link_that_the_start_puts_finds_where_the_link_leads() {
+    let scratch = Scratch::new();
+    let mut plugin = reader(&scratch, file("d/l/../f"));
+    scratch.write("o/s/x.txt", "x");
+    scratch.write("o/f", "F");
+    scratch.write("p/s/x.txt", "x");
+    scratch.write("p/f", "other");
+    scratch.write("d/own.txt", "own");
+    symlink("../o/s", scratch.path("d/l")).unwrap();
+    runs_then_keeps(&scratch, &mut plugin);
+    fs::remove_file(scratch.path("d/l")).unwrap();
+    let link = |to: &str| vec![(scratch.path("d/l"), StartPut::Link(to.as_bytes().to_vec()))];
+    let said = now_after(&scratch, &mut plugin, link("../o/s"));
+    assert!(matches!(said["use"], Now::Holds(_)), "{said:?}");
+    let said = now_after(&scratch, &mut plugin, link("../p/s"));
+    assert!(matches!(said["use"], Now::Runs(_)), "{said:?}");
 }

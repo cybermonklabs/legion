@@ -10,6 +10,12 @@ That `lean` writes two short records for each module: what it gives to others, a
 `leanplug` decides from these two, by the rule of that Lean's own Lake.
 The engine (`tools/incremental/engine`) is a library in it and keeps the results in a store.
 
+Each result says which checkout made it, by the whole path of its root (`root` in the record's `by`), so that path is in the store.
+It does not decide whether a result holds: another checkout with the same store takes it as one of its own.
+It is there for one line: where you changed a file of a module that the project does not have any more, that file stays, and each build says `<path>, which a result of <module> left, stays: somebody changed it`, since Lean can find it.
+Checkouts that were made one after the other at one path count as one there, so the line can name a file of yours for a module that only the older one had.
+A file with the very bytes that such a module left goes, as before.
+
 ## Build and run
 
 You need Linux, that Lean unpacked in a directory, Rust 1.98 or newer, and a C compiler as `cc`.
@@ -91,6 +97,14 @@ A `lean` that still runs then writes into its own directory only, and the next p
 
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
+
+Lake also writes the setup of each compile (`ir/<module>.setup.json`) and the times of its commands (`lib/lean/<module>.qtimes`) beside the outputs.
+Nothing reads them there: Lake writes the setup anew for each compile, and reads the times from the compile's own directory.
+No record names them, so the plug-in leaves both in the compile's own directory.
+A build directory of an earlier version of the plug-in has them for each module that it compiled.
+Those of a module go when it compiles again; those of a module that is kept or put back from the store stay, and those of a module that left the project stay until somebody deletes them.
+So a module whose compile lists such a directory sees files that a build from nothing does not have; when they go, it compiles again and has what a build from nothing has.
+To get there at once, delete them (`.lake/build/ir/**/*.setup.json` and `.lake/build/lib/**/*.qtimes`) or all of `.lake/build`.
 
 ## When a file of the toolchain changes
 
@@ -191,6 +205,13 @@ A file or directory that a compile makes for itself under a random name is no in
   The same should happen where a source catches the error of `bv_decide` after its time limit (`sat.timeout`) and goes on in another way: that is from reading the code, no test has tried it.
   `incremental-engine check --rerun N` compiles up to `N` kept modules again and names each that gives something else this time.
 - The plug-in sees that a file is below `/proc` by its path. It does not see it where a link elsewhere leads there.
+- A file can change after the compile read it and before the plug-in looks at it, and keep its time, where somebody wrote it through a memory map.
+  Lean writes down a digest of the bytes that it read, and the plug-in compares it with the file as it is after the compile.
+  Where the file is longer now than what the compile read, the digest says nothing of the rest, which can have come after the read. There the time of the file decides, as below: a map does not make a file longer, and a write or a truncation moves its time.
+  Nobody has such a digest of a file that the compile only mapped, looked for or gave to a program that it started, so there the time of the file decides alone.
+- An earlier version of this plug-in did not compare those bytes. A module whose own code opened a file that was there compiles once more for that.
+  One whose code only loaded a library itself (`dlopen`) does not, since its record does not say that this library came from the module's own code.
+  The library is compared from its next compile on. To have it compile now, change its source or withdraw its record (`incremental-engine withdraw`).
 
 **What it leaves out of the engine's optional words:**
 
@@ -224,10 +245,13 @@ A file or directory that a compile makes for itself under a random name is no in
   Against builds from nothing in each place it says what each program compiled again in the second place and which outputs hold the first place there; a planted keep must be found wrong, and an output of the plug-in may not be.
 - `test/putback.py` changes a file that a step reads while the build runs, and puts it back with the same bytes before the step ends, with its old time of change or without it: the source of a module, before its `lean` reads it and after, the C code of a module, and a header that its C compile includes.
   The next run has to leave what a build from nothing leaves, and the one after it keeps all; `lake build` is shown beside it, and a change that stays is the control.
+- `test/gone.py` plays scenes in which modules leave a project: renamed, deleted and back, a person's file or directory at the old place of their outputs, a second checkout from the store, a build directory of an earlier version, `lake build` in the same build directory before and after, and two projects with one store.
+  After each run it holds the tree against a build from nothing; with the faults `gone`, `nolook` and `allgone` of `test/faults.py` some scene must fail.
 - `test/links.py` puts a person's symbolic links below `.lake` and in the store, and checks that no file of the person's changes.
   A link to a directory (`.lake/build`, a directory of `lib/lean`, `.lake/build/leanplug` on the same file system and on another one, `cache` in the store) has to stay and lead on: the outputs go where it leads, a build from nothing leaves the same, the next run keeps all, and the outputs of a module that leaves the project go there too.
   Where `.lake/build` becomes a link after a build, each native step runs once more, as what its record asked on the way to its files has another answer now.
   A module that still imports a module that left the project, or looks for it from compile-time code, has to end as in a build from nothing, with a link to the directory of that module's files and without one, and may not be kept.
-  A link at the path of one file (an output, the setup file, `runtime.stamps`) leads to a file that no result had: an output takes the place of the link, and where nothing takes its place, as with the setup file of a module whose outputs are put back, the link stays and one line names it and where it leads.
-  With the faults `copies` and `through` (`LINKS_CONTROL`), the cases of a link at one file fail.
+  A link at the path of one file (an output, `runtime.stamps`) leads to a file that no result had: an output takes the place of the link, and where nothing takes its place, the link stays and one line names it and where it leads.
+  At the path where Lake writes the setup file of a module the plug-in writes nothing: a compile removes the link, and where outputs are put back it stays.
+  With the fault `copies` (`LINKS_CONTROL`), the cases of a link at an output fail.
   A case that the engine does not meet yet is marked open (`OPEN`): it says so in one line, and fails once it behaves in any other way.

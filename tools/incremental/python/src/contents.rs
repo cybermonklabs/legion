@@ -6,6 +6,8 @@
 //! places of the code in its source files are in a digest of their own. A path below a directory that may lie elsewhere
 //! has a word for that one.
 
+mod graph;
+
 use incremental::world::digest;
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -25,13 +27,15 @@ pub struct Leaves<'a> {
 
 /// The digests of all else and of the places of its code in the source files.
 pub fn contents(pickle: &[u8], leaves: Leaves) -> Result<(String, String), String> {
-    let found = entries(pickle, leaves)?;
-    let entries = if found.has_order {
-        in_order(found.entries, &found.numbered_at)
-    } else {
-        found.entries
-    };
-    let (others, lines) = without_lines(entries);
+    let mut found = entries(pickle, leaves)?;
+    if found.has_order && !put_in_order(&mut found) {
+        let is_place = places_of_code(&found.entries);
+        if let Some((others, lines)) = graph::written(&found.entries, &found.numbered_at, &is_place)
+        {
+            return Ok((digest(&others), digest(&lines)));
+        }
+    }
+    let (others, lines) = without_lines(&found.entries);
     Ok((digest(&others), digest(&lines)))
 }
 
@@ -338,29 +342,38 @@ fn without_places<'p>(text: Cow<'p, [u8]>, places: &[Vec<u8>]) -> Vec<Part<'p>> 
     parts
 }
 
-/// The entries without the places of code in the source files, and these. A code object is written as its names, the number of
-/// its first line, the table of its lines and columns, and the table of its handlers: a whole number and two byte strings in
-/// a row. A class has the number of its first line by a name. Whatever else has one of these forms is in the second list too,
-/// so nothing is in neither.
-fn without_lines(found: Vec<Entry>) -> (Vec<u8>, Vec<u8>) {
+/// Which entries are places of code in the source files. A code object is written as its names, the number of its first line,
+/// the table of its lines and columns, and the table of its handlers: a whole number and two byte strings in a row. A class
+/// has the number of its first line by a name. Whatever else has one of these forms is taken for one too.
+fn places_of_code(found: &[Entry]) -> Vec<bool> {
+    let is_bytes = |at: usize| matches!(found.get(at), Some(Entry::Bytes(_)));
+    let mut is_place = vec![false; found.len()];
+    for at in 0..found.len() {
+        if found[at].is_number() {
+            let is_of_class = at > 0 && found[at - 1].is(b"__firstlineno__");
+            if is_of_class {
+                is_place[at] = true;
+            } else if is_bytes(at + 1) && is_bytes(at + 2) {
+                is_place[at..at + 2].fill(true);
+            }
+        }
+    }
+    is_place
+}
+
+/// The entries without the places of code in the source files, and these: nothing is in neither.
+fn without_lines(found: &[Entry]) -> (Vec<u8>, Vec<u8>) {
     // Most entries are an operation without an argument, and are written as ten bytes.
     let (mut others, mut lines) = (Vec::with_capacity(12 * found.len()), Vec::new());
-    let is_bytes = |at: usize| matches!(found.get(at), Some(Entry::Bytes(_)));
-    let mut at = 0;
-    while at < found.len() {
-        let is_number = found[at].is_number();
-        if is_number && at > 0 && found[at - 1].is(b"__firstlineno__") {
-            found[at].write(&mut lines);
+    for (entry, is_place) in found.iter().zip(places_of_code(found)) {
+        if !is_place {
+            entry.write(&mut others);
+            continue;
+        }
+        entry.write(&mut lines);
+        // One byte for the number and the table behind it
+        if entry.is_number() {
             others.push(b'.');
-            at += 1;
-        } else if is_number && is_bytes(at + 1) && is_bytes(at + 2) {
-            found[at].write(&mut lines);
-            found[at + 1].write(&mut lines);
-            others.push(b'.');
-            at += 2;
-        } else {
-            found[at].write(&mut others);
-            at += 1;
         }
     }
     (others, lines)
@@ -373,10 +386,11 @@ const NOT_GIVEN: u64 = u64::MAX;
 /// How many sets and copies of objects deep [`Order`] may go before the entries keep the order of the pickle.
 const DEEPEST: usize = 4_000;
 
-/// A digest of what an object holds, by which the members of a set are put in order. It is the same in each process: that
+/// A digest of what an object is made of, by which the members of a set are put in order. It is the same in each process: that
 /// of a set is of its members' in order, and a reference has that of the object that it names, whichever member holds that
-/// object first. Two members have the same one only where they differ in which objects are one, or reach themselves.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// object first. It says nothing of what the pickle gives an object after it made it, nor of which objects are one, so two
+/// members can have the same one and yet differ ([`graph`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Key(u64, u64);
 
 impl Key {
@@ -407,11 +421,6 @@ impl Key {
                 eight[..chunk.len()].copy_from_slice(chunk);
                 key.with(u64::from_le_bytes(eight))
             })
-    }
-
-    /// What stands for another member of a set in the key of a member ([`Shape::keys_apart`]).
-    fn member() -> Self {
-        Self::of(b'?').with(u64::from_le_bytes(*b"a member"))
     }
 }
 
@@ -453,144 +462,65 @@ struct Shape {
     sets: Vec<Set>,
     /// What the last operation took from the stack, as [`Set::members`].
     taken: Vec<(usize, usize, Key)>,
-    /// Of each number: whether its object is another member of the set whose member this reads ([`Shape::keys_apart`]).
-    /// Empty where all of the pickle is read.
-    members: Vec<bool>,
-    /// Each reference to an object still on the stack: its entry and the number. The object was not whole yet where the
-    /// reference lies inside its span; the members of a set that is being read lie on the stack whole.
+    /// Each reference to an object still on the stack, which may not have been whole yet: its entry and the number. That of a
+    /// call which gives the object below what it holds is none of them.
     back: Vec<(usize, usize)>,
+    /// What can be a call that gives the object below it on the stack what that one holds: the entry that begins each.
+    giving: Vec<usize>,
+    /// What is dropped beside these: what the pickle began of an object that holds itself, and has whole by then. The first
+    /// entry of it, and the one that drops it.
+    dropped: Vec<(usize, usize)>,
 }
 
 impl Shape {
     fn read(found: &[Entry], numbered_at: &[usize]) -> Self {
         let count = numbered_at.len();
-        let mut shape = Self::new(vec![Key::of(b'?'); count], Vec::new());
-        shape.go(found, numbered_at, 0, found.len());
-        shape
-    }
-
-    fn new(keys: Vec<Key>, members: Vec<bool>) -> Self {
-        let count = keys.len();
-        Self {
+        let mut shape = Self {
             stack: Vec::new(),
             marks: Vec::new(),
             spans: vec![(usize::MAX, usize::MAX); count],
-            keys,
+            keys: vec![Key::of(b'?'); count],
             place: vec![NONE; count],
             also: vec![NONE; count],
             sets: Vec::new(),
             taken: Vec::new(),
-            members,
             back: Vec::new(),
-        }
-    }
-
-    /// Reads the entries from `from` to `to`, and takes what they leave on the stack into [`Self::taken`].
-    fn go(&mut self, found: &[Entry], numbered_at: &[usize], from: usize, to: usize) {
+            giving: Vec::new(),
+            dropped: Vec::new(),
+        };
         let mut written = Vec::new();
-        let mut next = numbered_at.partition_point(|at| *at <= from);
-        for (at, entry) in found.iter().enumerate().take(to).skip(from) {
+        let mut next = 0;
+        for (at, entry) in found.iter().enumerate() {
             match entry {
                 Entry::Again(number) => {
                     let number = usize::try_from(*number).unwrap_or(usize::MAX);
-                    if self.place.get(number).is_some_and(|place| *place != NONE) {
-                        self.back.push((at, number));
+                    match shape.place.get(number) {
+                        // `setter(object, state)` begins with the object that lies below the setter
+                        Some(&place) if place as usize + 2 == shape.stack.len() => {
+                            shape.giving.push(at - 1);
+                        }
+                        Some(&place) if place != NONE => shape.back.push((at, number)),
+                        _ => {}
                     }
-                    self.push(at, self.key_of(number));
+                    shape.push(at, shape.key_of(number));
                 }
-                Entry::Other(op, _) if self.operate(*op, at) => {}
+                Entry::Other(op, _) if shape.operate(*op, at) => {}
                 _ => {
                     written.clear();
                     entry.write(&mut written);
-                    self.push(at, Key::of_bytes(&written));
+                    shape.push(at, Key::of_bytes(&written));
                 }
             }
             while numbered_at
                 .get(next)
                 .is_some_and(|numbered| *numbered <= at + 1)
             {
-                self.number(next);
+                shape.number(next);
                 next += 1;
             }
         }
-        self.take(0, to);
-    }
-
-    /// The keys of the members of set `index` where a member refers to another one inside it, as two that hold each other
-    /// do: whichever of the two the pickle wrote first holds the other, whose reference to it is to an object that is not
-    /// whole yet, and so the key of each stands on the order of the pickle. Each member's key is then that of its object
-    /// with each other member in it as [`Key::member`], the same in either order. None where no member does so: a member
-    /// inside another one that refers to none of them has the same key there as on its own.
-    fn keys_apart(&self, found: &[Entry], numbered_at: &[usize], index: usize) -> Option<Vec<Key>> {
-        let members = &self.sets[index].members;
-        let (first, last) = (members.first()?, members.last()?);
-        let backs = &self.back[self.back.partition_point(|back| back.0 < first.0)
-            ..self.back.partition_point(|back| back.0 < last.1)];
-        if backs.is_empty() {
-            return None;
-        }
-        // Of each member: the span of its object, which an earlier member can hold
-        let spans: Vec<(usize, usize)> = members
-            .iter()
-            .map(|&(start, end, _)| match found.get(start) {
-                Some(Entry::Again(number)) if end == start + 1 => usize::try_from(*number)
-                    .ok()
-                    .and_then(|number| self.spans.get(number).copied())
-                    .filter(|span| span.0 != usize::MAX)
-                    .unwrap_or((start, end)),
-                _ => (start, end),
-            })
-            .collect();
-        let at: std::collections::HashMap<(usize, usize), usize> = spans
-            .iter()
-            .enumerate()
-            .map(|(place, span)| (*span, place))
-            .collect();
-        // A reference to a member inside its own object, from another member that lies inside it: the two hold each other
-        let tangled = backs.iter().any(|&(entry, number)| {
-            self.spans.get(number).is_some_and(|&(from, to)| {
-                from <= entry
-                    && entry < to
-                    && at.contains_key(&(from, to))
-                    && spans.iter().any(|&(start, end)| {
-                        (start, end) != (from, to)
-                            && from <= start
-                            && end <= to
-                            && start <= entry
-                            && entry < end
-                    })
-            })
-        });
-        if !tangled {
-            return None;
-        }
-        let mut numbers = vec![Vec::new(); spans.len()];
-        for (number, span) in self.spans.iter().enumerate() {
-            if let Some(place) = at.get(span) {
-                numbers[*place].push(number);
-            }
-        }
-        let keys = spans
-            .iter()
-            .enumerate()
-            .map(|(place, &(start, end))| {
-                let mut others = vec![false; self.keys.len()];
-                for its in numbers
-                    .iter()
-                    .enumerate()
-                    .filter(|(other, _)| *other != place)
-                    .map(|(_, its)| its)
-                {
-                    for number in its {
-                        others[*number] = true;
-                    }
-                }
-                let mut part = Self::new(self.keys.clone(), others);
-                part.go(found, numbered_at, start, end);
-                part.taken.first().map_or(Key::of(b'?'), |taken| taken.2)
-            })
-            .collect();
-        Some(keys)
+        shape.take(0, found.len());
+        shape
     }
 
     fn push(&mut self, start: usize, key: Key) {
@@ -626,28 +556,11 @@ impl Shape {
     }
 
     fn key_of(&self, number: usize) -> Key {
-        if self.members.get(number).copied().unwrap_or(false) {
-            return Key::member();
-        }
         match self.place.get(number) {
             Some(&place) if place != NONE => self.key(&self.stack[place as usize]),
             Some(_) => self.keys[number],
             None => Key::of(b'?'),
         }
-    }
-
-    /// Whether one of the numbers from `number` on, as [`Object::numbers`], is another member ([`Self::members`]).
-    fn is_member(&self, mut number: u32) -> bool {
-        if self.members.is_empty() {
-            return false;
-        }
-        while number != NONE {
-            if self.members[number as usize] {
-                return true;
-            }
-            number = self.also[number as usize];
-        }
-        false
     }
 
     /// Takes the objects from `from` on off the stack into [`Self::taken`]. The last one ends before `end`.
@@ -656,11 +569,7 @@ impl Shape {
         for at in from.min(self.stack.len())..self.stack.len() {
             let object = &self.stack[at];
             let behind = self.stack.get(at + 1).map_or(end, |next| next.start);
-            let key = if self.is_member(object.numbers) {
-                Key::member()
-            } else {
-                self.key(object)
-            };
+            let key = self.key(object);
             let mut number = object.numbers;
             while number != NONE {
                 let one = number as usize;
@@ -705,10 +614,20 @@ impl Shape {
                 }
             }
             b'1' => {
-                let (height, _) = self.marks.pop().unwrap_or((top, at));
+                let (height, mark) = self.marks.pop().unwrap_or((top, at));
                 self.take(height, at);
+                self.dropped.push((mark, at));
             }
-            b'0' if top > self.marks.last().map_or(0, |mark| mark.0) => self.take(top - 1, at),
+            b'0' if top > self.marks.last().map_or(0, |mark| mark.0) => {
+                self.take(top - 1, at);
+                let start = self.taken.first().map_or(at, |taken| taken.0);
+                while self.giving.last().is_some_and(|giving| *giving > start) {
+                    self.giving.pop();
+                }
+                if self.giving.pop_if(|giving| *giving == start).is_none() {
+                    self.dropped.push((start, at));
+                }
+            }
             b'0' => {
                 self.marks.pop();
             }
@@ -781,46 +700,42 @@ impl Shape {
     }
 }
 
-/// The entries with the members of each set in the order of their keys, and each number given anew in the order in which
-/// its object now comes: a member that comes first now holds each object that it shares with a later one. Where they can't
-/// be written so, since an object would be written inside itself or the copies go too deep, all keep the order of the pickle.
-fn in_order<'p>(mut found: Vec<Entry<'p>>, numbered_at: &[usize]) -> Vec<Entry<'p>> {
-    let mut shape = Shape::read(&found, numbered_at);
-    let mut moved = false;
-    // The key of a member that holds another member holds that one's key, and which of them holds the other is the order
-    // of the pickle. Such a set is sorted by keys that leave the other members out (`keys_apart`).
-    let apart: Vec<Option<Vec<Key>>> = (0..shape.sets.len())
-        .map(|index| {
-            (!shape.sets[index].apart)
-                .then(|| shape.keys_apart(&found, numbered_at, index))
-                .flatten()
-        })
-        .collect();
-    for (set, keys) in shape.sets.iter_mut().zip(apart) {
-        if set.apart {
-            continue;
-        }
-        for (member, key) in set.members.iter_mut().zip(keys.into_iter().flatten()) {
-            member.2 = key;
-        }
+/// Puts the members of each set in the order of their keys, and gives each number anew in the order in which its object now
+/// comes: a member that comes first now holds each object that it shares with a later one. False where the keys do not tell
+/// the order, and then all entries are as before: where two members of a set have one key and their order says something
+/// ([`graph::any_order_serves`]), where an object of a set can hold another one or be held by it, as the pickle comes to the
+/// one or the other first ([`graph::can_begin_elsewhere`]), and where an object would be written inside itself or the copies
+/// go too deep.
+fn put_in_order(found: &mut Found) -> bool {
+    let mut shape = Shape::read(&found.entries, &found.numbered_at);
+    if graph::can_begin_elsewhere(found, &shape) {
+        return false;
+    }
+    let (mut moved, mut alike) = (false, false);
+    for set in shape.sets.iter_mut().filter(|set| !set.apart) {
         if !set.members.is_sorted_by_key(|member| member.2) {
             set.members.sort_by_key(|member| member.2);
             moved = true;
         }
+        alike |= set.members.windows(2).any(|two| two[0].2 == two[1].2);
+    }
+    if alike && !graph::any_order_serves(found, &shape) {
+        return false;
     }
     if !moved {
-        return found;
+        return true;
     }
-    let Some(order) = Order::new(&found, numbered_at, &shape).written() else {
-        return found;
+    let Some(order) = Order::new(&found.entries, &found.numbered_at, &shape).written() else {
+        return false;
     };
-    order
+    found.entries = order
         .into_iter()
         .map(|one| match one {
-            Out::At(at) => std::mem::replace(&mut found[at], Entry::Again(NOT_GIVEN)),
+            Out::At(at) => std::mem::replace(&mut found.entries[at], Entry::Again(NOT_GIVEN)),
             Out::Again(number) => Entry::Again(number),
         })
-        .collect()
+        .collect();
+    true
 }
 
 /// One of the entries in order: an entry of the pickle, or a reference by a number given anew.
@@ -829,7 +744,7 @@ enum Out {
     Again(u64),
 }
 
-/// The entries of a pickle in the order of [`in_order`], as they are written.
+/// The entries of a pickle in the order of [`put_in_order`], as they are written.
 struct Order<'o> {
     found: &'o [Entry<'o>],
     numbered_at: &'o [usize],

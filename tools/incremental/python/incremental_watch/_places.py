@@ -11,7 +11,7 @@ import posix
 import re
 import stat
 import sys
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from stat import S_ISDIR
 from typing import Any
 
@@ -28,6 +28,8 @@ _SYSTEM = (
     "/var/cache",
 )
 STANDARD_LIBRARY = ("<frozen ", os.path.dirname(os.__file__) + "/")
+# The directories into which libraries are installed, wherever these lie
+_OF_LIBRARIES = tuple(os.path.join(os.sep, name, "") for name in ("site-packages", "dist-packages"))
 COMPILED = tuple(importlib.machinery.EXTENSION_SUFFIXES)
 # In the order in which Python tries them.
 _OF_MODULES = (*COMPILED, *importlib.machinery.SOURCE_SUFFIXES, ".pyc")
@@ -40,6 +42,37 @@ _OF_A_PACKAGE = re.compile(r"\.(dist-info|egg-info|egg-link|egg)$", re.IGNORECAS
 
 
 type _Look = tuple[str, str]
+
+
+class _Told:
+    """What tells the library of a look that is the package's own, or of which it tells itself: the
+    library notes each other one of the interpreter, wherever its code lies. Nothing without it."""
+
+    look: Callable[..., Any] = staticmethod(lambda look, *args, **named: look(*args, **named))
+    is_listening = False
+
+
+told = _Told()
+
+
+def is_told[**P, T](look: Callable[P, T]) -> Callable[P, T]:
+    """Only for one look by a function in C, so that nothing else can look meanwhile."""
+
+    @functools.wraps(look)
+    def own_look(*args: P.args, **named: P.kwargs) -> T:
+        if not told.is_listening:
+            return look(*args, **named)
+        return told.look(look, *args, **named)
+
+    return own_look
+
+
+stat_of = is_told(posix.stat)
+may = is_told(posix.access)
+link_of = is_told(posix.readlink)
+stat_of_entry = is_told(posix.DirEntry.stat)
+is_dir, is_file = is_told(posix.DirEntry.is_dir), is_told(posix.DirEntry.is_file)
+is_link = is_told(posix.DirEntry.is_symlink)
 
 
 @functools.lru_cache(maxsize=1024)
@@ -78,6 +111,10 @@ class Places:
             return path.startswith(self._below)
         return path.startswith(self._installed)
 
+    def installed_from_root(self) -> tuple[str, ...]:
+        """The root, and then what `is_installed` compares with, each with a slash at its end."""
+        return (self.root, *self._installed)
+
     def is_above(self, path: str) -> bool:
         """Whether the root lies in this directory."""
         whole_path = path.rstrip("/") + "/"
@@ -91,6 +128,14 @@ class Places:
         if path.startswith(self.root):
             return path[len(self.root) :]
         return "." if path + "/" == self.root else path
+
+
+def is_of_library(file: str) -> bool:
+    """Whether the file lies where libraries are installed, whatever place that is: `pip install
+    --user` has one of its own, and `PYTHONPATH` or a `.pth` file can name others. A link in there
+    that leads out of it, as to a library that somebody works on, is none."""
+    leads_to = _real(file)
+    return any(name in leads_to for name in _OF_LIBRARIES)
 
 
 def answer_of_names(names: Mapping[str, str]) -> str:
@@ -112,13 +157,13 @@ _KINDS = (
 
 def kind_of(entry: os.DirEntry[Any]) -> str:
     """In the words of the engine. For most it takes no look at the disk."""
-    if entry.is_symlink():
+    if is_link(entry):
         return "link"
-    if entry.is_dir(follow_symlinks=False):
+    if is_dir(entry, follow_symlinks=False):
         return "directory"
-    if entry.is_file(follow_symlinks=False):
+    if is_file(entry, follow_symlinks=False):
         return "file"
-    mode = entry.stat(follow_symlinks=False).st_mode
+    mode = stat_of_entry(entry, follow_symlinks=False).st_mode
     return next((kind for is_it, kind in _KINDS if is_it(mode)), "file")
 
 
@@ -150,7 +195,7 @@ def whole(path: str | bytes | os.PathLike[str] | os.PathLike[bytes]) -> str:
             return name
     while name.startswith(("/proc/", "/dev/")) and (found := _OPEN.match(name)):
         try:
-            to = posix.readlink(found[0])
+            to = link_of(found[0])
         except OSError:
             break
         if to[:1] != "/" or to.endswith(" (deleted)"):  # a pipe, or a file without a name
@@ -175,7 +220,7 @@ def _is_plain(path: str) -> bool:
     for part in path.split("/"):
         if part == "..":
             try:
-                posix.readlink(before)
+                link_of(before)
             except OSError as error:
                 if error.errno != errno.EINVAL:
                     return False
@@ -189,7 +234,7 @@ def on_path(program: str) -> str | None:
     """The file that `PATH` gives for this name."""
     for place in posix.environ.get(b"PATH", b"").split(b":"):
         path = os.fsdecode(os.path.join(place, os.fsencode(program)))
-        if posix.access(path, os.X_OK) and not os.path.isdir(path):
+        if may(path, os.X_OK) and not os.path.isdir(path):
             return path
     return None
 
@@ -198,7 +243,7 @@ def names_of_modules(looks: Iterable[_Look]) -> Iterator[tuple[_Look, str]]:
     """What Python looks for in a directory for a module, each given as the directory and its whole
     name: the names, up to the one where it is. None for a module of Python itself."""
     names = functools.cache(_names)
-    for look in looks:
+    for look in [*looks]:  # another thread can still put one more there
         folder, module = look
         if module in sys.stdlib_module_names:
             continue
@@ -245,9 +290,13 @@ def _names(folder: str) -> frozenset[str]:
         return frozenset()
 
 
+def folder_of(path: str) -> str:
+    return path.rpartition("/")[0] or "/"
+
+
 def there(path: str, *, follow: bool = True) -> os.stat_result | None:
     """What is at the path. Nobody is told of this look."""
     try:
-        return posix.stat(path, follow_symlinks=follow)
+        return stat_of(path, follow_symlinks=follow)
     except (OSError, ValueError):
         return None

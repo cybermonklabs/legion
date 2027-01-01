@@ -133,7 +133,10 @@ fn a_unit_with_one_output_left_and_one_put_back_is_restored_and_asks_again_of_th
     plugin.before_put =
         Some(Box::new(move |_: &str, puts: &[ToPut]| puts.iter().map(|put| answer(&put.name)).collect()));
     let said = now(&scratch, &mut plugin);
-    assert!(matches!(&said["make"], Now::Restores(_, names) if names == &["b"]), "{said:?}");
+    assert!(
+        matches!(&said["make"], Now::Restores(_, names, elsewhere) if elsewhere.is_empty() && names == &["b"]),
+        "{said:?}"
+    );
     assert_eq!(scratch.drive(&mut plugin)["make"], RESTORED);
     assert_eq!((scratch.read("a.txt"), scratch.read("b.txt")), ("a mine".to_owned(), "b made".to_owned()));
     assert_eq!(scratch.drive(&mut plugin)["make"], KEPT);

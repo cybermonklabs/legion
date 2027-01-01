@@ -1,5 +1,6 @@
 //! `incremental`: runs a piece of work again only when something it used changed.
 
+use incremental::ability::ABILITIES;
 use incremental::accept;
 use incremental::apart::{self, Opens};
 use incremental::drive::{End, Now, drive, rerun, status};
@@ -9,7 +10,7 @@ use incremental::hidden::Key;
 use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
 use incremental::message::{Kept, Load};
 use incremental::plugin::{Plugin, Program};
-use incremental::say::{because, line, seen};
+use incremental::say::{self, because, line, seen};
 use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
 use incremental::store::{self, Maker, Store, Withdrawal};
 use incremental::world::World;
@@ -124,6 +125,9 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--by") => {
                 let (name, text) = pair(text(value()?)?)?;
+                if name == ABILITIES {
+                    return Err(Error::new(format!("--by {ABILITIES} is what the engine says itself")));
+                }
                 options.maker.by.insert(name, text);
             }
             Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,
@@ -300,10 +304,20 @@ fn say_status(options: &Options) -> Result<()> {
     }
     let now = status(&mut engine, &options.units)?;
     engine.keep_digests();
+    for path in engine.held_open() {
+        println!(
+            "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
+             unit runs, and take back before it ends, nobody sees",
+            path.strip_prefix(&options.root).unwrap_or(&path).display()
+        );
+    }
     for (unit, now) in now {
         match now {
             Now::Holds(by) => println!("holds     {unit}: {}", seen(by)),
-            Now::Restores(by, outputs) => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+            Now::Restores(by, outputs, elsewhere) => match say::elsewhere(&elsewhere) {
+                None => println!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+                Some(words) => println!("restores  {unit}: {} ({}; {words})", outputs.join(", "), seen(by)),
+            },
             Now::Runs(why) => println!("runs      {unit}: {}", because(&why)),
             Now::Waits(need) => println!("waits     {unit}: it needs {need}"),
             Now::Unknown => println!("unknown   {unit}: it rests on the load of the project, which only a run starts"),

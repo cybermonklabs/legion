@@ -12,7 +12,7 @@
 
 use crate::compile::{Compiled, THERE};
 use crate::contrib;
-use crate::graph::{Graph, few_side_by_side, side_by_side};
+use crate::graph::{Graph, side_by_side};
 use crate::heads::{Below, Heads, record_of};
 use crate::hold;
 use crate::keys::{self, wrong};
@@ -21,6 +21,7 @@ use crate::native::{self, Input, Linked, Load, Step, there};
 use crate::opens;
 use crate::project::{Lib, Project, sha256};
 use crate::rule::{self, Uses};
+use incremental::ability::{Ability, Sign};
 use incremental::message::{
     Answer, Asked, Asks, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Own, Question, Ran, Seen, Side,
     Two, Unit, Used,
@@ -199,6 +200,7 @@ impl Shared {
                 time_ms: None,
                 carry_runs: 0,
                 writes: Vec::new(),
+                leaves: Vec::new(),
                 sees: Some(vec![Seen::Asked(Question::View(list.clone()))]),
                 views: BTreeMap::from([(list, self.seen(at))]),
             })
@@ -221,6 +223,7 @@ impl Shared {
             time_ms: None,
             carry_runs: 0,
             writes: Vec::new(),
+            leaves: Vec::new(),
             sees: None,
             views: BTreeMap::new(),
         }));
@@ -862,16 +865,22 @@ fn not_done(unit: &str) -> Ran {
         ended: Ended::Failed,
         word: None,
         outputs: BTreeMap::new(),
+        left: BTreeMap::new(),
         asked: Vec::new(),
         parts: Vec::new(),
         used: None,
         touched: Vec::new(),
+        only_made: Vec::new(),
         own: None,
         sets: Vec::new(),
         shared: Vec::new(),
+        replaced: Vec::new(),
+        added: Vec::new(),
         complete: Complete::Unsaid,
         observed_by: None,
         took_ms: 0,
+        read: Vec::new(),
+        copies: Box::default(),
         said_at: None,
     }
 }
@@ -888,6 +897,22 @@ impl Plugin for Lake {
 
     fn version(&self) -> &str {
         VERSION
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        let opened = Sign {
+            asked: format!("{{\"own\":[\"{}\",", opens::OPENS),
+            answered: opens::CAN_READ.to_owned(),
+            ..Sign::default()
+        };
+        vec![Ability {
+            name: "compares-the-bytes-read".to_owned(),
+            lacks:
+                "an earlier version could miss that somebody changed a file after the own code of a module had read it"
+                    .to_owned(),
+            concerns: vec![opened],
+            observed_by: None,
+        }]
     }
 
     fn takes(&self) -> usize {
@@ -925,35 +950,15 @@ impl Plugin for Lake {
     }
 
     fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
-        // `lake build` writes the setup file of a module with each compile, and an output that comes out of the store
-        // brings none, so the file of the source that made those outputs is written here, before they are in their
-        // places: a run that is killed after this leaves no outputs of a module without their setup file.
-        let nodes: Vec<(&str, usize)> =
-            units.iter().filter_map(|unit| Some((*unit, self.shared.node(unit)?))).collect();
         {
             let mut heads = locked(&self.shared.heads);
-            nodes.iter().for_each(|(_, node)| heads.made_anew(*node));
+            units.iter().filter_map(|unit| self.shared.node(unit)).for_each(|node| heads.made_anew(node));
         }
         // What somebody brought here of the result that goes ([`Compiler::bring`]) is no file of the one that comes.
         for unit in units {
             self.brought(unit).iter().for_each(|file| drop(std::fs::remove_file(file)));
         }
-        if self.shared.project.is_elsewhere {
-            return Ok(());
-        }
-        let write = |at: usize| crate::compile::write_setup(&self.shared.project, &self.shared.graph, nodes[at].1);
-        for ((unit, _), wrote) in nodes.iter().zip(few_side_by_side(nodes.len(), write)) {
-            if let Err(why) = wrote {
-                eprintln!("leanplug: {unit} has no setup file: {why}");
-            }
-        }
         Ok(())
-    }
-
-    fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
-        let file = |node| crate::compile::setup_file(&self.shared.project, &self.shared.graph, node);
-        let beside = |unit: &&str| self.shared.node(unit).and_then(file).into_iter().chain(self.brought(unit));
-        units.iter().flat_map(beside).collect()
     }
 
     fn answer(&mut self, _: Option<&str>, questions: Vec<Question>, _: Vec<Handed>) -> Result<Vec<Given>> {
@@ -1103,7 +1108,8 @@ mod tests {
             assert_eq!(was, refused.min(1), "after the first that is refused it asks for no other one");
             let mut lake = lake.unwrap();
             let why = incremental::message::Why::NoRecord;
-            lake.start(1, vec![Do { unit: "A".to_owned(), why, outputs: BTreeMap::new() }]).unwrap();
+            let one = Do { unit: "A".to_owned(), why, outputs: BTreeMap::new(), take_over: None, found: None };
+            lake.start(1, vec![one]).unwrap();
             let by = Instant::now() + std::time::Duration::from_secs(20);
             let why = lake.event(Some(by)).expect_err("it says that a thread is gone").to_string();
             assert_eq!(why, "a thread that compiled is gone");

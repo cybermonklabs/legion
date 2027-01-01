@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 pub const ROOT: &str = "";
 
 /// A path below a place: `"path"` below the root, and `["place", "path"]` below another one.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(from = "Written", into = "Written")]
 pub struct Below {
     /// The name of the place.
@@ -122,9 +122,12 @@ impl Places {
     /// Where a place is, as one who knows it would say it: the root by its whole path, and another one by its path from
     /// there, which is also the end of its whole path.
     pub fn location(&self, name: &str) -> Option<String> {
+        self.path_of(name).map(said)
+    }
+
+    fn path_of(&self, name: &str) -> Option<&Path> {
         let place = self.0.get(name)?;
-        let place = if name == ROOT { place } else { place.strip_prefix(self.root()).unwrap_or(place) };
-        Some(place.to_string_lossy().into_owned())
+        Some(if name == ROOT { place } else { place.strip_prefix(self.root()).unwrap_or(place) })
     }
 
     /// The location of each place beside the root, by the name of the place.
@@ -171,7 +174,8 @@ impl Places {
     /// A search for the locations of all places. A short one is found in much that does not mean it, and its units then run
     /// again after a move, which is right and only takes longer.
     pub fn search(&self) -> Search {
-        let texts = self.0.keys().filter_map(|name| Some((name.clone(), self.location(name)?.into_bytes())));
+        let bytes = |name: &String| Some((name.clone(), self.path_of(name)?.as_os_str().as_encoded_bytes().to_vec()));
+        let texts = self.0.keys().filter_map(bytes);
         let texts: Vec<_> = texts.collect();
         let longest = texts.iter().map(|(_, text)| text.len()).max().unwrap_or_default();
         Search { texts, found: BTreeSet::new(), longest, end: Vec::new() }
@@ -226,6 +230,11 @@ impl Search {
     pub fn found(self) -> BTreeSet<String> {
         self.found
     }
+}
+
+/// A path as an answer says it. One that is no text stands there with its bytes, so that two of them stay two.
+pub fn said(path: &Path) -> String {
+    path.to_str().map_or_else(|| format!("{path:?}"), str::to_owned)
 }
 
 fn is_below(place: &Path, path: &str) -> bool {

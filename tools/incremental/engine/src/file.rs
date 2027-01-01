@@ -8,16 +8,16 @@ use crate::hidden::{is_hidden, name_of};
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, ROOT};
 use crate::reason::{Gap, Missing};
-use crate::store::{Maker, Record, Sees};
+use crate::store::{Had, Maker, Record, Sees};
 use crate::today::{Back, Found, Key, Layer};
 use crate::views::{Digest, Item, Pair, ViewNo, Views, Written, WrittenItem};
-use crate::world::{Known, Stamp, Stamps, digest};
+use crate::world::{Known, ReadOnce, Stamp, Stamps, digest};
 use crate::{Error, On, Result};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 // Two lines of this engine came together at version 8, so each older one has only a part of it:
@@ -47,7 +47,8 @@ const VIEWS: &str = "incremental views 3";
 const KEEPS: &str = "incremental keeps 1";
 const DIFFERS: &str = "incremental differs 3";
 const LAYERS: &str = "incremental layers 7";
-const STAMPS: &str = "incremental stamps 2";
+const STAMPS: &str = "incremental stamps 4";
+const LEFT: &str = "incremental left 1";
 
 /// The version of this engine's rules, which each file of records names. It goes up when a fault is repaired that let a wrong
 /// record in, or that made one look better than it was.
@@ -173,6 +174,19 @@ impl Writer {
         for (name, text) in &maker.by {
             self.text(name);
             self.text(text);
+        }
+    }
+
+    fn outputs(&mut self, outputs: &BTreeMap<String, Kept>) {
+        self.count(outputs.len());
+        for (name, kept) in outputs {
+            self.text(name);
+            let (path, content) = match kept {
+                Kept::Path(path, content) => (Some(path), content),
+                Kept::Text(text) => (None, text),
+            };
+            self.maybe(path, |to, path| to.text(&written(path)));
+            self.text(content);
         }
     }
 
@@ -557,16 +571,7 @@ pub fn write_records(facts: &Facts, maker: &Maker, at_ms: u64, records: &[Record
             Some(Observer::PlugIn) => 2,
             Some(Observer::User) => 3,
         });
-        rest.count(record.outputs.len());
-        for (name, kept) in &record.outputs {
-            rest.text(name);
-            let (path, content) = match kept {
-                Kept::Path(path, content) => (Some(path), content),
-                Kept::Text(text) => (None, text),
-            };
-            rest.maybe(path, |to, path| to.text(&written(path)));
-            rest.text(content);
-        }
+        rest.outputs(&record.outputs);
         rest.maybe(record.sees.as_ref(), |to, sees| {
             to.0.extend(sees.view);
             to.maybe(sees.keys.as_deref(), Writer::text);
@@ -646,6 +651,15 @@ impl Unread {
         let records = records.ok_or_else(|| Error::new("it is not written as this version says"))?;
         debug_assert!(self.says_the_same(&records), "{} has other outputs than it says at a glance", self.name);
         Ok(records)
+    }
+
+    /// Takes in its questions and notes, and checks each of its records as [`Unread::records`] does, without reading one: each is
+    /// read where somebody looks at it ([`Shared::record`]), from the bytes of the file, which it keeps. A file that this refuses,
+    /// that one refuses too.
+    pub fn glance(self, facts: &mut Facts) -> Result<(Rc<Shared>, Vec<Glanced>)> {
+        let Self { name, form, bytes, at, .. } = self;
+        let glanced = glance(name, bytes, at, facts, form);
+        glanced.ok_or_else(|| Error::new("it is not written as this version says"))
     }
 
     /// Whether [`Unread::find_made`] found the units and the outputs of these records, which are all that it has.
@@ -759,12 +773,31 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
     let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
     let (_, notes) = Table::read(from, facts, form)?;
     let lists = from.all(|from| from.list(&notes))?;
+    let of_file = Of { name, maker: &maker, at_ms, form, notes: &notes, lists: &lists };
     let mut place = 0;
     from.all(|from| {
-        let id = format!("{name}:{place}");
+        let record = of_file.record(from, place)?;
         place += 1;
+        begins_with_its_unit(&record.notes[0], &record.unit, facts).then_some(record)
+    })
+}
+
+/// What the records of one file have in common, as one of them is read.
+struct Of<'a> {
+    name: &'a str,
+    maker: &'a Rc<Maker>,
+    at_ms: u64,
+    form: Form,
+    notes: &'a [NoteNo],
+    lists: &'a [Notes],
+}
+
+impl Of<'_> {
+    /// The record that begins here, with this place in its file. Whether its first list begins with its unit is left to the caller
+    /// ([`begins_with_its_unit`]).
+    fn record(&self, from: &mut Reader, place: usize) -> Option<Record> {
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
-        let standpoint = from.maybe(|from| from.one_of(&notes))?;
+        let standpoint = from.maybe(|from| from.one_of(self.notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
         let (ended, carries) = match from.byte()? {
             0 => (Ended::Done, false),
@@ -792,23 +825,17 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             };
             Some(Sees { view, keys, list })
         };
-        let sees = if form == Form::Before { None } else { from.maybe(sees)? };
-        let notes = from.all(|from| from.one_of(&lists))?;
+        let sees = if self.form == Form::Before { None } else { from.maybe(sees)? };
+        let notes = from.all(|from| from.one_of(self.lists))?;
         if carried.len() >= notes.len() {
             return None;
         }
-        let mut first = notes.first()?.iter().map(|note| facts.question(*note));
-        if first.next() != Some(&Question::MayKeep(unit.clone())) || first.next() != Some(&Question::Asks(unit.clone()))
-        {
-            return None;
-        }
-        let maker = maker.clone();
         Some(Record {
-            id,
+            id: format!("{}:{place}", self.name),
             of,
             unit,
-            maker,
-            at_ms,
+            maker: self.maker.clone(),
+            at_ms: self.at_ms,
             standpoint,
             under,
             took_ms,
@@ -820,7 +847,194 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             sees,
             carried,
         })
-    })
+    }
+
+    /// Goes past the record that begins here, as [`Of::record`] reads it, and checks all that that one checks and that its first
+    /// list begins with its unit. `start` is the length of the bytes from where the offsets count.
+    fn glance(&self, from: &mut Reader, start: usize, facts: &Facts, place: usize) -> Option<Glanced> {
+        let at = start - from.0.len();
+        let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
+        from.maybe(|from| from.one_of(self.notes))?;
+        from.number()?;
+        from.number()?;
+        let (done, carries) = match from.byte()? {
+            0 => (true, false),
+            1 => (false, false),
+            2 => (true, true),
+            3 => (false, true),
+            _ => return None,
+        };
+        let mut carried = 0;
+        if carries {
+            carried = from.count()?;
+            for _ in 0..carried {
+                usize::try_from(from.number()?).ok()?;
+            }
+        }
+        from.complete()?;
+        if from.byte()? > 3 {
+            return None;
+        }
+        let outputs = start - from.0.len();
+        // A file that this engine wrote has the outputs of each record in the order of their names, each name once. Where one is not
+        // so, its outputs at a glance are not in the order in which the record has them once it is read, and it is read at once.
+        let (mut last, mut at_once) = (None, false);
+        from.pass(|from| {
+            let name = from.text()?;
+            at_once |= last.is_some_and(|last| last >= name);
+            last = Some(name);
+            from.maybe(Reader::text)?;
+            from.text()
+        })?;
+        if self.form == Form::This {
+            from.maybe(|from| {
+                from.digest()?;
+                from.maybe(Reader::text)?;
+                (from.byte()? < 2).then_some(())
+            })?;
+        }
+        let lists = start - from.0.len();
+        let count = from.count()?;
+        let mut first = None;
+        for _ in 0..count {
+            let list = self.lists.get(usize::try_from(from.number()?).ok()?)?;
+            first.get_or_insert(list);
+        }
+        if carried >= count || !begins_with_its_unit(first?, &unit, facts) {
+            return None;
+        }
+        Some(Glanced { unit, of, at_once, glance: Glance { place, at, outputs, lists, done } })
+    }
+}
+
+/// Whether a list begins with the questions whether this unit may be kept and what it asks, as the first list of each record does.
+fn begins_with_its_unit(first: &Notes, unit: &str, facts: &Facts) -> bool {
+    let mut first = first.iter().map(|note| facts.question(*note));
+    matches!(first.next(), Some(Question::MayKeep(one)) if one == unit)
+        && matches!(first.next(), Some(Question::Asks(one)) if one == unit)
+}
+
+/// What the records of a file share, once its questions and notes are taken in: who made them, when, the lists of the file, and
+/// the bytes of the records. Each record is read from these where it is looked at first ([`Shared::record`]): most of the work of
+/// a file is in its records, and a decision looks at the newest of each unit alone.
+pub struct Shared {
+    /// The name of the file.
+    pub name: String,
+    maker: Rc<Maker>,
+    /// When its records were written.
+    pub at_ms: u64,
+    form: Form,
+    notes: Vec<NoteNo>,
+    lists: Vec<Notes>,
+    /// The bytes of the file, where each record is read from.
+    bytes: Vec<u8>,
+}
+
+/// Where a record lies in its file ([`Shared`]), with what is known of it before it is read.
+#[derive(Clone, Copy, Debug)]
+pub struct Glance {
+    /// Its place among the records of the file.
+    pub place: usize,
+    at: usize,
+    /// Where its outputs begin.
+    outputs: usize,
+    /// Where the places of its lists begin.
+    lists: usize,
+    /// Whether the unit ended well.
+    pub done: bool,
+}
+
+/// A record that was gone past and checked as it is read ([`Unread::glance`]): its unit, the record whose run it states anew where
+/// it does, and where it lies.
+pub struct Glanced {
+    /// Its unit.
+    pub unit: String,
+    /// [`Record::of`].
+    pub of: Option<String>,
+    /// Whether it has to be read at once: its file has its outputs otherwise than [`Shared::outputs_of`] can give them as the
+    /// record has them.
+    pub at_once: bool,
+    /// Where it lies.
+    pub glance: Glance,
+}
+
+impl Shared {
+    /// The record that lies there. `None` only where it is not written as [`Unread::glance`] found it, which nothing can make so
+    /// but a fault of this engine.
+    pub fn record(&self, glance: &Glance) -> Option<Record> {
+        let of = Of {
+            name: &self.name,
+            maker: &self.maker,
+            at_ms: self.at_ms,
+            form: self.form,
+            notes: &self.notes,
+            lists: &self.lists,
+        };
+        of.record(&mut Reader(self.bytes.get(glance.at..)?), glance.place)
+    }
+
+    /// Who made its records, as each of them says once it is read.
+    pub fn maker(&self) -> &Rc<Maker> {
+        &self.maker
+    }
+
+    /// The lists of the record that lies there, as [`Record::notes`] has them once it is read: the same ones.
+    pub fn lists_of(&self, glance: &Glance) -> impl Iterator<Item = &Notes> {
+        let mut from = Reader(self.bytes.get(glance.lists..).unwrap_or_default());
+        let count = from.count().unwrap_or_default();
+        (0..count).map_while(move |_| self.lists.get(usize::try_from(from.number()?).ok()?))
+    }
+
+    /// The outputs of the record that lies there in the order of their names, as [`Record::outputs`] has them once it is read
+    /// where [`Glanced::at_once`] is not so: the place and the path below it where it is at a path ([`parts`]), and the content.
+    pub fn outputs_of(&self, glance: &Glance) -> impl Iterator<Item = (Option<(&str, &str)>, &str)> {
+        let mut from = Reader(self.bytes.get(glance.outputs..).unwrap_or_default());
+        let count = from.count().unwrap_or_default();
+        (0..count).map_while(move |_| {
+            from.text()?;
+            let path = from.maybe(Reader::text)?;
+            Some((path.map(parts), from.text()?))
+        })
+    }
+}
+
+/// The place and the path below it of the text of a path in a file, as [`read`] makes them, which a [`Below`] of them has.
+pub fn parts(written: &str) -> (&str, &str) {
+    written.split_once('\0').unwrap_or((ROOT, written))
+}
+
+/// The text of the path of an output in a file ([`parts`]).
+#[cfg(test)]
+pub(crate) fn written_below(below: &Below) -> std::borrow::Cow<'_, str> {
+    if below.place == ROOT { below.path.as_str().into() } else { written(below).into() }
+}
+
+/// Takes in the questions and notes of a file whose maker is said at `at`, and goes past its records ([`Of::glance`]). Where each
+/// record lies counts from the start of the bytes, which are kept as they are.
+fn glance(
+    name: String,
+    bytes: Vec<u8>,
+    at: usize,
+    facts: &mut Facts,
+    form: Form,
+) -> Option<(Rc<Shared>, Vec<Glanced>)> {
+    let (maker, at_ms, notes, lists, glanced) = {
+        let mut from = Reader(bytes.get(at..)?);
+        let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
+        let (_, notes) = Table::read(&mut from, facts, form)?;
+        let lists = from.all(|from| from.list(&notes))?;
+        let of_file = Of { name: &name, maker: &maker, at_ms, form, notes: &notes, lists: &lists };
+        let count = from.count()?;
+        let mut glanced = Vec::with_capacity(count);
+        for place in 0..count {
+            glanced.push(of_file.glance(&mut from, bytes.len(), facts, place)?);
+        }
+        if !from.0.is_empty() {
+            return None;
+        }
+        (maker, at_ms, notes, lists, glanced)
+    };
+    Some((Rc::new(Shared { name, maker, at_ms, form, notes, lists, bytes }), glanced))
 }
 
 /// These lists as a file, with its name. Each comes after those that it names here, and names any other by its digest.
@@ -1172,40 +1386,159 @@ fn layers(from: &mut Reader, facts: &mut Facts, mut asker_no: impl FnMut(String)
     Some(layers.into_iter().collect())
 }
 
+/// What stays of results whose records are gone, by unit, as a file.
+pub fn write_left(left: &BTreeMap<String, Vec<Had>>) -> Vec<u8> {
+    let mut makers: Vec<&Maker> = Vec::new();
+    let mut place_of: HashMap<&Maker, usize> = HashMap::new();
+    for maker in left.values().flatten().filter_map(|had| had.maker.as_deref()) {
+        place_of.entry(maker).or_insert_with(|| {
+            makers.push(maker);
+            makers.len() - 1
+        });
+    }
+    let mut to = Writer::default();
+    to.count(makers.len());
+    makers.iter().for_each(|maker| to.maker(maker));
+    to.count(left.len());
+    for (unit, all) in left {
+        to.text(unit);
+        to.count(all.len());
+        for had in all {
+            to.maybe(had.maker.as_deref(), |to, maker| to.count(place_of[maker]));
+            to.number(had.at_ms);
+            to.maybe(had.outputs.as_ref(), |to, outputs| to.outputs(outputs));
+        }
+    }
+    to.finish(LEFT).1
+}
+
+/// Reads a file of [`write_left`].
+pub fn read_left(bytes: &[u8]) -> Result<HashMap<String, Vec<Had>>> {
+    let mut from = Reader::open(LEFT, None, bytes)?;
+    let mut read = || {
+        let makers = from.all(|from| from.maker().map(Rc::new))?;
+        let all = from.all(|from| {
+            let unit = from.string()?;
+            let had = |from: &mut Reader| {
+                Some(Had {
+                    maker: from.maybe(|from| from.one_of(&makers))?,
+                    at_ms: from.number()?,
+                    outputs: from.maybe(Reader::outputs)?,
+                })
+            };
+            Some((unit, from.all(had)?))
+        })?;
+        from.0.is_empty().then(|| all.into_iter().collect())
+    };
+    read().ok_or_else(|| Error::new("it is not written as this version says"))
+}
+
 /// These stamps as a file.
 pub fn write_stamps(stamps: &Stamps) -> Vec<u8> {
     let mut to = Writer::default();
     to.text(&stamps.whose);
     to.count(stamps.files.len());
     // They come in no order: a reader puts them into a map again, and to sort many paths takes longer than all the rest.
-    for (path, Known { stamp, content, may }) in &stamps.files {
-        to.bytes(path.as_os_str().as_bytes());
-        for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
-            to.number(number);
-        }
-        for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
-            to.number(number.cast_unsigned());
-        }
+    for (path, Known { stamp, content, may, links }) in &stamps.files {
+        write_stamp(&mut to, path, stamp);
         to.maybe(content.as_ref(), |to, content| to.text(content));
         to.0.push(*may);
+        to.number(*links);
+    }
+    to.count(stamps.once.len());
+    for (path, ReadOnce { stamp, content, at }) in &stamps.once {
+        write_stamp(&mut to, path, stamp);
+        to.text(content);
+        to.number(*at);
     }
     to.finish(STAMPS).1
 }
 
-/// Reads a file of stamps.
+fn write_stamp(to: &mut Writer, path: &Path, stamp: &Stamp) {
+    to.bytes(path.as_os_str().as_bytes());
+    for number in [stamp.file.0, stamp.file.1, stamp.size, u64::from(stamp.mode)] {
+        to.number(number);
+    }
+    for number in [stamp.changed.0, stamp.changed.1, stamp.modified.0, stamp.modified.1] {
+        to.number(number.cast_unsigned());
+    }
+}
+
+/// Reads a file of stamps. Only this version is read: two older layouts had one name, so a file of any older version is
+/// refused, and the store takes it as none (each file is read once more).
 pub fn read_stamps(bytes: &[u8]) -> Result<Stamps> {
     let mut from = Reader::open(STAMPS, None, bytes)?;
     let whose = from.string();
     let files = from.all(|from| {
-        let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
-        let file = (from.number()?, from.number()?);
-        let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
-        let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
-        let (changed, modified) = (time()?, time()?);
-        let stamp = Stamp { file, size, mode, changed, modified };
-        Some((path, Known { stamp, content: from.maybe(Reader::string)?, may: from.byte()? }))
+        let (path, stamp) = read_stamp(from)?;
+        let (content, may, links) = (from.maybe(Reader::string)?, from.byte()?, from.number()?);
+        Some((path, Known { stamp, content, may, links }))
     });
-    let stamps = whose.zip(files).filter(|_| from.0.is_empty());
-    let (whose, files) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
-    Ok(Stamps { files: files.into_iter().collect(), whose })
+    let once = from.all(|from| {
+        let (path, stamp) = read_stamp(from)?;
+        Some((path, ReadOnce { stamp, content: from.string()?, at: from.number()? }))
+    });
+    let stamps = whose.zip(files).zip(once).filter(|_| from.0.is_empty());
+    let ((whose, files), once) = stamps.ok_or_else(|| Error::new("it is not written as this version says"))?;
+    Ok(Stamps { files: files.into_iter().collect(), whose, once: once.into_iter().collect() })
+}
+
+fn read_stamp(from: &mut Reader) -> Option<(PathBuf, Stamp)> {
+    let path = PathBuf::from(OsString::from_vec(from.bytes()?.to_vec()));
+    let file = (from.number()?, from.number()?);
+    let (size, mode) = (from.number()?, u32::try_from(from.number()?).ok()?);
+    let mut time = || Some((from.number()?.cast_signed(), from.number()?.cast_signed()));
+    let (changed, modified) = (time()?, time()?);
+    Some((path, Stamp { file, size, mode, changed, modified }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stamps in one of the older layouts: "2" (files), "3" with the files read once, "3" with the links of each file.
+    fn write_older(stamps: &Stamps, version: &str, with_once: bool, with_links: bool) -> Vec<u8> {
+        let mut to = Writer::default();
+        to.text(&stamps.whose);
+        to.count(stamps.files.len());
+        for (path, Known { stamp, content, may, links }) in &stamps.files {
+            write_stamp(&mut to, path, stamp);
+            to.maybe(content.as_ref(), |to, content| to.text(content));
+            to.0.push(*may);
+            if with_links {
+                to.number(*links);
+            }
+        }
+        if with_once {
+            to.count(stamps.once.len());
+            for (path, ReadOnce { stamp, content, at }) in &stamps.once {
+                write_stamp(&mut to, path, stamp);
+                to.text(content);
+                to.number(*at);
+            }
+        }
+        to.finish(version).1
+    }
+
+    #[test]
+    fn stamps_of_an_older_version_are_refused_whatever_their_layout() {
+        let stamp = Stamp { file: (1, 2), size: 3, mode: 0o100_444, changed: (4, 5), modified: (6, 7) };
+        let known = Known { stamp, content: Some("file 00".to_owned()), may: 1, links: 9 };
+        let once = ReadOnce { stamp, content: "file 01".to_owned(), at: 8 };
+        let stamps = Stamps {
+            files: [(PathBuf::from("/a"), known)].into(),
+            whose: "me".to_owned(),
+            once: [(PathBuf::from("/b"), once)].into(),
+        };
+        let older = [
+            ("incremental stamps 2", false, false),
+            ("incremental stamps 3", true, false),
+            ("incremental stamps 3", false, true),
+        ];
+        for (version, with_once, with_links) in older {
+            let bytes = write_older(&stamps, version, with_once, with_links);
+            assert!(read_stamps(&bytes).is_err(), "{version}, once {with_once}, links {with_links} was read");
+        }
+        assert_eq!(read_stamps(&write_stamps(&stamps)).unwrap(), stamps);
+    }
 }

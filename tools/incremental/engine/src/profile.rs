@@ -205,17 +205,24 @@ fn seconds(duration: Duration) -> f64 {
     (duration.as_secs_f64() * 1000.0).round() / 1000.0
 }
 
+/// What the kernel says of this process. The name of its program is in it, which the kernel cuts after 15 bytes, in the
+/// middle of a letter too.
+fn said_of_itself(what: &str) -> String {
+    let said = std::fs::read(format!("/proc/self/{what}")).unwrap_or_default();
+    String::from_utf8_lossy(&said).into_owned()
+}
+
 /// User and system CPU seconds of this process, and of the children that it waited for, from `/proc/self/stat` (in ticks
 /// of 1/100 s, as Linux gives them to every program), and its largest memory in MB from `/proc/self/status`. Zero where
 /// these files are not there.
 fn usage() -> ([f64; 4], f64) {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let stat = said_of_itself("stat");
     // The name of the program is in brackets and may hold spaces; the fields after it are the 3rd on.
     let fields: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace().collect();
     let ticks = |at: usize| {
         fields.get(at - 3).and_then(|one| one.parse::<u32>().ok()).map_or(0.0, |one| f64::from(one) / 100.0)
     };
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let status = said_of_itself("status");
     let kb = |line: &str| line.strip_prefix("VmHWM:")?.trim().strip_suffix("kB")?.trim().parse::<u32>().ok();
     let max_mb = status.lines().find_map(kb).map_or(0.0, |kb| f64::from(kb) / 1024.0);
     ([ticks(14), ticks(15), ticks(16), ticks(17)], max_mb)
@@ -224,7 +231,7 @@ fn usage() -> ([f64; 4], f64) {
 /// The user and system CPU milliseconds of the children that this process waited for so far, from `/proc/self/stat`. Zero
 /// where that file is not there.
 pub fn children_cpu_ms() -> u64 {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+    let stat = said_of_itself("stat");
     let fields: Vec<&str> = stat.rsplit_once(')').map_or("", |(_, rest)| rest).split_whitespace().collect();
     let ticks = |at: usize| fields.get(at - 3).and_then(|one| one.parse::<u64>().ok()).unwrap_or(0);
     (ticks(16) + ticks(17)) * 10

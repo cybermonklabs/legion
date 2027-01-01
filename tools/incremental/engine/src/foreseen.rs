@@ -13,7 +13,7 @@
 //! a place counts as told ([`crate::world::World::foreseen_by`]).
 
 use crate::message::{Answer, Question};
-use crate::world::{LINK, digest, link_content};
+use crate::world::{LINK, digest, is_answer, link_content};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -76,9 +76,13 @@ pub enum Reach {
     /// To a place where no output that is put back is on the way: the disk has the answer, but where an output is put back
     /// below it ([`Foreseen::above`]).
     Disk(PathBuf),
-    /// Into an output that is put back: its place, and the names below it.
+    /// Into an output that is put back: its place, and the names below it. Where a `..` comes at what is no directory there,
+    /// the names go on with it and with the rest of the path: they lead to nothing, or through a link.
     Below(PathBuf, Vec<Vec<u8>>),
-    /// Nobody can tell before the outputs are back, as where a path goes up again below such a place.
+    /// Out of a place that is foreseen, by a `..` at its root, on to this path, which is in no such place: the same question
+    /// about this path has the answer, and not the one asked, which goes through that place before it is there.
+    Out(PathBuf),
+    /// Nobody can tell before the outputs are back, as where a path goes on through more links than the kernel follows.
     Untold,
 }
 
@@ -164,7 +168,7 @@ impl Foreseen {
     pub fn unit_of(&self, reach: &Reach) -> Option<&str> {
         match reach {
             Reach::Below(root, _) => self.root(root),
-            Reach::Disk(at) => self.above(at).next().map(|(_, unit, _)| unit),
+            Reach::Disk(at) | Reach::Out(at) => self.above(at).next().map(|(_, unit, _)| unit),
             Reach::Untold => None,
         }
     }
@@ -174,7 +178,7 @@ impl Foreseen {
     pub fn unit_besides_start(&self, reach: &Reach) -> Option<&str> {
         let mut units: Box<dyn Iterator<Item = &str>> = match reach {
             Reach::Below(root, _) => Box::new(self.root(root).into_iter()),
-            Reach::Disk(at) => Box::new(self.above(at).map(|(_, unit, _)| unit)),
+            Reach::Disk(at) | Reach::Out(at) => Box::new(self.above(at).map(|(_, unit, _)| unit)),
             Reach::Untold => Box::new(self.roots.values().map(String::as_str)),
         };
         units.find(|unit| *unit != START)
@@ -339,11 +343,15 @@ pub fn can_put(
         }
         Err(error) => return Err((parent.to_owned(), error)),
     }
-    if fs::symlink_metadata(at).is_ok_and(|there| there.is_dir()) {
-        if !dir_goes {
-            return Err((at.to_owned(), io::Error::from_raw_os_error(libc::EISDIR)));
+    match fs::symlink_metadata(at) {
+        Ok(there) if there.is_dir() => {
+            if !dir_goes {
+                return Err((at.to_owned(), io::Error::from_raw_os_error(libc::EISDIR)));
+            }
+            removable(at)?;
         }
-        removable(at)?;
+        Err(error) if !is_answer(&error) => return Err((at.to_owned(), error)),
+        _ => {}
     }
     Ok(plan)
 }
@@ -360,6 +368,7 @@ fn first_dir(dir: &Path) -> Result<(&Path, Option<&Path>), (PathBuf, io::Error)>
             Err(_) if fs::symlink_metadata(one).is_ok() => {
                 return Err((one.to_owned(), io::Error::from_raw_os_error(libc::EEXIST)));
             }
+            Err(error) if !is_answer(&error) => return Err((one.to_owned(), error)),
             Err(_) => on_the_way = Some(one),
         }
     }
@@ -386,7 +395,7 @@ fn removable(dir: &Path) -> Result<(), (PathBuf, io::Error)> {
         access(dir, libc::W_OK | libc::X_OK).map_err(|error| (dir.to_owned(), error))?;
     }
     for entry in entries {
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+        if entry.file_type().map_err(|error| (entry.path(), error))?.is_dir() {
             removable(&entry.path())?;
         }
     }
@@ -405,3 +414,20 @@ use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kernel takes no name as long as this one, so nobody knows what is there, and nothing can be foreseen.
+    #[test]
+    fn nothing_is_foreseen_to_be_put_where_nobody_can_look() {
+        let root = std::env::temp_dir().join(format!("incremental-put-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let long = "x".repeat(300);
+        let can = [root.join("new/out"), root.join("out"), root.join(&long), root.join(&long).join("out")]
+            .map(|at| can_put(&at, false, true, &BTreeSet::new()).is_ok());
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(can, [true, true, false, false]);
+    }
+}

@@ -6,6 +6,7 @@
 //! Wherever a message has a [`Named`] question, it is the question itself or its number. Only `names` lines give numbers:
 //! from 0 on, over all `names` lines of one side since the plug-in started. Each side has its own numbers.
 
+use crate::ability::Ability;
 use crate::clock::Said;
 use crate::place::Below;
 use crate::reason::{Excluded, Missing};
@@ -324,6 +325,14 @@ pub struct Unit {
     /// says that such a unit waits for it while it is not settled. Without them nobody waits for a unit that never ran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub writes: Vec<Below>,
+    /// The paths, as an output's are given, of files that the host keeps beside the results of this unit and that a result
+    /// need not name, such as a lock that a run which keeps nothing leaves as it is. The engine never takes such a file away,
+    /// nor counts it as left by another result, only because the result that it puts back has none at that path
+    /// ([`crate::engine::Engine::what_is_left`]). A result that has the path, or a directory above it, as an output still puts
+    /// that back there. It holds as long as the project lists the unit: of a unit that it no longer has, what its results had
+    /// at such a path counts as left like any other output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leaves: Vec<Below>,
 }
 
 /// What is known to matter before a unit runs.
@@ -367,6 +376,10 @@ pub enum Request {
         /// Any units that are ready. None of them needs another one of them.
         units: Vec<Do>,
     },
+    /// The engine has taken the end of the [`Request::Run`] with this number, and looks at nothing that its units used for their
+    /// records any more. So the plug-in can change or delete it. It comes once for each request that ended, and there is no
+    /// reply. Only a plug-in that asked for `taken` gets such lines.
+    Taken(u64),
     /// Under which keys do these answers give something else? The reply is [`Reply::Differs`], in the same order. The engine
     /// asks it only about questions in [`Unit::sees`], once for each two answers, and keeps the reply for this version of the
     /// plug-in. Where one answer is false, that is every key that the other one gives.
@@ -408,6 +421,77 @@ pub struct Do {
     /// The outputs of its newest result, for work that can go on from there. That result need not be good any more.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Before>,
+    /// A result of another store that the plug-in takes over in place of a run, where there is one ([`TakeOver`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_over: Option<TakeOver>,
+    /// Of a unit that may take over a result ([`Engine::take_over`](crate::engine::Engine::take_over)), what its decision
+    /// found as if it were not forced, also where it takes over nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<Unforced>,
+}
+
+/// A result of another store that a unit takes over in place of a run ([`Engine::take_over`](crate::engine::Engine::take_over)).
+/// The plug-in does not run the unit: it makes only what differs between the two stores, and says how the answers to these
+/// questions change by that ([`Ran::replaced`]). The record that the engine writes is that result with those answers, and
+/// with the outputs of the `ran` line. Where an output of the result is not there as it was, or where the answer before is
+/// not the one that the result has, the record is not complete, and the next run runs the unit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakeOver {
+    /// The name of that result's record.
+    pub record: String,
+    /// Own questions of the plug-in whose answers it changes.
+    pub questions: Vec<Question>,
+}
+
+/// What the decision of a unit found as if the unit were not forced ([`Do::found`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unforced {
+    /// How the unit would end, in the words of a status: `["holds", text]`, `["restores", {"restores": [names]}]` with the
+    /// outputs that are not in their places, `["runs", why]`, or `["unknown", text]` where the record rests on the load of
+    /// the project. The plug-in is not asked where outputs go back, nor the store whether it has them, so a restore can
+    /// still fail or run the unit.
+    pub end: (String, Words),
+    /// The newest record of this store whose answers hold, where one does.
+    pub own: Option<Holding>,
+    /// The same of each store whose results serve here too, in the order in which they were given, each by itself.
+    pub keep_from: Vec<Option<Holding>>,
+}
+
+/// Why a unit would end as it does ([`Unforced::end`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Words {
+    /// The outputs that would be put back.
+    Restores {
+        /// Their names.
+        restores: Vec<String>,
+    },
+    /// Why it would run.
+    Why(Why),
+    /// A text.
+    Text(String),
+}
+
+/// A record whose answers hold ([`Unforced`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Holding {
+    /// Its name.
+    pub record: String,
+    /// Whether its outputs are in their places.
+    pub outputs: Lying,
+}
+
+/// Where the outputs of a record are ([`Holding`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lying {
+    /// Each is in its place, with the content of the record.
+    InPlace,
+    /// One or more would have to be put back.
+    PutBack,
 }
 
 /// An output of an earlier run.
@@ -437,6 +521,9 @@ pub enum Reply {
         /// How many [`Request::Run`] can be open. While that many are, the engine asks nothing else.
         #[serde(default = "one")]
         takes: usize,
+        /// Whether the engine says when it needs what the units of a request used no more ([`Request::Taken`]).
+        #[serde(default)]
+        taken: bool,
         /// Whether the engine says questions by their numbers.
         #[serde(default)]
         numbers: bool,
@@ -455,6 +542,10 @@ pub enum Reply {
         /// [`Question::Load`]. It runs no unit. The engine starts it under the recorder, beside the plug-in, in each run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         load: Option<Load>,
+        /// What it hears and checks that an earlier plug-in of the same version did not. Each record has their names, and one that was
+        /// made without an ability that concerns it is not used.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        abilities: Vec<Ability>,
     },
     /// The next questions of the plug-in that have numbers.
     Names(Vec<Question>),
@@ -473,7 +564,7 @@ pub enum Reply {
         asked: Vec<Asked<Named>>,
     },
     /// A unit ended.
-    Ran(Ran<Named>),
+    Ran(Box<Ran<Named>>),
     /// Nothing more comes for the `run` with this number.
     Done(u64),
     /// The plug-in cannot do what it was asked.
@@ -580,14 +671,20 @@ pub struct Part<Q = Question> {
     /// link, goes out with it. The questions in `asked` count in each case.
     #[serde(default, skip_serializing_if = "is_false")]
     pub start: bool,
+    /// The questions that stand for the bytes of the files of the start, where the unit used them after it too: read them, started
+    /// them again or handed them to another program. They count then beside `asked`, if the engine saw that each file was one and
+    /// the same at each use. Without them, and where it was not, such a file counts as a whole.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Asked<Q>>,
     /// The programs whose own memory these files are, such as a compiler and its cache, each by the path of its file. Where any
     /// is named, the files go out only as far as the engine saw that no other program used them, or used what one of these did
     /// there. Its bytes have to be in the record of the unit; else it is as any other program. Where nobody watched, all count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub by: Vec<String>,
     /// Files that say that the memory can have given the result of work that nobody watched, as a cache that keeps how a test
-    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, no file
-    /// of the part goes out. Where nobody watched, nobody knows, so none goes out either.
+    /// ended. Where anything of the unit looked at one of these paths, in whatever way and also where nothing was there, only
+    /// those files of the part go out that were not there whenever the unit looked: the memory gave it nothing, so it did that
+    /// work itself. These paths never go out then. Where nobody watched, nobody knows, so nothing goes out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unless: Vec<String>,
 }
@@ -666,6 +763,12 @@ pub struct Own {
     /// The directories that it made and listed after that: whoever makes or removes an entry there changes what it saw.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub listed: Vec<String>,
+    /// Every directory whose names it read, whoever made it, also by a program that it started. Not one whose names it read only
+    /// before it changed anything there itself, if what it read was then still there, and is there at the end but for its own. All of
+    /// it is left out where nobody knows all of them. It says nothing without `ended`, and a directory that changed later than 10 ms
+    /// before that was changed by somebody else: whoever compares names at the end takes `ended` before that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lists: Option<Vec<String>>,
     /// A moment before it did anything, in nanoseconds of the system clock. Where it is left out, the one counts at which the
     /// engine gave the unit out: units of one request that run one after the other then all count as run at the same time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -703,6 +806,19 @@ pub struct Ran<Q = Question> {
     /// Its outputs by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, Output>,
+    /// What its run left at outputs of these names, as the plug-in saw it once the run was over ([`Left`]). The engine keeps
+    /// such an output only where its store reads that there. Else the record is not complete, and the next run starts the unit:
+    /// somebody can have written in its place between the end of the run and that read. An output that is not named here is
+    /// kept as the store reads it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub left: BTreeMap<String, Left>,
+    /// For a file of an output, by its whole path as the engine finds it, also in an output that is a directory: a file of the
+    /// host's own with the same bytes, such as its cache's copy. The store keeps that file itself in place of a copy of its own,
+    /// as another name of it, where it is no link, nobody may write it, it is this user's on the file system of the store, and
+    /// the engine finds the same bytes in it. Else the store copies the output, as it does where the host names none.
+    /// It is boxed, as [`Ran::own`] is, so that a [`Reply`] stays small.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub copies: Box<BTreeMap<PathBuf, PathBuf>>,
     /// What it asked.
     #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
     pub asked: Vec<Asked<Q>>,
@@ -725,6 +841,12 @@ pub struct Ran<Q = Question> {
     /// are no outputs: nothing is kept of them, nothing is put back, and two units may write the same one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched: Vec<Below>,
+    /// Of `touched`, each directory that it only made: nothing was there before it made it, and what it changed below it,
+    /// `touched` names apart. So it wrote over no output of another unit below such a directory; one at the directory or above
+    /// it counts as written over, as at any other path of `touched`. Where several units write into a directory that is not
+    /// there yet, the first of them makes it for all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub only_made: Vec<Below>,
     /// The places that are its own doing and that no output of it stands for, where it looked at them after it had changed
     /// them. A look at such a place is in no question of the record. Another unit that changed the place while this one ran
     /// can have left what it found there: then nobody knows on what it rests, and its record is not used ([`crate::races`]).
@@ -733,6 +855,15 @@ pub struct Ran<Q = Question> {
     /// The names of the [`Reply::Shared`] lines that count for it, before or after this line.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<String>,
+    /// Of a unit that took over a result ([`Do::take_over`]): `[question, before, after]` for each of its questions, with the
+    /// answer before the plug-in made what it makes in place of the run, and the answer after that. Both are of one look.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub replaced: Vec<(Q, Answer, Answer)>,
+    /// Of such a unit: `[question, answer]` for own questions of the plug-in that its record has beside those of the result,
+    /// with the answer after the plug-in made what it makes. Where the result has the question with that answer already, it
+    /// stays as it is.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<(Q, Answer)>,
     /// Whether everything that this run used is noted, here or in the shared lines or in [`Asks::asks`]. Where this is left
     /// out, [`Asks::complete`] counts in its place. A record is never used where this says no.
     #[serde(default)]
@@ -745,6 +876,11 @@ pub struct Ran<Q = Question> {
     /// How long it took.
     #[serde(default)]
     pub took_ms: u64,
+    /// The files whose bytes the plug-in read whole for this unit, each with what it holds as the engine writes it. The engine
+    /// takes each that its own rules would let it keep for its stamp ([`crate::world::World::learn_read`]) as a file that it read
+    /// itself, and so does not read it again where a look finds that stamp. It reads the others itself.
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<Read>,
     /// The time of each file system of its outputs when the engine got this line ([`crate::clock`]). The plug-in waited until
     /// the clock moved after the unit's last write, so an output with this time or a later one changed after the unit ended.
     /// The engine sets it, or takes it when it hears of the end where nobody did. It drops it where an output is in doubt, or
@@ -774,6 +910,55 @@ impl Question {
     pub(crate) fn file(&self) -> Option<String> {
         if let Self::File(path) = self { Some(path.clone()) } else { None }
     }
+}
+
+/// A file that a plug-in read whole for a unit ([`Ran::read`]). Each part has to be there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Read {
+    /// Its path, as a question names it.
+    pub path: String,
+    /// The stamp of the open file before the read.
+    pub before: Stamped,
+    /// The stamp of the open file after the read. Where it is another one than `before`, the file changed while it was read.
+    pub after: Stamped,
+    /// The time of the system clock right before the look that gave `before`, in nanoseconds since 1970.
+    pub at: u64,
+    /// Whether somebody had the file open for writing when it was read. One who can't tell says so, too.
+    pub written_to: bool,
+    /// What it holds, as the engine writes it ([`crate::world::digest`]): the digest of its bytes, with ` x` behind it for a
+    /// file that may be executed.
+    pub content: String,
+}
+
+/// The stamp of a file as a plug-in gives it ([`crate::world::Stamp`]), from `fstat(2)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stamped {
+    /// `st_dev`.
+    pub device: u64,
+    /// `st_ino`.
+    pub inode: u64,
+    /// `st_size`.
+    pub size: u64,
+    /// `st_mode`.
+    pub mode: u32,
+    /// `st_ctime` and its nanoseconds.
+    pub changed: (i64, i64),
+    /// `st_mtime` and its nanoseconds.
+    pub modified: (i64, i64),
+}
+
+/// What a run left at the place of an output ([`Ran::left`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Left {
+    /// `{"digest": "…"}`: its content as the engine writes it ([`crate::world::content`]). Of a file the digest of its bytes is
+    /// enough, also where its owner may run it; of a directory or a link it is that content alone.
+    Digest(String),
+    /// `{"stamp": {…}}`: the stamp of a plain file at the place itself. The store's read of it has to find this stamp, before
+    /// the read and after it. It never holds for a directory or a link, also not for a link to a file.
+    Stamp(Stamped),
 }
 
 /// An output of a unit.
@@ -869,7 +1054,7 @@ pub enum Verdict {
 }
 
 /// An output as a record holds it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kept {
     /// `{"path": ["…", "content"]}`: where it is, as in [`Output::Path`], and the answer to the question for its content.
@@ -1005,6 +1190,11 @@ pub struct ToPut {
 pub enum PutAnswer {
     /// Put it back.
     Put,
+    /// Put it back as another name of the store's file of each file in it, where the system lets that name be made and the
+    /// file's rights fit what is put there: no right to run where a file is put, the owner's where a program is. Each other
+    /// file is put back as a copy, as [`PutAnswer::Put`] puts it. Whoever writes through such a name writes the store's
+    /// file, which the store finds with other bytes before it gives the file out again.
+    Link,
     /// Put nothing of the unit back, in these words: the unit has no result, and it does not run ([`Step::Refused`]).
     Refuse(String),
     /// Leave what is in its place as it is, and keep the unit, with this note to the user. Only for an output that no unit

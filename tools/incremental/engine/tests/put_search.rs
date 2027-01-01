@@ -8,7 +8,9 @@
 //! store.
 //!
 //! After each run that ends well, each unit has to have what it makes of what is there now. Then what the last unit has is
-//! what a build from nothing gives, since that holds of each unit before it too. A run that ends with an error, because the
+//! what a build from nothing gives, since that holds of each unit before it too, and since each unit has its output at one path
+//! for ever: none leaves a file that no unit makes any more. So this search can not see what is kept because of such a file
+//! (`load_search.rs` has one). A run that ends with an error, because the
 //! load read what the run made anew, is begun again, and one of the next has to end well.
 #![allow(missing_docs)]
 

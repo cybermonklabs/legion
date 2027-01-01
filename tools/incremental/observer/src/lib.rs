@@ -15,13 +15,20 @@ pub mod accept;
 pub mod answer;
 mod cache;
 mod child;
+mod doings;
 mod ends;
+mod fast;
 mod filter;
 mod guard;
+mod looks;
 mod mem;
+mod name;
 mod net;
+pub mod nobody;
 mod notify;
+mod order;
 mod own;
+mod races;
 mod span;
 mod trace;
 mod world;
@@ -67,6 +74,11 @@ pub const NEVER_SEEN: &[&str] = &[
      address",
     "which of the given variables were read, so every given variable counts",
 ];
+
+/// What this recorder hears and an earlier one could miss, each with a name and with what that one could do wrong, for a reader. A client
+/// that keeps what this found notes the names with it, and does what an earlier one watched once more. A name keeps its meaning, and
+/// stays here for as long as anything is kept that was made without it.
+pub const ABILITIES: &[(&str, &str)] = &[];
 
 /// The gap that a client accepts where the first process is not the work but the program that hands it out. Then what other
 /// processes do outside the units counts only for the units of their own family (`src/span.rs`), such as what they read to
@@ -161,6 +173,9 @@ pub struct Settings {
     pub cache: Option<PathBuf>,
     /// The same from a client that keeps them itself, without the ` x` of a file that may be run.
     pub known: Arc<std::collections::HashMap<answer::Stamp, String>>,
+    /// What a client has from one read of a file for which one is not enough ([`Digest::first`]): the digest, as in `known`, and when
+    /// that read was over.
+    pub once: Arc<std::collections::HashMap<answer::Stamp, (String, i64)>>,
     /// A planted fault: these calls pass the filter unseen, so that the recorder misses what they did. Only the controls
     /// of the tests give any, to show that a check of the record can fail at all.
     pub blind: Vec<i64>,
@@ -182,6 +197,7 @@ impl Default for Settings {
             threads: 2,
             cache: None,
             known: Arc::default(),
+            once: Arc::default(),
             blind: Vec::new(),
             sockets: None,
             errors_into_output: false,
@@ -200,6 +216,10 @@ pub struct Digest {
     pub mode: u32,
     /// Its content, as the answer to [`Ask::File`].
     pub content: String,
+    /// Where nobody can tell who writes to it ([`nobody::stands_after`]): when the first read of it was over, in milliseconds since
+    /// 1970. The content stands for the stamp once another read, [`nobody::AGAIN_MS`] later, gives the same. `None` where it does
+    /// already.
+    pub first: Option<i64>,
 }
 
 /// What one unit, or one whole process, used.
@@ -215,25 +235,42 @@ pub struct Seen {
     pub gaps: Vec<String>,
     /// The gaps that the client accepted and that this record has. They are named and not compared.
     pub accepted: std::collections::BTreeSet<String>,
+    /// The units that ran beside this one and changed something that it looked at. It can have seen what it would not have seen
+    /// alone, so its record may not be used either. No order counts: the next time the two must not run beside each other.
+    pub raced: Vec<Raced>,
     /// The programs, each by the real path of its file, that learned where the root is: they asked for the current directory
-    /// below it, or named a path below it whole. Each is why the record has [`Ask::Place`] of the root; a client that knows
-    /// what one of them does with the place can judge whether the results hold elsewhere.
+    /// below it, named a path below it whole, or read it in what the kernel says of a process. Who starts a program with the
+    /// root in a variable is one of them, and so is the program that got it. Each is why the record has [`Ask::Place`] or
+    /// [`Ask::Told`] of the root; a client that knows what all of them do with the place can judge whether the results hold
+    /// elsewhere. A program that nobody could tell is in it as an empty text.
     pub knows_root: std::collections::BTreeSet<String>,
-    /// Each place that the unit changed, by its path and also by the real name of its directory, with the moment of its last call
-    /// that changed it, in nanoseconds of the system clock. The moment is taken before the kernel makes the call, so what the
-    /// call changes has a time from then on. A directory is one where a name came to it or went from it. A write to a file that
-    /// is open already is no such call, nor a write through a map: a file that the unit wrote to later than its last such call
-    /// has a later time.
+    /// Each place that the unit changed, by its real path, with the moment of its last call that changed it, in nanoseconds of the
+    /// system clock. The moment is taken before the kernel makes the call, so what the call changes has a time from then on. A
+    /// directory is one where a name came to it or went from it. A write to a file that is open already is no such call, nor a
+    /// write through a map: a file that the unit wrote to later than its last such call has a later time.
     pub changed_at: Vec<(Vec<u8>, u64)>,
 }
 
+/// Another unit that changed what this one looked at while both ran.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Raced {
+    /// The first such place, as the unit's questions name it.
+    pub path: String,
+    /// The other one, by the name in its begin mark.
+    pub unit: String,
+}
+
 impl Seen {
-    /// Why the record of this unit may not be used, or `None` where nothing is missing. It names ten gaps at most.
+    /// Why the record of this unit may not be used, or `None` where nothing is missing. It names ten reasons at most, and among them
+    /// those with whom it raced, so that a client that does not know [`Seen::raced`] keeps none of these units.
     pub fn missing(&self) -> Option<String> {
         const NAMED: usize = 10;
-        let more = self.gaps.len().saturating_sub(NAMED);
-        let named = self.gaps[..self.gaps.len() - more].join("; ");
-        match (self.gaps.is_empty(), more) {
+        let raced =
+            self.raced.iter().map(|Raced { path, unit }| format!("raced: {path}: {unit} changed it beside this one"));
+        let all: Vec<String> = self.gaps.iter().cloned().chain(raced).collect();
+        let more = all.len().saturating_sub(NAMED);
+        let named = all[..all.len() - more].join("; ");
+        match (all.is_empty(), more) {
             (true, _) => None,
             (_, 0) => Some(named),
             _ => Some(format!("{named} (and {more} more)")),
@@ -280,12 +317,14 @@ pub fn start(
     let name = format!("watched process {}, list", STARTED.fetch_add(1, Relaxed));
     let world = Arc::new(World::new(settings.clone(), env, name));
     world.given(env);
+    world.meets(dir.as_os_str().as_encoded_bytes());
     let stop = match way {
         Way::Notify => Some(filter::RET_USER_NOTIF),
         Way::Trace => Some(filter::RET_TRACE),
         Way::Either | Way::None => None,
     };
-    let filter = || stop.map(|stop| filter::build(stop, &settings.blind));
+    let ends_stop = way == Way::Notify && notify::is_hasty();
+    let filter = || stop.map(|stop| filter::build(stop, &settings.blind, ends_stop));
     let watching = if way == Way::Notify {
         let _ = filter().map(|filter| world.guard.set(guard::Guard::new(filter)));
         Some(notify::Watching::new(settings.threads)?)
@@ -333,7 +372,9 @@ impl Watched {
     /// used again after the look is none of these, whoever uses it and by which path. Nor is one that a process of the unit or
     /// of its family still held at the look, since a read of that does not stop: it had it open or mapped, a message that
     /// nobody has taken yet carried it, or a thread was just opening it. The program that such a process runs is not meant.
-    /// Without the look there are none, and also where nobody could tell what was held.
+    /// Nor is one at which a unit beside this one changed anything, before the look or after it: the client answers for the file
+    /// as it was made, and nobody can say which one the start got. Without the look there are none, and also where nobody could
+    /// tell what was held.
     pub fn at_start(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
         self.world.at_start(unit, files)
     }
@@ -357,6 +398,26 @@ impl Watched {
     /// asked.
     pub fn looked_at(&self, unit: &str, files: &[PathBuf]) -> bool {
         self.world.looked_at(unit, files)
+    }
+
+    /// Those of these files that the program of this unit used as it started ([`at_start`](Self::at_start)), and that were one
+    /// and the same file at each use after that too: with the same number on the disk, and neither its content nor anything
+    /// else of it changed, by this unit or by one that ran beside it. Each is named as in the questions. A client can say of
+    /// such a file what stands for its bytes. A file that somebody held at the look can be one, so there are also some where nobody
+    /// could tell what was held. A directory is none of these, without the look that ends the start there are none, and there are
+    /// none once the record of the unit is made.
+    pub fn unchanged(&self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+        self.world.unchanged(unit, files)
+    }
+
+    /// Those of these files, with all that is below them, that were not there whenever anything that counts for this unit looked
+    /// at them, each named as in the questions. A memory gave the unit nothing there, so the unit did that work itself. A path in
+    /// `but` is none of these. Neither is one at which somebody else put something while the unit ran, since it can have looked
+    /// there again, nor one at which a unit beside this one changed anything, before the look or after it. What the unit then
+    /// made there itself does not matter. As with [`used_by`](Self::used_by), a client that answers for these gives them to
+    /// [`seen`](Self::seen) as `parts`, and has to ask this first: once the record is made there are none.
+    pub fn missed(&self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+        self.world.missed(unit, files, but)
     }
 
     /// Whether some process marked the begin of this unit.

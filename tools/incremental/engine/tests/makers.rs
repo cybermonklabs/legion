@@ -195,7 +195,10 @@ fn a_status_says_what_a_directory_holds_that_a_run_puts_back_before_it_asks_what
     assert_eq!(plugin.foreseen, [], "a run says nothing");
     plugin.asked.borrow_mut().clear();
     let now = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
-    assert!(matches!(&now["plan"], Now::Restores(_, outputs) if outputs == &["list", "note"]), "{now:?}");
+    assert!(
+        matches!(&now["plan"], Now::Restores(_, outputs, elsewhere) if elsewhere.is_empty() && outputs == &["list", "note"]),
+        "{now:?}"
+    );
     let [(unit, output, entries, None, before), note] = &plugin.foreseen[..] else { panic!("{:?}", plugin.foreseen) };
     assert_eq!((unit.as_str(), output.as_str()), ("plan", "list"));
     assert_eq!((note.0.as_str(), note.1.as_str(), note.3.as_deref()), ("plan", "note", Some("made for a b")));

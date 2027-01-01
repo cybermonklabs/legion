@@ -36,8 +36,8 @@ fn way(name: &'static str, words: &[&str], at: &'static str, modes: (u32, u32), 
 /// Every form. They show something only where the rights of a file bind the user: see [`super::rights_bind`].
 pub fn forms() -> Vec<Form> {
     let flags = |flags: i32| flags.to_string();
-    // The record has the names as they were at the listing, so it holds once the directory is open again.
-    let no_names = || Must::Run("the names in s/empty".to_owned());
+    // It has the same names before and after, so only its times say that somebody was there.
+    let no_names = || Must::RunAlways("somebody else moved this directory or gave it other rights".to_owned());
     let directory = flags(libc::O_RDONLY | libc::O_DIRECTORY);
     let mut all = vec![
         // The control: the wait itself is no question and no gap.

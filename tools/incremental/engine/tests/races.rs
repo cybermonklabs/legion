@@ -34,6 +34,7 @@ fn own(says: Says, since: u64) -> Option<Box<Own>> {
         changed: all(says.changed),
         seen: all(says.seen),
         listed: all(says.listed),
+        lists: None,
         began: says.time.map(|(began, _)| at(began)),
         ended: says.time.map(|(_, ended)| at(ended)),
         changed_at: Default::default(),
@@ -212,14 +213,17 @@ fn an_output_that_is_put_back_while_a_unit_runs_counts_as_changed() {
 }
 
 /// `a` and `b` both make something at `r/x`. `a` begins while the engine copies the file of `b` back there: it writes its own, and once it
-/// looks, that of `b` lies there. From nothing it would find its own. So its record is not used, and the next run starts it.
+/// looks, that of `b` lies there. From nothing it would find its own. So its record is not used, and the next run starts it. `a` begins
+/// once the copy is under way, which the half that the engine builds beside `r/x` shows: one that began before the engine noted the put
+/// ran beside it in any case. One that wrote `r/x` after the note but before the copy began was found without the repair too, not known
+/// by what.
 #[test]
 fn a_unit_that_began_while_the_file_of_another_came_back_runs_again() {
     // On a busy machine `a` may begin only once that file is whole.
     assert!((0..10).any(began_while_a_file_came_back), "--> UNKNOWN: `a` never saw the file of `b`");
 }
 
-/// Whether `a` saw the file of `b`, if it begins so many milliseconds after the engine said that this one comes back.
+/// Whether `a` saw the file of `b`, if it begins so many milliseconds after the copy of that one began.
 fn began_while_a_file_came_back(after: u64) -> bool {
     use std::time::Duration;
     let scratch = Scratch::new();
@@ -258,23 +262,36 @@ fn began_while_a_file_came_back(after: u64) -> bool {
     std::fs::remove_dir_all(scratch.path("r")).unwrap();
 
     // `a` is given out with `c`, and begins later: a process that runs one unit after the other says so. `b` comes back once `c` ended.
-    plugin.comes_back = Some(Box::new(|unit| {
-        assert_eq!(unit, "b");
-        let place = place.clone();
-        *ran.lock().unwrap() = Some(std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(after));
-            let began = SystemTime::now();
-            std::fs::create_dir_all(place.parent().unwrap()).unwrap();
-            std::fs::write(&place, "mine now").unwrap();
-            let looks = || std::fs::read_to_string(&place).unwrap_or_default();
-            let mut seen = looks();
-            while !seen.starts_with("b's text") && began.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3)) {
-                std::thread::sleep(Duration::from_millis(1));
-                seen = looks();
-            }
-            (seen, began, SystemTime::now())
-        }));
-    }));
+    plugin.comes_back = Some((
+        "b".to_owned(),
+        Box::new(|| {
+            let place = place.clone();
+            *ran.lock().unwrap() = Some(std::thread::spawn(move || {
+                let dir = place.parent().unwrap().to_owned();
+                let is_copying = || {
+                    let mut halves = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+                    halves.any(|one| one.file_name().to_string_lossy().starts_with(".incremental-"))
+                };
+                let since = SystemTime::now();
+                while !is_copying() && since.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3)) {
+                    std::hint::spin_loop();
+                }
+                std::thread::sleep(Duration::from_millis(after));
+                let began = SystemTime::now();
+                std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+                std::fs::write(&place, "mine now").unwrap();
+                let looks = || std::fs::read_to_string(&place).unwrap_or_default();
+                let mut seen = looks();
+                while !seen.starts_with("b's text")
+                    && began.elapsed().is_ok_and(|waited| waited < Duration::from_secs(3))
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                    seen = looks();
+                }
+                (seen, began, SystemTime::now())
+            }));
+        }),
+    ));
     plugin.takes = 2;
     plugin.slowest = Some("a".to_owned());
     plugin.at_last = Some(Box::new(|ran_a| {
@@ -295,32 +312,107 @@ fn began_while_a_file_came_back(after: u64) -> bool {
     true
 }
 
+/// `b` is kept, and its many outputs come back at once, once `c` ended, while `a` runs, which changes those places itself and looks
+/// there, but begins only once all of them are back, as a process that runs one unit after the other says. Nothing there changed
+/// while it ran, so its record is used: this run starts it once, and the next one keeps all. The other side of the scene above.
+#[test]
+fn a_unit_that_began_once_the_outputs_of_another_were_back_is_kept() {
+    const COUNT: usize = 50;
+    let places: Vec<String> = (0..COUNT).map(|number| format!("r/x{number}")).collect();
+    let scratch = Scratch::new();
+    let looked = Cell::new(false);
+    for name in ["a", "b", "c"] {
+        scratch.write(&format!("{name}.in"), "one");
+    }
+    let does = |name: &str| {
+        let input = format!("{name}.in");
+        let ran = done(name, vec![got(file(&input), &incremental::world::digest(scratch.read(&input).as_bytes()))]);
+        if name != "b" {
+            return ran;
+        }
+        places.iter().fold(ran, |ran, path| {
+            scratch.write(path, &scratch.read("b.in"));
+            with_path(ran, path, path)
+        })
+    };
+    let units = vec![unit("a"), needs("b", &["c"]), unit("c")];
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
+    plugin.takes = 2;
+    scratch.drive(&mut plugin);
+    scratch.write("b.in", "two");
+    scratch.drive(&mut plugin);
+    for (name, text) in [("a", "two"), ("b", "one"), ("c", "two")] {
+        scratch.write(&format!("{name}.in"), text);
+    }
+    plugin.slowest = Some("a".to_owned());
+    plugin.at_last = Some(Box::new(|ran_a| {
+        let began = SystemTime::now();
+        looked.set(places.iter().all(|path| scratch.read(path) == "one"));
+        ran_a.own = Some(Box::new(Own {
+            changed: places.clone(),
+            seen: places.clone(),
+            listed: Vec::new(),
+            lists: None,
+            began: Some(nanos(began)),
+            ended: Some(nanos(SystemTime::now())),
+            changed_at: Default::default(),
+        }));
+    }));
+    plugin.started.borrow_mut().clear();
+    let (ends, later) = drive_and_later(&scratch, &mut plugin);
+    assert!(looked.get(), "--> UNKNOWN: `a` did not find the outputs of `b` back: {ends:?}");
+    assert_eq!(ends["b"], RESTORED, "{ends:?}");
+    let started = plugin.started.borrow().iter().flatten().filter(|one| one.unit == "a").count();
+    assert_eq!((started, later), (1, BTreeMap::new()), "--> NEEDLESS START: {ends:?}");
+    (plugin.at_last, plugin.slowest) = (None, None);
+    runs_nothing(&scratch, &mut plugin);
+}
+
 /// The engine writes for a while. A unit that began and looked within that time can have found what was there before, or what came.
+/// One that ended before the write began, or began once it was done, cannot.
 #[test]
 fn a_unit_that_began_while_the_engine_wrote_ran_beside_that() {
     let step = || {
         std::thread::sleep(std::time::Duration::from_millis(5));
         SystemTime::now()
     };
-    for is_within in [true, false] {
+    for when in ["within", "before", "after"] {
         let mut races = Races::default();
         races.starts("a");
         let at = [step(), step()];
-        let (write, look) = if is_within { (at[0], at[1]) } else { (at[1], at[0]) };
-        step();
+        let (look, ended) = match when {
+            // The write began before the look, and was done after it.
+            "within" => {
+                step();
+                races.put("b", "/project/r/x".as_ref(), at[0]);
+                (at[1], SystemTime::now())
+            }
+            // The unit looked and ended before the write began.
+            "before" => {
+                step();
+                races.put("b", "/project/r/x".as_ref(), at[1]);
+                (at[0], at[0])
+            }
+            // The write was done before the unit began.
+            _ => {
+                races.put("b", "/project/r/x".as_ref(), at[0]);
+                let look = step();
+                (look, step())
+            }
+        };
         let places = || vec!["r/x".to_owned()];
         let own = Own {
             changed: places(),
             seen: places(),
             listed: Vec::new(),
+            lists: None,
             began: Some(nanos(look)),
-            ended: Some(nanos(if is_within { SystemTime::now() } else { look })),
+            ended: Some(nanos(ended)),
             changed_at: Default::default(),
         };
-        races.put("b", "/project/r/x".as_ref(), write);
         let raced = races.ends("a", &own, std::iter::empty(), |path| std::path::Path::new("/project").join(path));
         let other = Raced { unit: "a".to_owned(), other: "b".to_owned(), path: "/project/r/x".into() };
-        assert_eq!(raced, is_within.then_some(other).into_iter().collect::<Vec<_>>(), "{is_within}");
+        assert_eq!(raced, (when == "within").then_some(other).into_iter().collect::<Vec<_>>(), "{when}");
     }
 }
 
@@ -407,7 +499,7 @@ impl Drop for Limit {
 fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() {
     let _limit = Limit::new(60);
     let scratch = Scratch::new();
-    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and nothing holds it back.
+    // `c` disturbs nobody. It has no record that can be used, so it runs each time, and waits until those two have ended.
     let skips = Cell::new(true);
     let does = |name: &str| {
         let ran = run(&scratch, name, if name == "c" { Says::default() } else { BOTH }, 0);
@@ -424,7 +516,7 @@ fn two_units_that_raced_run_one_after_the_other_in_the_next_run_and_then_rest() 
     assert_eq!(names(&plugin), ["a", "b", "c"]);
     let (_, later) = drive_and_later(&scratch, &mut plugin);
     assert_eq!(later, BTreeMap::new());
-    assert_eq!(names(&plugin), ["a", "c", "b"], "`b` waits for `a`, and `c` for nobody");
+    assert_eq!(names(&plugin), ["a", "b", "c"], "nothing runs beside one that raced");
     skips.set(false);
     scratch.drive(&mut plugin);
     assert_eq!(names(&plugin), ["c"]);
@@ -508,8 +600,8 @@ fn two_units_of_one_request_that_raced_go_in_two() {
     assert_eq!(runs, [vec![vec!["a".to_owned(), "b".to_owned()]], vec![vec!["a".to_owned()], vec!["b".to_owned()]]]);
 }
 
-/// The record of a unit keeps the names of all with which it raced, also from the runs before. Else four units, of which two
-/// run at once, could meet another one each time and never come to rest.
+/// A unit that raced runs alone the next time. Were it only kept apart from those with which it raced, four units, of which two
+/// run at once, would meet another one in each run, and many units would take as many runs.
 #[test]
 fn units_of_which_only_some_run_at_once_rest_too() {
     let _limit = Limit::new(120);
@@ -522,10 +614,7 @@ fn units_of_which_only_some_run_at_once_rest_too() {
             let mut plugin = Closures::new(units, |_, asked| yes(asked), does);
             plugin.takes = jobs;
             let runs = until_rest(&mut plugin, &scratch, jobs);
-            assert!(runs.len() <= count, "{count} units, {jobs} at once: {} runs: {runs:?}", runs.len());
-            if jobs >= count {
-                assert_eq!(runs.len(), 2, "{count} units, all at once: {runs:?}");
-            }
+            assert_eq!(runs.len(), 2, "{count} units, {jobs} at once: {runs:?}");
         }
     }
 }

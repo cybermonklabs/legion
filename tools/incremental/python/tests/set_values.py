@@ -1,7 +1,7 @@
 """Values whose pickles hold sets, and their digests by `pickle_digests`, as a stage's process is sent them.
 
 `main(library)` prints the digests of each of `values()` as JSON. The module has to be imported by its name, so that
-cloudpickle sends `Color`, `Point`, `Pairs` and `Knot` by name, and `Shade`, `Spot` and `Loop` with their classes.
+cloudpickle sends `Color`, `Point`, `Pairs`, `Knot` and `Plain` by name, and `Shade`, `Spot` and `Loop` with their classes.
 """
 
 from __future__ import annotations
@@ -80,11 +80,108 @@ def _held_by_value() -> set[Any]:
     return set(made.values())
 
 
+class Plain:
+    """Two of these differ in what they hold and in which object they are, and in nothing else."""
+
+    def __init__(self, held: Any = None) -> None:
+        self.held = held
+
+
+def function_of(held: Any) -> Any:
+    """A function whose pickle has `held` only after it is made: all of these have the same code."""
+
+    def gives() -> Any:
+        return held
+
+    return gives
+
+
+def class_of(held: Any) -> type:
+    """A class whose pickle has `held` only after it is made: all of these have the same name."""
+
+    class Holds:
+        its = held
+
+    return Holds
+
+
+def _that_hold_their_set() -> frozenset[Any]:
+    """Functions of a frozenset that they hold themselves: its pickle begins it, and drops what it began."""
+    held: list[Any] = [None]
+    functions = [function_of((held, number)) for number in range(5)]
+    held[0] = frozenset(functions)
+    return held[0]
+
+
+def _that_holds_itself_by_a_set() -> tuple[Any, ...]:
+    """A tuple that an object holds in a frozenset, which the tuple holds: its pickle begins it, writes the frozenset and the
+    whole tuple inside it, and drops what it began."""
+    holds = Plain()
+    made = (holds, holds, Plain())
+    holds.held = [frozenset([Plain([made, "text", holds]), Plain()])]
+    return made
+
+
+def _ring(count: int) -> list[Plain]:
+    """Each holds the next one, and the last one the first."""
+    made = [Plain() for _ in range(count)]
+    for one, other in zip(made, made[1:] + made[:1], strict=True):
+        one.held = other
+    return made
+
+
+def alike() -> dict[str, Any]:
+    """Sets of members that what the pickle makes them of does not tell apart. Each call makes new objects, whose addresses
+    are in another order in each process."""
+    shared, beside, twice = [1], Plain(), [Plain(), Plain(), Plain()]
+    first, second = class_of(1), class_of(2)
+    back = function_of(None)
+    tree = Plain([])
+    tree.held.extend(Plain([tree, number]) for number in range(6))
+    values = {
+        "functions of one code": {function_of(number) for number in range(6)},
+        "classes of one name": frozenset(class_of(number) for number in range(6)),
+        "objects of classes of one name": frozenset([first(), first(), second()]),
+        "objects that hold one list, and one that holds another": {
+            Plain(shared),
+            Plain(shared),
+            Plain([1]),
+        },
+        "an object that is held outside the set too": (
+            {beside, Plain(), Plain()},
+            beside,
+        ),
+        "the same objects in two sets": (set(twice), set(twice), twice[1]),
+        "tuples of objects that two sets hold": (
+            {(one, 1) for one in twice},
+            {(one, 2) for one in twice},
+        ),
+        "functions of a frozenset that they hold": _that_hold_their_set(),
+        **{
+            f"a tuple that holds itself by a set, {number}": {_that_holds_itself_by_a_set()}
+            for number in range(6)
+        },
+        "a ring of six": set(_ring(6)),
+        "two rings of three": {*_ring(3), *_ring(3)},
+        "children that hold the one that holds them": set(tree.held),
+        "a function that holds itself, by another one": {
+            back,
+            function_of(back),
+            function_of(2),
+        },
+    }
+    back.__closure__[0].cell_contents = function_of(back)
+    return values
+
+
 def values() -> dict[str, Any]:
     """Each kind of set, by name. Each call makes new objects."""
     shared = tuple(["s", 1])
     nested = frozenset(
-        {frozenset({("a", frozenset({"b", "c"}))}), frozenset({("d", frozenset({"e", "f"}))})}
+        {
+            frozenset({("a", frozenset({"b", "c"}))}),
+            frozenset({("d", frozenset({"e", "f"}))}),
+        }
     )
     return {
         "texts": {f"t{i}" for i in range(40)},
@@ -96,7 +193,9 @@ def values() -> dict[str, Any]:
         "tuples": {(f"k{i}", i, b"v", None, True) for i in range(30)},
         "frozensets in a set": {frozenset({f"a{i}", f"b{i}", i}) for i in range(20)}
         | {frozenset()},
-        "tuples with frozensets": {(frozenset({f"x{i}", f"y{i}"}), f"z{i}") for i in range(20)},
+        "tuples with frozensets": {
+            (frozenset({f"x{i}", f"y{i}"}), f"z{i}") for i in range(20)
+        },
         "nested": nested,
         "dataclasses": {Point(i, f"p{i}") for i in range(20)},
         "enums": {Color.RED, Color.GREEN, Color.BLUE},
@@ -120,7 +219,12 @@ def values() -> dict[str, Any]:
             {shared, (shared, 3), ("q", 4), ("r", shared)},
             shared,
         ),
-        "a member that holds another": {shared, (shared, "u"), ((shared, "u"), "v"), ("w", "x")},
+        "a member that holds another": {
+            shared,
+            (shared, "u"),
+            ((shared, "u"), "v"),
+            ("w", "x"),
+        },
         "dataclasses sent by value that hold each other": _held_by_value(),
         "members in batches": {f"m{i}" for i in range(2500)},
         "tuples in batches": {(f"m{i}", i) for i in range(2500)},
@@ -130,11 +234,13 @@ def values() -> dict[str, Any]:
             "k": [frozenset({"u", "v"}), {("g", 1), ("h", 2)}],
         },
         "pydantic model": Pairs(
-            pairs={(f"n{i}", i) for i in range(12)}, tags=frozenset({"one", "two", "three"})
+            pairs={(f"n{i}", i) for i in range(12)},
+            tags=frozenset({"one", "two", "three"}),
         ),
         "pydantic models in a list": [
             Pairs(pairs={(f"n{i}", j) for i in range(4)}) for j in range(5)
         ],
+        **alike(),
     }
 
 
@@ -173,7 +279,8 @@ def library() -> str:
     if given:
         return given
     target = pathlib.Path(
-        os.environ.get("CARGO_TARGET_DIR") or pathlib.Path(__file__).resolve().parents[1] / "target"
+        os.environ.get("CARGO_TARGET_DIR")
+        or pathlib.Path(__file__).resolve().parents[1] / "target"
     )
     return str(target / "release" / "libincremental_python.so")
 
@@ -181,9 +288,13 @@ def library() -> str:
 def digests(module: Any, pickle: bytes) -> list[str]:
     """`pickle_digests` of `pickle`, as a stage's process would be sent it."""
     random = set(
-        typing.cast("Any", cloudpickle.cloudpickle)._DYNAMIC_CLASS_TRACKER_BY_CLASS.values()
+        typing.cast(
+            "Any", cloudpickle.cloudpickle
+        )._DYNAMIC_CLASS_TRACKER_BY_CLASS.values()
     )
-    return list(module.pickle_digests(pickle, random=random, is_named=is_named_here, places=[]))
+    return list(
+        module.pickle_digests(pickle, random=random, is_named=is_named_here, places=[])
+    )
 
 
 def both(module: Any, value: object) -> list[list[str]]:

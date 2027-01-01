@@ -3,9 +3,9 @@
 //! A project has few outputs, and its units ask about many paths, most of them the same ones. So this works out once for each
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
-use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
+use crate::facts::{Map, NoteNo, Notes, Numbers, QuestionNo, Set};
 use crate::makers::parent;
-use crate::message::{Ended, Kept, Question, Unit};
+use crate::message::{Kept, Question, Unit};
 use crate::place::Below;
 use crate::store::Store;
 use crate::today::{AskerNo, Grounds, Today};
@@ -300,6 +300,9 @@ pub struct Reads {
     /// How many records of each maker are in `made`, and how often the store had forgotten some by then: after that, as many
     /// can be other ones.
     taken: Map<MakerNo, (usize, u64)>,
+    /// Those of them of which one result had a file where the next older one has nothing, or a link where that has something else
+    /// ([`Reads::last_of_equals`]).
+    unlike: Set<MakerNo>,
     made: Made,
     /// What was worked out of each question about a path. The others fall on none of their own.
     of: Map<QuestionNo, Compared>,
@@ -350,8 +353,8 @@ impl Reads {
         let (mut lists, mut found): (Vec<&[NoteNo]>, Vec<MakerNo>) = (Vec::new(), Vec::new());
         for unit in units {
             let asker = (rests.asker_of)(&unit.unit);
-            // Records share lists.
-            lists.extend(store.all(&unit.unit).iter().flat_map(|record| &record.notes).map(|list| &**list));
+            // Records share lists. Each is as the record has it, and a record that was not read stays as it is.
+            store.each_list(&unit.unit, |list| lists.push(&**list));
             lists.sort_unstable_by_key(|list| list.as_ptr());
             lists.dedup_by_key(|list| list.as_ptr());
             for note in lists.drain(..).flatten() {
@@ -389,23 +392,24 @@ impl Reads {
 
     /// The same for the answers of the plug-in alone: the makers of what these rest on. A path that was followed before is not
     /// followed again.
-    pub fn of_answers(
+    pub fn of_answers<'u>(
         &mut self,
         store: &Store,
         world: &World,
-        units: &[Unit],
+        mut units: impl Iterator<Item = &'u Unit>,
         rests: &Rests<impl Fn(&str) -> Option<AskerNo>>,
     ) -> BTreeMap<String, BTreeSet<String>> {
         let mut reads = BTreeMap::new();
         if self.made.count == 0 {
-            self.left_out |= !units.is_empty();
+            self.left_out |= units.next().is_some();
             return reads;
         }
         let (mut ways, mut known) = (Ways::new(world), Known::new(store.facts.questions.len()));
         for unit in units {
             let asker = (rests.asker_of)(&unit.unit);
-            let mut found: BTreeSet<MakerNo> = BTreeSet::new();
-            for note in store.all(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter()) {
+            let (mut found, mut lists): (BTreeSet<MakerNo>, Vec<&Notes>) = (BTreeSet::new(), Vec::new());
+            store.each_list(&unit.unit, |list| lists.push(list));
+            for note in lists.iter().flat_map(|list| list.iter()) {
                 let question = store.facts.notes.get(*note).question;
                 // A path that the unit asked about itself does not count here.
                 if path_of(store.facts.questions.get(question)).is_some() {
@@ -516,15 +520,21 @@ impl Reads {
 
     /// Takes the paths that the results of this unit name. `is_first` where no question was compared with an output yet.
     fn take<'s>(&mut self, store: &'s Store, dirs: &mut Dirs<'s, '_>, unit: &str, is_first: bool) {
-        let records = store.all(unit);
         let maker = self.makers.number(unit.to_owned());
-        let taken = (records.len(), store.times_forgotten());
+        let taken = (store.count(unit), store.times_forgotten());
         if self.taken.insert(maker, taken) == Some(taken) {
             return;
         }
-        let done = records.iter().filter(|record| record.ended == Ended::Done);
-        for kept in done.flat_map(|record| record.outputs.values()) {
-            let Kept::Path(path, _) = kept else { continue };
+        // The paths are at hand here, as this goes through all of them, also of records that were not read.
+        let Some(made) = store.made_by(unit) else {
+            self.unlike.remove(&maker);
+            return;
+        };
+        match made.unlike {
+            false => self.unlike.remove(&maker),
+            true => self.unlike.insert(maker),
+        };
+        for path in made.paths() {
             if let Some((places, name)) = dirs.of(&mut self.made, path) {
                 for dir in places {
                     if is_first {
@@ -540,6 +550,16 @@ impl Reads {
                 self.add(maker, at);
             }
         }
+    }
+
+    /// The outputs of the oldest result of this unit, where none of the others left a file at a place where that one has nothing.
+    /// So what this one left, all of them did. `None` where that is not so, or where it was not looked at since the last result
+    /// came or one went.
+    pub fn last_of_equals<'s>(&self, store: &'s Store, unit: &str) -> Option<&'s BTreeMap<String, Kept>> {
+        let maker = self.makers.find(&unit.to_owned())?;
+        let is_known = self.taken.get(&maker) == Some(&(store.count(unit), store.times_forgotten()));
+        let oldest = store.oldest(unit).filter(|_| is_known && !self.unlike.contains(&maker));
+        oldest.map(|record| &record.outputs)
     }
 
     /// Takes the places at which the plug-in says that a run of this unit, or of those that it makes, can write
@@ -717,9 +737,9 @@ mod tests {
         let world = World::new(&dir);
         let rests = Rests { asker_of: |_: &str| None, today: &today };
         let mut reads = Reads::default();
-        assert!(reads.of_answers(&store, &world, &[], &rests).is_empty() && !reads.left_out);
+        assert!(reads.of_answers(&store, &world, [].iter(), &rests).is_empty() && !reads.left_out);
         let unit: Unit = serde_json::from_value(serde_json::json!({ "unit": "a" })).unwrap();
-        assert!(reads.of_answers(&store, &world, &[unit], &rests).is_empty() && reads.left_out);
+        assert!(reads.of_answers(&store, &world, [unit].iter(), &rests).is_empty() && reads.left_out);
         drop(store);
         std::fs::remove_dir_all(&dir).unwrap();
     }

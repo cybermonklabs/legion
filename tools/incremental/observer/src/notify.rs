@@ -2,15 +2,16 @@
 //! tells the kernel to go on. Nothing traces the work for that, so the work can trace.
 
 use crate::child::{self, Keeper};
-use crate::guard::{self, ERESTARTNOINTR, Guard, Told, wake};
+use crate::guard::{self, ERESTARTNOINTR, Guard, Told, gettid, wake};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
+use std::cell::RefCell;
 use std::io::Error;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::*};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::*};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
 const GET_NOTIF_SIZES: c_ulong = 3;
@@ -66,12 +67,123 @@ pub fn works() -> bool {
         && child::can_listen()
 }
 
+/// What the threads that serve wait for. None in it where the work did not start.
+type Begin = Arc<OnceLock<Option<Shared>>>;
+
 /// The threads that serve the stops of one process and of all that it starts.
 pub struct Watching {
     pub keeper: Keeper,
-    /// None in it where the work did not start.
-    shared: Arc<OnceLock<Option<Shared>>>,
-    threads: Vec<(i32, JoinHandle<()>)>,
+    shared: Begin,
+    threads: Arc<Threads>,
+}
+
+/// As many of them serve as [`Watching::new`] was told. One that has to wait for another call of the work ([`crate::order`]) stands aside,
+/// and another one serves in its place: else two such calls would hold up all other work, and also the very call for which they wait.
+#[derive(Default)]
+struct Threads {
+    /// Each with its number, once it runs.
+    all: Mutex<Vec<(Arc<AtomicI32>, JoinHandle<()>)>>,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
+    /// How many more serve than are to.
+    more: usize,
+    /// The last one of them serves first. What it needs is still near its processor then, and as few of them share the work as can.
+    asleep: Vec<Thread>,
+    is_over: bool,
+}
+
+/// With more of them, one that has to wait holds its place.
+const MOST: usize = 128;
+
+thread_local! {
+    /// The threads of which this one is one.
+    static SERVES: RefCell<Option<(Arc<Threads>, Begin)>> = const { RefCell::new(None) };
+}
+
+impl Threads {
+    fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One that has just stood aside is one too many again, and sleeps until another one does. Not where all is over.
+    fn goes_on(&self) -> bool {
+        let mut now = self.now();
+        if now.more > 0 && !now.is_over {
+            let own = std::thread::current();
+            now.more -= 1;
+            now.asleep.push(own.clone());
+            while now.asleep.iter().any(|one| one.id() == own.id()) && !now.is_over {
+                drop(now);
+                std::thread::park();
+                now = self.now();
+            }
+        }
+        !now.is_over
+    }
+
+    /// Another one serves for this one. Says whether there is one.
+    fn calls_one(self: &Arc<Self>, begin: &Begin) -> bool {
+        let mut now = self.now();
+        if now.more > 0 {
+            now.more -= 1;
+            return true;
+        }
+        if let Some(one) = now.asleep.pop() {
+            drop(now);
+            one.unpark();
+            return true;
+        }
+        drop(now);
+        self.add(begin, MOST).unwrap_or(false)
+    }
+
+    /// Where the system gives no more threads, that is an error, and those that are there go on.
+    fn add(self: &Arc<Self>, begin: &Begin, most: usize) -> std::io::Result<bool> {
+        let mut all = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        if all.len() >= most || self.now().is_over {
+            return Ok(false);
+        }
+        let (threads, begin, tid) = (self.clone(), begin.clone(), Arc::new(AtomicI32::new(0)));
+        let own = tid.clone();
+        let thread = std::thread::Builder::new().spawn(move || {
+            own.store(gettid(), SeqCst);
+            if let Some(shared) = begin.wait() {
+                SERVES.set(Some((threads.clone(), begin.clone())));
+                shared.serve(&threads);
+                SERVES.set(None);
+            }
+        })?;
+        all.push((tid, thread));
+        Ok(true)
+    }
+
+    fn ends(&self) {
+        let mut now = self.now();
+        now.is_over = true;
+        now.asleep.iter().for_each(Thread::unpark);
+    }
+}
+
+/// While this is there, another thread serves for the one that has it.
+pub struct Aside(Option<Arc<Threads>>);
+
+/// This thread is about to wait for another call of the work.
+pub fn stands_aside() -> Aside {
+    SERVES.with_borrow(|serves| {
+        let serves = serves.as_ref().filter(|(threads, begin)| threads.calls_one(begin));
+        Aside(serves.map(|(threads, _)| threads.clone()))
+    })
+}
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        if let Some(threads) = &self.0 {
+            threads.now().more += 1;
+        }
+    }
 }
 
 struct Shared {
@@ -142,9 +254,10 @@ fn is_over(listener: i32, within: Duration) -> bool {
 }
 
 impl Shared {
-    fn serve(&self) {
-        while !self.done.load(Relaxed) {
+    fn serve(&self, threads: &Threads) {
+        while threads.goes_on() && !self.done.load(Relaxed) {
             let mut call: Notif = unsafe { std::mem::zeroed() };
+            crate::span::waits();
             if unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0 {
                 self.hand_over.takes();
                 self.answer(&call);
@@ -160,7 +273,7 @@ impl Shared {
         let tid = call.pid.cast_signed();
         let mut answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         let taken = Call { tid, nr: call.nr, arch: call.arch, args: call.args };
-        let (mut asks, mut told) = (None, None);
+        let (mut asks, mut told, mut waits) = (None, None, false);
         // Whatever fails here, the call gets its answer. Else its thread would stand still for good.
         self.world.surely(&taken, || {
             self.world.take(&taken);
@@ -168,23 +281,33 @@ impl Shared {
             tests::fail(call);
             if let Some(guard) = self.world.guard.get().filter(|guard| guard.is_on()) {
                 self.lets_go(guard, call, &mut answer);
-                if guard.takes(tid, call.nr, call.args, call.ip) && self.is_hasty {
-                    self.hold_fast(call.id);
-                }
+                waits = guard.takes(tid, call.nr, call.args, call.ip);
             }
             // Before the answer, so that the thread stops behind its call and before its program goes on.
             asks = self.world.awaits(tid, call.nr);
             let guard = self.world.guard.get().filter(|_| asks.is_some());
             told = guard.and_then(|guard| guard.tells(tid, call.nr, call.ip));
-            if told.is_some() && self.is_hasty {
-                self.hold_fast(call.id);
-            }
         });
+        let does = self.world.doings.number();
+        if self.is_hasty && (waits || does.is_some() || told.is_some()) {
+            self.hold_fast(call.id);
+        }
+        crate::span::answers();
         self.hand_over.answers();
         // ENOENT here: the caller died in the meantime, or a signal ended its wait, so its call never ran.
         let is_made = unsafe { ioctl(self.listener, SEND as _, &raw const answer) } == 0;
+        #[cfg(test)]
+        tests::is_late();
+        // Before that word, for which the record waits.
         if let Some(asks) = asks.filter(|_| is_made) {
             self.world.ended(&asks, told.as_ref().and_then(Told::gave));
+        }
+        if let Some(number) = does {
+            // A hasty kernel can take the answer for a thread that was killed before it, and gives the call up then. From that kill on the
+            // thread says that it was killed until it is gone. If it is gone and did not say itself that it ends, it was killed too: a
+            // thread that did had another call here, and then nothing is left under this number.
+            let is_killed = || mem::is_killed(tid) || mem::is_gone(tid);
+            self.world.doings.ends(number, &taken, is_made && !(self.is_hasty && is_killed()));
         }
     }
 
@@ -221,7 +344,7 @@ impl Shared {
 
 /// Whether the kernel can end a call for a signal although it took the answer. Linux 6.17 repaired that
 /// (`cce436aafc2`), and what was tried is 6.18.
-fn is_hasty() -> bool {
+pub fn is_hasty() -> bool {
     let mut about: utsname = unsafe { std::mem::zeroed() };
     unsafe { uname(&raw mut about) };
     let release = unsafe { std::ffi::CStr::from_ptr(about.release.as_ptr()) }.to_string_lossy();
@@ -237,17 +360,9 @@ impl Watching {
     /// Where the system gives no more threads, those that are there already end with what this began.
     pub fn new(threads: usize) -> std::io::Result<Self> {
         guard::can_wake();
-        let mut watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Vec::new() };
+        let watching = Self { keeper: Keeper::new()?, shared: Arc::default(), threads: Arc::default() };
         for _ in 0..threads.max(1) {
-            let shared = watching.shared.clone();
-            let (say, said) = std::sync::mpsc::channel();
-            let thread = std::thread::Builder::new().spawn(move || {
-                let _ = say.send(unsafe { gettid() });
-                if let Some(shared) = shared.wait() {
-                    shared.serve();
-                }
-            })?;
-            watching.threads.push((said.recv().unwrap_or(0), thread));
+            watching.threads.add(&watching.shared, usize::MAX)?;
         }
         Ok(watching)
     }
@@ -296,10 +411,15 @@ impl Drop for Watching {
         if let Some(shared) = self.shared.get_or_init(|| None) {
             shared.done.store(true, SeqCst);
         }
-        while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
-            for (tid, thread) in &self.threads {
-                if !thread.is_finished() {
-                    unsafe { syscall(SYS_tgkill, getpid(), *tid, wake()) };
+        self.threads.ends();
+        // Whoever adds one has this lock, and from now on nobody adds one.
+        let all = std::mem::take(&mut *self.threads.all.lock().unwrap_or_else(PoisonError::into_inner));
+        while !all.iter().all(|(_, thread)| thread.is_finished()) {
+            for (tid, thread) in &all {
+                // One that does not run yet sees that all is over before it waits for a call.
+                let tid = tid.load(SeqCst);
+                if tid != 0 && !thread.is_finished() {
+                    unsafe { syscall(SYS_tgkill, getpid(), tid, wake()) };
                 }
             }
             std::thread::sleep(Duration::from_micros(200));
@@ -311,13 +431,31 @@ impl Drop for Watching {
 mod tests {
     use super::*;
     use crate::{Settings, Way};
-    use std::io::Write;
-    use std::sync::atomic::AtomicI32;
+    use std::io::{BufRead, Write};
+    use std::sync::atomic::AtomicU64;
 
     /// The process of which the recorder fails at a call of `chdir`.
     static FAILS: AtomicI32 = AtomicI32::new(0);
+    /// The process of which the recorder is late with its word about each `rmdir` by those that it starts, and for how many milliseconds.
+    static LATE: AtomicI32 = AtomicI32::new(0);
+    static LATE_FOR: AtomicU64 = AtomicU64::new(0);
+    static WAS_LATE: AtomicI32 = AtomicI32::new(0);
+
+    thread_local! {
+        static IS_LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The thread that has just answered gets no processor for a while.
+    pub fn is_late() {
+        if IS_LATE.take() {
+            std::thread::sleep(Duration::from_millis(LATE_FOR.load(SeqCst)));
+            WAS_LATE.fetch_add(1, SeqCst);
+        }
+    }
 
     pub fn fail(call: &Notif) {
+        let (tid, late) = (call.pid.cast_signed(), LATE.load(SeqCst));
+        IS_LATE.set(late != 0 && c_long::from(call.nr) == SYS_rmdir && mem::status(tid, "PPid") == Some(late));
         let is_it = c_long::from(call.nr) == SYS_chdir && call.pid.cast_signed() == FAILS.load(SeqCst);
         assert!(!is_it, "planted");
     }
@@ -340,6 +478,44 @@ mod tests {
         assert_eq!(watched.wait().unwrap(), 0);
         let gaps = watched.whole(&[]).gaps;
         assert!(gaps.contains(&format!("recorder: the recorder failed at call {SYS_chdir}")), "{gaps:?}");
+    }
+
+    /// The recorder says how a call ended only after its answer, and by then the program can be gone and the record be asked for. A kernel
+    /// of before 6.18 has the end of a program heard too, so there this holds without the wait of [`crate::doings::Doings::lost_of`].
+    /// Where the recorder is later than that wait, nobody knows whether the call was made, and the record has to say so.
+    #[test]
+    fn a_record_waits_for_the_recorder_where_the_last_call_of_a_program_changed_something() {
+        if !works() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("observer-late-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(root).unwrap();
+        let mut settings = Settings { root: root.clone(), way: Way::Notify, ..Settings::default() };
+        settings.mark = Some(root.join("marks"));
+        let unit =
+            |name| format!("read x; test -e marks/begin/{name}; mkdir d; rmdir d; test -e marks/end/{name}; echo on; ");
+        let line = unit("one") + &unit("two") + "read x";
+        let mut watched = crate::start(&["/bin/sh", "-c", &line].map(Into::into), &root, &[], &settings, true).unwrap();
+        let (mut to, from) = watched.pipes().unwrap();
+        LATE.store(watched.pid(), SeqCst);
+        let mut from = std::io::BufReader::new(from);
+        for (at, (unit, late, is_known)) in [("one", 2000, true), ("two", 7000, is_hasty())].into_iter().enumerate() {
+            LATE_FOR.store(late, SeqCst);
+            to.write_all(b"\n").unwrap();
+            from.read_line(&mut String::new()).unwrap();
+            assert_eq!(WAS_LATE.load(SeqCst), at as i32, "the recorder was not late, so this shows nothing");
+            let gaps = watched.seen(unit, &[], &[]).gaps;
+            let is_named =
+                gaps.iter().any(|gap| gap.starts_with("process: ") && gap.contains("nobody saw the kernel make"));
+            assert_eq!(is_named, !is_known, "{late} ms: {gaps:?}");
+            while WAS_LATE.load(SeqCst) == at as i32 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        to.write_all(b"\n").unwrap();
+        assert_eq!(watched.wait().unwrap(), 0);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

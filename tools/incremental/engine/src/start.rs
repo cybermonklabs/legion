@@ -137,6 +137,11 @@ pub trait Started {
     fn at_start(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
         Vec::new()
     }
+    /// Which of these files the program of a unit used as it started, and were one and the same file at each later use too. Each is
+    /// named as in the questions. There are none where nobody watched.
+    fn unchanged(&mut self, _unit: &str, _files: &[PathBuf]) -> Vec<String> {
+        Vec::new()
+    }
     /// What of these files, with all below them, only these programs used for a unit. Each is named as in the questions. It
     /// has to be asked before [`Started::seen`]. There is nothing where nobody watched.
     fn used_by(&mut self, _unit: &str, _files: &[PathBuf], _programs: &[PathBuf]) -> Vec<String> {
@@ -146,6 +151,11 @@ pub trait Started {
     /// [`Started::seen`].
     fn looked_at(&mut self, _unit: &str, _files: &[PathBuf]) -> bool {
         true
+    }
+    /// Those of these files, with all below them, that were not there whenever a unit looked at them, without those in `but`. Each
+    /// is named as in the questions. It has to be asked before [`Started::seen`]. There are none where nobody watched.
+    fn missed(&mut self, _unit: &str, _files: &[PathBuf], _but: &[PathBuf]) -> Vec<String> {
+        Vec::new()
     }
     /// What its processes used outside the units, where the client accepts [`PLUG_IN`]. It is in the record of a unit only
     /// if the same family of processes did that unit.
@@ -169,6 +179,21 @@ pub fn is_open_for_writing(file: &std::fs::File) -> std::result::Result<bool, i3
         return Err(libc::EACCES);
     }
     watched::is_open_for_writing(file)
+}
+
+/// How many milliseconds after its last change the answer that nobody has it open for writing stands for the file at this path: 0
+/// where it does at once, and `None` where it never does.
+pub(crate) fn nobody_stands_after(path: &Path) -> Option<i64> {
+    #[cfg(test)]
+    if let Some(planted) = tests::NOBODY_STANDS.get() {
+        return planted;
+    }
+    watched::nobody_stands_after(path)
+}
+
+/// Names a directory in which a file can be made for a moment, to try what the file system there tells of a write.
+pub(crate) fn try_in(dir: PathBuf) {
+    watched::try_in(dir);
 }
 
 /// Whether whatever changes from now on at this path gets a later time than this one, which is the last that it had. `None` where
@@ -305,6 +330,12 @@ mod watched {
         Err(libc::ENOSYS)
     }
 
+    pub fn nobody_stands_after(_: &std::path::Path) -> Option<i64> {
+        None
+    }
+
+    pub fn try_in(_: PathBuf) {}
+
     pub fn tells(_: &std::path::Path, _: (i64, i64)) -> Option<bool> {
         None
     }
@@ -314,18 +345,23 @@ mod watched {
     }
 
     pub const NEVER_SEEN: &[&str] = &[];
+    pub const ABILITIES: &[(&str, &str)] = &[];
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod watched {
     use super::*;
-    use crate::world::{Known, Stamp};
+    use crate::world::{Known, ReadOnce, Stamp};
     use observer::{Ask, Got, Settings};
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    pub use observer::NEVER_SEEN;
     pub use observer::answer::is_open_for_writing;
+    pub use observer::nobody::try_in;
+    pub use observer::{ABILITIES, NEVER_SEEN};
+    pub fn nobody_stands_after(path: &Path) -> Option<i64> {
+        observer::nobody::stands_after(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+    }
 
     pub fn tells(path: &Path, changed: (i64, i64)) -> Option<bool> {
         Some(observer::answer::tells(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()), changed))
@@ -400,6 +436,7 @@ mod watched {
                 accepted: handed.accepted.clone(),
                 mark: handed.mark.clone().map(PathBuf::from),
                 known: Arc::new(stamps.files.values().filter_map(known).collect()),
+                once: Arc::new(stamps.once.values().map(once).collect()),
                 errors_into_output: *errors_into_output,
                 ..Settings::default()
             };
@@ -411,10 +448,19 @@ mod watched {
 
     /// A digest as the recorder keeps it, where the content is known.
     fn known(known: &Known) -> Option<(observer::answer::Stamp, String)> {
-        let content = known.content.as_ref()?;
-        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = known.stamp;
+        Some(as_the_recorder(&known.stamp, known.content.as_ref()?))
+    }
+
+    fn as_the_recorder(stamp: &Stamp, content: &str) -> (observer::answer::Stamp, String) {
+        let Stamp { file: (dev, ino), size, changed: ctime, modified: mtime, .. } = *stamp;
         let sum = content.strip_suffix(" x").unwrap_or(content).to_owned();
-        Some((observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum))
+        (observer::answer::Stamp { dev, ino, size: size.cast_signed(), mtime, ctime }, sum)
+    }
+
+    /// The same of one that was read once.
+    fn once(once: &ReadOnce) -> (observer::answer::Stamp, (String, i64)) {
+        let (stamp, sum) = as_the_recorder(&once.stamp, &once.content);
+        (stamp, (sum, i64::try_from(once.at).unwrap_or(i64::MAX)))
     }
 
     struct Watched {
@@ -444,12 +490,20 @@ mod watched {
             self.process.at_start(unit, files)
         }
 
+        fn unchanged(&mut self, unit: &str, files: &[PathBuf]) -> Vec<String> {
+            self.process.unchanged(unit, files)
+        }
+
         fn used_by(&mut self, unit: &str, files: &[PathBuf], programs: &[PathBuf]) -> Vec<String> {
             self.process.used_by(unit, files, programs)
         }
 
         fn looked_at(&mut self, unit: &str, files: &[PathBuf]) -> bool {
             self.process.looked_at(unit, files)
+        }
+
+        fn missed(&mut self, unit: &str, files: &[PathBuf], but: &[PathBuf]) -> Vec<String> {
+            self.process.missed(unit, files, but)
         }
 
         fn seen(&mut self, unit: &str, made: &[PathBuf], parts: &[PathBuf]) -> Option<Seen> {
@@ -462,13 +516,19 @@ mod watched {
             let accepted = |what| (Question::Accepted(what), Answer::Found(ACCEPTED.to_owned()));
             own.extend(seen.accepted.into_iter().map(accepted));
             let lists = seen.shared.into_iter().map(|(name, used)| (name, facts(used, &self.hears))).collect();
-            let stamps = self.process.read_now().into_iter().map(|one| {
+            let mut stamps = Stamps::default();
+            for one in self.process.read_now() {
                 let observer::answer::Stamp { dev, ino, size, mtime, ctime } = one.stamp;
                 let (file, size) = ((dev, ino), size.unsigned_abs());
                 let stamp = Stamp { file, size, mode: one.mode, changed: ctime, modified: mtime };
-                (one.path, Known::content(stamp, one.content))
-            });
-            let stamps = Stamps { files: stamps.collect(), ..Stamps::default() };
+                match one.first {
+                    None => drop(stamps.files.insert(one.path, Known::content(stamp, one.content))),
+                    Some(at) => {
+                        let once = ReadOnce { stamp, content: one.content, at: at.unsigned_abs() };
+                        stamps.once.insert(one.path, once);
+                    }
+                }
+            }
             let real = |(path, at): (Vec<u8>, u64)| {
                 (PathBuf::from(<OsString as std::os::unix::ffi::OsStringExt>::from_vec(path)), at)
             };
@@ -570,6 +630,9 @@ pub fn host(name: &str) -> Answer {
     watched::host(name)
 }
 
+/// What the recorder of now hears and an earlier one could miss, each with a name.
+pub(crate) const RECORDER_HEARS: &[(&str, &str)] = watched::ABILITIES;
+
 /// What no record holds, whatever the unit used, so a keep says nothing of it. Where the engine saw the run, that is what no
 /// recorder sees. The rest follows from how the engine answers for a path. An edit of an output before the `ran` line is so
 /// for each record ([`crate::clock`]).
@@ -597,6 +660,8 @@ pub(crate) mod tests {
     thread_local! {
         /// Whether the system tells this thread nothing about who writes to a file, as of a file of another user.
         pub static NOBODY_TELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// What [`super::nobody_stands_after`] gives in this thread, where a test says it.
+        pub static NOBODY_STANDS: std::cell::Cell<Option<Option<i64>>> = const { std::cell::Cell::new(None) };
     }
 
     /// The kernel cuts the name of a program at 15 bytes, here in the middle of the last letter. The process has to be found all the

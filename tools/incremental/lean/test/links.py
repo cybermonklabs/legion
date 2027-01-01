@@ -20,7 +20,8 @@ LEANPLUG has `lakeside` beside it. The cases:
     gone-looked-plain   the same without the link
     output-link         the outputs of Garden.A (`.olean`, `.c`, its native files) are links to files of the person's, and
                         Garden.A compiles
-    setup-link          `ir/Garden/A.setup.json` is a link to a file of the person's, and the outputs of Garden.A are put back
+    setup-link          `ir/Garden/A.setup.json`, where Lake writes the setup of a compile and the plug-in writes nothing, is a
+                        link to a file of the person's, and the outputs of Garden.A are put back
     setup-link-compile  the same link, and Garden.A compiles
     stamps-link         `.lake/build/leanplug/runtime.stamps` is a link to a file of the person's
     stages-link         `.lake/build/leanplug`, where the compiles write first, leads to a directory of the person's
@@ -35,8 +36,7 @@ Each run has to end well, and each case checks that the run did what reaches the
 there): else nothing could be seen, and the case is UNKNOWN. Outputs are compared with a build from nothing of the same sources
 at the same path, without any link. What became of a person's link at the path of one file is said, and judged only where
 the plug-in did not write there. A control is a program with a planted fault, which has to fail each case that `MUST_FAIL`
-names for it: with `LINKS_CONTROL=copies` each output is copied over its path in place of a rename, and with
-`LINKS_CONTROL=through` the setup file of a module that is put back is written where a link at its path leads.
+names for it: with `LINKS_CONTROL=copies` each output is copied over its path in place of a rename.
 
 A case of `OPEN` is one that the engine does not meet yet: it is said in one line, and passes while it fails and can not be told
 in just the ways that `OPEN` names; in any other way, a repair too, it fails, and its entry has to change. Ends with 1 where
@@ -103,7 +103,7 @@ CASES = {
 OF_DIRECTORIES = {
     "build-dir", "build-dir-later", "lib-dir", "gone-not-ours", "gone-looked", "stages-link", "stages-elsewhere", "cache-link",
 }
-MUST_FAIL = {"copies": ["output-link", "setup-link-compile"], "through": ["setup-link"]}
+MUST_FAIL = {"copies": ["output-link"]}
 # The cases that the engine does not meet yet, each with why, and the checks that fail and those that can not be told now. Where a
 # module left the project, all that lies below a link on the way to its outputs stays (`engine/src/left.rs`, `on_the_way`): a
 # person's link that was there before the run has to lead on, and what lies there goes where its content and a record of that
@@ -198,15 +198,10 @@ def run(lane, what):
     return ran, said
 
 
-def as_from_nothing(lane, person, what, besides=()):
-    """`besides`: paths that are not compared, each said where it differs."""
+def as_from_nothing(lane, person, what):
     ours, theirs = outputs_of(lane.tree, person), lane.from_nothing()
     lane.known(f"{what}: the build from nothing has outputs", any(name.endswith(".olean") for name in theirs))
     different = differ(ours, theirs)
-    for name in besides:
-        if name in different:
-            lane.say(f"{what}: {name} differs from a build from nothing, and is not compared")
-    different = [name for name in different if name not in besides]
     lane.check(f"{what}: the outputs are those of a build from nothing", not different, short(different))
 
 
@@ -253,9 +248,7 @@ def c_goes(lane, person, at):
     _, said = run(lane, "the run after Garden.C went")
     left = outputs_of_c(at, person)
     lane.check("the outputs of Garden.C went with it", not left, left)
-    # The setup file of a module that went stays, without any link too (`gone-plain`). No build reads it, and a compile or a
-    # putting back of the module writes it anew. It is said, not compared.
-    as_from_nothing(lane, person, "after Garden.C went", besides=("ir/Garden/C.setup.json",))
+    as_from_nothing(lane, person, "after Garden.C went")
     return said
 
 
@@ -407,17 +400,19 @@ def output_link(lane, person):
 def setup_link(lane, person, compiles):
     run(lane, "the first build")
     setup = lane.tree / ".lake/build/ir/Garden/A.setup.json"
-    lane.known("Garden.A has a setup file", setup.is_file())
-    setup.unlink()
+    lane.check("the first build leaves no setup file beside the outputs", not setup.exists())
     person.file(lane.dir / "keep/mine.json", b'{"the person": "own text"}\n')
     person.link(setup, lane.dir / "keep/mine.json")
     if compiles:
-        return edit_a(lane, person)
+        edit_a(lane, person)
+        lane.check("the compile removed the link", not setup.is_symlink())
+        return None
     (lane.tree / ".lake/build" / LIB / "A.olean").unlink()
-    ran, said = run(lane, "the run in which the outputs of Garden.A are put back")
+    ran, _ = run(lane, "the run in which the outputs of Garden.A are put back")
     restored = (lane.tree / ".lake/build" / LIB / "A.olean").is_file() and "Garden.A" not in ran
     lane.known("the outputs of Garden.A were put back, not compiled", restored, short(ran))
-    return said
+    lane.check("the link is still there", setup.is_symlink())
+    return None  # nothing was to be written there, so no line names the link
 
 
 def stamps_link(lane, person):

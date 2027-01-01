@@ -170,8 +170,11 @@ fn run(options: Options) -> Result<Done> {
     }
     // The layers and the stamps of the store, which the engine would read once it is made. They rest on the store and on
     // the maker alone, and this thread would otherwise only wait for Lake here.
-    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), ..Maker::default() };
-    let ready = Ready::of(&mut store, maker)?;
+    // Several checkouts can have one store, and only what this one had says whose a file here can be.
+    let by: BTreeMap<String, String> = [("root".to_owned(), world.root().display().to_string())].into();
+    let own = by.iter().map(|(key, name)| (key.clone(), [(name.clone(), None)].into())).collect();
+    let maker = Maker { plugin: "lean".to_owned(), version: VERSION.to_owned(), by };
+    let ready = Ready::of(&mut store, maker.clone())?;
     drop(open);
     let start = profile::Span::new(profile::Class::Start);
     let (mut project, graph) = match loading {
@@ -202,7 +205,8 @@ fn run(options: Options) -> Result<Done> {
     let gone = store.units().filter(|unit| !plugin.has(unit)).cloned().collect();
     drop(start);
     let before = options.is_check.then(|| Before::of(&store));
-    let mut engine = Engine::with(world, store, Some(&mut plugin), Maker::default(), ready)?;
+    let mut engine = Engine::with(world, store, Some(&mut plugin), maker, ready)?;
+    engine.own_first(own);
     // Compile-time code can write where Lean's records do not say so.
     engine.look_back();
     if options.is_from_runs {
@@ -225,9 +229,6 @@ fn run(options: Options) -> Result<Done> {
     }
     // All is written, and the process ends soon: that gives the memory back at once, and not part by part.
     std::mem::forget(engine);
-    // The setup file of a module that was put back is written where its outputs come back (`Plugin::outputs_come_back`
-    // of the plug-in), and not here: a run that is killed between the two would leave outputs without their file, and
-    // the next run, which keeps them, writes none. A build where nothing changed writes and reads no setup file.
     let is_lost = !plugin.unlike().is_empty() && options.lost.is_none();
     // What has no result for a lost file has one after the second run, which says what became of it.
     let said = ends.iter().filter(|(_, end)| end.is_good() || !is_lost);

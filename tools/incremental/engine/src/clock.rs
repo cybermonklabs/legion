@@ -10,8 +10,9 @@ use crate::message::Output;
 use crate::place::Places;
 use crate::reason::Gap;
 use crate::store::moment_in;
+use crate::world::Stamp;
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -53,7 +54,7 @@ pub fn is_since((seconds, nanos): (i64, i64), since: SystemTime) -> bool {
 
 /// Whether what had this time at a look before `now` can change again and keep the time, where the system does not say it
 /// ([`crate::start::tells`]).
-fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
+pub(crate) fn is_young(changed: (i64, i64), now: SystemTime) -> bool {
     is_since(changed, now - 5 * TICK)
 }
 
@@ -109,10 +110,20 @@ impl Clock {
     }
 
     /// The time now of each file system that holds one of these outputs. Of an output that is a link, that is the file
-    /// system of the link: where it leads is no part of the output.
+    /// system of the link: where it leads is no part of the output. The look at each file of them that nobody may write
+    /// comes first, so that it is from before that time ([`Said::only_named`]).
     pub fn take<'o>(&self, outputs: impl IntoIterator<Item = &'o Output>) -> Said {
         let mut said = Said::default();
-        for path in self.paths(outputs) {
+        let paths = self.paths(outputs);
+        for path in &paths {
+            let _ = first::<()>(path, &mut |at, there| {
+                if there.is_file() && there.mode() & 0o222 == 0 {
+                    said.1.insert(at.to_owned(), (Stamp::of(there), there.nlink()));
+                }
+                None
+            });
+        }
+        for path in paths {
             for (device, dir) in devices(&path) {
                 said.0.entry(device).or_insert_with(|| self.time(&dir, device));
             }
@@ -149,9 +160,14 @@ fn judged(time: io::Result<Time>, dir: &Path) -> Result<Time, String> {
     }
 }
 
-/// The time of each file system that holds an output of a unit when its `ran` line came, or why there is none.
+/// The time of each file system that holds an output of a unit when its `ran` line came, or why there is none, and the
+/// stamp and the links of each file there that nobody may write, from a look right before ([`Clock::take`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Said(BTreeMap<u64, Result<Time, String>>);
+pub struct Said(BTreeMap<u64, Result<Time, String>>, HashMap<PathBuf, (Stamp, u64)>);
+
+/// Says of a file whose time of a change alone moved since the look before the line whether it holds what it held then, by
+/// its path, its stamp in that look and its stamp now ([`Said::changed_holding`]).
+pub type Holds<'a> = dyn Fn(&Path, &Stamp, &Stamp) -> bool + 'a;
 
 /// What is so of an output that may not be what its unit made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,8 +207,16 @@ pub struct Doubt {
 
 impl Said {
     /// Why what is at this path may not be what the unit made: it, or anything below it where it is a directory, has the time
-    /// of the line or a later one, or its file system gave no time then, or it is gone. A link counts as the link alone.
+    /// of the line or a later one, or its file system gave no time then, or it is gone. A link counts as the link alone. Any
+    /// move of a time of a change after the look before the line is a doubt here ([`Said::changed_holding`]).
     pub fn changed(&self, path: &Path) -> Option<Doubt> {
+        self.changed_holding(path, &|_, _, _| false)
+    }
+
+    /// [`Said::changed`], where a file whose time of a change alone moved since the look before the line is in no doubt for
+    /// that where `holds` says, for its path, its stamp in that look and its stamp now, that it holds what it held then
+    /// ([`Said::only_named`]).
+    pub fn changed_holding(&self, path: &Path, holds: &Holds<'_>) -> Option<Doubt> {
         let doubt = |why, kind| Some(Doubt { why, kind, clock: None });
         let mut look = |at: &Path, there: &Metadata| {
             let (why, clock) = match self.0.get(&there.dev()) {
@@ -200,6 +224,7 @@ impl Said {
                 Some(Err(why)) => (why.clone(), Some((there.dev(), why.clone()))),
                 Some(Ok(time)) => match changed(there).cmp(time) {
                     Ordering::Less => return None,
+                    _ if self.only_named(at, there, *time, holds) => return None,
                     Ordering::Equal => return doubt(UNWAITED.to_owned(), Kind::Unsure),
                     Ordering::Greater => {
                         let why = "changed after the line that says that its unit ended".to_owned();
@@ -214,6 +239,24 @@ impl Said {
             Err(error) if error.kind() == io::ErrorKind::NotFound => doubt("is gone".to_owned(), Kind::Gone),
             Err(error) => doubt(format!("cannot be read ({error})"), Kind::Unread),
         }
+    }
+
+    /// Whether what has this look at this path has not changed since the line came: its file system gave a time then, and
+    /// its time of a change is earlier, or nothing but that time moved since the look before and `holds` says that it holds
+    /// what it held then ([`Said::only_named`]).
+    pub fn is_kept(&self, at: &Path, there: &Metadata, holds: &Holds<'_>) -> bool {
+        matches!(self.0.get(&there.dev()), Some(Ok(time)) if changed(there) < *time || self.only_named(at, there, *time, holds))
+    }
+
+    /// Whether the look before the line found the file at this path written before it, only its time of a change moved since,
+    /// and `holds` says that it holds what it held then: the store moved it with a name of its own, or a read finds the bytes
+    /// that the store kept of it. Any other name, made or removed elsewhere, moves that time as an edit does that puts the
+    /// times back. A write after the line gives it a later time of its last write than the look found.
+    fn only_named(&self, at: &Path, there: &Metadata, line: Time, holds: &Holds<'_>) -> bool {
+        self.1.get(at).is_some_and(|(was, links)| {
+            let now = Stamp::of(there);
+            was.modified < line && was.may_hold(&now, (*links).max(there.nlink())) && holds(at, was, &now)
+        })
     }
 
     /// The latest of these times, where nothing of the unit at these paths can have it: then a look from that time on needs
@@ -349,6 +392,43 @@ mod tests {
         assert!(seen.contains_key(&true), "no edit came in the tick of the line, in half of 200 tries: {seen:?}");
         assert!(seen.contains_key(&false), "no edit came after the tick of the line, though 100 waited: {seen:?}");
         assert!(seen.values().all(|edited| !edited.is_empty()), "{seen:?}");
+    }
+
+    /// A file that nobody may write and that has another name gets one more after the line, by the store as it keeps it or by
+    /// another project that shares it: that moves its time of a change alone. It is no change only where what holds says so,
+    /// as a read of the same bytes does; else, without the look before the line, and after a write, it is one.
+    #[test]
+    fn a_name_made_after_the_line_is_no_change_only_where_it_holds_what_it_held() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("named");
+        let clock = Clock::new(dir.join("store"), Places::new(dir.clone()));
+        let out = dir.join("out");
+        fs::write(&out, "made").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::hard_link(&out, dir.join("cache")).unwrap();
+        settle(std::slice::from_ref(&out));
+        let said = clock.take([&Output::Path(Below::from("out"))]);
+        std::thread::sleep(Duration::from_millis(20)); // a tick can be 10 ms long
+        fs::hard_link(&out, dir.join("object")).unwrap();
+        let same = |at: &Path, _: &Stamp, _: &Stamp| fs::read(at).is_ok_and(|bytes| bytes == b"made");
+        let kind = |said: &Said, holds: &Holds<'_>| said.changed_holding(&out, holds).map(|doubt| doubt.kind);
+        assert_eq!(kind(&said, &same), None, "a name made after the line, and the same bytes");
+        assert!(said.is_kept(&out, &fs::metadata(&out).unwrap(), &same));
+        assert_eq!(
+            kind(&said, &|_, _, _| false),
+            Some(Kind::Changed),
+            "the control: the same name, and nothing holds it"
+        );
+        assert!(!said.is_kept(&out, &fs::metadata(&out).unwrap(), &|_, _, _| false));
+        let unlooked = Said(said.0.clone(), HashMap::new());
+        assert_eq!(kind(&unlooked, &same), Some(Kind::Changed), "the control: the same name, without the look");
+        assert!(!unlooked.is_kept(&out, &fs::metadata(&out).unwrap(), &same));
+        std::thread::sleep(Duration::from_millis(20));
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(&out, "edited").unwrap();
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o444)).unwrap();
+        assert_eq!(kind(&said, &|_, _, _| true), Some(Kind::Changed), "a write after the line");
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The plug-in does not wait, and writes the line in the tick of its last write: that is no keep.

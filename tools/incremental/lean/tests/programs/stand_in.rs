@@ -22,6 +22,11 @@ const NOT_ALL: &str = "-- not all";
 /// The start of a line of a source whose compile looks for a path by itself. The path is the rest of the line.
 const LOOKS_FOR: &str = "-- looks for ";
 
+/// The start of a line of a source whose compile reads a file by itself: `-- reads FILE and waits for GATE`, or `-- reads N bytes
+/// of FILE and waits for GATE` for its first N bytes alone. What it read is in `GATE.read` then. After that it makes the file
+/// `GATE`, and goes on once that one is gone.
+const READS: &str = "-- reads ";
+
 /// The start of a line of a source whose module declares a name, which is the rest of the line. With ` where <path>` after it the
 /// module declares it only where a file is at that path.
 const DECLARES: &str = "-- declares ";
@@ -130,16 +135,46 @@ fn lakeside() {
     }
 }
 
-/// What a compile writes of a path that it looked for: with its content where a file is there.
-fn looked_for(path: &str) -> Value {
-    let path = std::env::current_dir().unwrap().join(path);
-    let (state, dev, ino) = match (fs::read(&path), fs::metadata(&path)) {
-        (Ok(bytes), Ok(there)) => {
-            (format!("file:{}", sha256(&bytes)), there.dev().to_string(), there.ino().to_string())
-        }
-        _ => ("absent".to_owned(), String::new(), String::new()),
+/// The bytes that a compile read, as its record says them: how many, and their FNV-1a digest.
+fn bytes_read(bytes: &[u8]) -> String {
+    let hash = bytes
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3));
+    format!("{}:{hash:016x}", bytes.len())
+}
+
+/// Reads a file, and goes on once somebody took the gate away. Gives what a compile writes of that.
+fn reads(line: &str) -> Option<Value> {
+    let (what, gate) = line.strip_prefix(READS)?.split_once(" and waits for ")?;
+    let (count, path) = match what.split_once(" bytes of ") {
+        Some((count, path)) => (Some(count.parse::<usize>().ok()?), path),
+        None => (None, what),
     };
-    json!([path, "open", "e", state, dev, ino, "0", ""])
+    let row = looked_for(path, count);
+    let bytes = fs::read(path).unwrap();
+    fs::write(format!("{gate}.read"), &bytes[..count.unwrap_or(bytes.len()).min(bytes.len())]).unwrap();
+    fs::write(gate, "").unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while Path::new(gate).exists() {
+        assert!(std::time::Instant::now() < until, "nobody took {gate} away");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    Some(row)
+}
+
+/// What a compile writes of a path that it looked for: with its content where a file is there, and how many of its first bytes it
+/// read, where that is not all of them.
+fn looked_for(path: &str, count: Option<usize>) -> Value {
+    let path = std::env::current_dir().unwrap().join(path);
+    let (state, dev, ino, read) = match (fs::read(&path), fs::metadata(&path)) {
+        (Ok(bytes), Ok(there)) => {
+            let state = format!("file:{}", sha256(&bytes));
+            let read = &bytes[..count.unwrap_or(bytes.len()).min(bytes.len())];
+            (state, there.dev().to_string(), there.ino().to_string(), bytes_read(read))
+        }
+        _ => ("absent".to_owned(), String::new(), String::new(), String::new()),
+    };
+    json!([path, "open", "e", state, dev, ino, "0", read])
 }
 
 /// The name that the module declares by this line of its source, where it does.
@@ -188,7 +223,8 @@ fn lean(args: &[String]) {
         fs::write(after(file), &source).unwrap();
     }
     fs::write(given("--qtimes="), "").unwrap();
-    let reads: Vec<Value> = source.lines().filter_map(|line| line.strip_prefix(LOOKS_FOR)).map(looked_for).collect();
+    let looks = source.lines().filter_map(|line| line.strip_prefix(LOOKS_FOR)).map(|path| looked_for(path, None));
+    let reads: Vec<Value> = source.lines().filter_map(reads).chain(looks).collect();
     fs::write(given("--reads="), json!({"version": 10, "reads": reads}).to_string()).unwrap();
     let imports: Vec<(&str, u8)> = imports(&source).into_iter().map(|module| (module, 2)).collect();
     // As a real record has it: the digest of the olean that this compile wrote, which is the source here. Another source

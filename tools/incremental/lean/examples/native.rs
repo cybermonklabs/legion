@@ -1,6 +1,7 @@
 //! Builds a project whose library is compiled to native code, once with `lake build` and once with
 //! [`leanplug::compile::compile`] and [`leanplug::native`], at the same path, and compares each file byte for byte: the
-//! `.olean`s, `.ilean`s, `.c`s, records and setups, the objects and the shared libraries.
+//! `.olean`s, `.ilean`s, `.c`s, records, the objects and the shared libraries. The setup that each compile gave `lean` is
+//! held against the file that Lake leaves beside the module's outputs; ours leaves none there.
 //!
 //! ```text
 //! cargo run --example native -- PROJECT TOOLCHAIN LAKESIDE SCRATCH [--edit] [--plant]
@@ -13,7 +14,7 @@
 //! The link needs the toolchain's native tools, as the build Job has them. It ends with 0 only where it compared files and
 //! found every one the same.
 
-use leanplug::compile::{compile, compile_identity};
+use leanplug::compile::{compile, compile_identity, setup_text};
 use leanplug::graph::Graph;
 use leanplug::native::{self, Step};
 use leanplug::project::Project;
@@ -23,19 +24,8 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 /// The endings of the files that both builds make and that are compared.
-const COMPARED: &[&str] = &[
-    "olean",
-    "olean.server",
-    "olean.private",
-    "ilean",
-    "ir",
-    "ir.sig",
-    "c",
-    "qcontrib",
-    "setup.json",
-    "c.o.export",
-    "so",
-];
+const COMPARED: &[&str] =
+    &["olean", "olean.server", "olean.private", "ilean", "ir", "ir.sig", "c", "qcontrib", "c.o.export", "so"];
 
 /// The function of `Fast/A.lean` before and after `--edit`.
 const EDIT: (&str, &str) = ("s := s + i % 7", "s := s + i % 5");
@@ -70,13 +60,16 @@ fn edit(tree: &Path) -> Result<(), String> {
 /// libraries that it loads, without them, and whether it loads any.
 type Identity = (String, String, String, bool);
 
+/// The setup that a compile of a module gave `lean` (`setup_text`), with the path where Lake leaves its file.
+type Setup = (PathBuf, Result<String, String>);
+
 fn ours(
     tree: &Path,
     lakeside: &Path,
     scratch: &Path,
     plant: bool,
     show: bool,
-) -> Result<(u128, Vec<Identity>), String> {
+) -> Result<(u128, Vec<Identity>, Vec<Setup>), String> {
     let start = Instant::now();
     let project = Project::load(lakeside, tree, &scratch.join("side")).map_err(|error| error.to_string())?;
     let graph = Graph::find(&project, &scratch.join("side")).map_err(|error| error.to_string())?;
@@ -151,13 +144,41 @@ fn ours(
     }
     let took = start.elapsed().as_millis();
     let mut identities = Vec::new();
+    let mut setups = Vec::new();
     for node in modules {
         let module = &project.modules[graph.nodes[node].module.expect("a module")];
+        let file = project.lib(module).ir_dir.join(format!("{}.setup.json", module.path));
+        setups.push((file, setup_text(&project, &graph, node)));
         let id = |libs: bool| compile_identity(&project, &graph, node, libs).map_err(|error| error.to_string());
         let loads = !native::loads(&project, &graph, node).is_empty();
         identities.push((module.source_name.clone(), id(true)?, id(false)?, loads));
     }
-    Ok((took, identities))
+    Ok((took, identities, setups))
+}
+
+/// Holds each setup against Lake's file at the same path in its tree, and looks that ours left no file there.
+fn report_setups(round: &str, lake: &Path, ours: &Path, setups: &[Setup]) -> bool {
+    let mut wrong = Vec::new();
+    for (file, text) in setups {
+        let path = file.strip_prefix(ours).unwrap_or(file);
+        match (text, std::fs::read(lake.join(path))) {
+            (Ok(text), Ok(lakes)) if text.as_bytes() == lakes => {}
+            (Ok(_), Ok(_)) => wrong.push(format!("{} differs", path.display())),
+            (Err(why), _) => wrong.push(format!("{}: no setup: {why}", path.display())),
+            (_, Err(_)) => wrong.push(format!("{} is not in Lake's", path.display())),
+        }
+        if file.exists() {
+            wrong.push(format!("{} is in our build directory", path.display()));
+        }
+    }
+    println!("{round}: compared {} setups, {} wrong", setups.len(), wrong.len());
+    for one in &wrong {
+        println!("  {one}");
+    }
+    if setups.is_empty() {
+        println!("{round}: UNKNOWN: no setup was compared");
+    }
+    !setups.is_empty() && wrong.is_empty()
 }
 
 /// The compile identity that Lake gave `lean` (`--qtrace-identity`) for each source that its build compiled, from its log.
@@ -270,9 +291,10 @@ fn run() -> Result<bool, String> {
     println!("lake build from nothing: {took} ms");
     std::fs::rename(&tree, &lake_tree).map_err(|error| error.to_string())?;
     copy(&tree)?;
-    let (took, identities) = ours(&tree, lakeside, scratch, plant, true)?;
+    let (took, identities, setups) = ours(&tree, lakeside, scratch, plant, true)?;
     println!("ours from nothing: {took} ms");
     let mut same = report("from nothing", &lake_tree.join(".lake/build"), &tree.join(".lake/build"));
+    same &= report_setups("from nothing", &lake_tree, &tree, &setups);
     same &= report_identities("from nothing", &scratch.join("lake-1.log"), &identities)?;
     if is_edit {
         // Lake builds at the path of its first build: its trees trade places
@@ -284,9 +306,10 @@ fn run() -> Result<bool, String> {
         std::fs::rename(&tree, &lake_tree).map_err(|error| error.to_string())?;
         std::fs::rename(&ours_tree, &tree).map_err(|error| error.to_string())?;
         edit(&tree)?;
-        let (took, identities) = ours(&tree, lakeside, scratch, plant, false)?;
+        let (took, identities, setups) = ours(&tree, lakeside, scratch, plant, false)?;
         println!("ours after the edit (all again): {took} ms");
         same &= report("after the edit", &lake_tree.join(".lake/build"), &tree.join(".lake/build"));
+        same &= report_setups("after the edit", &lake_tree, &tree, &setups);
         same &= report_identities("after the edit", &scratch.join("lake-2.log"), &identities)?;
     }
     Ok(same)

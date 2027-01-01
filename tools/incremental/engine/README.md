@@ -23,7 +23,30 @@ Your program first says which plug-in it is:
 ```
 
 Change `version` when your program does the work in another way or names its questions in another way.
-Nothing that another version made is used, so a repaired bug in your program also needs a new version.
+Nothing that another version made is used, so with a new version every unit runs once more.
+
+Where a repair touches only some units, leave `version` as it is and name what your program hears or checks now and did not before:
+
+```json
+{"plugin": {"speaks": 3, "name": "toy", "version": "1", "abilities": [
+  {"name": "compares-the-bytes-read", "lacks": "an earlier version could miss a change of a file after a unit read it",
+   "concerns": [{"asked": "{\"own\":[\"opens\",", "answered": "to read: yes"}]}]}}
+```
+
+Each record says with which abilities it was made, by their names, and one from before says none.
+A record that was made without an ability is not used where the ability concerns it: the unit runs once more, and its reason is what `lacks` says.
+An ability concerns a record with a question that fits one of `concerns` with its answer.
+`asked` is how the question begins as JSON, `has` is a text somewhere in that JSON, and `answered` is how the answer begins.
+What you leave out fits everything, so `{}` fits every record, and an empty list fits none.
+All other units stay kept, and the engine asks your program nothing for this.
+At the end the run says in one line how many units started once more, and why.
+A program that does not name an ability uses the records that were made with it as before.
+Everyone who works in a store has to change over to the new version: an older one that still runs there keeps what it did wrong, and puts those results back.
+
+Never give a name a second meaning, and take it out of the list only with a new `version`.
+Where you can't say exactly which records an ability concerns, name too many: a unit that runs once more costs time, and a record that is kept wrongly stays wrong.
+With `"observed_by": "engine"` an ability concerns only the units whose run the engine observed.
+The recorder's own abilities have that, and the engine adds them to yours (`ABILITIES` in `observer/src/lib.rs`).
 Then your program answers two requests until its input ends.
 The engine waits for each answer as long as it takes.
 
@@ -93,7 +116,7 @@ Any of them can also be `null`, and every one about a path is `false` where noth
 - `{"arguments": null}`: a digest of the arguments that your program has.
 - `{"program": "cc"}`: the first file of this name in `PATH` that somebody may execute, and its content as for `file`; `null` where it can't be read.
 - `{"on_path": "cc"}`: the path of that file alone.
-- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
+- `{"host": "cpus"}`: a fact of the machine as text: `uname`, `hostname`, `terminal`, `tty`, `cpus`, `processors`, `memory`, `identity`, `limits`, `nice` or `interfaces`; and `address 10.0.0.5`: `here` or `not here`.
 - `{"output": ["upper", "text"]}`: the content of an output of another unit, as it is named there.
 - `{"accepted": "host: cpus"}`: `accepted` while the client accepts this gap, else `false`; the engine puts it into a record itself.
 - `{"place": "lib"}`: where one of your `places` is, or the root with `""`; the engine puts it into a record itself.
@@ -188,6 +211,12 @@ Your program lives until the engine ends, so it can keep workers warm between re
   This happens on a first run with a file that was not there, in a directory where the unit writes, or with one below two directories in which it makes something.
   If the unit makes and removes files in a directory that it lists, give the answer to `dir_without` with their names, or it runs each time.
   It happens each time if the unit sets the times of a directory above the file, as `cp -a` and `tar` do.
+  A file of which only the time of a change moved while the unit ran, with the same bytes as before, is read once more and counts as the same in two cases.
+  One: the run gave its answer for that file, each such answer is the one of before, and the file has at least as many names as before.
+  Two: the run gave no answer for it, and the file has more names than before, as where you link an output with the same bytes in its place.
+  So give the answer that the run got for such a file: where you remove the old output before you link the new one, the file ends with as many names as before, and without that answer the unit starts in each run.
+  The reason: another file at that path for a while, or other bytes written into it in place and then the first ones again with its times put back, all while the unit runs, leave the same names and times, and only the answer that the run got tells.
+  In case two, that together with one more name that somebody makes of the file, all while the unit runs, is not seen.
 
 - A unit that ran starts again in the same run only where an output of another unit that it read is another one now: by its path, through one of your own answers, through a list that it named, or through the load of the project.
   It does so once at most, however it ended.
@@ -199,9 +228,11 @@ Your program lives until the engine ends, so it can keep workers warm between re
   Standard error then says once `<unit>: its record is not used: …` or what changed, and that the next run starts the unit.
   What a unit wrote itself never starts it again, and neither does a directory in which another unit made something.
 
-- An answer that the run gives to one of your own questions counts until the end of the whole run.
-  Where other units ended after this one, the engine asks your program that question before the run ends, unless you said on what the answer rests.
-  Where you give another answer then, or do not know, the next run starts the unit, and this one says so.
+- An answer of yours counts until the end of the whole run, whether the run of a unit gave it or the unit was kept or put back by it.
+  Where other units ended after this one was decided, the engine asks your program that question again before the run ends, unless you said on which files and directories all of the answer rests.
+  It asks for all units together, and each question once.
+  Where you give another answer then, or do not know, a unit that did not run in this run is decided again, so it runs in it.
+  One that ran is started by the next run, and this one says so.
 
 - Something can come and go again while the unit runs, and the engine then finds the same as before.
   Where it cannot rule that out, only an answer that the run gives makes a record that is used.
@@ -259,6 +290,13 @@ Use them only if the new result is the same as one from nothing.
   A directory that it only made ends with `/`; any other path stands for all below it too.
   `/` alone stands for every place: say that for a unit that wrote where you do not know.
   `seen` has those of them at which it looked after that, and `listed` the directories that it made and then listed.
+  `lists` has every directory whose names the unit read, whoever made it, also by a program that it started.
+  A directory need not be named if the unit read its names only before it changed anything there itself, those names were still there right before that change, and they are there at the end but for its own.
+  Leave `lists` out where you do not know all of them, and give `ended` with it: without that it says nothing.
+  A directory that changed later than 10 ms before `ended` was changed by somebody else, so take `ended` before you compare names at the end.
+  With it, what a unit adds to a directory that it needs from another unit does not start it again, as long as all else in there is what it was given and it did not read the names of the directory to which it added.
+  Those names can have had one of somebody else for a while, and the addition hides that.
+  The next run puts the needed directory back as the other unit made it, without the addition.
   A path is where the thing really is, with no link on the way to it, from the root or absolute.
   `began` and `ended` are moments before and after all that the unit did, in nanoseconds of the system clock.
   Without them the time counts from when the engine gave the unit out until it heard of the end, so give them where one process runs several units one after the other.
@@ -268,8 +306,41 @@ Use them only if the new result is the same as one from nothing.
   Else somebody else can have put back what the unit read after it wrote there, and a run of the unit on that would write there again, so the next run starts it.
   Without a moment for such a path the next run starts it too, and so it does for a unit that writes a file longer than 10 ms after it opened it.
   On a busy machine that can happen now and then to any unit that writes its own input, and then costs one start.
-  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it.
+  A plug-in that says a unit changed a file that it read, and gives no moment for it, gets that start in each run: what nobody can tell runs.
+  Somebody else who puts back what the unit read within one tick (`clock::TICK`, 10 ms) after that moment is not seen: the time of a file comes from a coarse clock, so its time is then within those 10 ms, and the run counts as complete.
+  Only runs under `--watch` meet this, `run --watch` and `check --beside --watch`: without the recorder no answer that a unit got counts as seen by it.
+  A unit that rewrites a file that it read comes to rest where it writes the new text to a file of its own and renames that over the old one, as `sed -i` does.
+  Where nobody says whose a change was, a file that the unit declared and that holds at the end of its run what it held at the start, though its time moved, counts as the unit's own write the second time in a row.
+  The first run that ends so leaves its record incomplete, and the next run starts the unit; where that one ends so too, with the same files and text, nothing else missing and no run between, its record is complete, and the run says `in was written while own ran and holds the same again`.
+  That costs one start after each change of the text. A run between that failed has a record of its own, and one that was ended after it wrote the file left that write, so neither counts as the first.
+  It never counts where the recorder saw the run and the unit did not change the file, or where a moment says that somebody else changed it last, or where the run says that it got other text there.
+  Somebody who writes other text into such a file while the unit reads it and puts the first text back before the end, in both runs, is not seen where the unit does not say what it got: the unit is kept on what it made of the other text.
+  Where another unit that ran at the same time changed such a place, by its own `changed` or by an output, nobody knows what this one saw: its record is not used, the run says so and names the other unit and the place, and the next run starts it with nothing beside it.
+  So a unit must not wait for something that another unit does, unless it names that one in its `needs`: alone, it waits without an end. With `--jobs 1` it always did.
   The other unit loses nothing by that, and neither do two units that only write to one place.
+
+- `read` gives files whose bytes you read whole for the unit, so that the engine need not read them again:
+  `[{"path": "lib/a.py", "before": {…}, "after": {…}, "at": 1798608000000000000, "written_to": false, "content": "…"}]`.
+  `path` is as in a question.
+  `before` and `after` are what `fstat` said of the open file right before and right after the read: `device`, `inode`, `size`, `mode`, and `changed` and `modified` as `[seconds, nanoseconds]`.
+  `at` is the system clock in nanoseconds right before the `fstat` that gave `before`.
+  `written_to` is `true` where somebody had the file open for writing, and also where you cannot tell.
+  `content` is the SHA-256 of the bytes in lowercase hex, as the engine writes it, with ` x` behind it where the owner may execute the file.
+  The engine takes such a content as its own read only where its own rules let it keep a read for that stamp: `before` and `after` are the same, nobody wrote to the file, and it changed at least 50 ms (on a file system of whole seconds, 2 s more) before `at`.
+  That nobody wrote to it is not enough on each file system ([when it is](#when-the-time-of-a-file-is-enough)).
+  It reads each other file itself, and only its own look says whether a file still has that stamp, so a content that is given never stands for a look.
+  What changed after the unit began counts as before: the record of a unit that read such a file is not used.
+  A part that is missing or not as described ends the run with an error that names the file.
+
+- `left` says what the run left at an output, by the output's name, as you saw it once the unit was over: `"left": {"o": {"digest": "…"}, "p": {"stamp": {…}}}`.
+  A `digest` is the content as the engine writes it: of a file the SHA-256 of its bytes in lowercase hex, with or without ` x` behind it; of a directory or a link only the engine's own content of it (`tree …`, `link …`).
+  A `stamp` is what `fstat` said of a plain file at the place of the output itself, in the form of `before` in `read`, with `changed` and `modified` as `[seconds, nanoseconds]`.
+  A stamp never holds for a directory or a link, also not for a link into your cache.
+  The engine keeps such an output only where its store reads that there; a stamp has to be that of the file right before the store's read and right after it.
+  Else somebody wrote in the place of the output between the end of the unit and that read: the record is not complete (gap `output_not_left`), and the next run starts the unit and says why.
+  A name of `left` that is no output of the line, or that of a `text` output, is never what a run left, and makes the record not complete too.
+  An output that `left` does not name is kept as the store reads it, as it is without `left`.
+  A digest costs nothing more; a stamp costs a look at the open file before the store's read and one after it.
 
 An output that is a symbolic link is kept as the link: its text is the output, and the engine never reads through it to keep it, nor writes through it to put it back.
 A link in a directory that is an output is kept the same way.
@@ -286,8 +357,16 @@ Before you write the `ran` line of a unit with a `path` output, wait until the c
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
 Where that cannot be done, wait 10 ms, the longest tick of a kernel's clock.
 A plug-in in Rust can call `incremental::clock::settle`.
-When the line comes, the engine takes the time of each file system that holds an output, and then copies the outputs.
+When the line comes, the engine looks at each file of the outputs that nobody may write, then takes the time of each file system that holds an output, and then copies the outputs.
 An output with that time or a later one changed after the unit ended, so the record is incomplete.
+A file that nobody may write and that has more than one name is the exception only where nothing but its change time moved since that look, it was last written before the line, and either the store moved that time itself, or one read finds the bytes that the store kept of it; then the record stays complete, and the read starts nothing.
+The store notes each move that it makes: the look at the file right before its own link or rename, the clock, the link, the clock, the look after, with nothing between them; it counts as its own only where nothing but the change time moved, to a time between the two clocks.
+It keeps that note, and the stamp of each of its objects that it found with the bytes of its digest, for later runs: after `rm` of outputs each object is read once before it is linked again, and the next command reads none that nobody touched.
+Any other move of a change time, a link that another project or a checkout makes among them, costs one read, and never a start: who makes the file writable, writes it, and puts its times and its rights back moves nothing else either.
+The limit that is left: a write, with its times put back, between the look right before the store's link and the link itself.
+The store hands out no bytes that are not those of their digest: an object with other bytes goes to `damaged/` in the store, one line says so, and the unit runs or its result is fetched.
+For a unit that reads such a file, a change time at or after the moment from which the engine watches the unit counts as a change while it ran.
+Where the engine saw the file before that moment, also as the store kept it, and only its change time moved since, the engine reads the file once more: with the bytes that it had then, the record stays complete; with other bytes it does not, and the next run runs the unit again.
 A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
 An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
@@ -367,12 +446,23 @@ Else all of it stays with such a line, as with `stays: not all that is in it is 
 A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
 A directory that stays counts as a file that stays: until somebody deletes it, no result is kept of a unit that looked at it, at what was left in it, or listed a directory above it.
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
+An empty directory goes too that was an output as a whole, since there a result says that the unit made it.
+A unit that writes into a directory of which it only made sure that it is there can fail in that run, if the directory goes meanwhile for another unit; the next run starts it again.
 What a unit left that ran or was kept, and was not put back, has no line of its own, only that reason of whoever looked at it.
 In a run of a part, or where a unit fails or waits for one that did, the outputs of its last whole result count as its own, though that run did not make them.
-A file that was an output of a unit that the project does not have any more counts as yours, unless the plug-in has it taken away.
+A plug-in that read the whole project can say which units that has (`Engine::has_only`).
+What a unit left that is not among them stays too, and each run says `<path>, which a result of <unit> left, stays: the project does not have that unit any more; delete it, or declare it as an input`.
+It counts as every file that stays, so no result is kept of a unit that looked at it.
+A run of a part of the units makes none of the others gone, and without that list nothing of this is said.
+Without it the file counts as yours, unless the plug-in has it taken away.
+Only a result counts that names this project as the one that made it (`Engine::own_first`), since several projects can have one store; whether a result holds does not depend on that name.
+So what a unit left here whose result came from another project is not named.
+A project that was deleted and made anew at the same place with the same name is taken for the old one: a file of yours counts there too as what a unit left that only the old one had.
+Where something else is now at the place of such a file, the line says `stays: somebody changed it`, and that counts as somebody's own.
+What a unit reads and none makes, which the plug-in names with that list, was left by nobody, and the engine never takes it away.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
-A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
+A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `"link"`, where each file of it is put there as one more name of the store's file where the system lets that name be made and the file's rights fit (nobody may write it, and it may be run exactly where a program is put), and as a copy where not: whoever writes through that name writes the store's file, which the store reads again before it gives it out; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
 Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
 A status says the same as the run, and a unit whose outputs are all in place asks nothing; a plug-in without it gets each output put back.
 
@@ -437,6 +527,13 @@ Your reply may depend on nothing but the two answers, because the engine keeps i
 
 - `"takes": 8` in your first line lets the engine have 8 `run` requests open at once, up to its `--jobs`.
   It may ask an `answer` between them.
+  A request is open until the engine has taken its `done` line, and the engine takes your lines in the order in which you wrote them.
+
+- Change and delete nothing that the units of a request used until the engine says `{"taken": 7}`, with the number of that request: it still looks at it for their records.
+  It says so only where your first line has `"taken": true`, once for each request that ended, and wants no reply.
+  A `run` request that comes after your `done` does not show that moment: it can have been on its way.
+  What a record names and you change after that is another answer for the next run, as if somebody else had changed it.
+  So delete only what no record names.
 
 - `{"names": [question, …]}` gives numbers to questions, from 0 on.
   Later lines can say the number in place of the question.
@@ -579,6 +676,13 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   With `"start": true`, a part goes out only as far as the program used it to start, such as its own file: `[{"files": ["build/unit-test"], "asked": [0], "start": true}]`.
   For that, the program looks at `$INCREMENTAL_MARK/ready/<unit>` right before the unit's own code begins.
   A file that is used after that look or open at it, and each file where the look never comes, counts as if you had not named it.
+  Say in `"after"` which questions stand for the bytes of these files, if you can: `"after": [1]`.
+  Then such a file goes out also where the unit used it after that look, and the questions in `after` count for the unit beside those in `asked`.
+  They have to say all that the bytes depend on. If the location of the project is in them, name that too: a unit that read them can know it.
+  If your program makes the marks itself, all that it reads outside the units counts for each later one, and so does the program of another unit.
+  Then no question in `after` helps, so let a process of its own do each unit and make its marks.
+  That holds only for a file that was one and the same at each use: a file that somebody replaced or wrote to counts as if you had not named it.
+  A write of a unit that ran beside this one is one of these, whichever of the two came first.
   If a process does several units one after another, only the first has a start.
   If it does several at once, it looks for each, and the start is over at the first look.
   What lies at the path of such a file goes out too.
@@ -594,7 +698,12 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   A tool's memory may be left out where it only makes the tool faster.
   Where it can also hold the result of work that nobody watched, name in `unless` the file that shows it: `"unless": ["/home/me/.cache/go-build/testexpire.txt"]`.
   `go test` looks at that file before it takes the result of a test from its cache, and the test does not run then, so nobody sees what it would have used.
-  If anything of the unit looked at one of these paths, the whole part counts as if you had not named it.
+  If anything of the unit looked at one of these paths, each file of the part counts that was there when the unit looked, and so do these paths.
+  A file that was not there gave the unit nothing.
+  So the unit did what it does with an empty memory, and the engine saw what it used for that.
+  Such a file goes out if nothing was there at each look of the unit, apart from what the unit made there itself, and if only the programs in `by` looked for it.
+  It counts where a unit that ran beside this one changed anything there, whichever of the two came first.
+  A link at its path and the listing of its directory count as before.
   Every look counts: by any process, also where nothing is there, and also where the unit made the file itself.
   If you cannot name such a file, do not use `by` for that memory.
   You need `--accept plug-in` for this too, and without a watched run such a part takes nothing out.
@@ -657,6 +766,16 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
+Of a unit with several results, the engine asks your plug-in about one first, the newest against which no such look speaks.
+Where that one does not hold, all that your plug-in answers for the next one is asked for anew, and only these looks serve on.
+A unit runs only where none of its results holds, however many it has: of the older ones, your plug-in is asked about those alone that had today's answers to what it `asks` of the unit and against which no look speaks.
+Where a unit read what another one writes and nobody declared that, the two can run in either order, and the result can be out of date as the run ends.
+Then the run ends with one line that says how many such results there are, and of the first three which path to declare and who writes it.
+A host gets all of them in `out_of_date` and can say it in its own way.
+A unit of which the engine knows that it read what is there in the end is not among them, and the exit code is the same as without.
+A unit whose last record read where a unit that runs writes waits for that one, though nobody declared the order.
+Where nothing else can start or end and that one ran twice its last time, at least 30 s (10 minutes where it has no time), the run lets the unit go and says so on standard error: the unit is decided before that one ends, and where that one then changes what the unit read, the unit runs after it, in this run or the next.
+A declared order, `needs` and `after` are never let go; `INCREMENTAL_HOLD_SCALE`, a number above 0 and at most 1, shortens these times for tests.
 
 Somebody can also write a file after the engine looked at it and before the engine reads it: then the new content is in the answer, and the look does not show the write.
 So what an answer rests on is looked at once more after it was read, the first time that a record or a decision asks whether it changed.
@@ -670,6 +789,12 @@ The record of that run is the newest, and the engine looks at the newest first.
 With your files in another state, an older record can still be the one that holds.
 
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
+A file that somebody has open for writing, such as a database that a notebook uses, does not run its units: only another content does.
+Who has a file mapped in memory can change it without another time, so each run reads such a file once for its decisions, and once more after each unit that had known it before.
+That goes on until a run finds that nobody has it open, where [that is enough](#when-the-time-of-a-file-is-enough).
+Three things are not seen: what is written through memory while a unit runs and taken back before the unit ends; what is written so while a unit runs that never used the file before, where the engine does not watch; and, on a file system in memory such as `/dev/shm`, what somebody writes so who opened the file after a run had read it.
+`status` names each such file in a line that begins with `open`.
+A unit whose own output is still open for writing when it ends runs again, as nobody knows what the output will hold.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
 
@@ -712,16 +837,60 @@ A unit that is kept by such a record gets one in this version, and records that 
 `views` holds the lists of what units saw, each once.
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
-`stamps` keeps the digest of each file for as long as its time, size and inode stay the same.
+`stamps` keeps the digest of each file for as long as its time, size and inode stay the same ([when that is enough](#when-the-time-of-a-file-is-enough)).
+An engine reads each file once more where an older engine wrote `stamps`.
 It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
 Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
 It refuses a store that has results of `leanplug`, and removes nothing there.
+Of a unit that somebody used, it keeps the 16 newest results of each version of a plug-in.
+What a result had that goes stays, in the file `left`: a unit can write elsewhere now while a file that it made still lies in a project, and who reads that file must not be kept.
+Where all results of a unit have the same places, this is one short entry for the unit.
+Else it is the places and the digests of the files, for the 16 latest of all results with the same places, and for those before them the places alone.
+Whatever lies at such a place counts as left then, also a file that a person made: each unit that reads it runs each time, until somebody deletes the file or declares it as an input.
+You meet that only where a unit once wrote to a place where it writes nothing now, its results from then are gone, the file still lies there, and another unit looks at it without declaring it.
+That one runs in each run, though nothing changed, and says "it looked where `out/b` is, where `one` had a file once, and nobody knows any more whether it is this one".
+So `left` does not grow with the number of results that go.
+But each new output name costs about 94 bytes in the store and is never forgotten: a unit with a hash in the name of its output adds that much with each new hash.
+Only `incremental-engine collect --days 0` empties `left`, and the whole store with it: a file can lie in a project for years, and nobody knows all projects with a store.
+After that a file that an older result left in a project counts as your own: nothing takes it away, and a unit that reads it is kept on it.
+Where that matters, delete the outputs in the projects as well, or check the projects out anew.
 Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.
 Several can share a store.
-A program that writes a file through a memory map may leave its times as they were, and the engine then does not see the change.
 The engine compares file times, so the store and the project have to be on file systems with the same clock.
+
+### When the time of a file is enough
+
+A program that has a file mapped into its memory can change the file and leave its time as it was.
+So before the engine keeps a digest for the time of a file, it asks the kernel whether somebody has the file open for writing.
+If somebody has, no digest is kept, and [what that means for the units](#an-edit-while-a-run-goes-on) is another question.
+What the answer "nobody" is worth depends on the file system:
+
+- On ext4, XFS, Btrfs and tmpfs it is enough.
+- On overlayfs it leaves out a program that closed the file and still has it mapped.
+  Where the layer that takes the writes is on a disk, the kernel writes such a change to the disk by itself, and the next change gives the file a new time.
+  So a digest is kept there once the file has not changed for 60 seconds.
+  Before that each run reads the file again.
+  The 60 seconds are `dirty_expire_centisecs` and `dirty_writeback_centisecs` in `/proc/sys/vm` with the kernel's usual values, and 25 seconds more for a disk that is behind.
+  To find out whether that layer is on a disk, the engine makes a file on that mount once in each process, changes it through a map, and looks at its time.
+- On any other file system, on overlayfs with that layer in memory, and where the kernel can't be asked, nobody can tell.
+  A digest is kept there once two reads that are at least a minute apart gave the same.
+  Each run says once that nobody can tell, with the first file for which that is so.
+
+The kernel says nothing about a file that belongs to another user, unless the engine has the capability `CAP_LEASE`.
+A digest of such a file is kept once a single `write` can't still be going on: ten seconds after its time, and one more for each 4 MB.
+
+These changes are not seen:
+
+- one through a map that a program makes after the engine has kept the digest, on tmpfs and on file systems such as virtiofs, where that does not move the time;
+- one through a map on overlayfs, where the disk is further behind than those 25 seconds;
+- one through a map that comes after a unit read the file and before the engine read it.
+  This is so where the plug-in names the file only after the run and doesn't say what the unit read, as for a stage that reports only the names of its files.
+  A recorder closes it, and so does a plug-in that gives the answer itself, from the bytes that the unit read.
+  The engine doesn't take each young file for one that may have changed, since after a checkout every file is young and every unit would run twice.
+
+If you think that this happened, end the program that has the file mapped, give the file a new time with `touch`, and run again.

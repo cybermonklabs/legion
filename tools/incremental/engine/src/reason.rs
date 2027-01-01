@@ -27,7 +27,8 @@ pub enum NotUsed {
     Incomplete(Gap),
     /// Nobody vouches that all is in it that its run did.
     Unseen,
-    /// Another plug-in made it, or another version of this one.
+    /// Another plug-in made it, or another version of this one, or a version that could miss something of its unit
+    /// ([`crate::ability::Ability`]).
     Version,
     /// It was withdrawn, or reuse is switched off, or a withdrawal is lost.
     Withdrawn,
@@ -78,7 +79,7 @@ pub enum News {
     Why,
     /// Nothing shows that somebody changed something, whatever the reason names: the unit changed itself what it had read, which a
     /// build from nothing has too, or it says "nothing" of a path where it could not open what is there. The engine says no line of
-    /// such a unit.
+    /// such a unit. One that gets no further start in this run is never one of these: its reason is said ([`News::Why`]).
     Nothing,
 }
 
@@ -100,6 +101,11 @@ pub enum Gap {
     Changed {
         /// The question whose answer changed.
         question: Question,
+        /// Where it has any: each file that changed while the unit ran and holds at its end what it held when the unit began,
+        /// `question` first, and nothing else is missing. Nobody could say whose these changes were. Where the next run of the unit
+        /// ends so too, with the same files and answers, its record is complete ([`crate::engine`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        same: Vec<Question>,
     },
     /// Nobody can tell whether this changed while the unit ran.
     Unsure {
@@ -152,6 +158,12 @@ pub enum Gap {
         /// The name of the output.
         output: String,
     },
+    /// An output is not what its run left there, as the plug-in says that ([`crate::message::Ran::left`]): somebody wrote in its
+    /// place before the store read it.
+    OutputNotLeft {
+        /// The name of the output.
+        output: String,
+    },
     /// Nobody can tell whether an output is what its unit made, or what it leads to.
     OutputUnsure {
         /// The name of the output.
@@ -196,9 +208,18 @@ pub enum Gap {
         /// The other unit.
         unit: String,
         /// The others with which it raced too: in the same run, and in those before it from which its record had a gap of this
-        /// kind already. The next run gives it out only while none of them runs.
+        /// kind already. The next run gives it out only while nothing else runs.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         others: Vec<String>,
+    },
+    /// Another unit wrote over an output of this one while this one ran, so what the record holds there can be what that one
+    /// wrote: the engine reads an output when it hears the end. Not even the run that made the record uses it, and the unit
+    /// starts again in that run where it may ([`crate::drive`]).
+    WrittenOver {
+        /// The output.
+        path: String,
+        /// The other unit.
+        unit: String,
     },
     /// The unit had two starts in one run, and what the first one wrote was there for the second.
     RanTwice {
@@ -307,8 +328,12 @@ mod tests {
             (NotUsed::Failed, json!({"kind": "failed"})),
             (NotUsed::Moved { question: file() }, json!({"kind": "moved", "question": {"file": "a"}})),
             (
-                NotUsed::Incomplete(Gap::Changed { question: file() }),
+                NotUsed::Incomplete(Gap::Changed { question: file(), same: Vec::new() }),
                 json!({"kind": "incomplete", "gap": "changed", "question": {"file": "a"}}),
+            ),
+            (
+                NotUsed::Incomplete(Gap::Changed { question: file(), same: vec![file()] }),
+                json!({"kind": "incomplete", "gap": "changed", "question": {"file": "a"}, "same": [{"file": "a"}]}),
             ),
             (NotUsed::Incomplete(Gap::CutOff), json!({"kind": "incomplete", "gap": "cut_off"})),
             (

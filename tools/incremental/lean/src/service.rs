@@ -614,9 +614,9 @@ impl Compiler for Service {
         let out = Names::of(&ready);
         let parts = out.parts(graph.nodes[node].is_module, ready.is_postponed());
         let comes = |part: &str| !self.there.lazy || READ.contains(&part);
-        let (come, mut stay): (Vec<_>, Vec<_>) = parts.iter().cloned().partition(|(part, _)| comes(part));
         // How long the parts of a compile took is another text each time, and no build reads it.
-        stay.retain(|(part, _)| *part != "qtimes");
+        let kept = parts.iter().filter(|(part, _)| *part != "qtimes").cloned();
+        let (come, stay): (Vec<_>, Vec<_>) = kept.partition(|(part, _)| comes(part));
         let mut is_new = false;
         loop {
             let began = ready.begins()?;

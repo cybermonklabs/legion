@@ -2,11 +2,15 @@
 // and prints what the caller got: the answer, errno, then each variable as its name and a hash of its value, so that the
 // test can name the variables that differ from a run without the library and print no value. Without arguments, as a
 // program that a call starts, it prints `ran` and the same.
-// The test reads the lines of CELL and LOOK below: each is one row of the table, LOOK one for each of the three answers.
+// The test reads the lines of CELL, LOOK and FAILS below: each is one row of the table, LOOK and FAILS one for each of
+// their answers.
 //
 //   yes    the call finds what it asks for, or does what it is asked
 //   no     what it asks for is not there (ENOENT)
 //   error  it fails for another reason; in LOOK, a path in a directory that its user may not search (EACCES)
+//   loop   the path is a symbolic link that leads to itself (ELOOP)
+//   under  the path goes on below a file (ENOTDIR)
+//   long   the path has a name that no file system takes (ENAMETOOLONG)
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <dlfcn.h>
@@ -15,6 +19,7 @@
 #include <fts.h>
 #include <ftw.h>
 #include <glob.h>
+#include <gnu/libc-version.h>
 #include <linux/io_uring.h>
 #include <linux/openat2.h>
 #include <spawn.h>
@@ -66,6 +71,14 @@ extern int old_glob(const char *, int, int (*)(const char *, int), glob_t *),
 extern int old_nftw(const char *, int (*)(const char *, const struct stat *, int, struct FTW *), int, int),
     old_nftw64(const char *, int (*)(const char *, const struct stat64 *, int, struct FTW *), int, int);
 
+// Newer C libraries have these: openat2 since 2.43, the other two since 2.39. Before that a program asks the kernel for
+// the first, and starts others by posix_spawn.
+extern int openat2(int, const char *, const struct open_how *, size_t) __attribute__((weak));
+extern int pidfd_spawn(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                       char *const[restrict], char *const[restrict]) __attribute__((weak));
+extern int pidfd_spawnp(int *restrict, const char *restrict, const posix_spawn_file_actions_t *, const posix_spawnattr_t *restrict,
+                        char *const[restrict], char *const[restrict]) __attribute__((weak));
+
 static int all(const struct dirent *d) { return d != NULL; }
 static int all64(const struct dirent64 *d) { return d != NULL; }
 static int each(const char *p, const struct stat *s, int f) { return (void)p, (void)s, (void)f, 0; }
@@ -94,6 +107,21 @@ static long spawned(int how, const char *path, posix_spawn_file_actions_t *actio
     int status = 0, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : status;
+}
+
+static long spawned_by_fd(int search, const char *path) {
+    if (strverscmp(gnu_get_libc_version(), "2.39") < 0) return spawned(search, path, NULL);
+    char *argv[] = {(char *)path, NULL};
+    // 3 is P_PIDFD, which older headers do not name.
+    int fd, answer = (search ? pidfd_spawnp : pidfd_spawn)(&fd, path, NULL, NULL, argv, environ);
+    siginfo_t end = {0};
+    if (!answer) waitid((idtype_t)3, fd, &end, WEXITED);
+    return answer ? (errno = answer, -1) : end.si_status;
+}
+
+static long opened2(int by_syscall, int dir, const char *p, int resolve) {
+    struct open_how how = {.flags = O_RDONLY, .resolve = resolve};
+    return openat2 && !by_syscall ? openat2(dir, p, &how, sizeof how) : syscall(SYS_openat2, dir, p, &how, sizeof how);
 }
 
 static long walked(const char *p, int big) {
@@ -161,12 +189,18 @@ static long popened(const char *command) {
 #define LOOK(function, variant, ...) \
     RUN(function, variant, yes, ({ const char *P = "file"; __VA_ARGS__; })) \
     RUN(function, variant, no, ({ const char *P = "absent"; __VA_ARGS__; })) \
-    RUN(function, variant, error, ({ const char *P = "closed/file"; __VA_ARGS__; }))
+    RUN(function, variant, error, ({ const char *P = "closed/file"; __VA_ARGS__; })) \
+    FAILS(function, variant, __VA_ARGS__)
+#define FAILS(function, variant, ...) \
+    RUN(function, variant, loop, ({ const char *P = "loop"; __VA_ARGS__; })) \
+    RUN(function, variant, under, ({ const char *P = "file/under"; __VA_ARGS__; })) \
+    RUN(function, variant, long, ({ const char *P = too_long; __VA_ARGS__; }))
 
 int main(int count, char **a) {
     if (count == 1) return puts("ran"), report(0);
     if (count != 3) return 2;
-    char asked[256], b[4096], *argv[] = {"prog", NULL};
+    char asked[256], b[4096], *argv[] = {"prog", NULL}, too_long[301] = "";
+    memset(too_long, 'n', sizeof too_long - 1);
     snprintf(asked, sizeof asked, "%s %s", a[1], a[2]);
     struct stat s;
     struct stat64 s64;
@@ -281,6 +315,7 @@ int main(int count, char **a) {
     LOOK(open64, "", open64(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat, "", openat(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(openat64, "", openat64(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
+    LOOK(openat2, "", opened2(0, AT_FDCWD, P, 0) < 0 ? -1 : 0)
     LOOK(__open_2, "", __open_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__open64_2, "", __open64_2(P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(__openat_2, "", __openat_2(AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
@@ -293,7 +328,10 @@ int main(int count, char **a) {
     LOOK(freopen64, "", freopen64(P, "r", stdin) ? 0 : -1)
     LOOK(syscall, "-open", syscall(SYS_open, P, O_RDONLY) < 0 ? -1 : 0)
     LOOK(syscall, "-openat", syscall(SYS_openat, AT_FDCWD, P, O_RDONLY) < 0 ? -1 : 0)
-    LOOK(syscall, "-openat2", syscall(SYS_openat2, AT_FDCWD, P, &(struct open_how){.flags = O_RDONLY}, sizeof(struct open_how)) < 0 ? -1 : 0)
+    LOOK(syscall, "-openat2", opened2(1, AT_FDCWD, P, 0) < 0 ? -1 : 0)
+    CELL(openat2, "-in-root", yes, opened2(0, open(".", O_PATH), "/file", RESOLVE_IN_ROOT) < 0 ? -1 : 0)
+    CELL(openat2, "-in-root", no, opened2(0, open(".", O_PATH), "/absent", RESOLVE_IN_ROOT))
+    CELL(syscall, "-openat2-in-root", yes, opened2(1, open(".", O_PATH), "/file", RESOLVE_IN_ROOT) < 0 ? -1 : 0)
     LOOK(open, "-path", open(P, O_PATH) < 0 ? -1 : 0)
     LOOK(mmap, "", mapped(P))
     LOOK(posix_spawn_file_actions_addopen, "", ({
@@ -386,6 +424,14 @@ int main(int count, char **a) {
     CELL(fts_read, "", yes, walked("dir", 0))
     CELL(fts_read, "", no, walked("absent", 0))
     CELL(fts64_read, "", yes, walked("dir", 1))
+    CELL(ftw, "-file", yes, ftw("file", each, 4))
+    CELL(ftw64, "-file", yes, ftw64("file", each64, 4))
+    CELL(nftw, "-file", yes, nftw("file", each_n, 4, 0))
+    CELL(nftw64, "-file", yes, nftw64("file", each_n64, 4, 0))
+    CELL(old_nftw, "-file", yes, old_nftw("file", each_n, 4, 0))
+    CELL(old_nftw64, "-file", yes, old_nftw64("file", each_n64, 4, 0))
+    CELL(fts_read, "-file", yes, walked("file", 0))
+    CELL(fts64_read, "-file", yes, walked("file", 1))
     CELL(getdents64, "", yes, listed("dir", 0) > 0 ? 0 : -1)
     CELL(syscall, "-getdents64", yes, listed("dir", 1) > 0 ? 0 : -1)
     CELL(syscall, "-getdents", yes, listed("dir", 2) > 0 ? 0 : -1)
@@ -502,6 +548,11 @@ int main(int count, char **a) {
     CELL(posix_spawn, "", error, spawned(0, "plain", NULL))
     CELL(posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(1, "prog2", NULL)))
     CELL(posix_spawnp, "-path", no, (setenv("PATH", "bin1:bin2", 1), spawned(1, "absent", NULL)))
+    CELL(pidfd_spawn, "", yes, spawned_by_fd(0, "prog"))
+    CELL(pidfd_spawn, "", no, spawned_by_fd(0, "absent"))
+    CELL(pidfd_spawn, "", error, spawned_by_fd(0, "plain"))
+    CELL(pidfd_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned_by_fd(1, "prog2")))
+    CELL(pidfd_spawnp, "-path", no, (setenv("PATH", "bin1:bin2", 1), spawned_by_fd(1, "absent")))
     CELL(old_posix_spawn, "", yes, spawned(2, "prog", NULL))
     CELL(old_posix_spawn, "", no, spawned(2, "absent", NULL))
     CELL(old_posix_spawnp, "-path", yes, (setenv("PATH", "bin1:bin2", 1), spawned(3, "prog2", NULL)))
@@ -513,6 +564,118 @@ int main(int count, char **a) {
     CELL(dlopen, "", no, dlopen("./absent.so", RTLD_NOW) ? 0 : -1)
     CELL(dlopen, "", error, dlopen("./plain", RTLD_NOW) ? 0 : -1)
     CELL(dlmopen, "", yes, dlmopen(LM_ID_NEWLM, "./lib.so", RTLD_NOW) ? 0 : -1)
+
+    FAILS(readlink, "", readlink(P, b, sizeof b))
+    FAILS(readlinkat, "", readlinkat(AT_FDCWD, P, b, sizeof b))
+    FAILS(__readlink_chk, "", __readlink_chk(P, b, sizeof b, sizeof b))
+    FAILS(__readlinkat_chk, "", __readlinkat_chk(AT_FDCWD, P, b, sizeof b, sizeof b))
+    FAILS(syscall, "-readlink", syscall(SYS_readlink, P, b, sizeof b))
+    FAILS(syscall, "-readlinkat", syscall(SYS_readlinkat, AT_FDCWD, P, b, sizeof b))
+    FAILS(open, "-write", open(P, O_WRONLY | O_CREAT | O_TRUNC, 0644) < 0 ? -1 : 0)
+    FAILS(open, "-new", open(P, O_WRONLY | O_CREAT | O_EXCL, 0644) < 0 ? -1 : 0)
+    FAILS(open, "-both", open(P, O_RDWR | O_CREAT, 0644) < 0 ? -1 : 0)
+    FAILS(open, "-append", open(P, O_WRONLY | O_APPEND | O_CREAT, 0644) < 0 ? -1 : 0)
+    FAILS(open, "-change", open(P, O_RDWR) < 0 ? -1 : 0)
+    FAILS(open, "-directory", open(P, O_RDONLY | O_DIRECTORY) < 0 ? -1 : 0)
+    FAILS(open, "-tmpfile", open(P, O_TMPFILE | O_RDWR, 0644) < 0 ? -1 : 0)
+    FAILS(creat, "", creat(P, 0644) < 0 ? -1 : 0)
+    FAILS(creat64, "", creat64(P, 0644) < 0 ? -1 : 0)
+    FAILS(syscall, "-creat", syscall(SYS_creat, P, 0644) < 0 ? -1 : 0)
+    FAILS(fopen, "-w", fopen(P, "w") ? 0 : -1)
+    FAILS(fopen, "-a", fopen(P, "a") ? 0 : -1)
+    FAILS(fopen, "-x", fopen(P, "wx") ? 0 : -1)
+    FAILS(fopen, "-r+", fopen(P, "r+") ? 0 : -1)
+    FAILS(opendir, "", opendir(P) ? 0 : -1)
+    FAILS(scandir, "", scandir(P, &d, all, alphasort))
+    FAILS(scandir64, "", scandir64(P, &d64, all64, alphasort64))
+    FAILS(scandirat, "", scandirat(AT_FDCWD, P, &d, all, alphasort))
+    FAILS(scandirat64, "", scandirat64(AT_FDCWD, P, &d64, all64, alphasort64))
+    FAILS(ftw, "", ftw(P, each, 4))
+    FAILS(ftw64, "", ftw64(P, each64, 4))
+    FAILS(nftw, "", nftw(P, each_n, 4, 0))
+    FAILS(nftw64, "", nftw64(P, each_n64, 4, 0))
+    FAILS(old_nftw, "", old_nftw(P, each_n, 4, 0))
+    FAILS(old_nftw64, "", old_nftw64(P, each_n64, 4, 0))
+    FAILS(fts_read, "", walked(P, 0))
+    FAILS(fts64_read, "", walked(P, 1))
+    FAILS(mkdir, "", mkdir(P, 0755))
+    FAILS(mkdirat, "", mkdirat(AT_FDCWD, P, 0755))
+    FAILS(syscall, "-mkdir", syscall(SYS_mkdir, P, 0755))
+    FAILS(syscall, "-mkdirat", syscall(SYS_mkdirat, AT_FDCWD, P, 0755))
+    FAILS(mkfifo, "", mkfifo(P, 0644))
+    FAILS(mkfifoat, "", mkfifoat(AT_FDCWD, P, 0644))
+    FAILS(mknod, "", mknod(P, S_IFIFO | 0644, 0))
+    FAILS(mknodat, "", mknodat(AT_FDCWD, P, S_IFIFO | 0644, 0))
+    FAILS(syscall, "-mknod", syscall(SYS_mknod, P, S_IFIFO | 0644, 0))
+    FAILS(syscall, "-mknodat", syscall(SYS_mknodat, AT_FDCWD, P, S_IFIFO | 0644, 0))
+    FAILS(rename, "", rename(P, "new"))
+    FAILS(renameat, "", renameat(AT_FDCWD, P, AT_FDCWD, "new"))
+    FAILS(renameat2, "", renameat2(AT_FDCWD, P, AT_FDCWD, "new", 0))
+    FAILS(syscall, "-rename", syscall(SYS_rename, P, "new"))
+    FAILS(rename, "-to", rename("file", P))
+    FAILS(renameat, "-to", renameat(AT_FDCWD, "file", AT_FDCWD, P))
+    FAILS(renameat2, "-to", renameat2(AT_FDCWD, "file", AT_FDCWD, P, 0))
+    FAILS(link, "", link(P, "new"))
+    FAILS(linkat, "", linkat(AT_FDCWD, P, AT_FDCWD, "new", AT_SYMLINK_FOLLOW))
+    FAILS(link, "-to", link("file", P))
+    FAILS(linkat, "-to", linkat(AT_FDCWD, "file", AT_FDCWD, P, 0))
+    FAILS(symlink, "", symlink("file", P))
+    FAILS(symlinkat, "", symlinkat("file", AT_FDCWD, P))
+    FAILS(unlink, "", unlink(P))
+    FAILS(unlinkat, "", unlinkat(AT_FDCWD, P, 0))
+    FAILS(syscall, "-unlink", syscall(SYS_unlink, P))
+    FAILS(syscall, "-unlinkat", syscall(SYS_unlinkat, AT_FDCWD, P, 0))
+    FAILS(rmdir, "", rmdir(P))
+    FAILS(syscall, "-rmdir", syscall(SYS_rmdir, P))
+    FAILS(remove, "", remove(P))
+    FAILS(truncate, "", truncate(P, 0))
+    FAILS(truncate64, "", truncate64(P, 0))
+    FAILS(truncate, "-keep", truncate(P, 2))
+    FAILS(syscall, "-truncate", syscall(SYS_truncate, P, 0))
+    FAILS(chdir, "", chdir(P))
+    FAILS(syscall, "-chdir", syscall(SYS_chdir, P))
+    FAILS(execve, "", execve(P, argv, environ))
+    FAILS(execv, "", execv(P, argv))
+    FAILS(execvp, "", execvp(P, argv))
+    FAILS(execl, "", execl(P, P, (char *)NULL))
+    FAILS(execle, "", execle(P, P, (char *)NULL, environ))
+    FAILS(execveat, "", execveat(AT_FDCWD, P, argv, environ, 0))
+    FAILS(syscall, "-execve", syscall(SYS_execve, P, argv, environ))
+    FAILS(posix_spawn, "", spawned(0, P, NULL))
+    FAILS(old_posix_spawn, "", spawned(2, P, NULL))
+    FAILS(pidfd_spawn, "", spawned_by_fd(0, P))
+
+    CELL(getxattr, "-other", error, getxattr("plain", "user.watch", b, sizeof b))
+    CELL(lgetxattr, "-other", error, lgetxattr("plain", "user.watch", b, sizeof b))
+    CELL(removexattr, "-other", error, removexattr("plain", "user.watch"))
+    CELL(lremovexattr, "-other", error, lremovexattr("plain", "user.watch"))
+    CELL(setxattr, "-other", error, setxattr("plain", "user.watch", "2", 1, XATTR_REPLACE))
+    CELL(lsetxattr, "-other", error, lsetxattr("plain", "user.watch", "2", 1, XATTR_REPLACE))
+    CELL(syscall, "-getxattr-other", error, syscall(SYS_getxattr, "plain", "user.watch", b, sizeof b))
+    CELL(syscall, "-lgetxattr-other", error, syscall(SYS_lgetxattr, "plain", "user.watch", b, sizeof b))
+    CELL(syscall, "-removexattr-other", error, syscall(SYS_removexattr, "plain", "user.watch"))
+    CELL(getxattr, "-small", error, getxattr("file", "user.watch", b, 1))
+    CELL(lgetxattr, "-small", error, lgetxattr("file", "user.watch", b, 1))
+    CELL(listxattr, "-small", error, listxattr("file", b, 1))
+    CELL(llistxattr, "-small", error, llistxattr("file", b, 1))
+    CELL(syscall, "-getxattr-small", error, syscall(SYS_getxattr, "file", "user.watch", b, 1))
+    CELL(name_to_handle_at, "-small", error, name_to_handle_at(AT_FDCWD, "file", &(struct file_handle){0}, &(int){0}, 0))
+    CELL(syscall, "-name_to_handle_at-small", error, syscall(SYS_name_to_handle_at, AT_FDCWD, "file", &(struct file_handle){0}, &(int){0}, 0))
+    CELL(realpath, "-under", error, realpath("file/", b) ? 0 : -1)
+    CELL(open, "-nofollow", error, open("link", O_RDONLY | O_NOFOLLOW) < 0 ? -1 : 0)
+    CELL(open, "-nobody", error, open("pipe", O_WRONLY | O_NONBLOCK) < 0 ? -1 : 0)
+    CELL(open, "-busy", error, open("prog", O_WRONLY) < 0 ? -1 : 0)
+    CELL(open, "-shut", error, open("shut", O_RDONLY) < 0 ? -1 : 0)
+    CELL(open, "-shut-write", error, open("shut", O_WRONLY) < 0 ? -1 : 0)
+    CELL(truncate, "-shut", error, truncate("shut", 0))
+    CELL(access, "-shut", error, access("shut", R_OK))
+    CELL(mkdir, "-fixed", error, mkdir("fixed/new", 0755))
+    CELL(unlink, "-fixed", error, unlink("fixed/file"))
+    CELL(rename, "-fixed", error, rename("fixed/file", "new"))
+    CELL(rename, "-over", error, rename("dir", "file"))
+    CELL(rename, "-inside", error, rename("dir", "dir/sub/new"))
+    CELL(chdir, "-closed", error, chdir("closed"))
+    CELL(opendir, "-closed", error, opendir("closed") ? 0 : -1)
 
     CELL(getenv, "", yes, getenv("WATCH_SET") ? 0 : -1)
     CELL(getenv, "", no, getenv("WATCH_ABSENT") ? 0 : -1)

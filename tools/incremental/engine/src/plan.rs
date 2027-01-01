@@ -42,6 +42,9 @@ pub struct Plan {
     took_early: bool,
     /// Whether no unit waits for those that it comes after ([`Unit::after`]): a status decides each from what lies there now.
     skips_after: bool,
+    /// Whether this is the plan of a status, in which a unit that is decided and has no end would run: one that reads from it
+    /// waits for it, as in a run while that one runs ([`Plan::take`]).
+    is_status: bool,
     /// The orders that were dropped since [`Plan::dropped`] was asked, each as the unit and the one that it comes after.
     dropped: Vec<(String, String)>,
 }
@@ -107,7 +110,7 @@ struct Planned {
 impl Plan {
     /// A plan for a status, in which no unit waits for those that it comes after ([`Unit::after`]).
     pub fn for_status() -> Self {
-        Self { skips_after: true, ..Self::default() }
+        Self { skips_after: true, is_status: true, ..Self::default() }
     }
 
     /// The orders that were dropped since this was asked last, because each would close a circle: the unit, and the one
@@ -270,9 +273,16 @@ impl Plan {
     /// others stay ready. Where none is ready and nothing runs, units wait for each other, and one of them reads from another
     /// without needing it: these are the units that wait only for what they turned out to read, or, where there is none,
     /// those that wait also where the plug-in says that another one writes. None of them waits for one that it comes after.
+    /// In a status, where nothing runs, none of them reads from one that would run: that one is decided and has no end.
     pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Listed> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
-            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits + one.waits_after == 0;
+            let would_run = |other: &No| self.all[*other].is_decided && !self.all[*other].has_end;
+            let open = |one: &Planned| {
+                one.is_needed
+                    && !one.is_decided
+                    && one.waits + one.waits_after == 0
+                    && !(self.is_status && one.reads.iter().any(would_run))
+            };
             let waits = |one: &Planned| open(one) && one.waits_said == 0;
             self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
             if self.ready.is_empty() {
@@ -358,6 +368,61 @@ impl Plan {
     /// adds others to it.
     pub fn is_in_order(&self) -> bool {
         !self.took_early && !self.all.iter().any(|one| one.unit.makes)
+    }
+
+    /// This unit was taken, and turned out only then to read from these: it waits for each of them that has no end yet, as if
+    /// that had been known when it was added, and is taken again after them. False where it waits for none that it did not
+    /// wait for before.
+    pub fn wait_too(&mut self, unit: &str, reads: &BTreeSet<String>) -> Result<bool> {
+        let no = self.number(unit)?;
+        let one = &self.all[no];
+        let is_known = |other: &No| one.needs.contains(other) || one.after.contains(other) || one.reads.contains(other);
+        let is_open = |other: &No| {
+            *other != no && self.all[*other].is_needed && !self.is_settled(*other) && !self.made(no, *other)
+        };
+        let new = reads.iter().filter_map(|other| self.by_name.get(other).copied());
+        let new: Vec<No> = new.filter(|other| !is_known(other) && is_open(other)).collect();
+        for other in &new {
+            self.all[*other].behind.push((no, Wait::Reads));
+            self.all[no].reads.push(*other);
+            self.all[no].waits_to_read += 1;
+            self.all[no].is_decided = false;
+        }
+        Ok(!new.is_empty())
+    }
+
+    /// The needed units that are not taken and wait for nothing but units from which they only turned out to read
+    /// ([`Wait::Reads`]), each with those units. Such an order saves a start: the run may let it go ([`Plan::let_go_of`]).
+    pub fn held_by_reads(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut held: BTreeMap<No, Vec<&str>> = BTreeMap::new();
+        for one in &self.all {
+            for (behind, _) in one.behind.iter().filter(|(_, wait)| *wait == Wait::Reads) {
+                held.entry(*behind).or_default().push(one.unit.unit.as_str());
+            }
+        }
+        let only_reads = |one: &Planned| {
+            one.is_needed
+                && !one.is_decided
+                && one.waits + one.waits_after + one.waits_said == 0
+                && one.waits_to_read > 0
+        };
+        let held = held.into_iter().filter(|(no, _)| only_reads(&self.all[*no]));
+        held.map(|(no, by)| (self.all[no].unit.unit.as_str(), by)).collect()
+    }
+
+    /// This unit waits no more for `writer`, from which it only turned out to read ([`Wait::Reads`]): the run lets it go, as
+    /// that one ran longer than it may while nothing else could start or end ([`crate::hold`]). What the writer writes where it
+    /// read after it was decided is caught as for any reader decided before a writer wrote. False where it did not wait so for
+    /// it.
+    pub fn let_go_of(&mut self, unit: &str, writer: &str) -> Result<bool> {
+        let (no, other) = (self.number(unit)?, self.number(writer)?);
+        let Some(place) = self.all[other].behind.iter().position(|one| *one == (no, Wait::Reads)) else {
+            return Ok(false);
+        };
+        self.all[other].behind.remove(place);
+        self.all[no].waits_to_read -= 1;
+        self.look(no);
+        Ok(true)
     }
 
     /// This unit was taken, and is ready again once [`Plan::release`] is called.
@@ -534,6 +599,30 @@ mod tests {
         plan.add(None, &units.into(), &BTreeMap::from(reads), |_| true).expect("it takes the units");
         assert!(plan.take(false, 1).is_empty() && plan.is_in_order());
         assert!(plan.take(true, 1).len() == 1 && !plan.is_in_order());
+    }
+
+    #[test]
+    fn a_unit_that_was_taken_waits_for_what_it_turns_out_to_read() {
+        let mut plan = Plan::default();
+        let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b"}"#), unit(r#"{"unit":"c","needs":["b"]}"#)];
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("it takes the units");
+        assert_eq!(plan.take(false, usize::MAX).len(), 2, "`a` and `b`");
+        let reads = ["a", "b", "nobody"].map(str::to_owned).into();
+        assert!(plan.wait_too("b", &reads).expect("b"), "`a` has no end yet");
+        assert!(plan.take(false, usize::MAX).is_empty());
+        assert_eq!(plan.waiting().collect::<Vec<_>>(), [("b", "a"), ("c", "b")]);
+        plan.settle("a", true).expect("a");
+        assert_eq!(plan.take(false, usize::MAX)[0].unit, "b");
+        assert!(!plan.wait_too("b", &reads).expect("b"), "`a` has its end");
+        // One of a circle is taken where nothing else can be, and does not wait again for what it waited for before.
+        let mut plan = Plan::default();
+        let units = [unit(r#"{"unit":"a"}"#), unit(r#"{"unit":"b","needs":["a"]}"#)];
+        plan.add(None, &units.into(), &BTreeMap::new(), |_| true).expect("it takes the units");
+        let reads = ["b"].map(str::to_owned).into();
+        assert_eq!(plan.take(true, usize::MAX).len(), 1);
+        assert!(plan.wait_too("a", &reads).expect("a"));
+        assert_eq!(plan.take(true, usize::MAX)[0].unit, "a");
+        assert!(!plan.wait_too("a", &reads).expect("a"));
     }
 
     /// `a` and `b` turned out to read from each other, so both are ready where nothing runs, and `b` is ready a second time

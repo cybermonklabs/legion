@@ -38,6 +38,10 @@ fn main() {
         .arg("-o")
         .arg(&out)
         .arg("watch/watch.c")
+        // `dlsym` and `dlvsym` lie in libdl before glibc 2.34, and the library does not load where nothing gives them.
+        // After its source, as `--as-needed` keeps a library only for what comes before it; a newer glibc has them in
+        // libc and an empty libdl, so there it changes nothing.
+        .arg("-ldl")
         .status();
     match built {
         Ok(status) if status.success() => println!("cargo::rustc-cfg=watch_library"),

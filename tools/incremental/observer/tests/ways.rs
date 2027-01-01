@@ -26,6 +26,41 @@ fn ways() -> Vec<Way> {
     if observer::can_notify() { vec![Way::Notify, Way::Trace] } else { vec![Way::Trace] }
 }
 
+/// What belongs to no unit has no begin and no end. A directory on its way that a stranger moves for a while is seen when the record is
+/// made, by its times.
+#[test]
+fn a_whole_program_is_not_kept_where_a_directory_was_moved_away_for_a_while() {
+    for way in ways() {
+        for (what, is_moved) in [("d/s", true), ("d", true), ("d/s", false)] {
+            let scratch = Scratch::new("whole-away");
+            let at = |name: &str| scratch.at.join(name);
+            for (dir, text) in [("d/s", "mine"), ("w", "another"), ("w/s", "another")] {
+                std::fs::create_dir_all(at(dir)).expect("a directory");
+                std::fs::write(at(dir).join("x"), text).expect("a file");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20)); // so that the next change has another time
+            let settings = Settings { way, ..common::settings(&scratch.at) };
+            let line = "while read next; do read text < d/s/x; echo $text; done";
+            let mut worker = Worker::start(&["/bin/sh", "-c", line], &scratch.at, &settings);
+            assert_eq!(worker.ask("go"), "mine");
+            if is_moved {
+                std::fs::rename(at(what), at("old"))
+                    .and_then(|()| std::fs::rename(at("w"), at(what)))
+                    .expect("it moves");
+                assert_eq!(worker.ask("go"), "another");
+                std::fs::rename(at(what), at("w"))
+                    .and_then(|()| std::fs::rename(at("old"), at(what)))
+                    .expect("it comes back");
+            }
+            assert_eq!(worker.ask("go"), "mine");
+            let seen = worker.watched.whole(&[]);
+            let gaps: Vec<_> = seen.gaps.iter().filter(|gap| gap.starts_with("moved: ")).collect();
+            assert_eq!(gaps.len(), usize::from(is_moved), "{way:?}, {what}, moved {is_moved}: {gaps:?}");
+            worker.end();
+        }
+    }
+}
+
 /// How many filters a thread has, where the kernel says it. The path is that of a process or of a thread.
 fn filters(of: &str) -> Option<u32> {
     let text = std::fs::read_to_string(format!("{of}/status")).ok()?;
@@ -125,6 +160,64 @@ fn a_process_that_is_traced_from_the_middle_of_a_run_loses_no_question() {
         }
     }
     println!("{} of {} runs differ: {:#?}", bad.len(), ways().len() * 40, bad.iter().step_by(7).collect::<Vec<_>>());
+    assert!(bad.is_empty());
+}
+
+/// Two directories with a file of one name, and what a program says that goes from one to the other, with its record.
+fn between(name: &str, words: &str, way: Way) -> (String, Vec<observer::Fact>, Vec<String>) {
+    let scratch = Scratch::new(name);
+    for dir in ["s", "t"] {
+        scratch.write(&format!("{dir}/b"), dir);
+    }
+    let settings = Settings {
+        way,
+        results: vec![scratch.at.join("said")],
+        variables: vec!["PATH".to_owned()],
+        ..common::settings(&scratch.at)
+    };
+    let words = words.replace("{d}", scratch.at.to_str().unwrap());
+    let (ended, seen) = common::run(&scratch.at, &settings, &format!("{} {words} > said", env!("CARGO_BIN_EXE_odd")));
+    assert_eq!(ended, 0, "{words}");
+    (std::fs::read_to_string(scratch.at.join("said")).unwrap(), common::all(&seen), seen.gaps)
+}
+
+fn asks(facts: &[observer::Fact], file: &str) -> bool {
+    facts.iter().any(|(ask, _)| *ask == observer::Ask::File(file.to_owned()))
+}
+
+/// The kernel takes the directory of the process when it makes the call, and that is after the recorder read it. While one thread waits
+/// in such a call, nobody can say from which directory it goes.
+#[test]
+fn a_call_that_is_on_its_way_while_another_thread_changes_the_directory_is_asked_for_both() {
+    for way in ways() {
+        let (_, facts, gaps) = between("waits-beside", "waits-beside {d}/s {d}/t p reads", way);
+        assert_eq!(gaps, Vec::<String>::new(), "{way:?}");
+        assert!(asks(&facts, "t/p"), "{way:?}: {facts:?}");
+        // Whether a file is the program's own depends on where it made it.
+        let (_, _, gaps) = between("waits-beside-to-write", "waits-beside {d}/s {d}/t p writes", way);
+        assert!(gaps.len() == 1 && gaps[0].contains("changed its directory while a call"), "{way:?}: {gaps:?}");
+    }
+}
+
+/// What a program really read is in its record, though another thread, or a process with the same directory, changes that all the time.
+#[test]
+fn what_is_read_while_the_directory_changes_is_in_the_record() {
+    let (mut bad, mut read_both) = (Vec::new(), BTreeSet::new());
+    for (who, name) in ["thread", "process"].iter().flat_map(|who| [(who, "./b"), (who, "/proc/self/cwd/b")]) {
+        for way in ways() {
+            for round in 0..20 {
+                let (said, facts, gaps) =
+                    between("goes-beside", &format!("reads-beside {who} {{d}}/s {{d}}/t {name}"), way);
+                let read = ["s", "t"].into_iter().find(|dir| said.trim() == *dir).expect("what it read");
+                read_both.insert(read);
+                if !asks(&facts, &format!("{read}/b")) || !gaps.is_empty() {
+                    bad.push(format!("{name}, {who}, {way:?}, round {round}: read {read}/b, gaps {gaps:?}"));
+                }
+            }
+        }
+    }
+    println!("{} of {} runs are wrong: {bad:#?}", bad.len(), ways().len() * 80);
+    assert_eq!(read_both.len(), 2, "it always read the same one, so this shows nothing");
     assert!(bad.is_empty());
 }
 

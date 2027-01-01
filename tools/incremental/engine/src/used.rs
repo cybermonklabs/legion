@@ -18,6 +18,7 @@ use crate::message::{Answer, Complete, Group, Kept, Question, Seen, Side, Two, U
 use crate::profile::{Class, Span};
 use crate::reason::{Excluded, Gap, Missing, NotUsed};
 use crate::store::{Record, Sees};
+use crate::today::highest;
 use crate::views::{self, Item, Keys, Pair, SetNo, ViewNo, Views};
 use crate::world::{Moment, Since, World};
 use std::collections::{HashMap, HashSet};
@@ -64,6 +65,8 @@ pub(super) enum Fault {
 pub(super) struct Lists {
     views: Views,
     named: Map<QuestionNo, Rc<[Entry]>>,
+    /// Those that got other entries since the run began.
+    changed: Set<QuestionNo>,
     of_unit: HashMap<String, Rc<[Entry]>>,
     /// Today's answers for each list with a name, and for each question that lets a list have none.
     found: Map<QuestionNo, Option<Found>>,
@@ -85,8 +88,10 @@ pub(super) struct Lists {
     used: Set<Pair>,
     has_read_said: bool,
     has_new_said: bool,
-    /// What the last look found of each record.
+    /// What the looks of this turn found of each record.
     faults: Map<*const Record, Option<Fault>>,
+    /// How many times a record was compared with a list.
+    pub(super) results_compared: usize,
     /// The units that ran and are not written yet, each with when it was decided and what it saw.
     ran: Vec<(String, Moment, ViewNo)>,
     /// Whether each record is compared with the list of its own run alone.
@@ -128,6 +133,38 @@ impl Lists {
         &self.answers
     }
 
+    /// Notes that a run begins.
+    pub fn begin_run(&mut self) {
+        self.changed.clear();
+    }
+
+    /// The highest number that `of_output` gives for an output in the list with this name, also in a list in it ([`highest`]).
+    /// A list has the highest number there is where nobody gave it, where it got other entries in this run, and where an entry of
+    /// it can have another answer at each decision.
+    pub fn highest(
+        &self,
+        name: QuestionNo,
+        known: &mut Map<QuestionNo, usize>,
+        of_output: impl Fn(QuestionNo) -> usize,
+        is_list: impl Fn(QuestionNo) -> bool,
+    ) -> usize {
+        let own = |one| {
+            if !is_list(one) {
+                return of_output(one);
+            }
+            let is_loose = |list: &Rc<[Entry]>| list.iter().any(|entry| matches!(entry, Entry::Loose(_)));
+            let is_as_it_was = !self.changed.contains(&one) && self.named.get(&one).is_some_and(|list| !is_loose(list));
+            if is_as_it_was { 0 } else { usize::MAX }
+        };
+        highest(name, known, own, |one, below| {
+            let entries = self.named.get(&one).into_iter().flat_map(|list| list.iter());
+            below.extend(entries.filter_map(|entry| match entry {
+                Entry::Output(one) | Entry::List(one) => Some(*one),
+                Entry::Note(_) | Entry::Loose(_) => None,
+            }));
+        })
+    }
+
     /// How many lists were taken in from the store.
     pub fn taken_in(&self) -> usize {
         self.views.taken_in
@@ -156,6 +193,11 @@ impl Lists {
     /// Says that a unit made something else than it had made before in this engine.
     pub fn made_another(&mut self) {
         self.epoch += 1;
+    }
+
+    /// Forgets what was found of each record, before the first look of a turn.
+    pub(super) fn forget_faults(&mut self) {
+        self.faults.clear();
     }
 
     /// What the last look found of this record, which was looked at only where all its notes hold.
@@ -196,7 +238,10 @@ impl Engine<'_> {
                 if let Some(other) = said.insert(question, &unit.unit).filter(|_| is_other) {
                     return Err(Error::new(format!("{other} and {} give two lists the name {name}", unit.unit)));
                 }
-                self.lists.epoch += u64::from(is_other);
+                if is_other {
+                    self.lists.epoch += 1;
+                    self.lists.changed.insert(question);
+                }
             }
         }
         Ok(())
@@ -347,9 +392,9 @@ impl Engine<'_> {
         found
     }
 
-    /// Finds of each record whose notes hold whether it holds by what its unit sees. The plug-in is asked once for all.
+    /// Finds of each record whose notes hold whether it holds by what its unit sees, where this turn did not find it yet. The
+    /// plug-in is asked once for all.
     pub(super) fn look_at_views(&mut self, candidates: &[Candidate], looks: &Map<*const NoteNo, Look>) -> Result<()> {
-        self.lists.faults.clear();
         let mut open = Vec::new();
         for candidate in candidates {
             let look = |record: &Record| {
@@ -357,8 +402,7 @@ impl Engine<'_> {
                     record.notes.iter().map(|list| looks.get(&list.as_ptr()).filter(|look| look.fails.is_none()));
                 looks.collect::<Option<Vec<_>>>()
             };
-            let records = candidate.records.iter().filter(|(_, excluded)| excluded.is_none());
-            let records = records.filter_map(|(record, _)| Some((record, look(record)?)));
+            let records = candidate.looked_at().filter_map(|record| Some((record, look(record)?)));
             let (mut later, mut goes_on) = (Vec::new(), false);
             for (record, looks) in records {
                 goes_on |= looks.iter().any(|look| !look.depends.is_empty());
@@ -375,6 +419,7 @@ impl Engine<'_> {
             for case in &mut open {
                 let from = case.from.pop().expect("a case has a list to compare from");
                 case.changes = self.lists.views.changes(&self.store.facts, from, case.now);
+                self.lists.results_compared += 1;
                 let changes = self.lists.views.set(case.changes);
                 let sees = case.record.sees.as_ref().filter(|sees| sees.keys.is_some() && !(sees.list && changes.list));
                 if sees.is_some() {
@@ -431,6 +476,12 @@ impl Engine<'_> {
     ) -> Result<Option<Case>> {
         let nothing = self.lists.views.number(&self.store.facts, Vec::new());
         while let Some(record) = later.pop() {
+            if let Some(fault) = self.lists.faults.get(&Rc::as_ptr(&record)) {
+                if fault.is_none() && !goes_on {
+                    break;
+                }
+                continue;
+            }
             let fault = match (&record.sees, sight) {
                 (None, None) => None,
                 (_, Some(None)) => {
@@ -716,7 +767,7 @@ impl Engine<'_> {
         held.sight.loose.iter().find_map(|note| {
             let question = self.store.facts.notes.get(*note).question;
             let is_steady = if World::answers(self.store.facts.questions.get(question)) {
-                self.doubt(held, *note, true, None).is_none()
+                self.doubt(held, *note, true, None, None).is_none()
             } else {
                 changed.is_some_and(|changed| !changed.contains_key(&(None, question)))
             };

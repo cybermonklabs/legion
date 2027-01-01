@@ -5,17 +5,21 @@
 //! is another: [`Inside`] stands where `plugin::Program` stands, and the recorder starts with the first unit that runs.
 
 mod contents;
+mod hear;
 mod unchanged;
 
+use incremental::ability::Ability;
 use incremental::clock::Clock;
 use incremental::drive::{End, Now, drive, status_from};
-use incremental::engine::Engine;
+use incremental::engine::{AllUnits, Engine, OwnNames};
 use incremental::foreseen::{Entry, StartPut};
 use incremental::hidden::Key;
 use incremental::message::{
-    Claim, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut, Unplaced, Use, Why,
+    Answer, Claim, Complete, Do, Given, Handed, Kept, Observer, PutAnswer, Question, Ran, ToPut,
+    Unplaced, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun, watched};
+use incremental::place::Below;
+use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun, watched};
 use incremental::profile::{self, Class, Span};
 use incremental::say::{because, seen};
 use incremental::start::{Pipes, Plain, Start, Started, Watch, recorder};
@@ -24,12 +28,12 @@ use incremental::world::{self, World};
 use incremental::{Error, Result};
 use incremental::{accept, aside};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBytes, PyDict, PyString};
 use pythonize::{depythonize, pythonize};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -57,6 +61,40 @@ enum Said {
 struct Work<'a> {
     id: u64,
     units: &'a [Do],
+}
+
+/// A file's stamp as a host that has `named` hears it, with the names of `os.stat` ([`Plugin::named`]): `mode` whole, and
+/// each time as seconds and nanoseconds.
+#[derive(Serialize)]
+struct StampTold {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mode: u32,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl From<world::Stamp> for StampTold {
+    fn from(stamp: world::Stamp) -> Self {
+        let (dev, ino) = stamp.file;
+        Self {
+            dev,
+            ino,
+            size: stamp.size,
+            mode: stamp.mode,
+            mtime: stamp.modified,
+            ctime: stamp.changed,
+        }
+    }
+}
+
+/// A name that the store made itself, as a host that has `named` hears it.
+#[derive(Serialize)]
+struct NamedTold {
+    path: String,
+    before: StampTold,
+    after: StampTold,
 }
 
 type Times = Arc<Mutex<Option<Clock>>>;
@@ -113,6 +151,7 @@ struct Inside {
     host: Py<PyAny>,
     name: String,
     version: String,
+    abilities: Vec<Ability>,
     takes: usize,
     /// Whether the host's `answer` takes the outputs that were put back ([`Plugin::look`]), which it says with `takes_put`.
     takes_put: bool,
@@ -135,12 +174,26 @@ struct Inside {
     hears_ends: bool,
     /// Whether the host says itself which units the next run starts ([`Plugin::starts_next_run`]).
     hears_later: bool,
+    /// Whether the host says itself which results may be out of date ([`Plugin::out_of_date`]).
+    hears_out_of_date: bool,
     /// Whether the host wants to hear before outputs of a unit are put back ([`Plugin::outputs_come_back`]).
     hears_put_backs: bool,
+    /// Whether the host wants to hear of the names that the store made itself ([`Plugin::named`]).
+    hears_names: bool,
     /// Whether the host wants to hear what an output holds that a run would put back ([`Plugin::foresees`]).
     foresees: bool,
     /// Whether the host says of each output that a run would put back whether it is put back ([`Plugin::before_put`]).
     asks_before_put: bool,
+    /// Which of some units are gone, where the host says that itself ([`Plugin::gone`]).
+    says_gone: Option<Py<PyAny>>,
+}
+
+/// The names in a collection of the host.
+fn names(names: &Bound<PyAny>) -> PyResult<BTreeSet<String>> {
+    if names.is_instance_of::<PyString>() {
+        return Err(PyTypeError::new_err("one text is no collection of names"));
+    }
+    names.try_iter()?.map(|name| name?.extract()).collect()
 }
 
 fn python(error: impl std::fmt::Display) -> Error {
@@ -211,6 +264,10 @@ impl Plugin for Inside {
 
     fn version(&self) -> &str {
         &self.version
+    }
+
+    fn abilities(&self) -> Vec<Ability> {
+        self.abilities.clone()
     }
 
     fn takes(&self) -> usize {
@@ -334,6 +391,17 @@ impl Plugin for Inside {
         Ok(said)
     }
 
+    fn leaves(&mut self, unit: &str) -> Result<bool> {
+        Python::attach(|py| {
+            let host = self.host.bind(py);
+            if !host.hasattr("leaves")? {
+                return Ok(false);
+            }
+            host.call_method1("leaves", (unit,))?.extract()
+        })
+        .map_err(python)
+    }
+
     fn let_go(&mut self, units: &[&str]) -> Result<()> {
         if !self.claims {
             return Ok(());
@@ -362,6 +430,35 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn named(&mut self, names: Vec<OwnName>) -> Result<()> {
+        if !self.hears_names {
+            return Ok(());
+        }
+        // A path that is no text is one that the host can't have looked at by that name.
+        let told: Vec<NamedTold> = names
+            .into_iter()
+            .filter_map(|one| {
+                let path = one.path.into_os_string().into_string().ok()?;
+                Some(NamedTold {
+                    path,
+                    before: one.before.into(),
+                    after: one.after.into(),
+                })
+            })
+            .collect();
+        if told.is_empty() {
+            return Ok(());
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("named", (pythonize(py, &told)?,))
+                .map(drop)
+        })
+        .map_err(python)
+    }
+
     fn ended_without_run(&mut self, units: Vec<WithoutRun>) -> Result<()> {
         if !self.hears_ends {
             return Ok(());
@@ -371,7 +468,7 @@ impl Plugin for Inside {
             .into_iter()
             .map(|one| {
                 let took_ms = one.took.as_millis().try_into().unwrap_or(u64::MAX);
-                (ended(one.unit, one.end, one.restored), took_ms)
+                (ended(one.unit, one.end, one.restored, None), took_ms)
             })
             .collect();
         Python::attach(|py| {
@@ -383,6 +480,19 @@ impl Plugin for Inside {
         .map_err(python)
     }
 
+    fn says_who_is_gone(&self) -> bool {
+        self.says_gone.is_some()
+    }
+
+    fn gone(&mut self, units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        let Some(gone) = &self.says_gone else {
+            return Ok(BTreeSet::new());
+        };
+        let _span = Span::new(Class::Plugin);
+        let units: Vec<&String> = units.iter().collect();
+        Python::attach(|py| names(&gone.bind(py).call1((units,))?)).map_err(python)
+    }
+
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         if !self.hears_later {
             return Ok(false);
@@ -392,6 +502,20 @@ impl Plugin for Inside {
             self.host
                 .bind(py)
                 .call_method1("starts_next_run", (pythonize(py, units)?,))
+                .map(|_| true)
+        })
+        .map_err(python)
+    }
+
+    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
+        if !self.hears_out_of_date {
+            return Ok(false);
+        }
+        let _span = Span::new(Class::Plugin);
+        Python::attach(|py| {
+            self.host
+                .bind(py)
+                .call_method1("out_of_date", (pythonize(py, units)?,))
                 .map(|_| true)
         })
         .map_err(python)
@@ -457,8 +581,8 @@ impl Plugin for Inside {
     }
 }
 
-/// The store of the last run of this process that ran without other stores, for the next run with the same store and plug-in
-/// ([`opened_to_run`]). One run at a time takes it.
+/// The store of the last run or look of this process that read no other stores, for the next run with the same store and plug-in
+/// ([`opened_to_run`]) and for what only reads it ([`with_store_there`]). One run at a time takes it.
 static KEPT: Mutex<Option<StillOpen>> = Mutex::new(None);
 
 /// A store that stays open after its run, with the plug-in and version that it serves.
@@ -471,6 +595,19 @@ struct StillOpen {
 // be held elsewhere when another thread takes it. One is kept only after its engine and all that its run gave out were
 // dropped ([`settle`]): then all owners of what is in it are in it, and the mutex gives it to one thread at a time.
 unsafe impl Send for StillOpen {}
+
+/// The host's own questions of each unit that a call kept or put back, as the record it holds on has them, by the store of the
+/// last call of this process that settled units there ([`settle`], [`noted_key`]): what [`noted`] says. A call replaces what
+/// the one before it left for its store, and one that fails leaves nothing.
+type Noted = HashMap<String, Vec<(String, String)>>;
+static NOTED: Mutex<BTreeMap<PathBuf, Noted>> = Mutex::new(BTreeMap::new());
+
+/// The key of a store in [`NOTED`]: the path that it has, where it is there, through links and from the directory of the process.
+fn noted_key(store: &Path) -> PathBuf {
+    store
+        .canonicalize()
+        .unwrap_or_else(|_| std::path::absolute(store).unwrap_or_else(|_| store.to_owned()))
+}
 
 /// The store of a run: the one that the last run of this process left ([`KEPT`]), where the path names it now
 /// ([`Store::is_at`]), it is of the same plug-in and version and takes what came since ([`Store::again`]); else one opened
@@ -489,11 +626,22 @@ fn opened_to_run(asked: &Asked) -> Result<Store> {
     Store::open_to_run(&asked.store)
 }
 
+/// The store that was opened last to be read alone, with the records of each version, for the next call that reads the same
+/// one ([`with_store_there`]). A host asks about one unit after another, and each file of records is read once for all.
+static READ: Mutex<Option<OnlyRead>> = Mutex::new(None);
+
+/// A store that no engine ever has.
+struct OnlyRead(Store);
+
+// SAFETY: as [`StillOpen`]: all owners of what is in the store are in it, since [`with_store_there`] gives out only what can
+// go to another thread, which no `Rc` can, and the mutex gives it to one thread at a time.
+unsafe impl Send for OnlyRead {}
+
 /// Gives the store at `dir` to `with`, to be read alone: the one that the last run of this process left ([`KEPT`]), where
 /// `dir` names it now ([`Store::is_at`]), it takes what came since ([`Store::again`]) and it has the records of each version
-/// that are in it, as one opened to be read has them; else one opened to be read ([`Store::open_there`]), as before. None
-/// where no store is there.
-fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
+/// that are in it, as one opened to be read has them; else the one that was read last ([`READ`]), where that is so of it;
+/// else one opened to be read ([`Store::open_there`]). None where no store is there.
+fn with_store_there<T: Send>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Option<T>> {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if kept.as_ref().is_some_and(|one| one.store.is_at(dir)) {
         if !kept.as_mut().is_some_and(|one| one.store.again().is_ok()) {
@@ -504,7 +652,13 @@ fn with_store_there<T>(dir: &Path, with: impl FnOnce(&Store) -> T) -> Result<Opt
         }
     }
     drop(kept);
-    Ok(Store::open_there(dir)?.map(|store| with(&store)))
+    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
+    let serves = |one: &mut OnlyRead| one.0.is_at(dir) && one.0.again().is_ok();
+    if !read.as_mut().is_some_and(serves) {
+        *read = None;
+        *read = Store::open_there(dir)?.map(OnlyRead);
+    }
+    Ok(read.as_ref().map(|one| with(&one.0)))
 }
 
 /// All that a call says, as the program gets it from its command line and from the first line of its plug-in.
@@ -524,10 +678,29 @@ struct Asked {
     command: Vec<OsString>,
     name: String,
     version: String,
+    /// What the host says of itself in each record that this call writes ([`Maker::by`]).
+    by: BTreeMap<String, String>,
+    /// The names of the host's project, whose results come first ([`Engine::own_first`]).
+    own: OwnNames,
+    abilities: Vec<Ability>,
+    /// All units of the project, where the host read the whole of it ([`Engine::has_only`]).
+    all: Option<BTreeSet<String>>,
+    /// The paths that units read and none makes ([`Engine::has_inputs`]).
+    inputs: Vec<Below>,
+    /// Who gives them once somebody needs them ([`Engine::has_inputs_of`]).
+    says_inputs: Option<Py<PyAny>>,
+    /// Which of some units are gone, where the host says that itself ([`Plugin::gone`]).
+    says_gone: Option<Py<PyAny>>,
     /// What the host read of the project before, and since when.
     loaded: (Instant, SystemTime, Vec<Question>),
     /// Other stores whose results serve too, and to which nothing is written ([`Store::also_from`]).
     keep_from: Vec<PathBuf>,
+    /// The units that take over a result of one of those stores in place of a run, with the own questions of the host whose
+    /// answers change by that ([`Engine::take_over`]).
+    take_over: BTreeMap<String, Vec<Question>>,
+    /// The objects that no store holds, but that the host checked it can bring: a look counts them as there
+    /// ([`Store::promise`]). A run is given none.
+    promised: Vec<String>,
     /// With which the values of variables are hidden ([`World::hiding`]).
     key: Option<Key>,
     plain: Vec<String>,
@@ -549,13 +722,21 @@ type Told = (String, String, Reason);
 enum Reason {
     Text(String),
     Why(Why),
-    /// The outputs that a run puts back, or put back.
+    /// The outputs that a run puts back, or put back. Of a look, `elsewhere` has those of them that are not here: another
+    /// place holds them, which the host promised it can bring (`promised`). It is left out where there are none.
     Restores {
         restores: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        elsewhere: Vec<String>,
     },
     /// An output that can not be put in its place, or whose place can not be read.
     Unplaced {
         unplaced: Unplaced,
+    },
+    /// The name of the result of another store that a unit took over in place of a run, and why it ran.
+    TakenOver {
+        taken_over: String,
+        why: String,
     },
 }
 
@@ -564,17 +745,18 @@ fn whole(
     host: Py<PyAny>,
     from: Receiver<Result<Said>>,
     clock: Times,
-) -> Result<(Vec<Told>, Option<StillOpen>)> {
+) -> Result<(Vec<Told>, Option<StillOpen>, Noted)> {
     let open = Span::new(Class::Open);
-    // What the store stays open for, where it does ([`opened_to_run`])
-    let stays = (asked.does_run && asked.keep_from.is_empty())
-        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
         (opened_to_run(&asked)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
+    // What the store stays open for, where it does ([`opened_to_run`]): also after a look, where the store was there. Who takes
+    // it next makes it what one opened anew is ([`Store::again`]).
+    let stays = (asked.keep_from.is_empty() && apart.is_none())
+        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look where no store is writes none of the host's files either.
     if let (Some(path), None) = (&asked.stamps, &apart) {
         store.keep_stamps_in(path.clone());
@@ -587,6 +769,7 @@ fn whole(
     for other in &asked.keep_from {
         store.also_from(other)?;
     }
+    store.promise(asked.promised.iter().cloned());
     for refused in &store.refused {
         aside::tell(&format!("not used: {refused}"));
     }
@@ -605,8 +788,11 @@ fn whole(
         Python::attach(|py| host.bind(py).hasattr("ended_without_run")).map_err(python)?;
     let hears_later =
         Python::attach(|py| host.bind(py).hasattr("starts_next_run")).map_err(python)?;
+    let hears_out_of_date =
+        Python::attach(|py| host.bind(py).hasattr("out_of_date")).map_err(python)?;
     let hears_put_backs =
         Python::attach(|py| host.bind(py).hasattr("outputs_come_back")).map_err(python)?;
+    let hears_names = Python::attach(|py| host.bind(py).hasattr("named")).map_err(python)?;
     let foresees = Python::attach(|py| host.bind(py).hasattr("foresees")).map_err(python)?;
     let asks_before_put =
         Python::attach(|py| host.bind(py).hasattr("before_put")).map_err(python)?;
@@ -661,6 +847,7 @@ fn whole(
         host,
         name: asked.name,
         version: asked.version,
+        abilities: asked.abilities,
         takes: asked.jobs,
         takes_put,
         look: (None, None),
@@ -677,17 +864,41 @@ fn whole(
         claims,
         hears_ends,
         hears_later,
+        hears_out_of_date,
         hears_put_backs,
+        hears_names,
         foresees,
         asks_before_put,
+        says_gone: asked.says_gone,
     };
     drop(open);
-    let mut engine = Engine::new(world, store, Some(&mut plugin), Maker::default())?;
-    let told = if asked.does_run {
+    let maker = Maker {
+        by: asked.by,
+        ..Maker::default()
+    };
+    let mut engine = Engine::new(world, store, Some(&mut plugin), maker)?;
+    // What a stage writes besides its outputs is not in its record, and a stage that was decided before it can have read that.
+    engine.look_back();
+    engine.take_over(asked.take_over);
+    engine.own_first(asked.own);
+    let inputs = asked.inputs;
+    match asked.all {
+        Some(units) => engine.has_only(AllUnits { units, inputs }),
+        None => engine.has_inputs(&inputs),
+    }
+    if let Some(says) = asked.says_inputs {
+        engine.has_inputs_of(Box::new(move || {
+            let _span = Span::new(Class::Plugin);
+            Python::attach(|py| Ok::<_, PyErr>(depythonize(&says.bind(py).call0()?)?))
+                .map_err(python)
+        }));
+    }
+    let told: Vec<Told> = if asked.does_run {
         let ends = drive(&mut engine, &asked.wanted, asked.jobs)?;
         let told = |(unit, end): (String, End)| {
             let restores = engine.restored(&unit);
-            ended(unit, end, restores)
+            let taken = engine.took_over_from(&unit).map(str::to_owned);
+            ended(unit, end, restores, taken)
         };
         ends.into_iter().map(told).collect()
     } else {
@@ -703,6 +914,12 @@ fn whole(
     profile::note("questions_to_the_plug_in", engine.counts().asked as u64);
     profile::note("paths_followed", engine.followed() as u64);
     profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    // What `noted` says from now on: of each unit that is kept or put back, what the record that it holds on asked.
+    let noted = told
+        .iter()
+        .filter(|(how, _, _)| matches!(how.as_str(), "kept" | "restored" | "holds" | "restores"))
+        .filter_map(|(_, unit, _)| Some((unit.clone(), engine.own_notes_of_kept(unit)?)))
+        .collect();
     let store = {
         let _span = profile::Span::new(profile::Class::Free);
         engine.into_store()
@@ -714,7 +931,7 @@ fn whole(
     let kept = stays
         .filter(|_| store.stays_open())
         .map(|maker| StillOpen { maker, store });
-    Ok((told, kept))
+    Ok((told, kept, noted))
 }
 
 /// Settles units, or says what would become of each, with the project's own process as the plug-in: `host.began(sink)` gives
@@ -726,6 +943,10 @@ fn whole(
 ///
 /// `host.outputs_come_back(unit)`, where the host has it, comes right before outputs of a unit are put back, also while others
 /// run. A host that notes its own writes knows by it when the engine wrote.
+///
+/// A host that lists a unit no more once it was settled in this call, since another run made it anew, says so with
+/// `host.leaves(unit)`, where it has that method ([`Plugin::leaves`]): the unit keeps its end. Else a wanted unit that no list
+/// names is an error.
 ///
 /// `command` starts the units, and starts itself with the first one that runs. Where it is empty the host starts them, and
 /// then nobody can watch. Where `watch` is true it runs under the general
@@ -739,6 +960,12 @@ fn whole(
 /// A call that runs nothing keeps the digests of the files that it had to read, so that the next one does not read them
 /// again, but where `saves` is false: a host's dry run may promise that it writes nothing.
 ///
+/// `promised`, to a call that runs nothing, names objects by their digest that no store of it holds (neither `store` nor one
+/// of `keep_from`), but whose bytes the host checked it can bring, from another machine say. What the call foresees put back
+/// counts each as there and whole, so that a host does not bring the bytes of a result to say what a run would do with it.
+/// Only the bytes of a file or of a program are promised: a directory needs its list in a store. A call that runs refuses
+/// them: a run puts back only what a store holds, and a unit whose object did not come runs.
+///
 /// A call that runs nothing says to a host that has the method `foresees` what the outputs hold that a run would put back:
 /// `host.foresees(unit, output, files, file)`, with the name of the output and each file and link in it by its path below
 /// the place of the output, or the empty path where the output is a file. Then `file` is one with its content, which the host
@@ -749,7 +976,8 @@ fn whole(
 /// before anything of the unit is written, in a call that runs and in one that runs nothing alike: `host.before_put(unit,
 /// outputs)`, with each output as `(name, path, file)`, where `file` is the store's file of what would be put there where
 /// it is one file, which the host may read and not change, and else `None`, gives for each in order `"put"`, which says that
-/// what stands there may go, a symbolic link too, `{"refuse": words}`, where nothing of the unit is put back and it fails
+/// what stands there may go, a symbolic link too, `"link"`, which says so too and that each file of it is put there as one
+/// more name of the store's file where it can be ([`PutAnswer::Link`]), `{"refuse": words}`, where nothing of the unit is put back and it fails
 /// with these words ([`Unplaced`], step `"refused"`), or `{"leave": note}`, where what stands there stays as it is and the
 /// unit is kept, and the note is said once as a warning of the logger `incremental`. It is asked only where an output is
 /// not in its place. For a host without the method each is put back, but nothing is put over a symbolic link that stands
@@ -771,9 +999,42 @@ fn whole(
 /// nothing; the store's own are then neither read nor written. A file that is not there, can not be read or is damaged is
 /// as none, and one that can not be written is not written: a stamp is only a reason not to read a file again.
 ///
+/// `take_over` names units that may take over a result of one of the stores of `keep_from` in place of a run, each with own
+/// questions of the host, as `{"own": [kind, text]}`. Each of them runs, as if it were forced. Where the result that would
+/// hold if it were not is one of another store and may be taken over ([`Engine::take_over`]), `host.run` gets the unit with
+/// `"take_over": {"record": name, "questions": [...]}`. The host then does not run it: it makes only what differs between
+/// the two stores, and its `ran` line says `"replaced": [[question, before, after], ...]` for each of those questions, and
+/// can say `"added": [[question, answer], ...]` for other own questions. Such a unit is told as `("ran", unit,
+/// {"taken_over": name, "why": text})`. Where something is not as the host was told, its record is not complete. A unit
+/// with no question is only forced. Each of them also gets `"found"` ([`Unforced`](incremental::message::Unforced)): how it
+/// would end if it were not forced, as `status` says it but without asking the host or the store, and the newest record
+/// whose answers hold in `store` (`"own"`) and in each store of `keep_from` (`"keep_from"`), each store by itself, as
+/// `{"record": name, "outputs": "in_place" | "put_back"}` or `None`.
+///
+/// `by` is what the host says of itself in each record that this call writes, and `own` has for each key of that all names of
+/// the host's project, each with its end in milliseconds since 1970 or `None`. The results of the project then come before
+/// those of others on the same store ([`Engine::own_first`]).
+///
+/// `abilities` names what the host hears and checks that an earlier one of the same version did not, each as a dict with `name`,
+/// `lacks` and `concerns` ([`Ability`]): a unit that it concerns and whose record was made without it runs once more.
+///
+/// `units` says which units the project has. What another one left that a record of this project (`own`) says it had is then named
+/// with each call, stays, and no result is kept of a unit that looked at it ([`Engine::has_only`]). It is one of these:
+/// - a collection of the names of all units, also of those that this call does not ask for, from a host that read the whole project;
+/// - a function, from a host that read a part of it, or that knows some units only once another one ran. It is called at the end of
+///   each pass, in the thread of this call, with a sorted list: the names of all units that have a record of this project and that the
+///   pass did not settle. It gives those of them that the project certainly does not have any more, and leaves out each one of which
+///   the host cannot say that. Where there is no such unit it is not called;
+/// - `None`: no unit counts as gone.
+///
+/// `inputs` has the paths that units read and none makes, each as a text, or as `[place, path]`: what is at one of them, or
+/// below it, was left by nobody, and does not go where a result is put back. A function without arguments may give that list: it is
+/// called once at most, and only where a unit left something that is still there. `units` without `own` raises `ValueError`.
+/// With an `own` that is empty, as the host can't read its names, no record is known to be of this project, and so nothing as left.
+///
 /// Gives for each unit how it ended or would end, its name, and why ([`Reason`]).
 #[pyfunction]
-#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None))]
+#[pyo3(signature = (*, does_run, store, root, wanted, jobs, watch, given, accepted, command, name, version, host, loaded, loaded_since, keep_from = Vec::new(), take_over = None, promised = Vec::new(), key = None, plain = Vec::new(), saves = true, checkouts = Vec::new(), start = Vec::new(), stamps = None, by = BTreeMap::new(), own = None, abilities = None, units = None, inputs = None))]
 #[expect(
     clippy::too_many_arguments,
     reason = "they are named where it is called"
@@ -795,16 +1056,43 @@ fn settle(
     loaded: Bound<PyAny>,
     loaded_since: (u64, u64),
     keep_from: Vec<PathBuf>,
+    take_over: Option<Bound<PyAny>>,
+    promised: Vec<String>,
     key: Option<Vec<u8>>,
     plain: Vec<String>,
     saves: bool,
     checkouts: Vec<PathBuf>,
     start: Vec<(PathBuf, String, Option<PathBuf>)>,
     stamps: Option<PathBuf>,
+    by: BTreeMap<String, String>,
+    own: Option<OwnNames>,
+    abilities: Option<Bound<PyAny>>,
+    units: Option<Bound<PyAny>>,
+    inputs: Option<Bound<PyAny>>,
 ) -> PyResult<Py<PyAny>> {
+    if units.is_some() && own.is_none() {
+        return Err(PyValueError::new_err(
+            "all units are named without the names of the project, so no record can be one of it",
+        ));
+    }
+    let (inputs, says_inputs) = match inputs {
+        Some(inputs) if inputs.is_callable() => (Vec::new(), Some(inputs.unbind())),
+        Some(inputs) => (depythonize(&inputs)?, None),
+        None => (Vec::new(), None),
+    };
+    let (all, says_gone) = match units {
+        Some(units) if units.is_callable() => (None, Some(units.unbind())),
+        Some(units) => (Some(names(&units)?), None),
+        None => (None, None),
+    };
     if does_run && !start.is_empty() {
         return Err(PyValueError::new_err(
             "a run is not told what its start writes: it writes it before the engine is called",
+        ));
+    }
+    if does_run && !promised.is_empty() {
+        return Err(PyValueError::new_err(
+            "a run is given no promised objects: it puts back only what a store holds",
         ));
     }
     let mut writable = Vec::new();
@@ -842,6 +1130,12 @@ fn settle(
         clock: Arc::clone(&clock),
     };
     host.bind(py).call_method1("began", (sink,))?;
+    // What `noted` said of this store is of the call before, which this one replaces, also where it fails.
+    let noted_of = noted_key(&store);
+    NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&noted_of);
     let asked = Asked {
         does_run,
         saves,
@@ -856,8 +1150,23 @@ fn settle(
         command,
         name,
         version,
+        by,
+        own: own.unwrap_or_default(),
+        all,
+        says_gone,
+        inputs,
+        says_inputs,
+        abilities: match abilities {
+            Some(abilities) => depythonize(&abilities)?,
+            None => Vec::new(),
+        },
         loaded,
         keep_from,
+        take_over: take_over
+            .map(|take_over| depythonize(&take_over))
+            .transpose()?
+            .unwrap_or_default(),
+        promised,
         key: key_of(key)?,
         plain,
         checkouts,
@@ -868,7 +1177,7 @@ fn settle(
     if profile::is_on() {
         profile::write(began);
     }
-    let (told, kept) = told.map_err(|error| match error.early() {
+    let (told, kept, noted) = told.map_err(|error| match error.early() {
         Some(early) => ReadTooEarly::new_err((
             error.to_string(),
             early.unit.clone(),
@@ -882,7 +1191,13 @@ fn settle(
     drop(told);
     if let Some(kept) = kept {
         *KEPT.lock().unwrap_or_else(PoisonError::into_inner) = Some(kept);
+        // It serves who reads from now on, so the other one is only memory.
+        *READ.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
+    NOTED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(noted_of, noted);
     Ok(given?)
 }
 
@@ -909,47 +1224,46 @@ fn pickle_digests(
     contents::contents(pickle, leaves).map_err(PyValueError::new_err)
 }
 
-/// What the host put into the newest record of each of these units with a question of its own of this kind: the second text of
-/// the question. A unit whose newest record has none is left out.
+/// What the host put, with a question of its own of this kind, into the record that each of these units holds on: the record
+/// that the last call of this process that settled units of this store ([`settle`]) kept it from or put it back from. The
+/// second text of the question. A unit that ran or would run, one whose record has no such question, and each where no call of
+/// this process settled units of the store, is left out: a record that another run wrote since, or one that is newer and does
+/// not hold, is not what was kept. It reads nothing.
 #[pyfunction]
-fn noted(
-    py: Python,
-    store: PathBuf,
-    kind: String,
-    units: Vec<String>,
-) -> PyResult<HashMap<String, String>> {
-    let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let mut notes = record.notes.iter().flat_map(|list| list.iter());
-            notes.find_map(|note| match store.facts.question(*note) {
-                Question::Own(own, text) if *own == kind => Some(text.clone()),
-                _ => None,
-            })
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|text| (unit, text)))
-            .collect())
-    });
-    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+fn noted(store: PathBuf, kind: String, units: Vec<String>) -> HashMap<String, String> {
+    let noted = NOTED.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(of) = noted.get(&noted_key(&store)) else {
+        return HashMap::new();
+    };
+    let text = |unit: &String| {
+        let notes = of.get(unit)?;
+        notes
+            .iter()
+            .find(|(own, _)| *own == kind)
+            .map(|(_, text)| text.clone())
+    };
+    units
+        .into_iter()
+        .filter_map(|unit| text(&unit).map(|text| (unit, text)))
+        .collect()
 }
 
 /// The newest record of a good run of this unit, to be carried to another machine ([`Store::packed`]), or `None`: `name` and
 /// `bytes` of its file, the names of the `objects` of its outputs, the name `first` under which it is withdrawn, why it was
 /// `withdrawn` here, and why no record of this store may be used (`off`). The last two are `None` where nothing forbids it.
+/// The keys of the maker's `by` that `without` names do not go along ([`Store::packed_without`]).
 #[pyfunction]
+#[pyo3(signature = (store, unit, without = Vec::new()))]
 fn packed<'py>(
     py: Python<'py>,
     store: PathBuf,
     unit: String,
+    without: Vec<String>,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let found = py.detach(|| match Store::open_there(&store)? {
-        Some(store) => store.packed(&unit),
-        None => Ok(None),
+    let without: Vec<&str> = without.iter().map(String::as_str).collect();
+    let found = py.detach(|| {
+        with_store_there(&store, |store| store.packed_without(&unit, &without))
+            .and_then(|found| found.unwrap_or(Ok(None)))
     });
     let Some(one) = found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))?
     else {
@@ -969,9 +1283,9 @@ fn packed<'py>(
 /// content ([`Store::outputs_named`]). Empty where there is no store.
 #[pyfunction]
 fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(String, PathBuf)>> {
-    let found = py.detach(|| match Store::open_there(&store)? {
-        Some(store) => Ok(store.outputs_named(&name)?.into_iter().collect()),
-        None => Ok(Vec::new()),
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| store.outputs_named(&name))?;
+        Ok(found.transpose()?.unwrap_or_default().into_iter().collect())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -982,18 +1296,158 @@ fn outputs_named(py: Python, store: PathBuf, name: String) -> PyResult<Vec<(Stri
 ///
 /// `newest` is the caller's promise about results, which can be larger than the sixteen a decision reads, and is sixteen
 /// where the caller gives none. `age_s` is of the UNIT: a unit that was used within it keeps its `newest` records, however
-/// old they are.
+/// old they are. The engine measures it from its own clock, which it reads once it has opened the store and holds the lock
+/// of its records: a caller that measured the age from its own clock, read earlier, gets a limit that much later.
+///
+/// `oldest_ns`, in place of `age_s`, is the moment itself, in nanoseconds since 1970: a unit that was used at that moment or
+/// after it keeps its `newest` records, and the engine reads no clock for it ([`store::Since::At`]). Then the second number
+/// of each promise in `keeps` is a moment in nanoseconds since 1970 too. Give one of the two.
+///
+/// Where `key` is given, a record whose maker says it in `by` is kept by the promise in `keeps` for its text, as `(newest,
+/// age_s)` (or `(newest, oldest_ns)`), and goes where its text has none ([`Store::collect_by`]). The others are kept by
+/// `newest` and `age_s` (or `oldest_ns`).
+///
+/// Which files a unit had by the records that go stays known, so that no other unit is kept on such a file that still lies there. Only an
+/// `age_s` of 0 with nothing that has to stay forgets that too.
+///
+/// `in_use` names, for a unit, results that the caller still uses ([`store::Used`]), each as a dict: `outputs`, by name with
+/// their content, or `None` where the caller can't tell which result it uses, and `by`, the texts of `key` of whoever uses it.
+/// The newest complete record of the unit that has the outputs stays, whatever its age and its text. Where none has them, or
+/// they are `None`, every record of the unit stays whose maker says one of the texts in `by`, or no text of the key.
 #[pyfunction]
-#[pyo3(signature = (store, age_s, newest = store::LOOKED_AT))]
-fn collect(py: Python, store: PathBuf, age_s: u64, newest: usize) -> PyResult<(usize, usize)> {
+#[pyo3(signature = (store, age_s = None, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None, *, oldest_ns = None))]
+#[allow(clippy::too_many_arguments)]
+fn collect(
+    py: Python,
+    store: PathBuf,
+    age_s: Option<u64>,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+    oldest_ns: Option<u64>,
+) -> PyResult<(usize, usize)> {
+    let (since, promised_since) = limits(age_s, oldest_ns)?;
+    let (keeps, in_use) = promises(key, keeps, in_use, promised_since)?;
     let found = py.detach(|| match Store::open_there(&store)? {
         Some(mut store) => {
-            let gone = store.collect(Duration::from_secs(age_s), newest)?;
+            let gone = store.collect_by(since, newest, keeps.as_ref(), &in_use)?;
             Ok((gone.records, gone.objects))
         }
         None => Ok((0, 0)),
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// An output that a collection would take away, as [`would_collect`] gives it: its name, its unit and the file of its content.
+type Goes = (String, String, PathBuf);
+
+/// What [`collect`] with the same arguments would remove, by the same rule, and nothing is removed or written
+/// ([`Store::would_collect`]): how many files of records, and each output that [`outputs_named`] gives now and would not give
+/// after it ([`Goes`]). `(0, [])` where there is no store. It takes `age_s` or `oldest_ns` as [`collect`] does.
+#[pyfunction]
+#[pyo3(signature = (store, age_s = None, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None, *, oldest_ns = None))]
+#[allow(clippy::too_many_arguments)]
+fn would_collect(
+    py: Python,
+    store: PathBuf,
+    age_s: Option<u64>,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+    oldest_ns: Option<u64>,
+) -> PyResult<(usize, Vec<Goes>)> {
+    let (since, promised_since) = limits(age_s, oldest_ns)?;
+    let (keeps, in_use) = promises(key, keeps, in_use, promised_since)?;
+    let found = py.detach(|| match Store::open_there(&store)? {
+        Some(mut store) => {
+            let would = store.would_collect(since, newest, keeps.as_ref(), &in_use)?;
+            Ok((would.records, would.outputs.into_iter().collect()))
+        }
+        None => Ok((0, Vec::new())),
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Removes the records of `units` beyond the caller's count, and nothing else ([`Store::prune`]), as a run's end does for the
+/// units that it wrote. `newest` and `key` as for [`collect`]; `keeps` gives each text of the key its count alone, since no
+/// unit goes for its age here, and a record whose text has none stays. `in_use` as for [`collect`]. It works on the store
+/// that the last run of this process left ([`KEPT`]), where `store` names it now and it takes what came since, so that the
+/// store is not read again; else on one opened anew. How many files of records went whole; 0 where there is no store.
+#[pyfunction]
+#[pyo3(signature = (store, units, newest = store::LOOKED_AT, key = None, keeps = HashMap::new(), in_use = None))]
+fn prune(
+    py: Python,
+    store: PathBuf,
+    units: Vec<String>,
+    newest: usize,
+    key: Option<String>,
+    keeps: HashMap<String, usize>,
+    in_use: Option<Bound<PyAny>>,
+) -> PyResult<usize> {
+    // The count alone: `Store::prune` reads no age
+    let keeps = keeps
+        .into_iter()
+        .map(|(text, newest)| (text, (newest, 0)))
+        .collect();
+    let (keeps, in_use) = promises(key, keeps, in_use, |_| {
+        store::Since::At(std::time::SystemTime::UNIX_EPOCH)
+    })?;
+    let units: HashSet<String> = units.into_iter().collect();
+    let found = py.detach(|| {
+        let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(one) = kept.as_mut().filter(|one| one.store.is_at(&store)) {
+            if one.store.again().is_ok() {
+                profile::note("store_kept_open", 1);
+                return one.store.prune(&units, newest, keeps.as_ref(), &in_use);
+            }
+            *kept = None;
+        }
+        drop(kept);
+        match Store::open_there(&store)? {
+            Some(mut opened) => opened.prune(&units, newest, keeps.as_ref(), &in_use),
+            None => Ok(0),
+        }
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The limit of [`collect`] and [`would_collect`] ([`store::Since`]), and how the second number of each promise in `keeps`
+/// reads.
+type Limits = (store::Since, fn(u64) -> store::Since);
+
+/// The [`Limits`]: an age in seconds where `age_s` is given, a moment in nanoseconds since 1970 where `oldest_ns` is.
+fn limits(age_s: Option<u64>, oldest_ns: Option<u64>) -> PyResult<Limits> {
+    let age: fn(u64) -> store::Since = |seconds| store::Since::Age(Duration::from_secs(seconds));
+    let at: fn(u64) -> store::Since =
+        |nanos| store::Since::At(std::time::SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos));
+    match (age_s, oldest_ns) {
+        (Some(seconds), None) => Ok((age(seconds), age)),
+        (None, Some(nanos)) => Ok((at(nanos), at)),
+        _ => Err(PyValueError::new_err("give one of age_s and oldest_ns")),
+    }
+}
+
+/// The promises of [`collect`] and [`would_collect`] as the store takes them.
+fn promises(
+    key: Option<String>,
+    keeps: HashMap<String, (usize, u64)>,
+    in_use: Option<Bound<PyAny>>,
+    since: fn(u64) -> store::Since,
+) -> PyResult<(Option<store::Keeps>, store::InUse)> {
+    let in_use: store::InUse = in_use
+        .map(|in_use| depythonize(&in_use))
+        .transpose()?
+        .unwrap_or_default();
+    let keeps = key.map(|key| store::Keeps {
+        key,
+        of: keeps
+            .into_iter()
+            .map(|(text, (newest, limit))| (text, (newest, since(limit))))
+            .collect(),
+    });
+    Ok((keeps, in_use))
 }
 
 /// What the newest record of each of these units asked of the world, as a list in JSON of its questions without their answers.
@@ -1021,22 +1475,131 @@ fn asked(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<Str
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
 
+/// One record as [`answered`] gives it: when it was written, who vouches that its notes are all that it rests on, and its
+/// questions with the answers that its run got, those that it carries from earlier runs included.
+#[derive(Serialize)]
+struct Answered<'a> {
+    at_ms: u64,
+    observed_by: Option<Observer>,
+    asked: Vec<(&'a Question, &'a Answer)>,
+}
+
+/// Every record of each of these units that a decision can use, also those beyond the newest sixteen ([`Store::older`]), the
+/// newest first, as one list in JSON ([`Answered`]). The engine's own questions (`may_keep`, `asks`) are left out, the host's
+/// own are not. A unit without a record is left out. A host that gives a result which no run made takes from it what the
+/// newest run of the unit asked, with the answers of that run, not those of now.
+#[pyfunction]
+fn answered(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let records = store.records(unit);
+                if records.is_empty() {
+                    return None;
+                }
+                let shown: Vec<Answered> = records
+                    .iter()
+                    .chain(store.older(unit))
+                    .map(|record| {
+                        let notes = record.notes.iter().flat_map(|list| list.iter());
+                        let notes = notes.map(|note| store.facts.notes.get(*note));
+                        let asked = notes
+                            .map(|note| (store.facts.questions.get(note.question), &note.answer))
+                            .filter(|(question, _)| {
+                                !matches!(question, Question::MayKeep(_) | Question::Asks(_))
+                            })
+                            .collect();
+                        Answered {
+                            at_ms: record.at_ms,
+                            observed_by: record.observed_by,
+                            asked,
+                        }
+                    })
+                    .collect();
+                serde_json::to_string(&shown).ok()
+            };
+            units
+                .into_iter()
+                .filter_map(|unit| of(&unit).map(|text| (unit, text)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// Today's answers to these questions about the world under `root`, as a decision gets them, in the form of [`answered`]: a
+/// text, `false` where nothing is there, `null` where it is not known or is no question of the world. The values of
+/// variables are hidden with the host's `key`, else with the key of the store at `store`, else with a key that nobody has. A
+/// host that carries a run's answers into a record compares them with these and names each one that changed since.
+#[pyfunction]
+#[pyo3(signature = (root, questions, *, key = None, plain = Vec::new(), store = None))]
+fn answers_now(
+    py: Python,
+    root: PathBuf,
+    questions: Bound<PyAny>,
+    key: Option<Vec<u8>>,
+    plain: Vec<String>,
+    store: Option<PathBuf>,
+) -> PyResult<String> {
+    let key = key_of(key)?;
+    let questions: Vec<Question> = depythonize(&questions)?;
+    let found = py.detach(|| {
+        let key = match (key, store) {
+            (Some(key), _) => Some(key),
+            (None, Some(store)) => with_store_there(&store, Store::key)?.transpose()?,
+            (None, None) => None,
+        };
+        let root = root
+            .canonicalize()
+            .map_err(|error| Error::new(format!("{}: {error}", root.display())))?;
+        let world = World::new(root).hiding(key, plain);
+        let answers: Vec<Answer> = questions
+            .iter()
+            .map(|question| world.answer(question).unwrap_or(Answer::Unknown))
+            .collect();
+        serde_json::to_string(&answers).map_err(|error| Error::new(error.to_string()))
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
 /// When the user gave the result of each of these units, in milliseconds since 1970, where its newest record is of no run
 /// (`"observed_by": "user"`). Each other unit is left out.
 #[pyfunction]
 fn given_by_hand(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, u64>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|at| (unit, at)))
-            .collect())
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                (record.observed_by == Some(Observer::User)).then_some(record.at_ms)
+            };
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|at| (unit, at)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
+    });
+    found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
+}
+
+/// The words of `complete` of the newest record of each of these units, where that record says that something may be
+/// missing: those that the host gave, or the engine's where it found the gap itself. A unit whose newest record says that
+/// nothing is missing, or that has no record, is left out.
+#[pyfunction]
+fn incomplete(py: Python, store: PathBuf, units: Vec<String>) -> PyResult<HashMap<String, String>> {
+    let found = py.detach(|| {
+        let found = with_store_there(&store, |store| {
+            let of = |unit: &String| match &store.records(unit).first()?.complete {
+                Complete::No(missing) => Some(missing.why.clone()),
+                Complete::Yes | Complete::Unsaid => None,
+            };
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|why| (unit, why)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -1051,22 +1614,22 @@ fn outputs_in_place(
     units: Vec<String>,
 ) -> PyResult<HashMap<String, bool>> {
     let found = py.detach(|| {
-        let Some(store) = Store::open_there(&store)? else {
-            return Ok(HashMap::new());
-        };
-        let world = World::new(root);
-        let of = |unit: &String| {
-            let record = store.records(unit).first()?;
-            let has = |kept: &Kept| match kept {
-                Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
-                Kept::Text(_) => true,
+        let found = with_store_there(&store, |store| {
+            let world = World::new(root);
+            let of = |unit: &String| {
+                let record = store.records(unit).first()?;
+                let has = |kept: &Kept| match kept {
+                    Kept::Path(path, content) => matches!(world.has(path, content), Ok(true)),
+                    Kept::Text(_) => true,
+                };
+                Some(record.outputs.values().all(has))
             };
-            Some(record.outputs.values().all(has))
-        };
-        Ok(units
-            .into_iter()
-            .filter_map(|unit| of(&unit).map(|is| (unit, is)))
-            .collect())
+            let units = units.into_iter();
+            units
+                .filter_map(|unit| of(&unit).map(|is| (unit, is)))
+                .collect::<HashMap<_, _>>()
+        })?;
+        Ok(found.unwrap_or_default())
     });
     found.map_err(|error: Error| PyRuntimeError::new_err(error.to_string()))
 }
@@ -1085,7 +1648,8 @@ fn files_read() -> Vec<PathBuf> {
 
 /// The digest of a file's bytes, read as the engine reads each file: this process loses no lock of `fcntl(2)` by it, as it
 /// does when it opens the file itself and closes it. `None` where the file is there and was not read ([`world::never_open`]),
-/// and with `unwritten` also where somebody has it open for writing.
+/// and with `unwritten` also where somebody has it open for writing. A read that fails raises what Python's own read of
+/// `path` raises ([`os_error`]).
 #[pyfunction]
 #[pyo3(signature = (path, *, unwritten = false))]
 fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<String>> {
@@ -1098,7 +1662,26 @@ fn file_digest(py: Python, path: PathBuf, unwritten: bool) -> PyResult<Option<St
     };
     match py.detach(read) {
         Err(error) if error.kind() == ErrorKind::ResourceBusy => Ok(None),
-        found => Ok(Some(found?)),
+        Err(error) => Err(os_error(py, error, &path)),
+        Ok(found) => Ok(Some(found)),
+    }
+}
+
+/// `error`, met reading `path`, as Python's own read of it raises it: `OSError(errno, strerror, path)`, which Python makes
+/// the class of that number (`IsADirectoryError` for `EISDIR`), so that the caller has the number and names the file. The
+/// text of Rust's error alone (`Is a directory (os error 21)`) has neither. An error with no number of the system keeps
+/// its text.
+fn os_error(py: Python, error: std::io::Error, path: &Path) -> PyErr {
+    let Some(number) = error.raw_os_error() else {
+        return error.into();
+    };
+    let made = py
+        .import("os")
+        .and_then(|os| os.getattr("strerror")?.call1((number,)))
+        .and_then(|text| py.get_type::<PyOSError>().call1((number, text, path)));
+    match made {
+        Ok(value) => PyErr::from_value(value),
+        Err(failed) => failed,
     }
 }
 
@@ -1163,11 +1746,29 @@ fn told(how: &str, unit: String, why: String) -> Told {
     (how.to_owned(), unit, Reason::Text(why))
 }
 
-/// `restores` has the outputs that the run put back, where it did.
-fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
+/// `restores` has the outputs that the run put back, where it did, and `taken` the result that it took over.
+fn ended(unit: String, end: End, restores: Vec<String>, taken: Option<String>) -> Told {
+    if let (End::Ran(why, word), Some(taken_over)) = (&end, taken) {
+        let unit = word
+            .as_ref()
+            .map_or(unit.clone(), |word| format!("{unit} ({word})"));
+        let why = because(why);
+        return (
+            "ran".to_owned(),
+            unit,
+            Reason::TakenOver { taken_over, why },
+        );
+    }
     match end {
         End::Kept(by) => told("kept", unit, seen(by).to_owned()),
-        End::Restored(_) => ("restored".to_owned(), unit, Reason::Restores { restores }),
+        End::Restored(_) => (
+            "restored".to_owned(),
+            unit,
+            Reason::Restores {
+                restores,
+                elsewhere: Vec::new(),
+            },
+        ),
         End::Ran(why, None) => told("ran", unit, because(&why)),
         End::Ran(why, Some(word)) => told("ran", format!("{unit} ({word})"), because(&why)),
         End::Failed(why, word) => told(
@@ -1183,7 +1784,14 @@ fn ended(unit: String, end: End, restores: Vec<String>) -> Told {
 fn is(unit: String, now: Now) -> Told {
     match now {
         Now::Holds(by) => told("holds", unit, seen(by).to_owned()),
-        Now::Restores(_, restores) => ("restores".to_owned(), unit, Reason::Restores { restores }),
+        Now::Restores(_, restores, elsewhere) => (
+            "restores".to_owned(),
+            unit,
+            Reason::Restores {
+                restores,
+                elsewhere,
+            },
+        ),
         Now::Runs(why) => ("runs".to_owned(), unit, Reason::Why(why)),
         Now::Waits(need) => told("waits", unit, format!("it needs {need}")),
         Now::Unknown => told(
@@ -1247,12 +1855,18 @@ fn incremental_python(module: &Bound<PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(pickle_digests, module)?)?;
     module.add_function(wrap_pyfunction!(noted, module)?)?;
     module.add_function(wrap_pyfunction!(asked, module)?)?;
+    module.add_function(wrap_pyfunction!(answered, module)?)?;
+    module.add_function(wrap_pyfunction!(answers_now, module)?)?;
     module.add_function(wrap_pyfunction!(packed, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_named, module)?)?;
     module.add_function(wrap_pyfunction!(collect, module)?)?;
+    module.add_function(wrap_pyfunction!(would_collect, module)?)?;
+    module.add_function(wrap_pyfunction!(prune, module)?)?;
     module.add_function(wrap_pyfunction!(file_digest, module)?)?;
     module.add_function(wrap_pyfunction!(given_by_hand, module)?)?;
+    module.add_function(wrap_pyfunction!(incomplete, module)?)?;
     module.add_function(wrap_pyfunction!(outputs_in_place, module)?)?;
+    module.add_function(wrap_pyfunction!(hear::hear_events, module)?)?;
     module.add_function(wrap_pyfunction!(never_open, module)?)?;
     module.add_function(wrap_pyfunction!(files_read, module)?)?;
     module.add_function(wrap_pyfunction!(note_unchanged, module)?)?;

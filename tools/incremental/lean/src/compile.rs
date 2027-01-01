@@ -9,8 +9,9 @@ use crate::dec::Dec;
 use crate::graph::{Edge, Graph, Node};
 use crate::opens::{self, Began};
 use crate::project::{Lib, Module, Project, hex, sha256};
-use incremental::message::{Asked, Output, Question};
+use incremental::message::{Answer, Asked, Output, Question};
 use incremental::place::{Below, ROOT};
+use incremental::world::{Object, content};
 use incremental::{Error, On as _, Result};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -19,7 +20,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{ErrorKind, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
@@ -283,22 +284,16 @@ impl<'a> Ready<'a> {
             outputs.insert((*part).to_owned(), output_of(project, lib, part, &files.part(part))?);
         }
         files.clear()?;
-        if project.is_elsewhere {
-            gone(&files.setup)?;
-        }
         let mut placed = Vec::new();
         for part in &parts {
             let file = files.part(part);
             publish(&staged(&file), &file)?;
             placed.push(file);
         }
-        // Lake keeps these beside the outputs, which no build reads. A setup file names the files of here, and what compiled
-        // elsewhere read none of them.
-        for file in [&files.setup, &files.qtimes] {
-            if staged(file).exists() && !(project.is_elsewhere && file == &files.setup) {
-                publish(&staged(file), file)?;
-            }
-        }
+        // The setup file and the times of the commands (`.qtimes`) go with the compile's own directory. Lake keeps them beside
+        // the outputs, but nothing reads them there: Lake writes the setup anew for each compile and reads the times from the
+        // compile's own directory. No record names them, so they would stay where their module goes, and compile-time code that
+        // lists the directory would see files that a module put back from the store does not have.
         incremental::clock::settle(&placed);
         if let Some(entries) = self.graph.entries.get() {
             entries.forget(self.node);
@@ -371,54 +366,17 @@ pub fn there_file(lib: &Lib, module: &Module) -> PathBuf {
     Files::of(lib, module).part(THERE)
 }
 
-/// Where Lake keeps the setup file of the module at `node`: the one file that [`write_setup`] writes.
-pub fn setup_file(project: &Project, graph: &Graph, node: usize) -> Option<PathBuf> {
-    let module = &project.modules[graph.nodes.get(node)?.module?];
-    Some(Files::of(project.lib(module), module).setup)
-}
-
-/// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
-/// outputs were put back. Lake writes that file with each compile, and `lake build` from nothing therefore leaves one
-/// for every module; outputs that come from the store bring none, and the file of an earlier compile in this directory
-/// is of the source that compiled then, not of the one these outputs are of: after an edit that is taken back, the
-/// source goes A, B, A, the outputs of A come back, and the file is still of B's compile. The text is the one that a
-/// compile of this module gives `lean` (`--setup`).
-///
-/// No store can hold the file: it names the files of the directory it was written in, so the one of another checkout
-/// would be wrong here. A module that compiled wrote its own, and one that was kept has the file of the compile or of
-/// the putting back that left its outputs here, so neither is asked for.
-///
-/// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
-/// there is none where the module's setup can not be told, and writes nothing then. A symbolic link at the path is no
-/// result's, since none has one there: the file where it leads is somebody's, so nothing is written through it, and it says
-/// where the link leads.
-pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
+/// The text of the setup file that a compile of the module at `node` gives `lean` (`--setup`). Lake writes the same text
+/// beside the module's outputs (`ir/<module>.setup.json`), where [`compile`] writes none: this is for a check that holds
+/// the text against Lake's file. It says why where the module's setup can not be told.
+pub fn setup_text(project: &Project, graph: &Graph, node: usize) -> std::result::Result<String, String> {
     let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
-    let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
-    let module = &project.modules[at];
-    let lib = project.lib(module);
-    let file = Files::of(lib, module).setup;
+    if me.module.is_none() {
+        return Err(format!("{} is a module of the toolchain", me.name));
+    }
     let mut setup = Setup::of(project, graph, node)?;
     setup.libs = loaded(project, graph, node)?.into_iter().map(|(load, _)| load).collect();
-    let text = setup.text();
-    if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
-        return Ok(());
-    }
-    if let Ok(to) = std::fs::read_link(&file) {
-        return Err(format!(
-            "{} is a symbolic link to {}, and nothing is written through it",
-            file.display(),
-            to.display()
-        ));
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    }
-    // Nor through one that comes meanwhile.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true).custom_flags(libc::O_NOFOLLOW);
-    let written = options.open(&file).and_then(|mut opened| opened.write_all(text.as_bytes()));
-    written.map_err(|error| format!("{}: {error}", file.display()))
+    Ok(setup.text())
 }
 
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
@@ -501,7 +459,9 @@ impl Files {
 
     /// Removes what an earlier compile of the module left (`Lake.Module.clearOutputArtifacts`), with the files in which
     /// Lake keeps their hashes and the trace that describes them, so that nothing describes the files that come now.
-    /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone.
+    /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone. The setup file
+    /// and the times that Lake, or an earlier version of this program, left beside them go too: no compile here writes
+    /// them any more, so they would describe another compile.
     fn clear(&self) -> Result<()> {
         gone(&self.part("trace"))?;
         let hashed =
@@ -514,6 +474,7 @@ impl Files {
         for part in ["qkeys", "qtrace", "qtimes", THERE] {
             gone(&self.part(part))?;
         }
+        gone(&self.setup)?;
         Ok(())
     }
 }
@@ -1747,6 +1708,52 @@ impl Record {
     }
 }
 
+/// The bytes of a file that a compile read, from its start: how many, and their FNV-1a digest of 64 bits. `None` where the record
+/// does not say it, as for a file that was only opened or mapped.
+fn bytes_read(read: &str) -> Option<(usize, u64)> {
+    let (count, digest) = read.split_once(':')?;
+    Some((count.parse().ok()?, u64::from_str_radix(digest, 16).ok()?))
+}
+
+/// What the file at a path says now of a compile's read of its first bytes.
+enum AsRead {
+    /// It holds what the compile read, all of it, and this is its content as the engine names it.
+    All(String),
+    /// It begins with what the compile read, and more comes after that. Nobody knows when the rest came: before the compile
+    /// read, which was a read of a part, or after it. So its time says it, as for a file that the compile only opened.
+    Part,
+    /// It begins with something else now, or it can't be read.
+    Other,
+}
+
+/// What the file at this path says now of the bytes that the compile read of it.
+///
+/// The content comes from the same read that is compared. A compile names such a file only when it ended, so nobody looked at it
+/// before, and somebody who has it mapped can change it in between and leave its time as it was. A map makes a file no longer:
+/// that takes a write or a truncation, and either one moves its times.
+fn content_as_read(path: &str, (count, digest): (usize, u64)) -> AsRead {
+    let (mut is_as_read, mut is_longer) = (false, false);
+    let mut of = |object: Object| match object {
+        Object::File(path) => {
+            let bytes = std::fs::read(path)?;
+            is_as_read = bytes.get(..count).is_some_and(|bytes| fnv1a(bytes) == digest);
+            is_longer = bytes.len() > count;
+            Ok(sha256(&bytes))
+        }
+        list => list.digest(),
+    };
+    let Ok(content) = content(Path::new(path), &mut of) else { return AsRead::Other };
+    match (is_as_read, is_longer) {
+        (true, false) => AsRead::All(content),
+        (true, true) => AsRead::Part,
+        (false, _) => AsRead::Other,
+    }
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01b3))
+}
+
 /// What a read record says that the compile used, besides the files `handed`, its directory `stage` and its setup file.
 fn reads_of(
     project: &Project,
@@ -1832,7 +1839,19 @@ fn reads_of(
                 continue;
             }
         };
-        if seen.insert(asked.clone()) {
+        // Where the record has the bytes that the compile read, they say whether the file is still that one. Where it holds more
+        // now, its time says whether it held that already when the compile read, as for a file that it only opened.
+        let as_read = bytes_read(read).filter(|_| asked.0 == 1).map(|read| content_as_read(path, read));
+        if matches!(as_read, Some(AsRead::Other)) {
+            missing.push(format!("{path} changed after the compile read it"));
+        }
+        let is_first = seen.insert(asked.clone());
+        if let Some(AsRead::All(content)) = as_read {
+            let name = asked.1;
+            if seen.insert((4, name.clone())) {
+                used.push(Asked::Got(Question::File(name), Answer::Found(content)));
+            }
+        } else if is_first {
             used.push(match asked {
                 (0, name) => {
                     let nothing = opens::nothing_at(&project.root.join(&name));
@@ -1868,6 +1887,8 @@ fn reads_of(
             used.push(Asked::Got(Question::Own(opens::OPENS.to_owned(), name), answer));
         }
     }
+    // Where one row has the bytes, the others of the same file ask nothing beside them.
+    used.retain(|asked| !matches!(asked, Asked::Alone(Question::File(name)) if seen.contains(&(4, name.clone()))));
     if knows_place {
         used.push(Asked::Alone(Question::Place(ROOT.to_owned())));
     }

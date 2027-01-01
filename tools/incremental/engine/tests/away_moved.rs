@@ -163,3 +163,25 @@ fn what_is_set_aside_while_its_directory_moves_is_named() {
     next_engine(&scratch);
     is_found_by_the_person(&scratch, &format!("out moved to out.old in the same engine, outcome {outcome:?}"));
 }
+
+/// The directory around it gets another name between the move to the name of its own and the decision. The run says which name to
+/// look for, and the next engine says it once more; the one after that says nothing, as the note is gone.
+#[test]
+fn what_moved_on_with_its_directory_is_told_by_the_name_it_has_there() {
+    let scratch = scratch();
+    scratch.write("out/f", PERSONS);
+    let outcome = set_aside_and_decided(&scratch, || fs::rename(scratch.path("out"), scratch.path("out.old")).unwrap());
+    next_engine(&scratch);
+    next_engine(&scratch);
+    let told = TOLD.with_borrow(Clone::clone);
+    let name = |entry: std::io::Result<fs::DirEntry>| entry.unwrap().file_name().to_string_lossy().into_owned();
+    let there: Vec<String> = fs::read_dir(scratch.path("out.old")).unwrap().map(name).collect();
+    assert_eq!(there.len(), 1, "{there:?}");
+    assert_eq!(fs::read_to_string(scratch.path("out.old").join(&there[0])).unwrap(), PERSONS);
+    assert_eq!(told.len(), 2, "{told:?}; {outcome:?}");
+    let is_said = |line: &String| line.starts_with("out/f: ") && line.contains(&there[0]) && line.contains("renamed");
+    assert!(
+        told.iter().all(is_said),
+        "LOST FILE in silence: {there:?} has a name that no line says: {told:?}; {outcome:?}"
+    );
+}

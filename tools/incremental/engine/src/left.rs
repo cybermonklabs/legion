@@ -18,7 +18,7 @@ use std::cell::{LazyCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -26,9 +26,52 @@ use std::rc::Rc;
 /// Device and inode.
 pub type Number = (u64, u64);
 
+/// Why a file stays of which only the place says that a result left it.
+const NOT_KNOWN: &str =
+    "nobody knows any more what the result had there, so it can be somebody's; delete it, or declare it as an input";
+
 /// Why a file stays that lies in a directory which a result had as a whole, where there is no other reason: something else in it is no
 /// leftover.
 pub const IN_A_WHOLE: &str = "a unit has something in it now";
+
+/// Whether nothing of a result that had these outputs lies where one that has those of `now` would leave none. Results of a unit
+/// have their outputs in the same order: where that is not so, this says no.
+pub fn leaves_nothing(had: &BTreeMap<String, Kept>, now: &BTreeMap<String, Kept>) -> bool {
+    had.len() == now.len() && had.values().zip(now.values()).all(|(had, now)| is_same_place(had, now))
+}
+
+/// Whether this output of now is where that one was. A link that was there leads elsewhere, so there it has to be the same one.
+pub fn is_same_place(had: &Kept, now: &Kept) -> bool {
+    match (had, now) {
+        (Kept::Path(was, content), Kept::Path(is, other)) => {
+            was.place == is.place
+                && was.path == is.path
+                && (world::kind_of(content).0 != Kind::Link
+                    || had == now
+                    || world::is_any(content) && world::kind_of(other).0 == Kind::Link)
+        }
+        (Kept::Path(..), Kept::Text(_)) => false,
+        (Kept::Text(_), _) => true,
+    }
+}
+
+/// An output of a result, as [`is_same_place`] looks at it: the place and the path below it where it is at a path, and the content.
+/// A record that was not read gives these from its file ([`crate::file::Shared::outputs_of`]) and needs nothing else.
+pub type Written<'a> = (Option<(&'a str, &'a str)>, &'a str);
+
+/// [`leaves_nothing`], of outputs as [`Written`] has them.
+pub fn leaves_nothing_written(had: &[Written], now: &[Written]) -> bool {
+    had.len() == now.len() && had.iter().zip(now).all(|(had, now)| is_same_place_written(had, now))
+}
+
+/// [`is_same_place`], of outputs as [`Written`] has them.
+fn is_same_place_written((had, content): &Written, (now, other): &Written) -> bool {
+    match (had, now) {
+        (Some(was), Some(is)) => was == is && (content == other || world::kind_of(content).0 != Kind::Link),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
 
 /// Whose a file is that a result left.
 enum Whose {
@@ -85,6 +128,8 @@ pub struct Leftover {
     pub content: String,
     /// The directory that was the output, where each result that left the file had it only in one.
     pub whole: Option<Whole>,
+    /// Whether it is certain that nobody has it, also where it stays for what is on the way to it.
+    pub is_nobodys: bool,
     /// The directories in which it lies that units have as their outputs now, and not with this file, and the outputs that come
     /// in its place.
     pub within: Vec<(String, PathBuf)>,
@@ -155,6 +200,8 @@ pub struct Left<'l> {
     dirs: Dirs,
     /// Which of the directories that were asked for are there, and whether one is there by itself and not by a link of its name.
     is_there: HashMap<PathBuf, Option<bool>>,
+    /// Whether something is at a path that was asked for.
+    is_at: HashMap<PathBuf, bool>,
     /// The directories that are as a result had them, each with the paths of all that is in it and the units whose results left it.
     wholes: BTreeMap<PathBuf, (Whole, Vec<PathBuf>, Vec<String>)>,
     by_path: HashMap<PathBuf, usize>,
@@ -165,6 +212,7 @@ pub struct Left<'l> {
     letters: Letters,
     /// Their names ([`alike`]).
     names: HashSet<String>,
+    marks: Marks,
     /// Each directory above one of them, with the files that are somewhere below it.
     above: HashMap<Number, Vec<usize>>,
     /// The number of each directory that was asked for, where it is there.
@@ -193,6 +241,52 @@ impl Letters {
 
     fn contains(&self, number: u16) -> bool {
         self.0.get(usize::from(number >> 6)).is_some_and(|some| some >> (number & 63) & 1 == 1)
+    }
+}
+
+/// The names and the contents of some files, a bit for each, to see at once that none of them is among some others.
+#[derive(Clone, Debug, Default)]
+pub struct Marks {
+    /// Whether one of them can have to do with any other one: a directory, a link, or one with a name that can be any ([`alike`]).
+    any: bool,
+    names: [u64; 4],
+    contents: [u64; 4],
+}
+
+impl Marks {
+    /// The marks of these outputs.
+    pub fn of<'k>(outputs: impl IntoIterator<Item = &'k Kept>) -> Self {
+        let mut marks = Self::default();
+        for kept in outputs {
+            if let Kept::Path(path, content) = kept {
+                marks.add(Path::new(&path.path).file_name().unwrap_or_default(), content);
+            }
+        }
+        marks
+    }
+
+    fn add(&mut self, name: &OsStr, content: &str) {
+        match Self::bit(name) {
+            Some((word, bit)) => self.names[word] |= bit,
+            None => self.any = true,
+        }
+        self.any |= matches!(world::kind_of(content).0, Kind::Tree | Kind::Link);
+        let of = usize::from(letters(content) & 0xff);
+        self.contents[of >> 6] |= 1 << (of & 63);
+    }
+
+    /// The bit of a name, which is the same for two names that are [`alike`], or `None` where it can be any. This makes no copy: the
+    /// outputs of all units come through here.
+    fn bit(name: &OsStr) -> Option<(usize, u64)> {
+        let next = |all: u8, letter: &u8| all.rotate_left(3).wrapping_mul(5) ^ letter.to_ascii_lowercase();
+        let of = usize::from(name.as_bytes().iter().fold(0, next));
+        (!name.is_empty() && name.is_ascii()).then_some((of >> 6, 1 << (of & 63)))
+    }
+
+    fn meets(&self, others: &Self) -> bool {
+        let is_shared =
+            |some: &[u64; 4], others: &[u64; 4]| some.iter().zip(others).any(|(one, other)| one & other != 0);
+        self.any || others.any || is_shared(&self.names, &others.names) || is_shared(&self.contents, &others.contents)
     }
 }
 
@@ -272,12 +366,14 @@ impl<'l> Left<'l> {
             files: Vec::new(),
             dirs: HashMap::new(),
             is_there: HashMap::new(),
+            is_at: HashMap::new(),
             wholes: BTreeMap::new(),
             by_path: HashMap::new(),
             by_place: HashMap::new(),
             contents: HashSet::new(),
             letters: Letters::default(),
             names: HashSet::new(),
+            marks: Marks::default(),
             above: HashMap::new(),
             numbers: HashMap::new(),
             there: Vec::new(),
@@ -290,6 +386,18 @@ impl<'l> Left<'l> {
         let (at, of) = (place.join(&path.path), unit.to_owned());
         if let Some(no) = self.by_path.get(&at) {
             let file = &mut self.files[*no];
+            match (world::is_any(&file.content), world::is_any(content)) {
+                (false, true) => return,
+                // Who had just this says more than who had something there.
+                (true, false) => {
+                    (file.content, file.whole, file.of) = (content.to_owned(), whole.cloned(), vec![of]);
+                    self.contents.insert(content.to_owned());
+                    self.letters.insert(letters(content));
+                    self.marks.add(at.file_name().unwrap_or_default(), content);
+                    return;
+                }
+                _ => {}
+            }
             // A result that had it by itself left a file, whatever another one had there.
             file.whole = file.whole.take().filter(|_| whole.is_some());
             if !file.of.contains(&of) {
@@ -310,6 +418,7 @@ impl<'l> Left<'l> {
         self.contents.insert(content.to_owned());
         self.letters.insert(letters(content));
         self.names.insert(alike(name));
+        self.marks.add(name, content);
         let (place, path, content) = (place.to_owned(), path.clone(), content.to_owned());
         let (of, within, is, whole) = (vec![of], Vec::new(), Whose::Nobodys, whole.cloned());
         self.files.push(Old { at, place, path, content, whole, dir, of, within, is, gives_way: false });
@@ -341,6 +450,16 @@ impl<'l> Left<'l> {
             dir = above(dir);
         }
         is_first.unwrap_or(true)
+    }
+
+    /// Whether something is at this path, looked at once.
+    pub fn is_at(&mut self, at: &Path) -> bool {
+        if let Some(known) = self.is_at.get(at) {
+            return *known;
+        }
+        let is = fs::symlink_metadata(at).is_ok();
+        self.is_at.insert(at.to_owned(), is);
+        is
     }
 
     /// Takes over which directories are there from another look at the same moment.
@@ -390,6 +509,44 @@ impl<'l> Left<'l> {
         there
     }
 
+    /// Whether one of the outputs with these marks can be one of the files, or lead to one. Where it says no, [`Left::has`] finds
+    /// nothing in them that a unit has now.
+    pub fn can_be_among(&self, outputs: &Marks) -> bool {
+        self.marks.meets(outputs)
+    }
+
+    /// These are results of this unit, and nobody knows which one is wanted.
+    pub fn had<'k>(&mut self, unit: &str, results: impl IntoIterator<Item = &'k BTreeMap<String, Kept>>) {
+        let mut before: Option<&BTreeMap<String, Kept>> = None;
+        for outputs in results {
+            // Most of what a result has another one has too, and of the same output nothing else is found.
+            let is_new = |(name, kept): &(&String, &Kept)| {
+                self.can_say(kept, false) && before.and_then(|before| before.get(*name)) != Some(*kept)
+            };
+            let new: Vec<&Kept> = outputs.iter().filter(is_new).map(|(_, kept)| kept).collect();
+            self.has(unit, new, false);
+            before = Some(outputs);
+        }
+    }
+
+    /// This unit had something at the places of these results, and nobody knows any more what it was, nor which one is wanted.
+    pub fn had_something<'k>(&mut self, unit: &str, results: impl IntoIterator<Item = &'k BTreeMap<String, Kept>>) {
+        for kept in results.into_iter().flat_map(BTreeMap::values) {
+            if let Kept::Path(path, content) = kept
+                && (matches!(world::kind_of(content).0, Kind::Tree | Kind::Link) || self.can_be_at(path))
+            {
+                self.has(unit, [&Kept::Path(path.clone(), world::any_of(content))], false);
+            }
+        }
+    }
+
+    /// Whether this output can say something of one of the files. Nearly none can, and a store has millions of them.
+    fn can_say(&self, kept: &Kept, is_now: bool) -> bool {
+        let Kept::Path(path, content) = kept else { return false };
+        let is_plain = content.as_bytes().first().is_some_and(u8::is_ascii_hexdigit);
+        !is_plain || self.letters.contains(letters(content)) || is_now && self.can_be_at(path)
+    }
+
     /// This unit has these outputs now, or, if not `is_now`, one of its results has them.
     pub fn has<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool) {
         self.has_with(unit, outputs, is_now, true);
@@ -404,13 +561,11 @@ impl<'l> Left<'l> {
     fn has_with<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool, is_own: bool) {
         for kept in outputs {
             let Kept::Path(path, content) = kept else { continue };
-            // Nearly all outputs end here, and a store has millions of them.
-            let is_plain = content.as_bytes().first().is_some_and(u8::is_ascii_hexdigit);
-            if is_plain && !self.letters.contains(letters(content)) && !(is_now && self.can_be_at(path)) {
+            if !self.can_say(kept, is_now) {
                 continue;
             }
             let is_dir = world::kind_of(content).0 == Kind::Tree;
-            if !is_dir && !self.can_be(content) && !(is_now && self.can_be_at(path)) {
+            if !is_dir && !self.can_be(content) && !((is_now || world::is_any(content)) && self.can_be_at(path)) {
                 continue;
             }
             let Some(at) = self.places.at(path) else { continue };
@@ -442,8 +597,12 @@ impl<'l> Left<'l> {
 
     /// Whether one of the files can be at this path, by its name.
     fn can_be_at(&self, path: &Below) -> bool {
-        let name = Path::new(&path.path).file_name().map(alike).unwrap_or_default();
-        name.is_empty() || self.names.contains(&name) || self.names.contains("")
+        let name = Path::new(&path.path).file_name().unwrap_or_default();
+        let is_marked = Marks::bit(name).is_none_or(|(word, bit)| self.marks.any || self.marks.names[word] & bit != 0);
+        is_marked && {
+            let name = alike(name);
+            name.is_empty() || self.names.contains(&name) || self.names.contains("")
+        }
     }
 
     /// The path that a result had for each of the files.
@@ -463,7 +622,9 @@ impl<'l> Left<'l> {
             let file = &self.files[no];
             // A link and the text to which it leads can both be what the unit has there.
             let is_other = has.output.is_some_and(|(path, content)| {
-                *content != file.content && matches!(self.world.has(path, content), Ok(false))
+                *content != file.content
+                    && !world::is_any(content)
+                    && matches!(self.world.has(path, content), Ok(false))
             });
             if is_other && has.is_now && file.at.file_name() == at.file_name() {
                 // The same name in the same directory is the same place, by whichever path.
@@ -479,14 +640,15 @@ impl<'l> Left<'l> {
 
     /// Compares what an output leads to with each of the files and with the directories above them, if it is a link.
     fn leads(&mut self, at: &Path, has: &Has) {
-        let mut to = at.to_owned();
+        let (mut to, mut is_link) = (at.to_owned(), false);
         // One of the files can be a link on the way. The system follows no more than these.
         for _ in 0..40 {
             let Ok(next) = fs::read_link(&to) else { break };
+            is_link = true;
             to = to.parent().unwrap_or(&to).join(next);
             self.at_place(&to).into_iter().for_each(|no| self.is_unsure(no, at, has));
         }
-        let Some(to) = at.is_symlink().then(|| fs::canonicalize(at).ok()).flatten() else { return };
+        let Some(to) = is_link.then(|| fs::canonicalize(at).ok()).flatten() else { return };
         self.below(&to).into_iter().for_each(|no| self.is_unsure(no, at, has));
     }
 
@@ -558,6 +720,16 @@ impl<'l> Left<'l> {
         }
     }
 
+    /// Why the file at this path may be somebody's, once each output was compared: nothing where it is nobody's.
+    pub fn why_not_nobodys(&self, at: &Path) -> Option<String> {
+        let Some(no) = self.by_path.get(at) else { return Some("its directory can't be looked at".to_owned()) };
+        match &self.files[*no].is {
+            Whose::Nobodys => None,
+            Whose::Somebodys => Some("a unit has it now".to_owned()),
+            Whose::Unsure(why) => Some(why.clone()),
+        }
+    }
+
     fn shown(&self, at: &Path) -> String {
         at.strip_prefix(self.places.root()).unwrap_or(at).display().to_string()
     }
@@ -570,6 +742,7 @@ impl<'l> Left<'l> {
         let why_of = |file: &Old| match &file.is {
             Whose::Somebodys => None,
             Whose::Unsure(why) => Some(Some(why.clone())),
+            Whose::Nobodys if world::is_any(&file.content) => Some(Some(NOT_KNOWN.to_owned())),
             Whose::Nobodys if lost_an_output => Some(Some("an output went with such a file in this run".to_owned())),
             Whose::Nobodys => Some(self.on_the_way(file, mounts.as_ref())),
         };
@@ -590,7 +763,7 @@ impl<'l> Left<'l> {
             within.dedup();
             found.concerned.extend(within.iter().map(|(unit, _)| unit.clone()));
             let (path, content) = (**whole).clone();
-            let one = Leftover { at: at.clone(), path, content, whole: Some(whole.clone()), within };
+            let one = Leftover { at: at.clone(), path, content, whole: Some(whole.clone()), is_nobodys: true, within };
             for unit in of {
                 found.concerned.insert(unit.clone());
                 found.goes.entry(unit.clone()).or_default().push(one.clone());
@@ -605,7 +778,14 @@ impl<'l> Left<'l> {
             }
             found.concerned.extend(file.within.iter().map(|(unit, _)| unit.clone()));
             let (at, path, content) = (file.at.clone(), file.path.clone(), file.content.clone());
-            let one = Leftover { at, path, content, whole: file.whole.clone(), within: file.within.clone() };
+            let one = Leftover {
+                at,
+                path,
+                content,
+                whole: file.whole.clone(),
+                is_nobodys: matches!(file.is, Whose::Nobodys),
+                within: file.within.clone(),
+            };
             for unit in &file.of {
                 found.concerned.insert(unit.clone());
                 match &why {
@@ -662,5 +842,81 @@ mod tests {
         {
             assert_eq!(unescaped(text.as_bytes()), PathBuf::from(path), "{text}");
         }
+    }
+
+    /// Of each two outputs, the rule on outputs as their files have them says what the rule on read outputs says.
+    #[test]
+    fn the_rule_on_written_outputs_is_the_rule_on_read_ones() {
+        let contents = [world::digest(b"x"), world::digest(b"y"), world::link_content(b"t"), world::link_content(b"u")];
+        let (other, inside) = (Below { place: "p".to_owned(), path: "a".to_owned() }, Below::from("p/a"));
+        let paths = [None, Some(Below::from("a")), Some(Below::from("b")), Some(other), Some(inside)];
+        let all: Vec<Kept> = paths
+            .iter()
+            .flat_map(|path| {
+                contents.iter().map(move |content| match path {
+                    None => Kept::Text(content.clone()),
+                    Some(path) => Kept::Path(path.clone(), content.clone()),
+                })
+            })
+            .collect();
+        // As a file has each: the text of its path.
+        let texts: Vec<Option<std::borrow::Cow<str>>> = all
+            .iter()
+            .map(|kept| match kept {
+                Kept::Text(_) => None,
+                Kept::Path(path, _) => Some(crate::file::written_below(path)),
+            })
+            .collect();
+        let written = |place: usize| -> Written<'_> {
+            let content = match &all[place] {
+                Kept::Text(content) | Kept::Path(_, content) => content.as_str(),
+            };
+            (texts[place].as_deref().map(crate::file::parts), content)
+        };
+        let mut differ = 0;
+        for (one, had) in all.iter().enumerate() {
+            for (other, now) in all.iter().enumerate() {
+                let same = is_same_place(had, now);
+                assert_eq!(same, is_same_place_written(&written(one), &written(other)), "{had:?} {now:?}");
+                differ += usize::from(!same);
+            }
+        }
+        assert!(differ > 0 && differ < all.len() * all.len(), "{differ}");
+    }
+
+    /// Marks say no only where [`Left::has`] finds nothing. Each of these outputs has to do with the file that was left by one thing
+    /// alone, but the last, which has nothing to do with it.
+    #[test]
+    fn marks_leave_out_nothing_that_can_be_a_file_that_was_left() {
+        let root = std::env::temp_dir().join(format!("incremental-marks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let store = Store::open(&root.join("store")).unwrap();
+        let (old, new) = (world::digest(b"old"), world::digest(b"new"));
+        let cases = [
+            ("the name", "a.o", "out/a.o", new.clone(), true),
+            ("the name in upper case", "a.o", "out/A.o", new.clone(), true),
+            ("the content", "a.o", "out/b.o", old.clone(), true),
+            ("a name that can be any", "a.o", "out/\u{e4}.o", new.clone(), true),
+            ("the name of the file, which can be any", "\u{e4}.o", "out/b.o", new.clone(), true),
+            ("a link", "a.o", "way", world::link_content(b"out"), true),
+            ("a directory", "a.o", "out", format!("tree {new}"), true),
+            ("nothing", "a.o", "out/b.o", new.clone(), false),
+        ];
+        for (no, (case, left, output, content, is_something)) in cases.into_iter().enumerate() {
+            let dir = root.join(no.to_string());
+            fs::create_dir_all(dir.join("out")).unwrap();
+            ["a.o", "\u{e4}.o", "b.o"].iter().for_each(|name| fs::write(dir.join("out").join(name), "old").unwrap());
+            std::os::unix::fs::symlink("out", dir.join("way")).unwrap();
+            let below = |path: &str| Below { place: String::new(), path: path.to_owned() };
+            let (world, output) = (World::new(&dir), Kept::Path(below(output), content));
+            let mut all = Left::new(&world, &store);
+            all.add(&dir, &below(&format!("out/{left}")), "one", &old, None);
+            let can_be = all.can_be_among(&Marks::of([&output]));
+            all.has("two", [&output], true);
+            let file = &all.files[0];
+            let is_found = !matches!(file.is, Whose::Nobodys) || !file.within.is_empty() || !all.there.is_empty();
+            assert_eq!((is_found, can_be), (is_something, is_something), "{case}");
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }

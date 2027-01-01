@@ -40,6 +40,8 @@ __asm__(".symver old_glob64, glob64@GLIBC_2.2.5");
 __asm__(".symver old_nftw, nftw@GLIBC_2.2.5");
 __asm__(".symver old_nftw64, nftw64@GLIBC_2.2.5");
 extern char *old_realpath(const char *, char *);
+// The C library has it since 2.43. Before that a program asks the kernel.
+extern int openat2(int, const char *, const struct open_how *, size_t) __attribute__((weak));
 extern int old_posix_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *,
                            char *const[], char *const[]),
     old_posix_spawnp(pid_t *, const char *, const posix_spawn_file_actions_t *, const posix_spawnattr_t *, char *const[],
@@ -67,6 +69,11 @@ static long spawned(int first, int search, const char *path, posix_spawn_file_ac
     int status, answer = way(&child, path, actions, NULL, argv, environ);
     if (!answer) waitpid(child, &status, 0);
     return answer ? (errno = answer, -1) : 0;
+}
+
+static long opened2(int dir, const char *p, int flags, int mode) {
+    struct open_how how = {.flags = flags, .mode = mode};
+    return openat2 ? openat2(dir, p, &how, sizeof how) : syscall(SYS_openat2, dir, p, &how, sizeof how);
 }
 
 // Opens the directory and reads its entries by getdents64, by the function or by syscall().
@@ -115,6 +122,7 @@ int main(int count, char **a) {
     else if (IS("open64")) r = open64(p, flags, 0644);
     else if (IS("openat")) r = openat(here, p, flags, 0644);
     else if (IS("openat64")) r = openat64(here, p, flags, 0644);
+    else if (IS("openat2")) r = opened2(here, p, flags, is_new ? 0644 : 0);
     else if (IS("creat")) r = creat(p, 0644);
     else if (IS("creat64")) r = creat64(p, 0644);
     else if (IS("__open_2")) r = __open_2(p, O_RDONLY);

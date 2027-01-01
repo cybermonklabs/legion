@@ -121,7 +121,8 @@ fn whoever_read_what_a_later_unit_wrote_unsaid_is_decided_again_in_that_run() {
 }
 
 /// What a unit says that it made or wrote is no reason for another round: the order of the units sees to that. Nor is what
-/// came into a directory on the way, or what an output is that was put back.
+/// came into a directory on the way, or what an output is that was put back, or what the plug-in moved aside as it heard that
+/// the output comes back, where the run looked at what was there before.
 #[test]
 fn a_run_in_which_every_unit_says_what_it_wrote_decides_once() {
     let runs = |scratch: &Scratch, name: &str| {
@@ -146,8 +147,128 @@ fn a_run_in_which_every_unit_says_what_it_wrote_decides_once() {
         assert_eq!(rounds, 0, "{source} {text}: {ends:?}");
     }
     fs::remove_file(scratch.path("out/a")).unwrap();
-    let (rounds, ends) = rounds(&scratch, &mut plugin);
-    assert!(rounds == 0 && matches!(ends["a"], End::Restored(_)), "{rounds}: {ends:?}");
+    let (count, ends) = rounds(&scratch, &mut plugin);
+    assert!(count == 0 && matches!(ends["a"], End::Restored(_)), "{count}: {ends:?}");
+    scratch.write("out/a", "somebody's");
+    later();
+    let aside = || fs::rename(scratch.path("out/a"), scratch.path("aside-a")).unwrap();
+    plugin.comes_back = Some(("a".to_owned(), Box::new(aside)));
+    let (count, ends) = rounds(&scratch, &mut plugin);
+    assert!(count == 0 && matches!(ends["a"], End::Restored(_)), "{count}: {ends:?}");
+    assert_eq!(scratch.read("aside-a"), "somebody's");
+}
+
+/// A project in which `maker` makes two files in one directory, and `reader` asks this about it, before `maker` or after it.
+/// `writer` comes last, and does this as soon as its source says "two", and says nothing of it.
+fn two_in_one_directory(
+    scratch: &Scratch,
+    question: &Question,
+    reads_first: bool,
+    unsaid: &dyn Fn(),
+    mut then: impl FnMut(&mut Closures),
+) {
+    ["maker.src", "writer.src"].iter().for_each(|name| scratch.write(name, "one"));
+    let run = |unit: &str| {
+        if unit == "reader" {
+            return asks(scratch, unit, question);
+        }
+        if unit == "writer" {
+            if scratch.read("writer.src") == "two" {
+                unsaid();
+            }
+            return asks(scratch, unit, &file("writer.src"));
+        }
+        let source = file("maker.src");
+        let got = World::new(scratch.path("")).answer(&source).unwrap();
+        ["made/deep/one", "made/deep/two"].into_iter().fold(done(unit, vec![Asked::Got(source, got)]), |ran, path| {
+            scratch.write(path, path);
+            with_path(ran, path, path)
+        })
+    };
+    let units = if reads_first {
+        vec![unit("reader"), needs("maker", &["reader"]), needs("writer", &["maker"])]
+    } else {
+        vec![unit("maker"), needs("reader", &["maker"]), needs("writer", &["reader"])]
+    };
+    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    looks_back(scratch, &mut plugin);
+    later();
+    then(&mut plugin);
+}
+
+/// What `reader` asks about the directory in which the two files are, beside them.
+fn beside_them() -> [(&'static str, Question); 3] {
+    let two = vec!["one".into(), "two".into()];
+    [
+        ("a file", file("made/deep/mine")),
+        ("the other entries", Question::OthersIn("made/deep".into(), two)),
+        ("the entries", Question::Dir("made/deep".into())),
+    ]
+}
+
+/// The engine looks at the way of each output as it puts it back. Where the directory was not there yet, or got another output
+/// before, that look shows nobody else's write.
+#[test]
+fn what_the_run_itself_puts_back_is_no_news_to_it() {
+    for (name, question) in beside_them() {
+        for gone in ["made", "made/deep/one", "made/deep/two"] {
+            for reads_first in [false, true] {
+                // The list of all that is there changes by what comes back, and that is another matter.
+                if reads_first && matches!(question, Question::Dir(_)) {
+                    continue;
+                }
+                let scratch = Scratch::new();
+                two_in_one_directory(&scratch, &question, reads_first, &|| (), |plugin| {
+                    let gone_at = scratch.path(gone);
+                    if gone == "made" {
+                        fs::remove_dir_all(gone_at).unwrap()
+                    } else {
+                        fs::remove_file(gone_at).unwrap()
+                    }
+                    later();
+                    let (count, ends) = rounds(&scratch, plugin);
+                    let what = format!("{name}, {gone} gone, read first {reads_first}: {count} {ends:?}");
+                    assert!(matches!(ends["maker"], End::Restored(_)) && ends["reader"] == KEPT, "{what}");
+                    assert_eq!(count, 0, "{what}");
+                });
+            }
+        }
+    }
+}
+
+/// But what somebody else does there in that run is found, also where the run put outputs back at the same place: a file that
+/// comes into the directory that the run made, and one that goes from a directory that was there.
+#[test]
+fn what_somebody_else_does_where_the_run_puts_something_back_is_found() {
+    for (name, question) in beside_them() {
+        for comes in [true, false] {
+            for reads_first in [false, true] {
+                let scratch = Scratch::new();
+                let mine = scratch.path("made/deep/mine");
+                if !comes {
+                    scratch.write("made/deep/mine", "mine");
+                }
+                let unsaid = || if comes { fs::write(&mine, "mine").unwrap() } else { fs::remove_file(&mine).unwrap() };
+                two_in_one_directory(&scratch, &question, reads_first, &unsaid, |plugin| {
+                    if comes {
+                        fs::remove_dir_all(scratch.path("made")).unwrap();
+                    } else {
+                        ["one", "two"]
+                            .iter()
+                            .for_each(|one| fs::remove_file(scratch.path("made/deep").join(one)).unwrap());
+                    }
+                    scratch.write("writer.src", "two");
+                    later();
+                    let (count, ends) = rounds(&scratch, plugin);
+                    let what = format!("{name}, comes {comes}, read first {reads_first}: {count} {ends:?}");
+                    assert!(matches!(ends["maker"], End::Restored(_)), "{what}");
+                    let now = World::new(scratch.path("")).answer(&question).unwrap();
+                    assert_eq!(scratch.read("out/reader"), format!("{now:?}"), "{what}");
+                    assert!(count == 1 || reads_first && matches!(question, Question::Dir(_)), "{what}");
+                });
+            }
+        }
+    }
 }
 
 /// A host that does not ask for it gets one round, and the next run decides with nothing else changed: right one run late, and
@@ -397,25 +518,17 @@ fn who_writes_over_an_output_that_was_just_put_back_is_found_in_that_run() {
     }
 }
 
-/// What a plug-in or somebody else does while the outputs of a unit come back.
-type Does<'a> = &'a dyn Fn(&Scratch, &str);
-
-/// `a` and `b` each have a file in `made/of`, which is gone, and the plug-in writes another file beside it as it comes back.
-/// `reads` was decided before that, and found `made/of/more` not there. `first` is done as the outputs of a unit are about to come
-/// back, before the plug-in is asked what it writes. Gives how often all was decided once more, and how each unit ended.
-fn writes_beside(names: bool, first: Does<'_>) -> (Scratch, usize, BTreeMap<String, End>) {
+/// `a` and `b` each have a file in `made/of`, which is gone and comes back. `first` is done as the outputs of a unit are about to
+/// come back. Gives how often all was decided once more, and how each unit ended.
+fn come_back(first: &dyn Fn(&Scratch, &str)) -> (Scratch, usize, BTreeMap<String, End>) {
     let scratch = Scratch::new();
     ["a.src", "b.src"].iter().for_each(|name| scratch.write(name, "0"));
     let run = |name: &str| {
-        if name == "reads" {
-            return asks(&scratch, name, &file("made/of/more"));
-        }
         let ran = asks(&scratch, name, &file(&format!("{name}.src")));
         scratch.write(&format!("made/of/{name}"), "made");
         with_path(ran, "made", &format!("made/of/{name}"))
     };
-    let units = vec![unit("reads"), needs("a", &["reads"]), needs("b", &["a"])];
-    let mut plugin = Closures::new(units, |_, asked| yes(asked), run);
+    let mut plugin = Closures::new(vec![unit("a"), needs("b", &["a"])], |_, asked| yes(asked), run);
     looks_back(&scratch, &mut plugin);
     later();
     looks_back(&scratch, &mut plugin);
@@ -425,49 +538,9 @@ fn writes_beside(names: bool, first: Does<'_>) -> (Scratch, usize, BTreeMap<Stri
         first(&scratch, name);
         vec![PutAnswer::Put; puts.len()]
     }));
-    plugin.comes_back = Some(Box::new(|name| scratch.write(&format!("made/of/{name}.beside"), "beside")));
-    if names {
-        let beside = |name: &str| (name.to_owned(), vec![scratch.path(&format!("made/of/{name}.beside"))]);
-        plugin.beside = ["a", "b"].map(beside).into();
-    }
     let (rounds, ends) = rounds(&scratch, &mut plugin);
     drop(plugin);
     (scratch, rounds, ends)
-}
-
-/// What the plug-in writes as outputs come back, and says before, is no write of somebody else, and nor is the directory that is
-/// made for it. Where it does not say so, nobody can tell, and all is decided once more.
-#[test]
-fn what_the_plug_in_says_that_it_writes_beside_an_output_starts_no_other_round() {
-    for (names, expected) in [(true, 0), (false, 1)] {
-        let (scratch, rounds, ends) = writes_beside(names, &|_, _| ());
-        assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Restored(_))), "{names}: {ends:?}");
-        assert_eq!((rounds, &ends["reads"]), (expected, &KEPT), "{names}: {ends:?}");
-        assert_eq!(scratch.read("made/of/b.beside"), "beside");
-    }
-}
-
-/// Only the named file is the plug-in's. Who makes the directory before it does, or writes into it in between, is found.
-#[test]
-fn what_somebody_else_writes_where_the_plug_in_writes_beside_an_output_is_found_in_that_run() {
-    let makes = |scratch: &Scratch, name: &str| {
-        if name == "a" {
-            fs::create_dir_all(scratch.path("made/of")).unwrap();
-            later();
-        }
-    };
-    let writes = |scratch: &Scratch, name: &str| {
-        if name == "b" {
-            scratch.write("made/of/more", "somebody's");
-            later();
-        }
-    };
-    let (_, rounds, ends) = writes_beside(true, &makes);
-    assert_eq!(rounds, 1, "who makes the directory first: {ends:?}");
-    let (scratch, rounds, ends) = writes_beside(true, &writes);
-    assert_eq!(rounds, 1, "who writes a file into it: {ends:?}");
-    let now = World::new(scratch.path("")).answer(&file("made/of/more")).unwrap();
-    assert_eq!(scratch.read("out/reads"), format!("{now:?}"), "the unit that had read there ran again: {ends:?}");
 }
 
 /// Who writes into an output right after it came back is found by the time of its content, also in the same tick of the clock and
@@ -476,7 +549,7 @@ fn what_somebody_else_writes_where_the_plug_in_writes_beside_an_output_is_found_
 #[test]
 fn who_writes_into_an_output_right_after_it_came_back_is_found() {
     for turn in 0..20 {
-        let (scratch, rounds, ends) = writes_beside(true, &|scratch, name| {
+        let (scratch, rounds, ends) = come_back(&|scratch, name| {
             if name == "b" {
                 fs::write(scratch.path("made/of/a"), "over").unwrap();
             }
@@ -484,7 +557,9 @@ fn who_writes_into_an_output_right_after_it_came_back_is_found() {
         assert!(rounds > 0 || matches!(ends["a"], End::Ran(..)), "{turn}: {ends:?}");
         assert_eq!(scratch.read("made/of/a"), "made", "{turn}: {ends:?}");
     }
-    let (scratch, ..) = writes_beside(true, &|_, _| ());
+    let (scratch, rounds, ends) = come_back(&|_, _| ());
+    assert!(["a", "b"].iter().all(|name| matches!(ends[*name], End::Restored(_))), "{ends:?}");
+    assert_eq!(rounds, 0, "{ends:?}");
     let stamps = scratch.store().stamps().unwrap();
     for name in ["a", "b"] {
         let path = scratch.path(&format!("made/of/{name}"));
@@ -1495,5 +1570,239 @@ fn of_a_unit_that_failed_no_run_says_that_what_it_sees_in_part_changed() {
         assert_eq!(said_of(NAME), wanted, "{when}: {ends:?}");
         looks_back(&scratch, &mut plugin);
         assert_eq!(said_of(NAME), Vec::<String>::new(), "{when}");
+    }
+}
+
+/// Takes what the engine said of putting back `owner`, whose name no other test has.
+fn put_back_lines(owner: &str) -> Vec<String> {
+    said_of(owner);
+    let begin = format!("{owner} is put back");
+    SAID.lock().unwrap().extract_if(.., |line| line.starts_with(&begin)).collect()
+}
+
+/// Takes what the engine said of starting `owner` again, or of keeping nothing of it, whose name no other test has.
+fn again_lines(owner: &str) -> Vec<String> {
+    said_of(owner);
+    let begin = [format!("{owner} runs again"), format!("{owner} keeps no result")];
+    SAID.lock().unwrap().extract_if(.., |line| begin.iter().any(|one| line.starts_with(one))).collect()
+}
+
+/// The owner and the writer start together, and the writer writes over the owner's output after the owner wrote it and before
+/// the engine hears the owner's end: what the engine reads of that output at that end is the writer's, whether the writer's end
+/// comes after it or before it. That record is not used, and nothing is put back from it: the owner starts again in that run
+/// once the writer has ended, with one line that names both. Its output then holds its own result, and the next run keeps both.
+#[test]
+fn an_output_that_another_unit_wrote_over_while_its_owner_ran_is_made_again_in_that_run() {
+    for (case, writer_ends_first) in [("its end first", false), ("the writer's end first", true)] {
+        let owner = format!("owner of what is written over while it runs, {case}");
+        let writer = format!("writes over it while the owner runs, {case}");
+        again_lines(&owner);
+        put_back_lines(&owner);
+        let scratch = Scratch::new();
+        [&owner, &writer].iter().for_each(|name| scratch.write(&format!("{name}.src"), "0"));
+        let (ran, made) = (RefCell::new(Vec::new()), RefCell::new(None));
+        let at = format!("out/{owner}");
+        let run = |name: &str| {
+            ran.borrow_mut().push(name.to_owned());
+            let mut done = asks(&scratch, name, &file(&format!("{name}.src")));
+            if name == owner {
+                made.borrow_mut().get_or_insert_with(|| scratch.read(&at));
+            } else {
+                scratch.write(&at, "by the writer");
+                done.touched.push(Below { place: String::new(), path: at.clone() });
+            }
+            done
+        };
+        let mut plugin = Closures::new(vec![unit(&owner), unit(&writer)], |_, asked| yes(asked), run);
+        // Two requests at a time, as Pivot with two workers: both start before the engine hears any end
+        plugin.takes = 2;
+        if writer_ends_first {
+            plugin.slowest = Some(owner.clone());
+        }
+        let ends = scratch.drive(&mut plugin);
+        let made = made.borrow().clone().unwrap();
+        assert_eq!(
+            ran.borrow()[..2],
+            [owner.clone(), writer.clone()],
+            "{case}: the scene needs the owner to run first"
+        );
+        assert_eq!(scratch.read(&at), made, "{case}: {ends:?}");
+        assert_eq!(ran.take(), [owner.clone(), writer.clone(), owner.clone()], "{case}: {ends:?}");
+        let line = format!("{owner} runs again: {writer} wrote {at}, which is an output of {owner}, while {owner} ran");
+        assert_eq!(again_lines(&owner), vec![line], "{case}: {ends:?}");
+        assert_eq!(put_back_lines(&owner), Vec::<String>::new(), "{case}");
+        let ends = scratch.drive(&mut plugin);
+        assert!(ends.values().all(|end| *end == KEPT), "{case}: {ends:?}");
+        assert_eq!((ran.take(), scratch.read(&at)), (Vec::new(), made), "{case}");
+    }
+}
+
+/// The writer makes the directory in which the owner's output lies while the owner runs, as the first of several Pivot stages
+/// that write into a directory that is not there yet makes it for all. A directory that it only made held nothing before, so
+/// it wrote over nothing below it: each starts once, whichever end the engine hears first, and nothing is said. The same holds
+/// for directories made one in the other. A directory that it renamed there, or a file below one that it made, is a write over
+/// the owner's output: the owner starts again in that run, as for any other write.
+#[test]
+fn a_directory_that_another_unit_only_made_while_the_owner_ran_is_no_write_over_its_output() {
+    // What the writer does there, the paths that it says, those that it only made, and where the owner's output is.
+    type Form = (&'static str, fn(&Scratch, &str), &'static [&'static str], &'static [&'static str], &'static str);
+    let new = |path: &str| Below { place: String::new(), path: path.to_owned() };
+    let forms: [Form; 4] = [
+        ("made", |scratch, _| fs::create_dir(scratch.path("new")).unwrap(), &["new"], &["new"], "new"),
+        (
+            "made in each other",
+            |scratch, _| fs::create_dir_all(scratch.path("a/b/c")).unwrap(),
+            &["a", "a/b", "a/b/c"],
+            &["a", "a/b", "a/b/c"],
+            "a/b/c",
+        ),
+        (
+            "renamed",
+            |scratch, owner| {
+                scratch.write(&format!(".t/{owner}"), "by the writer");
+                fs::rename(scratch.path(".t"), scratch.path("new")).unwrap();
+            },
+            &[".t", "new"],
+            &[],
+            "new",
+        ),
+        (
+            "made, and wrote below",
+            |scratch, owner| scratch.write(&format!("new/{owner}"), "by the writer"),
+            &["new", "new/{owner}"],
+            &["new"],
+            "new",
+        ),
+    ];
+    for (form, does, says, only_made, folder) in forms {
+        for (case, writer_ends_first) in [("its end first", false), ("the writer's end first", true)] {
+            let owner = format!("owner in a folder that another one makes, {form}, {case}");
+            let writer = format!("makes the folder of another one's output, {form}, {case}");
+            again_lines(&owner);
+            put_back_lines(&owner);
+            let scratch = Scratch::new();
+            [&owner, &writer].iter().for_each(|name| scratch.write(&format!("{name}.src"), "0"));
+            let ran = RefCell::new(Vec::new());
+            let at = format!("{folder}/{owner}");
+            let run = |name: &str| {
+                ran.borrow_mut().push(name.to_owned());
+                let question = file(&format!("{name}.src"));
+                if name == owner {
+                    let got = World::new(scratch.path("")).answer(&question).unwrap();
+                    scratch.write(&at, "by the owner");
+                    return with_path(done(name, vec![Asked::Got(question, got)]), "text", &at);
+                }
+                does(&scratch, &owner);
+                let mut done = asks(&scratch, name, &question);
+                done.touched = says.iter().map(|path| new(path.replace("{owner}", &owner).as_str())).collect();
+                done.only_made = only_made.iter().copied().map(new).collect();
+                done
+            };
+            let mut plugin = Closures::new(vec![unit(&writer), unit(&owner)], |_, asked| yes(asked), run);
+            // Two requests at a time, as Pivot with two workers: both start before the engine hears any end
+            plugin.takes = 2;
+            plugin.slowest = Some(if writer_ends_first { owner.clone() } else { writer.clone() });
+            let ends = scratch.drive(&mut plugin);
+            let what = format!("{form}, {case}: {ends:?}");
+            assert_eq!(ran.borrow()[..2], [writer.clone(), owner.clone()], "{what}: the scene needs the writer first");
+            assert_eq!(scratch.read(&at), "by the owner", "{what}");
+            if only_made.len() == says.len() {
+                assert_eq!(ran.take(), [writer.clone(), owner.clone()], "{what}");
+                assert_eq!(again_lines(&owner), Vec::<String>::new(), "{what}");
+            } else {
+                let path = says.iter().map(|path| path.replace("{owner}", &owner)).rfind(|path| path != ".t").unwrap();
+                assert_eq!(ran.take(), [writer.clone(), owner.clone(), owner.clone()], "{what}");
+                let line = format!(
+                    "{owner} runs again: {writer} wrote {path}, which is an output of {owner}, while {owner} ran"
+                );
+                assert_eq!(again_lines(&owner), vec![line], "{what}");
+            }
+            assert_eq!(put_back_lines(&owner), Vec::<String>::new(), "{what}");
+            let ends = scratch.drive(&mut plugin);
+            assert!(ends.values().all(|end| *end == KEPT), "{form}, {case}: {ends:?}");
+            assert_eq!((ran.take(), scratch.read(&at)), (Vec::new(), "by the owner".to_owned()), "{form}, {case}");
+        }
+    }
+}
+
+/// The writer says that it wrote over the output of the owner, which was kept before the writer ended, and declares nothing
+/// there itself. The owner is put back in that run, with one line, and the next run keeps both.
+#[test]
+fn an_output_that_another_unit_says_it_wrote_over_is_put_back_in_that_run() {
+    const OWNER: &str = "owner of what is written over once";
+    const WRITER: &str = "writes over it once";
+    put_back_lines(OWNER);
+    let scratch = Scratch::new();
+    [format!("{OWNER}.src"), format!("{WRITER}.src")].iter().for_each(|name| scratch.write(name, "0"));
+    let starts = Cell::new(0);
+    let run = |name: &str| {
+        let mut ran = asks(&scratch, name, &file(&format!("{name}.src")));
+        if name == WRITER {
+            starts.set(starts.get() + 1);
+            if scratch.read(&format!("{WRITER}.src")) == "1" {
+                scratch.write(&format!("out/{OWNER}"), "over it");
+                ran.touched.push(Below { place: String::new(), path: format!("out/{OWNER}") });
+            }
+        }
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(OWNER), needs(WRITER, &[OWNER])], |_, asked| yes(asked), run);
+    scratch.drive(&mut plugin);
+    let made = scratch.read(&format!("out/{OWNER}"));
+    assert_eq!(put_back_lines(OWNER), Vec::<String>::new());
+    scratch.write(&format!("{WRITER}.src"), "1");
+    later();
+    starts.set(0);
+    let ends = scratch.drive(&mut plugin);
+    assert_eq!(scratch.read(&format!("out/{OWNER}")), made, "{ends:?}");
+    assert_eq!(starts.get(), 1, "{ends:?}");
+    let line = format!("{OWNER} is put back: {WRITER} wrote out/{OWNER}, which is an output of {OWNER}");
+    assert_eq!(put_back_lines(OWNER), vec![line], "{ends:?}");
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends.values().all(|end| *end == KEPT), "{ends:?}");
+    assert_eq!(scratch.read(&format!("out/{OWNER}")), made);
+}
+
+/// The writer writes over the output of the owner and then reads what it wrote there, so each put-back changes what it read and
+/// it starts again. Each run ends, the owner's output holds the owner's result at its end, the writer starts twice at most in a
+/// run, and the second put-back says that nothing starts again for the owner.
+#[test]
+fn two_units_that_write_one_file_by_turns_end_each_run_with_the_owners_result() {
+    const OWNER: &str = "owner of what is written by turns";
+    const WRITER: &str = "writes over it by turns";
+    put_back_lines(OWNER);
+    let scratch = Scratch::new();
+    scratch.write(&format!("{OWNER}.src"), "0");
+    let starts = Cell::new(0);
+    let run = |name: &str| {
+        if name == OWNER {
+            return asks(&scratch, name, &file(&format!("{name}.src")));
+        }
+        starts.set(starts.get() + 1);
+        assert!(starts.get() < 20, "the run does not end");
+        let at = format!("out/{OWNER}");
+        scratch.write(&at, &format!("by the writer, {}", starts.get()));
+        let mut ran = asks(&scratch, name, &file(&at));
+        ran.touched.push(Below { place: String::new(), path: at });
+        ran
+    };
+    let mut plugin = Closures::new(vec![unit(OWNER), needs(WRITER, &[OWNER])], |_, asked| yes(asked), run);
+    let mut made = None;
+    for turn in 1..4 {
+        starts.set(0);
+        let ends = scratch.drive(&mut plugin);
+        let now = scratch.read(&format!("out/{OWNER}"));
+        assert!(!now.starts_with("by the writer"), "turn {turn}: the owner's output holds {now:?}: {ends:?}");
+        let first = made.get_or_insert_with(|| now.clone()).clone();
+        assert_eq!(first, now, "turn {turn}");
+        assert!((1..=2).contains(&starts.get()), "turn {turn}: the writer started {} times: {ends:?}", starts.get());
+        let lines = put_back_lines(OWNER);
+        assert!(!lines.is_empty(), "turn {turn}: no line: {ends:?}");
+        if starts.get() == 2 {
+            assert!(
+                lines.last().unwrap().contains("nothing starts again for it in this run"),
+                "turn {turn}: {lines:?}"
+            );
+        }
     }
 }

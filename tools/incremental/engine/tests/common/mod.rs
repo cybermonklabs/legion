@@ -10,17 +10,19 @@ use incremental::message::{
     Answer, Asked, Asker, Claim, Complete, Do, Ended, Full, Given, Group, Handed, Observer, Output, PutAnswer,
     Question, Ran, ToPut, Two, Unit, Use, Why,
 };
-use incremental::plugin::{Event, Plugin, StartsLater, WithoutRun};
+use incremental::plugin::{Event, OutOfDate, OwnName, Plugin, StartsLater, WithoutRun};
 use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -40,19 +42,70 @@ pub fn engine_program() -> Command {
     program(env!("CARGO_BIN_EXE_incremental-engine"))
 }
 
+/// The first bytes of a file, mapped for reading and writing, and the file where it is open beside that.
+#[cfg(target_os = "linux")]
+pub struct Map(*mut u8, Option<fs::File>);
+
+#[cfg(target_os = "linux")]
+pub const PAGE: usize = 4096;
+
+#[cfg(target_os = "linux")]
+impl Map {
+    /// The file itself is closed. A layered file system does not count such a map where it says who has the file open.
+    pub fn new(path: &Path) -> Self {
+        let mut map = Self::held(path);
+        map.1 = None;
+        map
+    }
+
+    pub fn held(path: &Path) -> Self {
+        let file = fs::File::options().read(true).write(true).open(path).unwrap();
+        let rights = libc::PROT_READ | libc::PROT_WRITE;
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), PAGE, rights, libc::MAP_SHARED, std::os::fd::AsRawFd::as_raw_fd(&file), 0)
+        };
+        assert_ne!(at, libc::MAP_FAILED);
+        Self(at.cast(), Some(file))
+    }
+
+    pub fn put(&self, letter: u8) {
+        unsafe { self.0.write_volatile(letter) };
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { libc::munmap(self.0.cast(), PAGE) };
+    }
+}
+
+/// The time of the last change of a file.
+pub fn time(path: &Path) -> (i64, i64) {
+    let there = fs::metadata(path).unwrap();
+    (std::os::unix::fs::MetadataExt::ctime(&there), std::os::unix::fs::MetadataExt::ctime_nsec(&there))
+}
+
 pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = std::env::temp_dir().join(name);
-        fs::create_dir_all(dir.join("project")).unwrap();
-        Self(dir)
+        Self::in_dir(&std::env::temp_dir())
     }
 
-    /// The one that another process left there, which goes with this one.
-    pub fn at(dir: PathBuf) -> Self {
+    /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
+    /// moment, and the next change moves the time of the file then.
+    pub fn in_memory() -> Self {
+        let memory = Path::new("/dev/shm");
+        if memory.is_dir() { Self::in_dir(memory) } else { Self::new() }
+    }
+
+    /// A scratch directory in this one, in place of the system's directory for temporary files.
+    pub fn in_dir(parent: &Path) -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let dir = parent.join(name);
+        fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }
 
@@ -64,6 +117,11 @@ impl Scratch {
     /// The directory that holds the project and the store.
     pub fn dir(&self) -> &Path {
         &self.0
+    }
+
+    /// The one that another process left there, which goes with this one.
+    pub fn at(dir: PathBuf) -> Self {
+        Self(dir)
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
@@ -118,14 +176,20 @@ type RunWith<'a> = Box<dyn FnMut(&str) -> Ran + 'a>;
 type DiffersWith<'a> = Box<dyn FnMut(&Two) -> Option<Vec<Group>> + 'a>;
 type ClaimWith<'a> = Box<dyn FnMut(&str, Use) -> Claim + 'a>;
 type PutWith<'a> = Box<dyn FnMut(&str, &[ToPut]) -> Vec<PutAnswer> + 'a>;
-type ComesBack<'a> = Box<dyn FnMut(&str) + 'a>;
 
 /// A unit, its output, what lies there once it is put back, what the file has in it where it is one, and how many questions
 /// came before.
 pub type PutBack = (String, String, Vec<(PathBuf, Entry)>, Option<String>, usize);
 
 /// What a plug-in does with the units that the next run starts.
+pub type GoneWith<'a> = Box<dyn FnMut(&BTreeSet<String>) -> BTreeSet<String> + 'a>;
 pub type HearsLater<'a> = Box<dyn FnMut(&[StartsLater]) -> Result<bool> + 'a>;
+
+/// What a plug-in does with a unit of whose files the engine needs none any more.
+pub type HearsTaken<'a> = Box<dyn FnMut(&str) + 'a>;
+
+/// What a plug-in does with the results that may be out of date.
+pub type HearsOutOfDate<'a> = Box<dyn FnMut(&[OutOfDate]) -> Result<bool> + 'a>;
 
 /// Each unit may be kept and nothing is known of it before, except where `answer` says something else than `null`.
 pub struct Closures<'a> {
@@ -161,14 +225,24 @@ pub struct Closures<'a> {
     pub refuses: Option<&'static str>,
     /// Whether its runs replace an output that can't be read ([`Plugin::replaces_unread`]).
     pub replaces_unread: bool,
+    /// The units that it leaves to another run ([`Plugin::leaves`]).
+    pub leaves: Vec<&'static str>,
     /// What it read before the engine asked anything, and since when.
     pub loaded: Option<(Instant, SystemTime, Vec<Question>)>,
     /// What it says when units are claimed, where it knows of other runs. It says [`Claim::Mine`] else.
     pub claim: Option<ClaimWith<'a>>,
     /// Each unit that the engine claimed or let go, in turn.
-    pub claims: RefCell<Vec<String>>,
+    pub claims: Rc<RefCell<Vec<String>>>,
     /// What it does with the units that the next run starts ([`Plugin::starts_next_run`]). Without it, the engine says a line.
     pub hears_later: Option<HearsLater<'a>>,
+    /// Which units it says are gone, where it says that ([`Plugin::gone`]).
+    pub gone: Option<GoneWith<'a>>,
+    /// The same for the results that may be out of date ([`Plugin::out_of_date`]).
+    pub hears_out_of_date: Option<HearsOutOfDate<'a>>,
+    /// What it does with a unit whose files the engine needs no more ([`Plugin::taken`]).
+    pub hears_taken: Option<HearsTaken<'a>>,
+    /// The units of each request of which the engine did not say that yet.
+    pub not_taken: BTreeMap<u64, Vec<String>>,
     /// Each unit that ended without a run, with how many requests to run units came before the engine said so.
     pub without_run: RefCell<Vec<(usize, WithoutRun)>>,
     /// What [`Plugin::foresees`] said, in turn.
@@ -179,10 +253,11 @@ pub struct Closures<'a> {
     pub puts_asked: RefCell<Vec<(String, Vec<String>)>>,
     /// Each unit that [`Plugin::outputs_come_back`] named, in turn.
     pub come_back: RefCell<Vec<String>>,
-    /// What it does when the outputs of a unit come back.
-    pub comes_back: Option<ComesBack<'a>>,
-    /// The files that it says it writes then ([`Plugin::writes_beside`]).
-    pub beside: BTreeMap<String, Vec<PathBuf>>,
+    /// What somebody does as [`Plugin::outputs_come_back`] names this unit, once: after the plug-in said that the outputs may be put
+    /// back, and before the first of them is written.
+    pub comes_back: Option<(String, Box<dyn FnOnce() + 'a>)>,
+    /// Each list of names that the store made itself, which [`Plugin::named`] heard, in turn.
+    pub named: RefCell<Vec<Vec<OwnName>>>,
     /// Where it takes the times of the file systems of the outputs when a unit ended, which the engine gives.
     clock: Option<Clock>,
     /// How many requests it takes at a time.
@@ -197,6 +272,40 @@ pub struct Closures<'a> {
     pub endless: Vec<String>,
     events: VecDeque<Event>,
     last: VecDeque<Event>,
+    /// What it hears and checks, beside its version.
+    pub abilities: Vec<incremental::ability::Ability>,
+    /// The units that run for a while: each request with one of them ends later, and each of its units runs at that end.
+    pub lasts: BTreeMap<String, Lasts>,
+    /// The units of each such request that ended at its time, though it waited for others to start.
+    pub timed_out: RefCell<Vec<String>>,
+    running: Vec<Running>,
+}
+
+/// How long a unit runs ([`Closures::lasts`]).
+#[derive(Clone, Default)]
+pub struct Lasts {
+    /// How long it runs at most.
+    pub time: Duration,
+    /// The units for which it waits in its own code: it ends as soon as each of them started after it.
+    pub waits_for: Vec<String>,
+}
+
+/// A request that runs for a while.
+struct Running {
+    id: u64,
+    units: Vec<Do>,
+    since: Instant,
+    until: Instant,
+    /// The units for which it still waits ([`Lasts::waits_for`]).
+    waits_for: BTreeSet<String>,
+    did_wait: bool,
+}
+
+impl Running {
+    /// When it ends.
+    fn due(&self) -> Instant {
+        if self.did_wait && self.waits_for.is_empty() { self.since } else { self.until }
+    }
 }
 
 impl<'a> Closures<'a> {
@@ -224,17 +333,22 @@ impl<'a> Closures<'a> {
             begin: None,
             refuses: None,
             replaces_unread: false,
+            leaves: Vec::new(),
             loaded: None,
             claim: None,
-            claims: RefCell::default(),
+            claims: Rc::default(),
             hears_later: None,
+            gone: None,
+            hears_out_of_date: None,
+            hears_taken: None,
+            not_taken: BTreeMap::new(),
             without_run: RefCell::default(),
             foreseen: Vec::new(),
             before_put: None,
             puts_asked: RefCell::default(),
             come_back: RefCell::default(),
             comes_back: None,
-            beside: BTreeMap::new(),
+            named: RefCell::default(),
             clock: None,
             takes: 1,
             slowest: None,
@@ -243,6 +357,31 @@ impl<'a> Closures<'a> {
             asked_by_slowest: None,
             events: VecDeque::new(),
             last: VecDeque::new(),
+            abilities: Vec::new(),
+            lasts: BTreeMap::new(),
+            timed_out: RefCell::default(),
+            running: Vec::new(),
+        }
+    }
+
+    /// Ends each request that runs for a while and whose time came: its units run now, and their records say how long
+    /// they took.
+    fn end_due(&mut self) {
+        let now = Instant::now();
+        let (due, running): (Vec<Running>, Vec<Running>) =
+            std::mem::take(&mut self.running).into_iter().partition(|one| one.due() <= now);
+        self.running = running;
+        for one in due {
+            if !one.waits_for.is_empty() {
+                self.timed_out.borrow_mut().extend(one.units.iter().map(|unit| unit.unit.clone()));
+            }
+            for unit in &one.units {
+                let mut ran = (self.run)(&unit.unit);
+                ran.took_ms = u64::try_from(one.since.elapsed().as_millis()).unwrap_or(u64::MAX);
+                self.ends(&mut ran);
+                self.events.push_back(Event::Ran(ran));
+            }
+            self.events.push_back(Event::Done(one.id));
         }
     }
 
@@ -282,6 +421,10 @@ impl Plugin for Closures<'_> {
         self.version
     }
 
+    fn abilities(&self) -> Vec<incremental::ability::Ability> {
+        self.abilities.clone()
+    }
+
     fn takes(&self) -> usize {
         self.takes
     }
@@ -296,6 +439,10 @@ impl Plugin for Closures<'_> {
 
     fn replaces_unread(&self) -> bool {
         self.replaces_unread
+    }
+
+    fn leaves(&mut self, unit: &str) -> Result<bool> {
+        Ok(self.leaves.contains(&unit))
     }
 
     fn loaded(&self) -> Option<(Instant, SystemTime, Vec<Question>)> {
@@ -335,6 +482,22 @@ impl Plugin for Closures<'_> {
 
     fn start(&mut self, id: u64, units: Vec<Do>) -> Result<()> {
         self.started.borrow_mut().push(units.clone());
+        self.not_taken.insert(id, units.iter().map(|one| one.unit.clone()).collect());
+        for running in &mut self.running {
+            for one in &units {
+                running.waits_for.remove(&one.unit);
+            }
+        }
+        let lasts: Vec<&Lasts> = units.iter().filter_map(|one| self.lasts.get(&one.unit)).collect();
+        if !lasts.is_empty() {
+            assert!(self.shared.is_empty(), "a request that runs for a while shares nothing here");
+            let time = lasts.iter().map(|lasts| lasts.time).max().unwrap_or_default();
+            let waits_for: BTreeSet<String> = lasts.iter().flat_map(|lasts| lasts.waits_for.iter().cloned()).collect();
+            let since = Instant::now();
+            let did_wait = !waits_for.is_empty();
+            self.running.push(Running { id, units, since, until: since + time, waits_for, did_wait });
+            return Ok(());
+        }
         let shared = format!("process {}", self.started.borrow().len());
         let world = self.root.clone().map(World::new);
         let got = |one: &Asked| match (one, &world) {
@@ -372,8 +535,28 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
+    fn taken(&mut self, requests: &[u64]) -> Result<()> {
+        for id in requests {
+            let units = self.not_taken.remove(id).expect("a request that it got, and only once");
+            if let Some(hears) = &mut self.hears_taken {
+                units.iter().for_each(|unit| hears(unit));
+            }
+        }
+        Ok(())
+    }
+
     fn event(&mut self, until: Option<Instant>) -> Result<Option<Event>> {
+        self.end_due();
         let event = self.events.pop_front();
+        if event.is_none()
+            && let Some(next) = self.running.iter().map(Running::due).min()
+        {
+            // It waits for the end of a request that runs, as a plug-in does, but not past the time that the engine gave.
+            let to = until.map_or(next, |until| until.min(next));
+            std::thread::sleep(to.saturating_duration_since(Instant::now()));
+            self.end_due();
+            return Ok(self.events.pop_front());
+        }
         if event.is_some() || until.is_some() {
             return Ok(event);
         }
@@ -416,8 +599,18 @@ impl Plugin for Closures<'_> {
         Ok(())
     }
 
+    fn says_who_is_gone(&self) -> bool {
+        self.gone.is_some()
+    }
+    fn gone(&mut self, units: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        Ok(self.gone.as_mut().map_or(BTreeSet::new(), |gone| gone(units)))
+    }
     fn starts_next_run(&mut self, units: &[StartsLater]) -> Result<bool> {
         self.hears_later.as_mut().map_or(Ok(false), |hears| hears(units))
+    }
+
+    fn out_of_date(&mut self, units: &[OutOfDate]) -> Result<bool> {
+        self.hears_out_of_date.as_mut().map_or(Ok(false), |hears| hears(units))
     }
 
     fn before_put(&mut self, unit: &str, puts: &[ToPut]) -> Result<Option<Vec<PutAnswer>>> {
@@ -429,13 +622,17 @@ impl Plugin for Closures<'_> {
     fn outputs_come_back(&mut self, units: &[&str]) -> Result<()> {
         for unit in units {
             self.come_back.borrow_mut().push((*unit).to_owned());
-            self.comes_back.iter_mut().for_each(|does| does(unit));
+            if let Some((_, does)) = self.comes_back.take_if(|(of, _)| of == unit) {
+                does();
+            }
         }
         Ok(())
     }
 
-    fn writes_beside(&self, units: &[&str]) -> Vec<PathBuf> {
-        units.iter().filter_map(|unit| self.beside.get(*unit)).flatten().cloned().collect()
+    fn named(&mut self, names: Vec<OwnName>) -> Result<()> {
+        assert!(!names.is_empty(), "the plug-in hears no empty list of names");
+        self.named.borrow_mut().push(names);
+        Ok(())
     }
 
     fn foresees(&mut self, unit: &str, output: &str, entries: &[(PathBuf, Entry)], file: Option<&Path>) -> Result<()> {
@@ -486,6 +683,7 @@ pub fn needs(name: &str, needs: &[&str]) -> Unit {
         time_ms: None,
         carry_runs: 0,
         writes: Vec::new(),
+        leaves: Vec::new(),
         sees: None,
         views: BTreeMap::new(),
     }
@@ -544,16 +742,22 @@ pub fn done(unit: &str, asked: Vec<Asked>) -> Ran {
         ended: Ended::Done,
         word: None,
         outputs: BTreeMap::new(),
+        left: BTreeMap::new(),
+        copies: Box::default(),
         asked,
         parts: Vec::new(),
         used: None,
         touched: Vec::new(),
+        only_made: Vec::new(),
         own: None,
         sets: Vec::new(),
         shared: Vec::new(),
+        replaced: Vec::new(),
+        added: Vec::new(),
         complete: Complete::Yes,
         observed_by: Some(Observer::PlugIn),
         took_ms: 1,
+        read: Vec::new(),
         said_at: None,
     }
 }
@@ -633,49 +837,85 @@ pub fn copy(from: &Path, to: &Path) {
     assert!(Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
 }
 
-/// Runs a collection of what nobody used for a month, as a program of its own, and copies the store each time that another file
-/// is in `records/` or one is not there any more. It is stopped before and after each of its system calls, so these are all
-/// states that another process can find, and all in which this one can be killed. The last one is what it leaves.
+/// A collection of what nobody used for a month, as a program of its own that is stopped each time that another file is in `records/`
+/// or one is not there any more, or that there is another file with what stays of results. It is looked at before and after each of its
+/// system calls, so these are all states that another process can find, and all in which this one can be killed.
+#[cfg(target_os = "linux")]
+pub struct Collecting {
+    store: PathBuf,
+    child: libc::c_int,
+    /// The signal with which it goes on, where it is stopped.
+    signal: Option<libc::c_int>,
+    is_over: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Collecting {
+    /// It does nothing before [`Collecting::goes_on`].
+    pub fn start(store: &Path) -> Self {
+        use std::os::unix::process::CommandExt as _;
+        let mut collect = engine_program();
+        collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
+        let traced = || {
+            // SAFETY: it takes no memory of this process.
+            let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
+            if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        };
+        // SAFETY: between the fork and the start of the program it makes one system call.
+        unsafe { collect.pre_exec(traced) };
+        let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
+        Self { store: store.to_owned(), child, signal: None, is_over: false }
+    }
+
+    fn there(&self) -> (Vec<String>, Option<(u64, u64)>) {
+        let left = fs::metadata(self.store.join("left")).map(|left| (left.ino(), left.len())).ok();
+        (names(&self.store.join("records")), left)
+    }
+
+    /// Goes on until it has changed something, and stops there. False once it has ended with no other change.
+    pub fn goes_on(&mut self) -> bool {
+        let before = self.there();
+        while !self.is_over {
+            if let Some(signal) = self.signal.take() {
+                // SAFETY: the child is stopped, and this takes no memory of this process.
+                let did = unsafe { libc::ptrace(libc::PTRACE_SYSCALL, self.child, 0, signal) };
+                assert_eq!(did, 0, "{}", std::io::Error::last_os_error());
+            }
+            let mut status = 0;
+            // SAFETY: the status lives until the call returns. Only this thread waits for this child.
+            let did = unsafe { libc::waitpid(self.child, &raw mut status, 0) };
+            assert_eq!(did, self.child, "{}", std::io::Error::last_os_error());
+            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                assert_eq!(status, 0, "the collection failed");
+                self.is_over = true;
+            } else {
+                // Its start and each system call say SIGTRAP. Any other signal is its own.
+                let stopped_by = libc::WSTOPSIG(status);
+                self.signal = Some(if stopped_by == libc::SIGTRAP { 0 } else { stopped_by });
+            }
+            if self.there() != before {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Goes on to its end.
+    pub fn ends(mut self) {
+        while self.goes_on() {}
+    }
+}
+
+/// The states of the store in which a [`Collecting`] stops, each as a copy. The last one is what it leaves.
 #[cfg(target_os = "linux")]
 pub fn states_of_a_collection(store: &Path, copies: &Path) -> Vec<PathBuf> {
-    use std::os::unix::process::CommandExt as _;
     let _ = fs::remove_dir_all(copies);
     fs::create_dir_all(copies).unwrap();
-    let mut collect = engine_program();
-    collect.args(["collect", "--days", "30", "--store"]).arg(store).stdout(Stdio::null());
-    let traced = || {
-        // SAFETY: it takes no memory of this process.
-        let is_traced = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, 0, 0) } == 0;
-        if is_traced { Ok(()) } else { Err(std::io::Error::last_os_error()) }
-    };
-    // SAFETY: between the fork and the start of the program it makes one system call.
-    unsafe { collect.pre_exec(traced) };
-    let child = libc::c_int::try_from(collect.spawn().unwrap().id()).unwrap();
-    let (mut states, mut before) = (Vec::new(), names(&store.join("records")));
-    loop {
-        let mut status = 0;
-        // SAFETY: the status lives until the call returns. Only this thread waits for this child.
-        assert_eq!(unsafe { libc::waitpid(child, &raw mut status, 0) }, child, "{}", std::io::Error::last_os_error());
-        let now = names(&store.join("records"));
-        if now != before {
-            let state = copies.join(states.len().to_string());
-            copy(store, &state);
-            states.push(state);
-            before = now;
-        }
-        if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-            assert_eq!(status, 0, "the collection failed");
-            return states;
-        }
-        // Its start and each system call say SIGTRAP. Any other signal is its own.
-        let stopped_by = libc::WSTOPSIG(status);
-        let signal = if stopped_by == libc::SIGTRAP { 0 } else { stopped_by };
-        // SAFETY: the child is stopped, and this takes no memory of this process.
-        assert_eq!(
-            unsafe { libc::ptrace(libc::PTRACE_SYSCALL, child, 0, signal) },
-            0,
-            "{}",
-            std::io::Error::last_os_error()
-        );
+    let (mut states, mut collecting) = (Vec::new(), Collecting::start(store));
+    while collecting.goes_on() {
+        let state = copies.join(states.len().to_string());
+        copy(store, &state);
+        states.push(state);
     }
+    states
 }

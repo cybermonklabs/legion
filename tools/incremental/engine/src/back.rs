@@ -15,9 +15,10 @@ fn is_dir(stamp: &Stamp) -> bool {
 }
 
 /// Whether what is there with the stamp `now` is what the store put with the stamp `put`: the same stamp, with the time of a
-/// change, which nobody can set back. Of a directory only which one it is: others can write in it.
-fn holds(put: &Stamp, now: &Stamp) -> bool {
-    if is_dir(put) { put.file == now.file } else { put == now }
+/// change, which nobody can set back, or one to which only the store moved it since. Of a directory only which one it is: others
+/// can write in it.
+fn holds(put: &Stamp, now: &Stamp, is_ours: &impl Fn(&Stamp, &Stamp) -> bool) -> bool {
+    if is_dir(put) { put.file == now.file } else { put == now || is_ours(put, now) }
 }
 
 /// This and all that is below it, as it is now.
@@ -75,12 +76,13 @@ impl Back {
     }
 
     /// Each unit of this round of which a file is gone or another one than was put back, with the output and the path of the
-    /// first one. This looks at each of them anew.
-    pub fn changed(&self) -> BTreeMap<String, (String, PathBuf)> {
+    /// first one. This looks at each of them anew. `is_ours` says whether the store itself moved a file from one stamp to the
+    /// other since, as a name of the same object for another output moves its time of a change ([`crate::world::World::is_ours`]).
+    pub fn changed(&self, is_ours: impl Fn(&Stamp, &Stamp) -> bool) -> BTreeMap<String, (String, PathBuf)> {
         let mut changed = BTreeMap::new();
         for ((unit, output), one) in &self.now {
             let is_other = |(path, put): &&(PathBuf, Stamp)| {
-                !fs::symlink_metadata(path).is_ok_and(|there| holds(put, &Stamp::of(&there)))
+                !fs::symlink_metadata(path).is_ok_and(|there| holds(put, &Stamp::of(&there), &is_ours))
             };
             let other = match &one.files {
                 Some(files) => files.iter().find(is_other).map(|(path, _)| path),
