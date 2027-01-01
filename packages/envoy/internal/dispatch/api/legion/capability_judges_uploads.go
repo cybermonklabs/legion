@@ -42,6 +42,7 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	if err != nil {
 		return nil, err
 	}
+	input.NeedsToken = step.Route.Called != (core.RowAddress{})
 	writer, err := issuekit.IssueWriterOf(ctx, q, caller, input.Supplied)
 	if err != nil {
 		return nil, err
@@ -76,6 +77,9 @@ func (s *Server) judgeUpload(ctx context.Context, q core.Queryer, caller core.Ru
 	case destination.Created || destination.Converted:
 		return core.RuleAtCallOf(apicode.InvalidMarkdown,
 			"the document service seeds the upload's text into the live document, which only the call itself writes"), nil
+	case input.Precondition == nil && input.NeedsToken:
+		return core.RuleAtCallOf(apicode.PreconditionRequired,
+			"the document service asks for the token of the live document, where it has one, which only the call itself reads"), nil
 	case input.Precondition != nil:
 		return core.RuleAtCallOf(apicode.PreconditionFailed,
 			"the document service checks the token the upload names against the live document, which only the call itself reads"), nil
@@ -130,6 +134,7 @@ func (s *Server) judgeFileUpload(ctx context.Context, q core.Queryer, caller cor
 		if err != nil {
 			return nil, err
 		}
+		input.NeedsToken = step.Route.Called != (core.RowAddress{})
 		if index == 0 {
 			if writer, err = issuekit.IssueWriterOf(ctx, q, caller, input.Supplied); err != nil {
 				return nil, err
@@ -174,7 +179,7 @@ func (s *Server) fileUploadRefusal(ctx context.Context, q core.Queryer, writer c
 	if err := judgeUploadReplacing(ctx, q, writer, target, destination, input, kind); err != nil || kind == "doc" {
 		return err
 	}
-	return apidocuments.FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing())
+	return apidocuments.FileTokenRefusal(kind, input, destination.Artifact.ID, destination.Standing())
 }
 
 func blankUploadAtCall(destination documentkit.UploadDestination) *core.RuleAtCall {

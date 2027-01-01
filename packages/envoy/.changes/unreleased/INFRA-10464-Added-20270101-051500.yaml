@@ -11,6 +11,10 @@ body: |-
     `agent=`. `dry_run=true` writes nothing and answers what the upload would store. It needs no owner,
     and then `new_document=true` judges the text as that of a new document.
 
+  An upload under a name that the owner already holds names as `precondition` the token of the version
+  it replaces, and is answered 428 `PRECONDITION_REQUIRED` without one. It names none where Dispatch
+  holds none. A dry run answers the same.
+
   They take the place of the lists and uploads under `/api/v2/issues/{key}/artifacts`,
   `/api/v2/projects/{key}/artifacts` and `/api/v2/agents/{session_id}/artifacts`, and of
   `POST /api/v2/markdown-round-trips` and `POST /api/v2/markdown-file-round-trips`, which still answer

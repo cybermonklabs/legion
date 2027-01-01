@@ -1044,6 +1044,8 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			if _, err := checkEditPrecondition(current, *precondition); err != nil {
 				return err
 			}
+		} else if requiresToken(ctx) {
+			return ErrTokenRequired
 		}
 		working := s.stillWorkingIn(ctx)
 		if err := working(); err != nil {
@@ -1513,15 +1515,25 @@ func (s *Service) UploadRefusal(ctx context.Context, artifactID string, precondi
 	if err != nil {
 		return err
 	}
-	if err := refuseStaleContentAt(withCallerContent(ctx, s.safeDeleteHooks, precondition), deletes); err != nil || !precondition.ChecksContent() {
+	if err := refuseStaleContentAt(withCallerContent(ctx, s.safeDeleteHooks, precondition), deletes); err != nil {
 		return err
 	}
+	named := precondition.ChecksContent()
+	if !named && !requiresToken(ctx) {
+		return nil
+	}
 	_, token, err := s.TextWithToken(ctx, artifactID)
-	switch {
-	case errors.Is(err, ErrDocOutsideSchema):
+	switch outside := errors.Is(err, ErrDocOutsideSchema); {
+	case outside && named:
 		return ErrPreconditionUnavailable
-	case err != nil || token == precondition.Document:
+	case outside:
+		return nil
+	case err != nil:
 		return err
+	case !named:
+		return ErrTokenRequired
+	case token == precondition.Document:
+		return nil
 	}
 	return &ErrPreconditionFailed{
 		CurrentDocument: token,

@@ -402,6 +402,10 @@ func (s *Server) WriteUploadDocumentError(w http.ResponseWriter, r *http.Request
 		core.WriteEditPrecondition(w, r, uploadPreconditionBody(stale, version))
 		return
 	}
+	if errors.Is(err, docs.ErrTokenRequired) {
+		s.WriteHandlerError(w, r, documentkit.UploadTokenMissingRefusal("doc", artifactID, name))
+		return
+	}
 	if errors.Is(err, docs.ErrPreconditionUnavailable) {
 		s.WriteUploadNoTokenError(w, r, name)
 		return
@@ -414,6 +418,15 @@ func uploadPreconditionBody(stale *docs.ErrPreconditionFailed, version int) core
 	body.Current.Version = &version
 	body.Error += "; " + core.UploadAdvice("document")
 	return body
+}
+
+// FileTokenRefusal refuses an upload of a file for the token that it names, and one that has to name
+// a token for naming none, where the version that stands has one.
+func FileTokenRefusal(kind string, input documentkit.ArtifactUploadInput, artifactID string, standing model.Version) error {
+	if input.NeedsToken && input.Precondition == nil && standing.Token != nil {
+		return documentkit.UploadTokenMissingRefusal(kind, artifactID, input.Name)
+	}
+	return FileBaseRefusal(kind, input.Name, input.Precondition, standing)
 }
 
 func FileBaseRefusal(kind, name string, base *model.EditPrecondition, standing model.Version) error {
@@ -598,6 +611,9 @@ func (s *Server) storeArtifact(
 	var indexedBlocks graphstore.Uncaused
 	var repaired bool
 	if kind == "doc" {
+		if input.NeedsToken {
+			documentCtx = docs.RequiringToken(documentCtx)
+		}
 		written, err := docs.WriteDocumentText(documentCtx, s.Deps.Docs, artifact.ID, string(input.Content), actor, documentSummary, created || converted, DocumentPrecondition(input.Precondition, input.DeleteCount))
 		if err != nil {
 			s.WriteUploadDocumentError(w, r, tx, err, input.Name, artifact.ID)
@@ -606,7 +622,7 @@ func (s *Server) storeArtifact(
 		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
 		repaired = written.Repaired
 	} else {
-		if err := FileBaseRefusal(kind, input.Name, input.Precondition, destination.Standing()); err != nil {
+		if err := FileTokenRefusal(kind, input, artifact.ID, destination.Standing()); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

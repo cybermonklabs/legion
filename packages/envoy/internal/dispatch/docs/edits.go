@@ -564,6 +564,19 @@ func (e *ErrInvalidPrecondition) Error() string {
 	return "invalid document edit precondition: " + e.Reason
 }
 
+// ErrTokenRequired refuses an upload whose context is RequiringToken's and that names no token of the
+// document that it replaces, where the document has one.
+var ErrTokenRequired = errors.New("an upload over a document that has a token must name it")
+
+type requiringTokenKey struct{}
+
+// RequiringToken is ctx for an upload that has to name the token of the document that it replaces.
+func RequiringToken(ctx context.Context) context.Context {
+	return context.WithValue(ctx, requiringTokenKey{}, true)
+}
+
+func requiresToken(ctx context.Context) bool { return ctx.Value(requiringTokenKey{}) != nil }
+
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
 type ErrPreconditionFailed struct {

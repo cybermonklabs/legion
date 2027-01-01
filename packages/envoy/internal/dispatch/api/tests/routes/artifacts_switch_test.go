@@ -308,13 +308,33 @@ func TestAnUploadUnderANameThatTheOwnerHoldsIsItsNextVersion(t *testing.T) {
 		ownerOfArtifacts("issue", rig.issue), ownerOfArtifacts("project", repeatsOpen), ownerOfArtifacts("agent", openConversation),
 	} {
 		first := rig.upload(t, owner.one, "", "log.txt", "text/plain", "one")
-		second := rig.upload(t, owner.one, "", "log.txt", "text/plain", "two")
+		second := rig.uploadNaming(t, owner.one, "", "log.txt", "text/plain", "two", documentToken(apitest.FileVersionTokenOf([]byte("one"))))
 		requireWritten(t, "the first upload by "+owner.name, first, http.StatusCreated)
 		requireWritten(t, "the second upload by "+owner.name, second, http.StatusCreated)
 		was, is := apitest.DecodeBody[uploaded](t, first).Artifact, apitest.DecodeBody[uploaded](t, second).Artifact
 		if was.ID == "" || is.ID != was.ID || is.Kind != "file" || is.VersionCount != 2 {
 			t.Errorf("by %s: the second upload answered %+v after %+v, want the same file with two versions", owner.name, is, was)
 		}
+	}
+}
+
+// Who may not see an issue is answered at the one address as at the old one, whether the issue holds
+// the name or not: the refusal that asks for a token says that it does.
+func TestAnUploadToAHiddenIssueSaysNothingOfTheNamesItHolds(t *testing.T) {
+	t.Parallel()
+	rig := newArtifactsRig(t)
+	hidden := ownerOfArtifacts("issue", rig.other)
+	requireWritten(t, "a document of the hidden issue", rig.upload(t, hidden.one, "", "held.md", "", "Held."), http.StatusCreated)
+	testserver.SeedMember(t, rig.Database, rig.Deps, "stranger@example.com", "full", "")
+	stranger := rig.holding(t, func(says *ciphertoken.Introspection) {
+		says.Person, says.Projects = "stranger@example.com", []string{repeatsOpen}
+	})
+	for _, name := range []string{"held.md", "not-held.md"} {
+		document := map[string]any{"name": name, "content": "Seen."}
+		old := stranger.write(t, hidden.old, document)
+		requireRefused(t, name+" at the old address", old, http.StatusNotFound, "ISSUE_NOT_FOUND")
+		requireAnsweredAlike(t, name, old, stranger.write(t, hidden.one, document))
+		requireAnsweredAlike(t, "a dry run of "+name, old, stranger.write(t, hidden.one+"&dry_run=true", document))
 	}
 }
 
@@ -399,13 +419,13 @@ func TestADryRunRefusesATokenThatMayOnlyReadAsTheRoundTripsDo(t *testing.T) {
 	}
 }
 
-func (rig *artifactsRig) dryRun(t *testing.T, query, kind, name, text string) *httptest.ResponseRecorder {
+func (rig *artifactsRig) dryRun(t *testing.T, query, kind, name, text string, named map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	contentType := ""
 	if kind == "file" {
 		contentType = "text/markdown"
 	}
-	return rig.upload(t, "/api/v2/artifacts?dry_run=true"+query, "", name, contentType, text)
+	return rig.uploadNaming(t, "/api/v2/artifacts?dry_run=true"+query, "", name, contentType, text, named)
 }
 
 func requireSameRefusal(t *testing.T, what string, want, got *httptest.ResponseRecorder) {
@@ -437,20 +457,21 @@ func TestADryRunJudgesATextAsTheRoundTripsDo(t *testing.T) {
 		return mintedBlockID.ReplaceAllString(apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answer).Markdown, "#minted")
 	}
 	requireWritten(t, "the document to replace", rig.upload(t, ownerOfArtifacts("issue", rig.issue).one, "", "held.md", "", "Held."), http.StatusCreated)
+	held := documentToken(apitest.DecodeBody[struct{ Items []struct{ Token string } }](t, rig.AsPerson(t, http.MethodGet, "/api/v2/artifacts?issue="+rig.issue+"&slug=held.md&include=text", nil)).Items[0].Token)
 	before := rig.stored(t)
 	for _, test := range testserver.RoundTripRefusals(t) {
 		for _, kind := range test.Sent {
 			for _, newDocument := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s, %s, new_document %v", test.Name, kind, newDocument), func(t *testing.T) {
 					want := roundTrip(t, kind, test.Text, newDocument)
-					name := "held.md"
+					name, named := "held.md", held
 					if newDocument {
-						name = "not-held.md"
+						name, named = "not-held.md", nil
 					}
 					blankOverHeld := !newDocument && kind == "inline" && strings.TrimSpace(test.Text) == ""
 					for what, got := range map[string]*httptest.ResponseRecorder{
-						"without an owner": rig.dryRun(t, fmt.Sprintf("&new_document=%v", newDocument), kind, "", test.Text),
-						"with an issue":    rig.dryRun(t, "&issue="+rig.issue, kind, name, test.Text),
+						"without an owner": rig.dryRun(t, fmt.Sprintf("&new_document=%v", newDocument), kind, "", test.Text, nil),
+						"with an issue":    rig.dryRun(t, "&issue="+rig.issue, kind, name, test.Text, named),
 					} {
 						if blankOverHeld && what == "with an issue" {
 							requireSameRefusal(t, what, rig.upload(t, ownerOfArtifacts("issue", rig.issue).one, "", name, "", test.Text), got)
