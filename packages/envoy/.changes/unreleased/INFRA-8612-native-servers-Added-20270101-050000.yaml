@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch and `natstail` accept `envoy.nativeNatsUrls` in `envoy.json` and check it as they check
+  `envoy.natsUrls`. It names the NATS servers of Envoy's native path for an agent's session, and
+  neither of the two uses it. An earlier release refuses a file that has it.
+time: 2027-01-01T05:00:00Z
+custom:
+    Issue: INFRA-8612
