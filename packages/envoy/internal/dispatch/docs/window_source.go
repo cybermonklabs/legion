@@ -44,8 +44,8 @@ func (r lastingRefusal) Error() string { return string(r) }
 const (
 	refusedLoad    lastingRefusal = "the live document cannot be read, so no blocks for its windows are known"
 	refusedParse   lastingRefusal = "the stored text of the latest version does not parse"
-	refusedIndex   lastingRefusal = "a block of the index is not found in the text of its version"
-	refusedUnnamed lastingRefusal = "a block of the latest version has no ID in the live text or in the index"
+	refusedIndex   lastingRefusal = "a block of the index is not in the text of its version"
+	refusedUnnamed lastingRefusal = "a block of the latest version has its ID neither in the live text nor in the index"
 )
 
 type liveText int
@@ -54,6 +54,7 @@ const (
 	liveIsLatest liveText = iota
 	liveIsAhead
 	liveIsStray
+	liveIsHeldByRoom
 	// kept for one release: window-membership-repair
 	liveIsUnnamed
 )
@@ -66,6 +67,27 @@ func judgeLive(live, stored string, renderer *int, declared int, settling bool) 
 		return liveIsAhead
 	}
 	return liveIsStray
+}
+
+func judgeDocument(ctx context.Context, tx pgx.Tx, artifactID string, live renderedDocument, latest versions.Stored, cursor int64, settling bool) (liveText, error) {
+	judged := judgeLive(live.markdown, latest.Text, latest.RendererVersion, latest.SchemaVersion, settling)
+	if judged != liveIsStray || latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion {
+		return judged, nil
+	}
+	if _, err := latest.Tree(); err != nil {
+		return liveIsStray, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	stamped := live.loaded.Version != 0
+	switch {
+	case err != nil || changed:
+		return liveIsStray, err
+	case !stamped && live.tokenErr == nil:
+		return liveIsHeldByRoom, nil
+	case !stamped || live.loaded.Version < cursor:
+		return liveIsStray, nil
+	}
+	return liveIsLatest, nil
 }
 
 // kept for one release: window-membership-repair
@@ -151,8 +173,9 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 	}()
 	source.live, source.liveBlocks, source.unnamed = rendered.markdown, rendered.offsets, rendered.unnamed
 	source.readable, source.readErr = readErr == nil && hasState, readErr
+	var cursor int64
 	err = source.tx.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stored, &source.declared, &source.number,
-		&source.renderer, &source.known, &source.indexed, &source.settling)
+		&source.renderer, &cursor, &source.known, &source.indexed, &source.settling)
 	if errors.Is(err, pgx.ErrNoRows) {
 		source.windowless = true
 		return source, nil
@@ -162,7 +185,10 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 	}
 	source.settling = source.settling && !source.owner.Removed
 	if source.readable {
-		source.judged = judgeLive(source.live, source.stored, source.renderer, source.declared, source.settling)
+		latest := versions.Stored{Number: source.number, Text: source.stored, RendererVersion: source.renderer, SchemaVersion: source.declared}
+		if source.judged, err = judgeDocument(ctx, source.tx, artifactID, rendered, latest, cursor, source.settling); err != nil {
+			return source, err
+		}
 	}
 	if source.judged != liveIsAhead {
 		if source.replaced, err = documentReplaced(ctx, source.tx, artifactID, read); err != nil || source.replaced {
@@ -197,7 +223,7 @@ func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings stri
 }
 
 var latestDocumentText = `
-		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version,
+		select ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, v.doc_update_version,
 			b.artifact_id is not null, b.version,
 			exists (select from doc_settlements_pending p where p.artifact_id = v.artifact_id)
 		from artifact_versions v left join document_block_versions b on b.artifact_id = v.artifact_id

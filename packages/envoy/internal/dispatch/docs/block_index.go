@@ -822,20 +822,17 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		}
 		markdown, blocks = stored, nil
 	default:
-		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
-		case liveIsAhead:
+		latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
+		judged, err := judgeDocument(queued, tx, document.id, rendered, latest, cursor, markedAt != nil && !owner.Removed)
+		switch {
+		case err != nil:
+			return false, false, err
+		case judged == liveIsAhead:
 			return false, true, nil
-		case liveIsStray:
-			latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
-			unchanged, err := unchangedSinceOlderRendering(queued, tx, document.id, latest, cursor, rendered.loaded)
-			if err != nil {
-				return false, false, err
-			}
-			if !unchanged {
-				s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-					"artifact", document.id, "version", version)
-				return false, false, nil
-			}
+		case judged != liveIsLatest:
+			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+				"artifact", document.id, "version", version)
+			return false, false, nil
 		}
 	}
 	if settle != nil {
@@ -855,17 +852,6 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		s.events.Publish(published)
 	}
 	return true, false, nil
-}
-
-func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
-	if latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
-		return false, nil
-	}
-	if _, err := latest.Tree(); err != nil {
-		return false, nil
-	}
-	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
-	return !changed, err
 }
 
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
