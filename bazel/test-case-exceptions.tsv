@@ -7972,7 +7972,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictedMachineDecidesNothing"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorkerOrHoldsTheController"]	300	-
+//packages/daemon/internal/supervise:supervise_test	go	["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorkerOrHoldsTheController"]	300	["//packages/daemon/internal/supervise:supervise_test","go",["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndFailsTheClaimAtTheThird"]]
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExitAfterTheDaemonEndedTheProcessIsAccepted"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300	-
