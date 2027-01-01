@@ -361,6 +361,11 @@ claude-envoy is the same design for Claude Code.
 - On Linux, at load, before Oh My Pi takes the snapshot of `process.env` it builds every command's and every service's environment from, the extension sets `OMP_SERVICE_REQUESTER` to name its own process, `<boot id>:<pid>:<start ticks>`, over any inherited value (`src/service-requester.ts`).
   agent-secrets-helper signs a service under Oh My Pi's service broker as the session of the process that value names, so the services this process asks for name it rather than a value it inherited; where `/proc` cannot name it the value is empty, which the helper refuses.
 
+- While turn admission is closed (`src/admission-socket.ts`), no Envoy code starts a turn and the relay answers no frame that arrived after the close.
+  The relay's `ConsumerDelivery` holds those frames without `received`, `done` or `nak`, so the listener's consumer does not move past them; a frame taken before the close may still settle.
+  Every other Envoy turn start (a card wake, an ask self-check or reminder, a failure notice, a subagent revival, a hand-back of a card that starts a turn) waits in the gate until `open`, and counts as busy meanwhile.
+  Only the top-level session serves the socket; each subagent session's instance reports its own host work to it over one `BroadcastChannel` (`src/actor-work.ts`), and a subagent that does not answer makes the answer an error, never idle.
+
 ## Build and deploy
 
 `scripts/pi-plugin-prepack.sh` packs the Oh My Pi plugins: for this one, the entry, the form reader and the `dispatch` CLI bundled into `dist/` with every dependency but Oh My Pi's host packages, and the skills of `skills/` it ships (root `ARCHITECTURE.md`, "Skills, in `skills/`").

@@ -75,6 +75,8 @@ export interface UnwrittenFramesHost {
   sessionID(): string;
   hostIsOn(id: string): boolean;
   settled(): boolean;
+  /** Whether a card may start a turn now; while not, a hand-back keeps such cards for later. */
+  admitsTurns?(): boolean;
   recordsAnswer(): boolean;
   handCard(
     content: string | readonly ContentBlock[],
@@ -342,9 +344,11 @@ export class UnwrittenFrames {
     this.handNotices();
     const sessionID = this.#host.sessionID();
     const cards = this.#host.recordsAnswer() ? [...this.#cards] : [];
+    const admits = this.#host.admitsTurns?.() !== false;
     for (const card of cards) {
       if (card.sessionID !== sessionID) continue;
       if (card.handedAt !== undefined && card.handedAt >= since) continue;
+      if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") continue;
       try {
         this.#hand(card);
       } catch (error) {
@@ -363,6 +367,11 @@ export class UnwrittenFrames {
     for (const turn of this.#untold) {
       if (turn.sessionID === sessionID && turn.withdrawnAt < since) void this.#tellWithdrawn(turn);
     }
+  }
+
+  /** Cards waiting for the host to write them and turns waiting for their outcome. */
+  waiting(): number {
+    return this.#cards.length + this.#turns.size;
   }
 
   releaseOtherSessions(sessionID: string): void {

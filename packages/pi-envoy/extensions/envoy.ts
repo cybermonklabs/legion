@@ -368,6 +368,13 @@ import { encode } from "@toon-format/toon";
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 };
+import { AdmissionGate, type AdmissionStatus, serveAdmissionSocket } from "../src/admission-socket";
+import {
+  type ActorWorkWatch,
+  joinActorWork,
+  type SessionWork,
+  watchActorWork,
+} from "../src/actor-work";
 import {
   endsEval,
   PLAN_REREAD_MS,
@@ -1097,6 +1104,8 @@ interface EnvoyExtensionState {
   subagentID: string;
   subagentContext: SessionContext | undefined;
   workerDirectReply: WorkerDirectReplyLink | undefined;
+  /** When input last reached this session, on `process.hrtime.bigint()`'s clock. */
+  lastInputAt: bigint | undefined;
 }
 
 function newEnvoyExtensionState(): EnvoyExtensionState {
@@ -1142,6 +1151,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
     subagentID: "",
     subagentContext: undefined,
     workerDirectReply: undefined,
+    lastInputAt: undefined,
   };
 }
 
@@ -1160,6 +1170,7 @@ interface EnvoyExtensionSetup {
   readonly inbound: boolean;
   readonly startNotice: string;
   readonly askNudge: SessionSwitchSetting;
+  readonly admission: AdmissionGate;
 }
 
 interface EnvoyExtensionLater {
@@ -1295,6 +1306,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     inbound,
     startNotice,
     askNudge,
+    admission: new AdmissionGate((error) =>
+      logger.warn("envoy: turn admission could not hold or let go", { error: messageFor(error) })
+    ),
   };
   const later = {} as EnvoyExtensionLater;
   const askNudgeSettingsPart = installAskNudgeSettings(setup);
@@ -1475,7 +1489,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     { ...setup, ...cardsPart, ...agentStreamPart, ...envoyToolsAndCardTimesPart },
     vars
   );
-  installRunHooks(
+  const runHooksPart = installRunHooks(
     {
       ...setup,
       ...askNudgeSettingsPart,
@@ -1490,6 +1504,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       ...dispatchTitlePart,
       ...subagentRelaysPart,
     },
+    vars,
+    later
+  );
+  installAdmissionSocket(
+    { ...setup, ...inboundDialPart, ...unwrittenFramesPart, ...runHooksPart, ...subagentRelaysPart },
     vars,
     later
   );
@@ -2170,6 +2189,7 @@ function installDispatchReply(
   const typedPictures = new TypedPictures();
   later.typedPictures = typedPictures;
   pi.on("input", async (event, context) => {
+    vars.lastInputAt = process.hrtime.bigint();
     later.cardWake.noteIfIdle(context);
     later.unwritten.handNotices();
     if (runsTodoCommand(event.text)) later.rereadPlanSoon(context);
@@ -2228,13 +2248,21 @@ function installCards(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-  const { pi, logger, publishedInterface, serverClock } = scope;
+  const { pi, logger, publishedInterface, serverClock, admission } = scope;
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
-    sendMessage: (message, options) => pi.sendMessage(message, options),
+    sendMessage: (message, options) => {
+      void admission
+        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+        .catch((error: unknown) =>
+          logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
+            error: messageFor(error),
+          })
+        );
+    },
     startupTurn: () => publishedInterface?.startupTurn,
     isOwnSession: (session) => sessionOpen(session),
     startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
@@ -2290,7 +2318,12 @@ function installCards(
       display: true,
       details: { ...known, ...details },
     };
-    void pi.sendMessage(message, options);
+    void Promise.resolve(pi.sendMessage(message, options)).catch((error: unknown) =>
+      logger.warn("envoy: Oh My Pi refused an Envoy card after it took it", {
+        eventID: identity.eventId,
+        error: messageFor(error),
+      })
+    );
   };
 
   const hostSettled = (): boolean => {
@@ -2410,6 +2443,7 @@ function installUnwrittenFrames(
     sessionID: () => vars.sessionID,
     hostIsOn: (card) => hostSessionID() === card,
     settled: hostSettled,
+    admitsTurns: () => !scope.admission.closed,
     recordsAnswer: () => recordsFor({ vars, session: vars.sessionID })?.answering() !== false,
     handCard,
     cardNotShown,
@@ -3524,6 +3558,8 @@ interface Relay {
   subscription: InboundSubscription | undefined;
   subagentDirect: boolean | undefined;
   missing: string | undefined;
+  /** The epoch of the registration the listener accepted last, until a refusal or a new epoch. */
+  attachedEpoch: ReturnType<ConsumerDelivery["epoch"]> | undefined;
 }
 
 function mayRepeatCard(owner: Relay, identity: HandledIdentity): boolean {
@@ -5454,6 +5490,8 @@ function installDelivery(
             followedSubjects,
             askedSubjects: () => followed.asked(),
             showFailureNotice: async (addressed, notice) => {
+              await scope.admission.wait();
+              if (vars.shuttingDown) throw new Error("the session is stopping");
               const identity = failedFrames.get(notice.envelope.event_id ?? "");
               if (identity === undefined) throw new Error("the message it names is not known here");
               const saved = Promise.withResolvers<void>();
@@ -5671,6 +5709,8 @@ function installDelivery(
       subagent: route && {
         wake: async () => {
           if (route.agentID === undefined) return;
+          await scope.admission.wait();
+          if (!relayOpen(owner)) throw new Error("the parent closed before the child woke");
           const parentSessionFile = vars.activeSessionContext?.sessionManager.getSessionFile();
           try {
             await pi.agents?.ensureLive(route.agentID, { parentSessionFile });
@@ -5684,6 +5724,7 @@ function installDelivery(
         },
         attached: () => route.target?.open() === true,
         write: async (writtenLate, mayBeRepeat) => {
+          await scope.admission.wait();
           if (route.target === undefined || !route.target.open()) {
             throw new Error("the task subagent could not take its direct Envoy message");
           }
@@ -5879,7 +5920,13 @@ function installDelivery(
         },
       },
       host: {
-        deliver: (frame) => deliverRelayed(delivery, frame),
+        deliver: (frame) => {
+          vars.lastInputAt = process.hrtime.bigint();
+          return deliverRelayed(delivery, frame);
+        },
+        withheld: () => {
+          vars.lastInputAt = process.hrtime.bigint();
+        },
         gap: (notice) => {
           owner.removals.ask();
           return tellGapNotice(notice);
@@ -5906,6 +5953,7 @@ function installDelivery(
         return true;
       },
     });
+    if (scope.admission.closed) delivery.hold();
     if (restored.position !== undefined) delivery.restore(restored.position);
     drainingFollows.clear();
     for (const topic of Object.keys(restored.position?.ended ?? {})) drainingFollows.add(topic);
@@ -5970,6 +6018,7 @@ function installDelivery(
       subscription: undefined,
       subagentDirect: undefined,
       missing: undefined,
+      attachedEpoch: undefined,
       tellUntold: untoldWithdrawals(view, Date.now(), {
         sessionId: id,
         dispatch: async (timeoutMs) => relayDispatch(owner, timeoutMs),
@@ -7965,6 +8014,7 @@ function installRegistration(
     const registeringFor = vars.sessionID;
     const visit = registrations.visit();
     let carried: readonly string[] = [];
+    let sentEpoch: string | undefined;
     let proof: string | undefined;
     try {
       proof = registrationProof.current(registeringFor);
@@ -7995,6 +8045,7 @@ function installRegistration(
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
+        sentEpoch = delivery.epoch;
         return send({
           sessionID: registeringFor,
           directory: vars.sessionDirectory,
@@ -8035,9 +8086,18 @@ function installRegistration(
           }
         }
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
+        if (
+          asking !== undefined &&
+          vars.relay === asking &&
+          vars.sessionID === registeringFor &&
+          sentEpoch === asking.delivery.epoch().id
+        ) {
+          asking.attachedEpoch = asking.delivery.epoch();
+        }
         settlePendingFollows(visit, carried);
       },
       drop: (topics, reason) => {
+        if (asking !== undefined) asking.attachedEpoch = undefined;
         refusedFollows.refuse(topics, reason);
         if (vars.sessionID !== registeringFor) return;
         const stillFollowed = topics.filter(dropFollow);
@@ -8067,6 +8127,11 @@ function installRegistration(
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => vars.shuttingDown || sent.fenced(),
+    }).catch((error: unknown) => {
+      if (asking !== undefined && asking.attachedEpoch?.id === sentEpoch) {
+        asking.attachedEpoch = undefined;
+      }
+      throw error;
     });
   };
 
@@ -10416,6 +10481,7 @@ function installSessionLifecycle(
       owner: recordOwner,
     });
     closeRelay();
+    scope.admission.open();
     vars.stopInboundKeeper();
     const deadline = Promise.withResolvers<void>();
     const endsAt = Date.now() + SHUTDOWN_DEADLINE_MS;
@@ -10709,6 +10775,7 @@ function installRunHooks(
       }
     }
     runSeq += 1;
+    vars.lastInputAt = process.hrtime.bigint();
     startEnvoyRun({ vars, logger, cardWake, session });
   });
 
@@ -10841,6 +10908,8 @@ function installRunHooks(
       vars.askAwareness.period !== period ||
       !vars.askAwareness.check_due;
     if (baseline === null || !checkOwed(id) || stale() || runSeq !== seenRun) return;
+    await scope.admission.wait();
+    if (stale() || runSeq !== seenRun) return;
     let open: OpenAsksResponse | null;
     try {
       open = await queryOpenAsks(id, baseline);
@@ -10889,6 +10958,8 @@ function installRunHooks(
     };
     if (superseded) return;
     if (verdict === undefined || !isWaitingVerdict(verdict.trim())) return;
+    await scope.admission.wait();
+    if (stale() || runSeq !== seenRun) return;
     void pi.sendMessage(
       { customType: ASK_REMINDER_MESSAGE, content: UNASKED_WAIT_REMINDER, display: false },
       { deliverAs: "steer", triggerTurn: true }
@@ -10927,6 +10998,158 @@ function installRunHooks(
     } else if (!owesNoCheck) {
       vars.askAwareness = { ...vars.askAwareness, check_due: true };
     }
+  });
+
+  return { askCheckBusy: () => askCheckInFlight };
+}
+
+type RunHooksPart = ReturnType<typeof installRunHooks>;
+
+interface HostPendingWork {
+  readonly turnRunning: boolean;
+  readonly backgroundJobs: number;
+  readonly earliestWakeup: string | null;
+}
+
+type PendingWorkContext = SessionContext & { readonly pendingWork?: () => HostPendingWork };
+
+/**
+ * Serves turn admission at `AGENT_ADMISSION_SOCKET` from the top-level session. A subagent
+ * session's instance reports its own work to it instead: Envoy starts a subagent's turns only
+ * through the top-level relay, so closing that relay's intake holds them too.
+ */
+function installAdmissionSocket(
+  scope: EnvoyExtensionSetup &
+    InboundDialPart &
+    UnwrittenFramesPart &
+    RunHooksPart &
+    SubagentRelaysPart,
+  vars: EnvoyExtensionState,
+  later: EnvoyExtensionLater
+): void {
+  const { pi, logger, admission, heldSessions, unwritten, askCheckBusy, isSubagent } = scope;
+  const path = process.env.AGENT_ADMISSION_SOCKET ?? "";
+  if (path === "") return;
+  admission.watch({
+    closed: () => vars.relay?.delivery.hold(),
+    opened: () => {
+      vars.relay?.delivery.resume();
+      if (!vars.shuttingDown) unwritten.handBackWithdrawn();
+    },
+  });
+  let root: PendingWorkContext | undefined;
+  let children: ActorWorkWatch | undefined;
+  let stop: (() => void) | undefined;
+  let leave: (() => void) | undefined;
+
+  const mailboxAttached = (): boolean => {
+    const { relay: owner, connection } = vars;
+    return (
+      owner !== undefined &&
+      later.relayOpen(owner) &&
+      owner.subscription !== undefined &&
+      owner.attachedEpoch !== undefined &&
+      owner.attachedEpoch === owner.delivery.epoch() &&
+      connection !== undefined &&
+      !connection.isClosed() &&
+      !later.disconnected.has(connection)
+    );
+  };
+
+  // Work Envoy holds that the host does not count: frames taken and not yet settled, cards and
+  // turns waiting to be written, an ask self-check, and turn starts waiting for open.
+  const envoyBusy = (): boolean =>
+    heldSessions.size > 0 ||
+    (vars.relay?.delivery.unsettled() ?? 0) > 0 ||
+    unwritten.waiting() > 0 ||
+    askCheckBusy() ||
+    admission.waiting > 0;
+
+  const status = async (): Promise<AdmissionStatus | undefined> => {
+    const context = root;
+    const agents = pi.agents;
+    if (context?.pendingWork === undefined || agents === undefined) return undefined;
+    const own = context.pendingWork();
+    const roster = agents.list();
+    const reports = await children?.read(roster);
+    if (reports === undefined) return undefined;
+    const works: readonly HostPendingWork[] = [own, ...reports];
+    const wakes: number[] = [];
+    for (const work of works) {
+      if (typeof work.turnRunning !== "boolean") return undefined;
+      if (!Number.isSafeInteger(work.backgroundJobs) || work.backgroundJobs < 0) return undefined;
+      if (work.earliestWakeup === null) continue;
+      const at = Date.parse(work.earliestWakeup);
+      if (!Number.isSafeInteger(at) || at <= 0) return undefined;
+      wakes.push(at);
+    }
+    const closedAt = admission.closedAt;
+    const inputs = [
+      vars.lastInputAt,
+      ...reports.map((report) => (report.inputAt === null ? undefined : BigInt(report.inputAt))),
+    ];
+    return {
+      turn_running:
+        works.some((work) => work.turnRunning) ||
+        roster.some((agent) => agent.kind !== "main" && agent.status === "running") ||
+        envoyBusy(),
+      // The top-level session counts the jobs of every agent on its job manager; a subagent counts
+      // its own. The larger of the two is the actor's count whether or not they share a manager.
+      background_jobs: Math.max(
+        own.backgroundJobs,
+        reports.reduce((sum, report) => sum + report.backgroundJobs, 0)
+      ),
+      earliest_wakeup: wakes.length === 0 ? null : Math.min(...wakes),
+      mailbox_attached: mailboxAttached(),
+      input_since_close:
+        closedAt !== undefined && inputs.some((at) => at !== undefined && at > closedAt),
+    };
+  };
+
+  const childWork = (context: PendingWorkContext): SessionWork | null => {
+    if (context.pendingWork === undefined) return null;
+    const work = context.pendingWork();
+    return {
+      turnRunning: work.turnRunning,
+      backgroundJobs: work.backgroundJobs,
+      earliestWakeup: work.earliestWakeup,
+      inputAt: vars.lastInputAt === undefined ? null : String(vars.lastInputAt),
+    };
+  };
+
+  pi.on("session_start", async (_event, context) => {
+    if (await isSubagent(context)) {
+      leave ??= joinActorWork(context.agent?.id, () => childWork(context));
+      return;
+    }
+    root = context;
+    if (stop !== undefined || vars.shuttingDown) return;
+    children ??= watchActorWork((line) => logger.warn(line));
+    try {
+      stop = await serveAdmissionSocket({
+        path,
+        gate: admission,
+        status,
+        onError: (error) =>
+          logger.warn("envoy: the admission socket could not answer", {
+            error: messageFor(error),
+          }),
+      });
+    } catch (error) {
+      logger.warn("envoy: the admission socket could not listen", { error: messageFor(error) });
+    }
+  });
+  pi.on("session_switch", async (_event, context) => {
+    if (root !== undefined) root = context;
+  });
+  pi.on("session_shutdown", async () => {
+    stop?.();
+    stop = undefined;
+    leave?.();
+    leave = undefined;
+    children?.close();
+    children = undefined;
+    admission.open();
   });
 }
 

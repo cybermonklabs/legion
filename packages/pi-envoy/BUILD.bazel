@@ -68,6 +68,7 @@ _HOST_RECORDS = [
 _OMP = glob(["extensions/*-omp.test.ts"])
 
 _OMP_NATS = [
+    "extensions/admission-omp.test.ts",
     "extensions/ask-form-packed-omp.test.ts",
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",

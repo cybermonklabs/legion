@@ -397,6 +397,8 @@ async function startSession(
     readonly watchAgentParking?: boolean;
     readonly probeTaskThreads?: boolean;
     readonly showsSubagentNotices?: boolean;
+    readonly env?: Readonly<Record<string, string>>;
+    readonly extensions?: readonly string[];
   } = {}
 ): Promise<CardSession> {
   const {
@@ -635,6 +637,7 @@ export default function (pi) {
       await writeFile(teller, subagentNoticeExtension(root, teller));
       loaded.push(teller);
     }
+    loaded.push(...(options.extensions ?? []));
     return loaded;
   };
 
@@ -658,6 +661,7 @@ export default function (pi) {
           DISPATCH_URL: base,
           DISPATCH_TOKEN,
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
+          ...options.env,
         },
         args,
         onFrame: (frame) => {
