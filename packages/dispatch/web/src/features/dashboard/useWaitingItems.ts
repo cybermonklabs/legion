@@ -26,7 +26,7 @@ import {
   inReviewList,
 } from "../issue-page/decision-review";
 import { coverageStatements } from "../issue-page/statement-rules";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { dashboardRepliesQuery, isDaemon } from "./unread-replies";
 
 export type WaitingIssue = Pick<

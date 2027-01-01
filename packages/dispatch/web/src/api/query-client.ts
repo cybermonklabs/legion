@@ -116,7 +116,7 @@ export function heldAfterSearchTimeout(query: {
     (query.state.status === "success" &&
       query.state.fetchStatus === "idle" &&
       query.state.fetchFailureReason === null &&
-      isMeaningTimeoutResult(query.state.data))
+      (isMeaningTimeoutResult(query.state.data) || isCountTimeoutResult(query.state.data)))
   );
 }
 
@@ -126,6 +126,18 @@ function isMeaningTimeoutResult(data: unknown): boolean {
     typeof data === "object" &&
     "degraded" in data &&
     data.degraded === SEARCH_DEGRADED_MEANING_TIMEOUT
+  );
+}
+
+function isCountTimeoutResult(data: unknown): boolean {
+  return (
+    data !== null &&
+    typeof data === "object" &&
+    "total_capped" in data &&
+    data.total_capped === true &&
+    "total" in data &&
+    "reachable" in data &&
+    data.total === data.reachable
   );
 }
 
