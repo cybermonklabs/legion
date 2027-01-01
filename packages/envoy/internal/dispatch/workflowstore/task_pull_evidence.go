@@ -266,10 +266,8 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 			issueNumbers = append(issueNumbers, p.PullRequest)
 		}
 		slot := w.Slot(attempt.TaskKey)
-		if !selectedAttempt(slot, attempt) {
-			continue
-		}
-		if w.TaskForAttempt(attempt).ProducesWork() {
+		selected := selectedAttempt(slot, attempt)
+		if slot != nil && !slot.Cancelled && w.TaskForAttempt(attempt).ProducesWork() {
 			if pull := ResultPullRequest(attempt); pull != nil {
 				subject := *pull
 				state := w.byAttempt[attempt.ID]
@@ -278,11 +276,17 @@ func (w *TaskWorkflow) readTaskPulls(ctx context.Context, q store.Queryer) error
 				} else if w.legacyReceipt(attempt) && subject.RepositoryID == 0 && subject.PullID == 0 {
 					subject.RepositoryID, subject.PullID = launchAnchor(attempt)
 				}
+				if !selected {
+					fix, _ := w.ciRepairRound(slot, attempt)
+					if slot.ClosedAt != nil || fix == "" || subject.RepositoryID <= 0 || subject.PullID <= 0 {
+						continue
+					}
+				}
 				addSubject(subject, true)
 				continue
 			}
 		}
-		if slot.ClosedAt != nil {
+		if !selected || slot.ClosedAt != nil {
 			continue
 		}
 		launch := attempt.LatestLaunch()

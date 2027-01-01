@@ -62,8 +62,8 @@ const siblingChecksRewordedAgain = ":::check{#k1 surface=\"cli\" run=\"go test .
 	":::\n"
 
 // Dispatch reads issue_role_session_holders, so a result the second session of a role records —
-// the session the fold drops — stores that role. The fold, issue_role_holders, keeps one session
-// per role, so a reader of the fold would store "" for the dropped session.
+// the session the fold drops — stores that role. The fold keeps one session per role, so a reader
+// of the fold would store "" for the dropped session.
 func TestAResultTakesItsRoleFromTheBySessionSet(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
