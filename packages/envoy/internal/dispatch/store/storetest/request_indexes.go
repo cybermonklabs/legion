@@ -203,7 +203,6 @@ var indexExceptions = append([]indexException{
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "project_privacy_preparations", function: "dispatch_viewer_projects", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
-	{table: "project_privacy_preparations", function: "dispatch_search_coverage", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
@@ -212,10 +211,8 @@ var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_coverage", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
-	{table: "search_coverage_counts", function: "dispatch_search_coverage", reason: "sums every stored coverage count, as main does", sizeBound: "one row per kind, model and state"},
-	{table: "search_coverage_deltas", function: "dispatch_search_coverage", reason: "sums stored coverage deltas under its statement limit, as main does", sizeBound: "limit 100001 in the statement"},
+	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
@@ -234,7 +231,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/issues.scanIssuePageV2":                 {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
@@ -517,7 +514,7 @@ func askStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement
 	if _, err := tx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
 		return nil, fmt.Errorf("become %s: %w", store.RequestRole, err)
 	}
-	if err := store.SetViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
+	if err := setViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
 		return nil, fmt.Errorf("give the plans a viewer: %w", err)
 	}
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)

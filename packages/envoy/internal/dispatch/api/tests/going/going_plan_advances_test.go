@@ -154,6 +154,23 @@ func TestALimitedMembersCommandPlanLeavesThePrioritiesAsTheyAre(t *testing.T) {
 	requireIssueUnder(t, w, "after the undo", issue.Key, "Ferry timetable", goalOfTheFerry)
 }
 
+func TestALimitedMembersCommandPlanTakesALabelOffAClosedIssue(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := issueUnderTheGoal(t, w)
+	for _, fields := range []map[string]any{{"labels": []string{"ferry"}}, {"status": "done"}} {
+		apitest.RequireCommandStatus(t, "label the issue and close it", apitest.DispatchRequest(t, w.Bob, http.MethodPatch,
+			"/api/v2/issues/"+issue.Key, fields, ""), http.StatusOK)
+	}
+	seedAliceOnEveryProject(t, w, "restricted")
+	path, client := w.Propose(t, "Take the label off the ferry work", agentwire.PlanChange{Tool: "dispatch_issue_update",
+		Arguments: apitest.CommandJSON(t, map[string]any{"issue": issue.Key, "labels": []string{}, "advances": []string{}})})
+	apitest.ApplyCommandRows(t, client, approveThePlan(t, w, path).Run, []int{0})
+	if left := requireIssueUnder(t, w, "after the change", issue.Key, "Ferry timetable", goalOfTheFerry).Labels; len(left) != 0 {
+		t.Errorf("the plan leaves the labels %v, want none", left)
+	}
+}
+
 func TestACommandPlanOfAMemberWhoBecameLimitedShowsNoPriorityAndItsUndoWritesNone(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
@@ -228,6 +245,12 @@ func TestARepeatedReviewNamesNoPriorityToAMemberWhoBecameLimited(t *testing.T) {
 	requirePlanAdvances(t, "the repeated review after the change", repeated.After, planAdvances{})
 	if repeated.Reason != going.GoingRowRefusedWordsForTest {
 		t.Errorf("the repeated review tells a limited member that the change was refused with %q, want %q", repeated.Reason, going.GoingRowRefusedWordsForTest)
+	}
+	if _, err := w.Db.Pool.Exec(t.Context(), `delete from going_plan_landings where run_id = $1::uuid`, shown.Run); err != nil {
+		t.Fatal(err)
+	}
+	if row := review("the review repeated without its landings", true); row.Reason != going.GoingRowRefusedWordsForTest {
+		t.Errorf("the review repeated without its landings tells a limited member that the change was refused with %q, want %q", row.Reason, going.GoingRowRefusedWordsForTest)
 	}
 }
 

@@ -19,7 +19,7 @@ func TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces(t *testing.T) {
 		t.Fatalf("Parse: %v", err)
 	}
 	before := findWork.Load()
-	_, err = NewQuoteFinder(doc).Find("a", nil, nil)
+	_, err = NewQuoteFinder(doc).Find("a", nil)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != runes {
 		t.Fatalf("a letter that the text holds %d times answers %v, want each place", runes, err)
@@ -65,7 +65,7 @@ func TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce(t *testing.
 		}
 		valid := validOf(t, doc)
 		defer CountTreeWorkForTest(func(count int) { nodes += count })()
-		if got, err := valid.EditQuoteFinder().Find("x ", nil, nil); err != nil || got.From != Size(doc.Children[0])+1 {
+		if got, err := valid.EditQuoteFinder().Find("x ", nil); err != nil || got.From != Size(doc.Children[0])+1 {
 			t.Fatalf("the quote stands at %v, %v; want the start of the paragraph", got, err)
 		}
 		return nodes
@@ -81,7 +81,7 @@ func TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces(t *testing.T) {
 	finder := validOf(t, parseFixture(t, strings.Repeat("x y\n\n", paragraphs))).EditQuoteFinder()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil, nil)
+	_, err := finder.Find("x"+strings.Repeat(" ", spaces)+"y", nil)
 	runtime.ReadMemStats(&after)
 	var ambiguous *ErrTargetAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != paragraphs {
@@ -104,7 +104,7 @@ func TestAnEditFindsItsQuoteWithNoCopyOfTheText(t *testing.T) {
 		finder := edited.EditQuoteFinder()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		r, err := finder.Find(quote, nil, nil)
+		r, err := finder.Find(quote, nil)
 		runtime.ReadMemStats(&after)
 		if err != nil || finder.SpansBlocks(r) {
 			t.Fatalf("the place of %q = %v, %v, want it in one paragraph", quote, r, err)

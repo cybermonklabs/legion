@@ -344,7 +344,7 @@ func TestTheIDsOfWrittenBlocksReachNoBlockThatTwoTreesHold(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := valid.QuoteFinder().Find("alpha", nil, nil)
+	r, err := valid.QuoteFinder().Find("alpha", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

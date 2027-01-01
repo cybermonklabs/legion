@@ -389,8 +389,8 @@ func envelopeHeadState(payload map[string]string) (state string, stated bool) {
 // which is right for every answer it writes: those are answers a compare read can earn again a
 // moment later. A merge is evidence even if GitHub cannot answer a compare read later, so failing
 // the write lets the caller handle the missing proof. The reconcile logs it and retries later
-// (reconcilePullRequestHeads); the results reader returns the error to the route
-// (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
+// (reconcilePullRequestHeads); the write of a result logs it and goes on (issues'
+// Server.readThroughPullRequests). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
 // A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
@@ -656,7 +656,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			head.readInputs = nil
 		}
 		recordMove := records && !sameText(left, head.IssueKey)
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, true, recordMove, nil); err != nil {
 			return headWritten{}, err
 		}
 	}
@@ -855,7 +855,7 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 }
 
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool,
+	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, upsert, recordMove bool, locked []string,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	var joined []string
@@ -872,6 +872,9 @@ func writeHeadAttributionAndLinkRead(
 			return nil, err
 		}
 		changes = append(changes, finalized...)
+	}
+	if locked != nil && slices.ContainsFunc(changes, func(change model.Event) bool { return !slices.Contains(locked, *change.IssueKey) }) {
+		return nil, ErrIssueNotLocked
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
@@ -2302,7 +2305,7 @@ func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull stri
 var pullRequestLink = regexp.MustCompile(pullRequestURLPattern)
 
 // LeaveLinkedHeadsUnread leaves unread the open or merged head row of each pull request whose own
-// URL is one of urls, the links an issue write added or removed (api's writeIssue). A link is the
+// URL is one of urls, the links an issue write added or removed (issuekit's Server.WriteIssue). A link is the
 // first source of a pull request's attribution
 // (attributionCandidates), and no GitHub event reports one, while no pass reads a row a read has
 // stamped (StalePullRequestHeads): without this a link would reach the row only at the pull
@@ -2373,7 +2376,7 @@ const leaveHeadUnread = `
 		where lower(h.repo) = lower($1) and h.number = $2 and h.state in ('open', 'merged')
 	`
 
-// QueueLinkedReads queues on b, the batch of an issue write's transaction (api's writeIssue), the
+// QueueLinkedReads queues on b, the batch of an issue write's transaction (issuekit's Server.WriteIssue), the
 // merge window's reads that the change of the links urls owes (linkedReadsOwed).
 // A configured repository owes the read even before the first head is visible.
 // The read is owed with the links in one commit, so neither a late head nor a
@@ -3310,7 +3313,7 @@ func RepositoryUnreadable(err error) bool {
 // atHead reports whether a retained pull request heads the commit. If no retained
 // row heads the commit, the results reader may hold the read until a head is stored
 // where it hears the events that write that head, bounded by CommitPullHeldMost, or by
-// CommitPullMergedHeldMost where every row is merged.
+// CommitPullMergedHeldMost where every row is merged and has an issue.
 // Otherwise it settles for CommitPullSettledFor only if it stored a row; an empty
 // answer holds only for the claim's span.
 // The rows written say nothing of it on their own: the row of a pull request whose head has

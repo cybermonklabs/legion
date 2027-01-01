@@ -49,7 +49,7 @@ func (s wholeSearch) answers(quote string, occurrence *int) map[string][]any {
 		if matches == nil && spans != nil {
 			matches, at = spans, new(0)
 		}
-		match, err := s.finder.choose(quote, matches, at, nil)
+		match, err := s.finder.choose(quote, matches, at)
 		answers[of.kind] = []any{placed(matches), match.Range, s.finder.spelling(match), err}
 	}
 	return answers
@@ -59,7 +59,7 @@ func editAnswers(finder *QuoteFinder, quote string, occurrence *int) map[string]
 	answers := map[string][]any{}
 	for _, of := range quotesIn(quote) {
 		matches := finder.cascade(of.readings, of.text, of.kept)
-		match, err := finder.choose(quote, matches, occurrence, nil)
+		match, err := finder.choose(quote, matches, occurrence)
 		answers[of.kind] = []any{placed(matches), match.Range, finder.spelling(match), err}
 	}
 	return answers
@@ -123,12 +123,12 @@ func TestAnEditFinderCountsTheSpaceBehindATextThatNoTextEnds(t *testing.T) {
 			}
 			finder := validOf(t, doc).EditQuoteFinder()
 			for occurrence, want := range []Range{{From: 4, To: 11}, {From: 22, To: 29}} {
-				if got, err := finder.Find("shown. ", &occurrence, nil); err != nil || got != want {
+				if got, err := finder.Find("shown. ", &occurrence); err != nil || got != want {
 					t.Errorf("occurrence %d = %v, %v; want %v", occurrence, got, err, want)
 				}
 			}
 			var ambiguous *ErrTargetAmbiguous
-			if _, err := finder.Find("shown. ", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+			if _, err := finder.Find("shown. ", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 				t.Errorf("the quote without an occurrence = %v, want two places", err)
 			}
 		})
@@ -186,7 +186,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			markdown: "Waits on (the gate on v46). The workflows run.\n\n- Passes (the gate on v46).\n- The errors are read.\n",
 			quote:    "v46). The",
 			find: func(f *QuoteFinder, quote string) (Range, error) {
-				r, _, err := f.FindSpelling(quote, nil, nil)
+				r, _, err := f.FindSpelling(quote, nil)
 				return r, err
 			},
 		},
@@ -195,7 +195,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			markdown: "Waits on (the gate on v46). **The** workflows run.\n\n- Passes (the gate on v46).\n- **The** errors are read.\n",
 			quote:    "v46). **The**",
 			find: func(f *QuoteFinder, quote string) (Range, error) {
-				r, _, err := f.FindSpelling(quote, nil, nil)
+				r, _, err := f.FindSpelling(quote, nil)
 				return r, err
 			},
 		},
@@ -238,18 +238,18 @@ func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 	doc := parseFixture(t, "- Passes (the gate on v46).\n- The errors are read.\n\n- Fails (the gate on v46).\n- The errors are kept.\n")
 	finder := validOf(t, doc).EditQuoteFinder()
 	var ambiguous *ErrTargetAmbiguous
-	if _, err := NewQuoteFinder(doc).Find("v46). The", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+	if _, err := NewQuoteFinder(doc).Find("v46). The", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("the anchor finder = %v, want both joins as two places", err)
 	}
-	first, err := finder.Find("v46). The", nil, nil)
+	first, err := finder.Find("v46). The", nil)
 	if err != nil || !finder.SpansBlocks(first) {
 		t.Fatalf("the edit finder = %v, %v; want the first join, which spans blocks", first, err)
 	}
 	occurrence := 1
-	if got, err := finder.Find("v46). The", &occurrence, nil); err != nil || got != first {
+	if got, err := finder.Find("v46). The", &occurrence); err != nil || got != first {
 		t.Fatalf("occurrence 1 = %v, %v; want the first join, %v", got, err, first)
 	}
-	if _, err := finder.Find("(the gate on v46).", nil, nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
+	if _, err := finder.Find("(the gate on v46).", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("a quote inside two items = %v, want them as two places", err)
 	}
 }
