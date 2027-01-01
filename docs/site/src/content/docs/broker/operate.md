@@ -532,7 +532,9 @@ end the last good pod of the broker, start another one: an ended one cuts nothin
 
 **A refused caller** gets 403 `service_ended` from the routes, `invalid_grant` from the token endpoint
 and `service_ended` at the hub, which `broker_nats_callout_decisions_total` counts. An ended pod that
-still runs goes on getting tokens from Kubernetes, so delete it as well: the one that replaces it has another uid.
+still runs goes on getting tokens from Kubernetes. End a pod first and delete it afterwards, since an ended
+pod hands nothing on. The one that replaces it has another uid. If it has been replaced already, its
+secrets and airlock passwords belong to the new pod, so end that one too.
 There is no request that lets an ended pod in again.
 Where the ended one is Dispatch itself, its pages and routes for approvals, grants and sign-ins answer
 `SERVICE_ENDED`: 502 on `/api/v2`, and 403 on `/api/v1`.

@@ -151,6 +151,11 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 		if !active() {
 			t.Fatal("UNKNOWN: a route refuses the account's token before the end")
 		}
+		broker := connectTo(t, s.databaseURL)
+		if _, err := broker.Exec(t.Context(), `insert into enrollments (id, kind, runtime_id, thumbprint, launcher_credential_id, lease_expires_at)
+			select gen_random_uuid(), 'session', 'example-box', 'example-box', id, now() + interval '1 hour' from launcher_credentials`); err != nil {
+			t.Fatal(err)
+		}
 		holder, err := connectTo(t, s.databaseURL).Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
@@ -165,6 +170,9 @@ func TestTheEndCallAnswersOnlyWhenBothAreStored(t *testing.T) {
 		}
 		if active() {
 			t.Error("a route takes the account's token after the end, while somebody holds the account's login")
+		}
+		if live := countRows(t, broker, `select count(*) from enrollments where revoked_at is null`); live != 0 {
+			t.Errorf("%d sessions of the account go on while somebody holds its login, want none", live)
 		}
 		if err := holder.Rollback(t.Context()); err != nil {
 			t.Fatal(err)

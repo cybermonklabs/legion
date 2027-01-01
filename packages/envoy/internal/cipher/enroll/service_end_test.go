@@ -393,6 +393,55 @@ func TestNoRightEscapesAnEnd(t *testing.T) {
 	})
 }
 
+func TestAnEndedPodHandsNothingOn(t *testing.T) {
+	t.Parallel()
+	lapse := func(t *testing.T, r endRig, old Enrollment) {
+		t.Helper()
+		lapseLease(t, r.svc, old.ID)
+		_, err := r.svc.EndLapsed(t.Context())
+		require.NoError(t, err)
+	}
+	for name, hand := range map[string]func(t *testing.T, r endRig, launcher Credential, old Enrollment, storeEnd func()) (next Enrollment){
+		"to a new pod of its session": func(t *testing.T, r endRig, launcher Credential, _ Enrollment, storeEnd func()) Enrollment {
+			storeEnd()
+			return claimPod(t, r.podRig, launcher, plannerClaim, "planner-session-1", "new-pod")
+		},
+		"to a new pod of its claim": func(t *testing.T, r endRig, launcher Credential, old Enrollment, storeEnd func()) Enrollment {
+			lapse(t, r, old)
+			storeEnd()
+			return claimPod(t, r.podRig, launcher, plannerClaim, "planner-session-2", "new-pod")
+		},
+		"to a pod of its claim that lives as its lease runs out": func(t *testing.T, r endRig, launcher Credential, old Enrollment, storeEnd func()) Enrollment {
+			next := claimPod(t, r.podRig, launcher, plannerClaim, "planner-session-2", "new-pod")
+			storeEnd()
+			lapse(t, r, old)
+			return next
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newEndRig(t)
+			launcher := r.login(t, launcherAccount, daemonsPod)
+			old := claimPod(t, r.podRig, launcher, plannerClaim, "planner-session-1", endingPod)
+			r.grantWithAPassword(t, old)
+			request := insertPendingRequest(t, r.svc, old.ID)
+			next := hand(t, r, launcher, old, func() {
+				ending := beginOn(t, r.svc.Store.Pool)
+				_, err := serviceends.StoreEnd(t.Context(), ending, podEnd(endingPod))
+				require.NoError(t, err)
+				require.NoError(t, ending.Commit(t.Context()))
+			})
+			require.Equal(t, carryState{}, readCarryState(t, r.svc, next.ID), "the next pod goes on with what the ended one held")
+			r.end(t, podEnd(endingPod))
+			left := readCarryState(t, r.svc, old.ID)
+			left.EndedAt = time.Time{}
+			require.Equal(t, carryState{Ended: true}, left, "the ended pod's enrollment")
+			state, _, _, _ := requestState(t, r.svc, request)
+			require.Equal(t, "cancelled", state)
+		})
+	}
+}
+
 func TestWhatAnEndEnds(t *testing.T) {
 	t.Parallel()
 	t.Run("a pod", func(t *testing.T) {
@@ -591,8 +640,14 @@ func TestWhatAnEndEnds(t *testing.T) {
 			select signature || ' ' || n, request_id || ' ' || n, credential_id, request, expires_at, signer_key_id from oauth_access_tokens cross join generate_series(2, $1::int) n`, tokens)
 		require.NoError(t, err)
 
-		done := r.end(t, accountEnd())
-		require.Equal(t, []int{running, running}, []int{done.Logins, done.Enrollments})
+		holder := beginOn(t, pool)
+		_, err = holder.Exec(t.Context(), `select from launcher_credentials where id = $1 for update`, first.ID)
+		require.NoError(t, err)
+		_, err = r.svc.EndService(t.Context(), accountEnd())
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Zero(t, r.count(t, liveRuntimes), "a session goes on while somebody holds a login of its account")
+		require.NoError(t, holder.Rollback(t.Context()))
+		require.Equal(t, running, r.end(t, accountEnd()).Logins)
 		require.Equal(t, tokens, r.count(t, `select count(*) from oauth_access_tokens where active`), "the end took a token of another account")
 	})
 }

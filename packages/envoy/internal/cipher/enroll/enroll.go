@@ -743,7 +743,7 @@ func (s *Service) adopt(ctx context.Context, tx pgx.Tx, in Enrollment, paired []
 			coalesce(`+ofThisSession+`, false),
 			coalesce(`+ofThisSession+`, false) and `+carriesForItsSession+`
 		from enrollments e
-		where e.id <> $3
+		where e.id <> $3 and not `+ofEndedPod+`
 			and ((`+ofThisSession+`
 					and ($7::text = 'pod' or e.kind <> 'pod' or e.revoked_at is not null)
 					and (`+carriesForItsSession+`
@@ -884,7 +884,7 @@ func (s *Service) endEnrollment(ctx context.Context, tx pgx.Tx, id, actor, kind,
 	var owner *string
 	if mode == endMayCarry {
 		if err := tx.QueryRow(ctx, `select coalesce(e.session_id,'') <> '' and e.carry_principal is not null and (
-				`+holdsForItsSession+`), e.owner
+				`+holdsForItsSession+`) and not `+ofEndedPod+`, e.owner
 			from enrollments e where e.id=$1`, id).Scan(&dormant, &owner); err != nil {
 			return endedEnrollment{}, err
 		}

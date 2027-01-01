@@ -29,6 +29,11 @@ func (s *Service) loginOrigin(subject *string, podUID string, expires time.Time)
 	return serviceends.LoginOrigin(account, podUID, expires, s.Skew)
 }
 
+// ofEndedPod is the SQL condition that the enrollment e runs in a pod that the operator has ended. Such a one hands
+// nothing on, also before the end has come to it: the next pod of its session or claim would go on with secrets and
+// airlock passwords that were in the ended pod, and the end would no longer find them.
+var ofEndedPod = `(e.kind = 'pod' and ` + serviceends.EndedSQL("e.runtime_id", "null", "null::timestamptz") + `)`
+
 func (s *Service) loginEnded(ctx context.Context, origin serviceends.Origin) (bool, error) {
 	if origin.Pod == "" && origin.Account == "" {
 		return false, nil
@@ -108,8 +113,10 @@ const endingLimit = 2 * time.Second
 // gets back what it held. The end of an account also deletes the airlock passwords of its sessions' grants.
 //
 // The end itself commits first, so that nothing the rest waits for, and no number of logins and sessions, takes
-// it back. The rest follows in several transactions, within endingLimit. An error leaves done what they did, and
-// the same end again goes on from there.
+// it back. The rest follows in several transactions, within endingLimit. The logins come last: each route refuses
+// them and their tokens from the first commit on, while an open call through the airlock goes by its enrollment,
+// which then waits for nobody who holds a login. An error leaves done what they did, and the same end again goes
+// on from there.
 func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, error) {
 	inTx := func(ctx context.Context, act func(tx pgx.Tx) error) error {
 		return pgx.BeginTxFunc(ctx, s.Store.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, act)
@@ -124,12 +131,6 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 	ctx, cancel := context.WithTimeout(ctx, endingLimit)
 	defer cancel()
 	var done Ended
-	if err := inTx(ctx, func(tx pgx.Tx) (err error) {
-		done.Logins, err = s.endLogins(ctx, tx, end, at)
-		return err
-	}); err != nil {
-		return Ended{}, fmt.Errorf("enroll: retire the logins of an ended %s: %w", end.Kind, err)
-	}
 	ids, err := s.endedEnrollments(ctx, end, at)
 	if err != nil {
 		return Ended{}, fmt.Errorf("enroll: find the enrollments of an ended %s: %w", end.Kind, err)
@@ -142,6 +143,12 @@ func (s *Service) EndService(ctx context.Context, end serviceends.End) (Ended, e
 		}); err != nil {
 			return Ended{}, fmt.Errorf("enroll: end the enrollments of an ended %s: %w", end.Kind, err)
 		}
+	}
+	if err := inTx(ctx, func(tx pgx.Tx) (err error) {
+		done.Logins, err = s.endLogins(ctx, tx, end, at)
+		return err
+	}); err != nil {
+		return Ended{}, fmt.Errorf("enroll: retire the logins of an ended %s: %w", end.Kind, err)
 	}
 	if end.Kind == serviceends.KindAccount {
 		if done.PanesThatGoOn, err = s.livePanes(ctx, end.Record); err != nil {
@@ -182,7 +189,9 @@ func (s *Service) endedLogins(ctx context.Context, tx pgx.Tx, end serviceends.En
 }
 
 // endedEnrollments answers the enrollments that end takes, in the order of their ids. Nothing adds one to them
-// once the end is stored. The dormant sessions of an account are among them, for their airlock passwords.
+// once the end is stored, and no later reading may take the place of this one: a machine that logs in again gets
+// its old login's row, with a time after the end, and its sessions from before would be left out. The dormant
+// sessions of an account are among them, for their airlock passwords.
 func (s *Service) endedEnrollments(ctx context.Context, end serviceends.End, at time.Time) ([]uuid.UUID, error) {
 	if end.Kind == serviceends.KindPod {
 		rows, err := s.Store.Pool.Query(ctx, `select id from enrollments where kind = 'pod' and runtime_id = $1
