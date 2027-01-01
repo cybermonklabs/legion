@@ -518,11 +518,14 @@ func (w *turnWriter) standFor(ctx context.Context, tx pgx.Tx, wants []turnWant) 
 		})
 	}
 	err = SendBatch(ctx, tx, batch)
+	canceled := ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 	switch {
 	case err == nil:
 		w.noteHeld()
 		return turnLock{}, nil
-	case ctx.Err() != nil || !ReadSQLState(err).Is(pgerrcode.QueryCanceled):
+	case canceled && ctx.Err() != nil:
+		return turnLock{}, fmt.Errorf("wait in line for %s: %w: %w", wants[0].lock.name(), ctx.Err(), err)
+	case !canceled:
 		return turnLock{}, fmt.Errorf("wait in line for %s: %w", wants[0].lock.name(), err)
 	case len(wants) == 1:
 		return wants[0].lock, errTurnBusy

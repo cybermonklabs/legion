@@ -17,7 +17,7 @@ Cross a stop-first migration, which the store's rules call stop-the-world, only 
 
 Before deploying this version, deploy `legion-envoy-v65.6.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
 An earlier release can lack the room bus, the room state row or the owner fence, which the document rooms of two builds need to stay in step.
-An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `restore-answered-asks`, `convert-decisions`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
+An open page shows changes made by `premortem-convert`, `backfill-block-ids`, `backfill-anchor-blocks` or the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
 Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the deployment's rollback floor; fix forward instead.
 A build without cybermonklabs/legion#6816 looks for text that needs a vector in `embeddings` alone, so text that waits in `embedding_queue` gets no vector from it.
