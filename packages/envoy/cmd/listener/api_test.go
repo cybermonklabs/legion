@@ -212,7 +212,7 @@ func TestSendHandlerRefusesTargetThatDoesNotAdvertiseFrameMode(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) does not advertise steer" {
+			if response.Error != "session ses_target does not advertise steer" {
 				t.Fatalf("error = %q, want the standard does-not-advertise shape", response.Error)
 			}
 		})
@@ -299,7 +299,7 @@ func TestSendHandlerRefusesUnreadableOrAmbiguousDeliveryFrames(t *testing.T) {
 			if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 				t.Fatalf("decode error response: %v", err)
 			}
-			if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+			if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 				t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 			}
 		})
@@ -337,7 +337,7 @@ func TestSendHandlerRefusesAModeThatIsNotADeliveryMode(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) sent a delivery mode that cannot be read unambiguously" {
+	if response.Error != "session ses_target sent a delivery mode that cannot be read unambiguously" {
 		t.Fatalf("error = %q, want the unreadable-delivery refusal shape", response.Error)
 	}
 }
@@ -376,7 +376,7 @@ func TestSendHandlerRefusesUnadvertisedModeFromDerivedPayload(t *testing.T) {
 	if err := json.NewDecoder(rr.Body).Decode(&response); err != nil {
 		t.Fatalf("decode error response: %v", err)
 	}
-	if response.Error != "session ses_target (planner) does not advertise btw" {
+	if response.Error != "session ses_target does not advertise btw" {
 		t.Fatalf("error = %q, want derived-payload capability refusal", response.Error)
 	}
 }

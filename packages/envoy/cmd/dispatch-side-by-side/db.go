@@ -203,11 +203,12 @@ func decodeRow(encoded []byte) (map[string]any, error) {
 
 var eventNumbers = []string{
 	"answer_agreements.answer_event_id", "block_index_event_cursors.event_id", "comment_fallback_copies.event_id", "delivery_intents.event_id",
-	"delivery_intents.receipt_event_id", "graph_backfill_horizon.event_id", "graph_nodes.source_event", "graph_tuples.source_event",
+	"delivery_intents.receipt_event_id", "event_delivery_publications.id", "event_delivery_queue.id", "event_delivery_state.id",
+	"graph_backfill_horizon.event_id", "graph_nodes.source_event", "graph_tuples.source_event",
 	"issue_last_event.last_event_id", "merge_bot_person_order_journal.answer_event_id", "outbox_role_copy_expiries.event_id",
 	"outbox_role_undelivered_notes.event_id", "person_answers.event_id", "priority_nodes.source_event", "priority_tuples.source_event", "project_access_changes.event_id",
 	"pull_request_closes.entry_event", "search_text_versions.event_id", "search_text_versions_fill.event_id", "suggestion_outcome_cursor.event_id",
-	"word_questions.event_id", "word_records_cursor.event_id", "workflow_nodes.source_event", "workflow_tuples.source_event",
+	"word_questions.event_id", "workflow_nodes.source_event", "workflow_tuples.source_event",
 }
 
 func tableShapes(ctx context.Context, pool *pgxpool.Pool) (map[string]comparison.Table, error) {
