@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  With `Dispatch-Trees: 1` these texts now carry their display tree too:
+
+  - a plan task's `text` and `role_prompt`, as `text_tree` and `role_prompt_tree`: in an issue's
+    workflow read, in the definition of each of its attempts and in a project's finished plans
+    (`/api/v1` and `/api/v2`), and in the `trees` of a `plan.recorded` event;
+  - the texts of the nodes of a `node.changed` event, in the `trees` of the event reads;
+  - in `GET /api/v2/issues/{key}/tree?view=conversation`, the reason an ask was closed with, as
+    `reason_tree`.
+
+  The Conversation tab draws a closing reason from that tree, and a label that an answer chose from
+  the `selected_trees` that the read already carried.
+time: 2027-01-01T00:30:00Z
+custom:
+    Issue: INFRA-7366

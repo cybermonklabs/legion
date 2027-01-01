@@ -72,7 +72,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       ]);
       expect(
         running(frames, "the frame capture").frames.filter(
-          (frame) => frame.session === t.sid && frame.event?.payload.body === body
+          (frame) => frame.session === t.sid && frame.event?.payload["body"] === body
         ),
         "the frames on T's subject that carry the broadcast"
       ).toEqual([]);

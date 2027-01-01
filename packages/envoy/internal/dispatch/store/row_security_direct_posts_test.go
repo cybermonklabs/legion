@@ -27,7 +27,6 @@ var (
 func openDirectPostStore(t *testing.T) (database *Store, request *Pool) {
 	t.Helper()
 	database = openTestStore(t)
-	setSessionHistory(t, database, "-infinity")
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('DIRPUB', 'direct public', 'alice', 'public', null), ('DIRPRIV', 'direct private', 'alice', 'private', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person) values
@@ -122,7 +121,7 @@ func TestAnOutsiderReadsNoBroadcastWhoseCommentWentToAPrivateProject(t *testing.
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"comments", "broadcasts"})
 
-	changeRow(t, database, `drop trigger zz_row_security_propagate_insert on comments`)
+	changeRow(t, database, WithoutInsertStepForTest("comments"))
 	open, _ := storeBroadcast(t, request, writer, carolWrites, agentOfPrivate)
 	requireRecipientReads(t, request, outsider, "broadcasts", open, true)
 }
@@ -200,6 +199,27 @@ func TestADirectPostHoldsTheKeysOfItsWriterAndItsAgent(t *testing.T) {
 		}
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"comments", "broadcasts"})
+}
+
+// TestADirectPostReachesTheAgentThatItsWriterMayNotSee: such a post has no project, so its writer alone would read it.
+func TestADirectPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
+	t.Parallel()
+	_, request := openDirectPostStore(t)
+	writer := Viewer{Person: "carol", Sees: publicProjectAlone}
+	post := agentPost{author: carolWrites, session: agentOfPrivate, body: "Can you see this?"}.storeAs(t, request, &writer, "comments")
+	for _, reader := range []struct {
+		name   string
+		viewer Viewer
+		reads  bool
+	}{
+		{"its writer", writer, true},
+		{"the agent", Viewer{Session: agentOfPrivate, HeldTo: directPrivate, Sees: []string{directPrivate}}, true},
+		{"a reader of the agent's project", Viewer{Person: "dave", Sees: everyDirectProject}, true},
+		{"a person off the project", Viewer{Person: "erin", Sees: publicProjectAlone}, false},
+		{"an agent off the project", Viewer{Session: agentOfPublic, HeldTo: directPublic, Sees: publicProjectAlone}, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) { requireRecipientReads(t, request, reader.viewer, "comments", post, reader.reads) })
+	}
 }
 
 // TestTheTwoSidesOfADirectConversationReadItsAnswers: nobody but the persons in the conversation reads a post without a

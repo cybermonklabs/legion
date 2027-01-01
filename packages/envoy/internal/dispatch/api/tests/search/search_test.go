@@ -394,7 +394,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatchOnTheOneKeywordList(t *testi
 	t.Parallel()
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		options.SearchOneKeywordList = true
-		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, core.SearchKeywordListRows)
+		searchPagesTheFusedOrderAndCountsEveryMatch(t, options, searchkit.SearchKeywordListRows)
 	})
 }
 

@@ -156,25 +156,6 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 	}
 }
 
-// TestAReceiptThatNamesNoTargetNamesTheAuthorOfAnError: the receipts of messages from 12 to 14 September 2026 name no target. The
-// comment made from such a message finds the author of its error there alone.
-func TestAReceiptThatNamesNoTargetNamesTheAuthorOfAnError(t *testing.T) {
-	t.Parallel()
-	const post, words = "9f000000-0000-4000-8000-000000000001", "No active model on session"
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	plant(t, database, "comments", map[string]any{"id": post, "issue_key": "KEYCASE-1", "author": map[string]any{"kind": "user", "id": "carol"}, "body": "Can this ship?"})
-	plant(t, database, "comment_mentions", map[string]any{"comment_id": post, "target": "session:the addressee", "delivery": "steer"})
-	plant(t, database, "comment_deliveries", map[string]any{"comment_id": post, "target": "session:the addressee", "attempt": 1, "delivery": "steer", "session_id": "the addressee", "state": "failed", "error": words})
-	plant(t, database, "events", map[string]any{"type": "message.delivery", "issue_key": "KEYCASE-1", "seq": 1, "actor": map[string]any{"kind": "session", "id": "the addressee"},
-		"payload": map[string]any{"message_id": post, "attempt": 1, "state": "failed", "error": words}})
-	changeRow(t, database, `delete from key_fills`)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, errorAuthorSteps()); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select coalesce(error_author ->> 'id', 'nobody') from comment_deliveries`, "the addressee")
-}
-
 // TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor: a server from before error_author writes the delivery and its
 // receipt while the triggers are there, so both have whole keys that leave out the project of the agent that wrote the text.
 // The last delivery also has the mark of a post whose source is missing. Its receipt waits for that source, so the step

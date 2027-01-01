@@ -222,7 +222,7 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 	testwait.Until(t, "the outbox to publish the reply's events", func() (int, bool) {
 		var unpublished int
 		if err := rig.Database.Pool.QueryRow(context.Background(), `
-			select count(*) from events
+			select count(*) from event_delivery
 			where (payload ->> 'id' = $1 or payload ->> 'comment_id' = $1) and published_at is null`, reply.ID).Scan(&unpublished); err != nil {
 			t.Fatalf("read the reply's unpublished events: %v", err)
 		}

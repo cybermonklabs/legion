@@ -32,9 +32,9 @@ var eventsOweObjectPass = `
 	)
 	select exists (select 1 from named c join issues i on i.key = any(c.issues) where ` + unmarked(graphstore.KindIssue, "i.key") + `)
 	    or exists (select 1 from named c join artifacts a on a.issue_key = any(c.issues)
-		where octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument("a") + `)
+		where octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument("a", "") + `)
 	    or exists (select 1 from named c join artifacts a on a.id::text = any(c.documents)
-		where octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument("a") + `)
+		where octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + ` and ` + unmarkedDocument("a", "") + `)
 	    or exists (select 1 from named c join asks k on k.id::text = any(c.asks) where ` + unmarked(graphstore.KindAsk, "k.id::text") + `)
 	    or exists (select 1 from named n join comments c on c.id = any(n.posts)` + refs.CommentStoreJoins + `
 		where c.node_kind is null and ` + refs.CommentInTheStore + `)

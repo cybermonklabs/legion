@@ -2,6 +2,7 @@ package store
 
 import (
 	"flag"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -18,7 +19,6 @@ var postRecipientControl = flag.String("post-recipient-control", "",
 func openPostRecipientStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
 	database := openTestStore(t)
-	setSessionHistory(t, database, "-infinity")
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values
 		('RECPUB', 'recipient public', 'alice', 'public', null),
 		('RECPRIV', 'recipient private', 'alice', 'private', 'alice')`)
@@ -43,6 +43,8 @@ func openPostRecipientStore(t *testing.T) (*Store, *Pool) {
 	}
 	return database, request
 }
+
+const hiddenReaders = `"conversation:project:RECPRIV","conversation:session:recipient-hidden",`
 
 func requireRecipientPost(t *testing.T, database *Store, id, want string) {
 	t.Helper()
@@ -78,9 +80,14 @@ func TestPostRecipientAdmissionUsesSessionPolicy(t *testing.T) {
 			for _, session := range []string{"recipient-hidden", "recipient-missing"} {
 				t.Run(session, func(t *testing.T) {
 					id := sendPost(t, request, writer.viewer, writer.actor, session, nil)
-					requireRecipientPost(t, database, id, writer.protection)
-					requireRecipientPost(t, database, id, `{"recipient_project":null,"recipient_person":null,"recipient_decided":"`+
-						map[string]string{"recipient-hidden": RecipientUnseen, "recipient-missing": RecipientAbsent}[session]+`"}`)
+					protection, decision := writer.protection, `{"recipient_project":null,"recipient_person":null,"recipient_decided":"`+RecipientAbsent+`"}`
+					if session == "recipient-hidden" {
+						protection = strings.Replace(protection, `"parties":[`, `"parties":[`+hiddenReaders, 1)
+						protection = strings.Replace(protection, `,]`, `]`, 1)
+						decision = `{"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"` + RecipientUnseen + `"}`
+					}
+					requireRecipientPost(t, database, id, protection)
+					requireRecipientPost(t, database, id, decision)
 					var event string
 					if err := request.QueryRow(WithViewer(t.Context(), writer.viewer), `insert into events (type, actor, payload, notify, seq)
 						values ('comment.created', $1::jsonb, jsonb_build_object('id', $2::text), false, 1) returning id::text`, writer.actor, id).Scan(&event); err != nil {
@@ -106,7 +113,7 @@ func TestPostRecipientVisibleAndLegacyContributions(t *testing.T) {
 		name, session, want string
 		viewer              Viewer
 	}{
-		{"limited-other-person-unplaced", "recipient-unplaced", `{"project_key":null,"parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`, Viewer{Person: "carol"}},
+		{"limited-other-person-unplaced", "recipient-unplaced", `{"project_key":null,"parties":["conversation:session:recipient-unplaced","person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob","recipient_decided":"unseen"}`, Viewer{Person: "carol"}},
 		{"full-unplaced", "recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "carol", Open: true}},
 		{"own-unplaced", "recipient-unplaced", `{"project_key":null,"parties":["person:bob","person:carol"],"recipient_project":null,"recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "bob"}},
 		{"visible-project", "recipient-visible", `{"project_key":"RECPUB","owner":null,"parties":null,"recipient_project":"RECPUB","recipient_person":"bob","recipient_decided":"seen"}`, Viewer{Person: "carol", Sees: []string{"RECPUB"}}},
@@ -135,12 +142,46 @@ func TestPostRecipientVisibleAndLegacyContributions(t *testing.T) {
 	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 }
 
+func TestAPostToAnAgentThatItsWriterMayNotSeeReachesTheReadersOfTheAgent(t *testing.T) {
+	t.Parallel()
+	database, request := openPostRecipientStore(t)
+	writer := Viewer{Person: "carol", Sees: []string{"RECPUB"}}
+	send := func(session string, answers any) string {
+		t.Helper()
+		return sendPost(t, request, writer, `{"kind":"user","id":"carol"}`, session, answers)
+	}
+	hidden, unplaced, missing := send("recipient-hidden", nil), send("recipient-unplaced", nil), send("recipient-missing", nil)
+	reply := send("recipient-hidden", hidden)
+	for _, reader := range []struct {
+		name                              string
+		viewer                            Viewer
+		readsHidden, readsFree, readsLost bool
+	}{
+		{"the writer", writer, true, true, true},
+		{"the agent of the private project", Viewer{Session: "recipient-hidden", HeldTo: "RECPRIV", Sees: []string{"RECPRIV"}}, true, false, false},
+		{"the agent of the private project on a token of a public one", Viewer{Session: "recipient-hidden", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}, true, false, false},
+		{"a reader of the private project", Viewer{Person: "dave", Sees: []string{"RECPUB", "RECPRIV"}}, true, false, false},
+		{"another reader", Viewer{Person: "dave", Sees: []string{"RECPUB"}}, false, false, false},
+		{"another agent", Viewer{Session: "recipient-visible", HeldTo: "RECPUB", Sees: []string{"RECPUB"}}, false, false, false},
+		{"the agent without a project", Viewer{Session: "recipient-unplaced", Sees: []string{"RECPUB"}}, false, true, false},
+		{"the one user of the agents", Viewer{Person: "bob", Sees: []string{"RECPUB"}}, false, true, false},
+	} {
+		t.Run(reader.name, func(t *testing.T) {
+			requireRecipientReads(t, request, reader.viewer, "comments", hidden, reader.readsHidden)
+			requireRecipientReads(t, request, reader.viewer, "comments", reply, reader.readsHidden)
+			requireRecipientReads(t, request, reader.viewer, "comments", unplaced, reader.readsFree)
+			requireRecipientReads(t, request, reader.viewer, "comments", missing, reader.readsLost)
+		})
+	}
+	requireRowSecurityExpectedKeys(t, database, []string{"comments"})
+}
+
 func TestPostRecipientDecisionSurvivesReplacementAndGrant(t *testing.T) {
 	t.Parallel()
 	database, request := openPostRecipientStore(t)
 	viewer := Viewer{Person: "carol", Sees: []string{"RECPUB"}}
 	id := sendPost(t, request, viewer, `{"kind":"user","id":"carol"}`, "recipient-hidden", nil)
-	const retained = `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`
+	const retained = `{"project_key":null,"owner":"person:carol","parties":[` + hiddenReaders + `"person:carol"],"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"unseen"}`
 	requireRecipientPost(t, database, id, retained)
 	changeRow(t, database, `update comments set body = 'replacement by an earlier build', edited_at = now() where id = $1::uuid`, id)
 	requireRecipientPost(t, database, id, retained)
@@ -175,7 +216,7 @@ func TestAnotherAgentForAPostMakesANewRecipientDecision(t *testing.T) {
 	id := sendPost(t, request, viewer, `{"kind":"user","id":"carol"}`, "recipient-hidden", nil)
 	for _, row := range []struct{ session, want string }{
 		{"recipient-visible", `{"project_key":"RECPUB","owner":null,"parties":null,"recipient_project":"RECPUB","recipient_person":"bob"}`},
-		{"recipient-hidden", `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null}`},
+		{"recipient-hidden", `{"project_key":null,"owner":"person:carol","parties":[` + hiddenReaders + `"person:carol"],"recipient_project":"RECPRIV","recipient_person":"bob"}`},
 	} {
 		changed, err := request.Exec(WithViewer(t.Context(), viewer), `update comments set direct_session_id = $2 where id = $1::uuid`, id, row.session)
 		if err != nil || changed.RowsAffected() != 1 {
@@ -190,7 +231,7 @@ func TestBroadcastRecipientDecisionKeepsItsWriterRead(t *testing.T) {
 	t.Parallel()
 	database, request := openPostRecipientStore(t)
 	viewer := Viewer{Person: "carol"}
-	for _, session := range []string{"recipient-hidden", "recipient-missing"} {
+	for session, readers := range map[string]string{"recipient-hidden": hiddenReaders, "recipient-missing": ""} {
 		var id string
 		ctx := WithViewer(t.Context(), viewer)
 		err := pgx.BeginFunc(ctx, request, func(tx pgx.Tx) error {
@@ -206,7 +247,7 @@ func TestBroadcastRecipientDecisionKeepsItsWriterRead(t *testing.T) {
 			t.Fatalf("write the broadcast to %s: %v", session, err)
 		}
 		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from broadcasts t where id = $1::uuid`, id),
-			`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"target_project_keys":[],"target_owner_required":true,"target_parties":["person:carol"]}`)
+			`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"target_project_keys":[],"target_owner_required":true,"target_parties":[`+readers+`"person:carol"]}`)
 	}
 	requireRowSecurityExpectedKeys(t, database, []string{"comments", "broadcasts"})
 }
@@ -242,7 +283,7 @@ func TestPostRecipientDecisionSurvivesKeyFillAndDetectsWrongKeys(t *testing.T) {
 	} {
 		replica(assignment)
 		wantWrong(assignment, 1)
-		replica(`project_key = null, owner = 'person:carol', parties = '{person:carol}', target_project_keys = '{}'`)
+		replica(`project_key = null, owner = 'person:carol', parties = '{conversation:project:RECPRIV,conversation:session:recipient-hidden,person:carol}', target_project_keys = '{}'`)
 		wantWrong("the repair of "+assignment, 0)
 	}
 	replica(`project_key = null, owner = null, parties = null, target_project_keys = null`)
@@ -252,7 +293,7 @@ func TestPostRecipientDecisionSurvivesKeyFillAndDetectsWrongKeys(t *testing.T) {
 		keyRows(t, database, RowSecurityClasses, "comments")
 	}
 	fillKeys()
-	requireRecipientPost(t, database, id, `{"project_key":null,"owner":"person:carol","parties":["person:carol"],"recipient_project":null,"recipient_person":null,"recipient_decided":"unseen"}`)
+	requireRecipientPost(t, database, id, `{"project_key":null,"owner":"person:carol","parties":[`+hiddenReaders+`"person:carol"],"recipient_project":"RECPRIV","recipient_person":"bob","recipient_decided":"unseen"}`)
 	wantWrong("the fill", 0)
 
 	const filled, restamped = "a1000000-0000-4000-8000-000000000001", "a1000000-0000-4000-8000-000000000002"

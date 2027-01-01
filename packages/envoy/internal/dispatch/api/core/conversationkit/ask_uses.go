@@ -66,7 +66,7 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 }
 
 func (s askServer) ClaimQuoted(ctx context.Context, tx pgx.Tx, owner asking.Owner, quote *model.AnchorInput) error {
-	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote)
+	return Of(s.Server).claimAnchorDocument(ctx, tx, core.OwnerOf(owner.IssueKey, owner.ArtifactID), quote, docs.MarkAsk)
 }
 
 func (s askServer) PlaceUnder(ctx context.Context, tx pgx.Tx, issue string, under asking.Under, askID string, at time.Time) (*asks.Under, error) {
@@ -175,7 +175,7 @@ func (s askServer) ReviewRequested(
 // RequestedDocument is the document that an approval request was opened on, and the request's entry
 // for it.
 func (s *Server) RequestedDocument(ctx context.Context, q core.Queryer, request asks.Ask) (model.Artifact, model.AskApprovalDocument, error) {
-	artifact, err := s.LoadArtifact(ctx, q, request.Approval.ArtifactID)
+	artifact, err := core.LoadArtifactRowByID(ctx, q, request.Approval.ArtifactID)
 	if err != nil {
 		return model.Artifact{}, model.AskApprovalDocument{}, err
 	}

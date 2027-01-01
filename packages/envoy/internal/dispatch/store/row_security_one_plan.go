@@ -156,7 +156,7 @@ var firstOnePlanFunctions = []string{
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(firstOnePlanFunctions, []string{
-	"check_result_supersessions_row_security_stamp()", "comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()",
+	"check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()", "comment_acceptances_row_security_stamp()", "comment_send_request_keys_row_security_stamp()",
 	"comments_direct_row_security_stamp()", "user_agent_comment_thread_dismissed_row_security_stamp()",
 })
 
@@ -206,13 +206,23 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 	}
 }
 
-func markPrimaryKeyRead(classes RowSecurityList, marked bool) {
-	for _, name := range stampTables(firstOnePlanFunctions) {
-		if table, found := classes[name]; found {
-			table.primaryKeyRead = marked
-			classes[name] = table
-		}
+const olderThanPrimaryKeyRead = "check_result_supersessions"
+
+func markPrimaryKeyRead(classes RowSecurityList) {
+	for _, name := range stampTables(onePlanFunctions) {
+		table := classes[name]
+		table.primaryKeyRead = name != olderThanPrimaryKeyRead
+		classes[name] = table
 	}
+}
+
+func beforePrimaryKeyRead(source RowSecurityList) RowSecurityList {
+	classes := maps.Clone(source)
+	for name, table := range classes {
+		table.primaryKeyRead = false
+		classes[name] = table
+	}
+	return classes
 }
 
 func (t RowSecurityTable) planSettings() string {
@@ -227,9 +237,8 @@ func (t RowSecurityTable) planSettings() string {
 
 // beforeOnePlan is the registry that renders the files older than 20261231060000_one_plan.
 func beforeOnePlan(source RowSecurityList) RowSecurityList {
-	classes := maps.Clone(source)
+	classes := beforeUnseenReaders(beforePrimaryKeyRead(source))
 	markOnePlan(classes, false)
-	markPrimaryKeyRead(classes, false)
 	return classes
 }
 
@@ -256,14 +265,6 @@ func onePlanStatements(change func(function string) string) string {
 		sql.WriteString(statement)
 	}
 	return sql.String()
-}
-
-func (l RowSecurityList) stampReadingByID(name string, byID bool) (string, error) {
-	classes := maps.Clone(l)
-	table := classes[name]
-	table.primaryKeyRead = byID
-	classes[name] = table
-	return classes.stampSQL(name)
 }
 
 const primaryKeyReadHead = `-- A stamp that joins a source by id alone reads it by id in its own statement after the existing conditional FOR KEY SHARE statement.
@@ -296,7 +297,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes := beforeDirectPosts(RowSecurityClasses)
+	classes := beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))
 	for _, name := range tables {
 		installed, found := contentInstalledRegistry[name]
 		if !found {
@@ -306,14 +307,15 @@ func primaryKeyReadStatements(down bool) (string, error) {
 		table.OneArtifactSearch = installed.OneArtifactSearch
 		classes[name] = table
 	}
+	predecessor := beforePrimaryKeyRead(classes)
 	const end = "\n$$;\n"
 	var sql strings.Builder
 	for _, name := range tables {
-		before, err := classes.stampReadingByID(name, false)
+		before, err := predecessor.stampSQL(name)
 		if err != nil {
 			return "", err
 		}
-		after, err := classes.stampReadingByID(name, true)
+		after, err := classes.stampSQL(name)
 		if err != nil {
 			return "", err
 		}

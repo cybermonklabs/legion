@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const definitionAnswerDescription = "The id of a definition whose side question the session was asked takes its answer the same way: " +
@@ -124,7 +125,7 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 		s.WriteHandlerError(w, r, err)
 		return true
 	}
-	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
+	routing.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: graphkit.DefinitionAgentAnswered, Body: kept})
 	return true
 }
 
@@ -145,6 +146,6 @@ func (s *Server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	core.WriteJSON(w, status, kept)
+	routing.WriteJSON(w, status, kept)
 	return true
 }

@@ -19,24 +19,29 @@ func IssueProjectClause(keyExpr, viewerParam string) string {
 func IssueKeyHiddenClause(keyExpr, viewerParam string) string {
 	return clause("IssueKeyHiddenClause", `(case when exists (select 1 from issues held_issue where held_issue.key = `+keyExpr+`)
 		then not `+IssueProjectClause(keyExpr, viewerParam)+`
-		else exists (select 1 from projects named
-			where named.key = substring(`+keyExpr+` from '^(.*)-[^-]*$') and not `+ProjectClause("named.key", viewerParam)+`) end)`)
+		else `+unseenProjectSQL(`array[substring(`+keyExpr+` from '^(.*)-[^-]*$')]`, viewerParam)+` end)`)
 }
 
 // ProjectKeyHiddenClause is true of a key that names a project which the viewer may not read. A key that no project
 // holds, or null, hides nothing.
 func ProjectKeyHiddenClause(keyExpr, viewerParam string) string {
-	return clause("ProjectKeyHiddenClause", `exists (select 1 from projects named
-		where named.key = `+keyExpr+` and not `+ProjectClause("named.key", viewerParam)+`)`)
+	return clause("ProjectKeyHiddenClause", unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam))
 }
 
 // MissesListedProjectClause is true of a viewer whose credential lists a project that the viewer doesn't see, such as one
-// that the person of the credential has left. The list alone can't tell that from one they never were in. What such a
-// credential wrote outside any project can hold that project's words. It names public.projects, so a statement bound at a
-// cut judges the list by the projects of the present.
+// that the person of the credential has left. The list alone can't tell that from one they never were in. The list of a
+// token that lost a project no longer names it, so the projects that such a token was issued for count. What such a
+// credential wrote outside any project can hold that project's words.
 func MissesListedProjectClause(viewerParam string) string {
-	return clause("MissesListedProjectClause", `exists (select 1 from public.projects listed
-		where (`+viewerParam+`::jsonb->'lists') ? listed.key and not `+ProjectClause("listed.key", viewerParam)+`)`)
+	return clause("MissesListedProjectClause", unseenProjectSQL(`array(select jsonb_array_elements_text(
+		coalesce(nullif(`+viewerParam+`::jsonb->'issued', 'null'), nullif(`+viewerParam+`::jsonb->'lists', 'null'))))`, viewerParam))
+}
+
+// unseenProjectSQL asks the tables' owner, since a request under the row policies can't tell a hidden project from a key that
+// no project holds. A statement bound at a cut judges by the projects of the present.
+func unseenProjectSQL(keys, viewerParam string) string {
+	return `(not ` + ViewerFlag(viewerParam, "all") + ` and public.dispatch_projects_unseen(` + keys + `,
+		array(select jsonb_array_elements_text(` + viewerParam + `::jsonb->'sees'))))`
 }
 
 func ItemOwnerClause(issueExpr, artifactExpr, viewerParam string) string {
@@ -142,18 +147,19 @@ func ConversationClause(alias, viewerParam string) string {
 		else `+ItemClause(alias, viewerParam)+` end)`)
 }
 
-// DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). One that says what
-// became of the post has to pass by ConversationPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and
-// a post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
+// DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). Four events of a message
+// and four of a comment say what the post is. Every other one says what became of it, and has to pass by ConversationPartiesSQL too:
+// an agent may read what it wrote to an agent that it may not see, and a post by an agent that the viewer may not see can stand in a
+// conversation of agents that they may. So an event that is new here is kept back until this names it. typeExpr is the event's type
 // and postExpr the id of its post, which a message of an older build shares with the comment that it is kept as.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
 	post := store.CastableUUID(postExpr)
-	return `(` + DirectPostClause(post, viewerParam) + `
-		and case when ` + typeExpr + ` in ('` + strings.Join([]string{
-		model.MessageDeliveryEvent.Type(), model.MessageAccepted.Type(), model.MessageWithdrawn.Type(),
-		model.CommentDeliveryEvent.Type(), model.CommentAccepted.Type(), model.CommentWithdrawn.Type(),
-	}, `', '`) + `')
-			then ` + partiesClause(ConversationPartiesSQL(post), viewerParam) + ` else true end)`
+	return clause("DirectEventClause", `(`+DirectPostClause(post, viewerParam)+`
+		and case when (`+typeExpr+` like 'message.%' or `+typeExpr+` like 'comment.%') and `+typeExpr+` not in ('`+strings.Join([]string{
+		model.MessageCreated.Type(), model.MessageAnswered.Type(), model.MessageEdited.Type(), model.MessageDeleted.Type(),
+		model.CommentCreated.Type(), model.CommentAnswered.Type(), model.CommentEdited.Type(), model.CommentDeleted.Type(),
+	}, `', '`)+`')
+			then `+partiesClause(ConversationPartiesSQL(post), viewerParam)+` else true end)`)
 }
 
 // ItemClause passes a comment or an ask, the row alias names, as ItemOwnerClause passes its owner,

@@ -117,6 +117,31 @@ for (const kind of ["comment", "message"] as const) {
   });
 }
 
+test("an agent's preview converts a UTC timestamp in plain words and keeps the blocks before it in one run of text", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const { preview, view } = renderPreview({
+    lines: 3,
+    markdown: `- one\n- two\n\nBuilt at ${utc}.`,
+    source: {
+      authorKind: "session",
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind: "comment",
+    },
+  });
+  try {
+    await waitFor(() =>
+      expect(preview().querySelector(`time[datetime="${utc}"]`)?.textContent).toBeTruthy()
+    );
+    expect(preview().firstChild?.textContent).toBe("one two ");
+    expect(words(preview())).toMatch(/^one two Built at .+\.$/);
+    expect(words(preview())).not.toContain(utc);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a hit inside bold or code text is marked inside the formatting, with no syntax left", async () => {
   const hit = stored("marks-inside-formatting");
   const { preview, view } = renderPreview({

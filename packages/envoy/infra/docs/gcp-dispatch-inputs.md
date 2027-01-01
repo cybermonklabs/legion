@@ -165,6 +165,8 @@ dispatch-listener/<hostname>/*=system:serviceaccount:<namespace>:<hostname>-list
 The app gets Dispatch's grant (`natsgrant.Dispatch`).
 The listener gets what it uses (`natsgrant.DispatchListener`), with the right to read who serves a role and to call the role service in its own name.
 Neither can act as the other: the app cannot claim a role as a listener, and the listener cannot speak as Dispatch or write the list of private projects.
+Of Dispatch's lane, `notifications.dispatch.>`, the listener may publish `notifications.dispatch.agent.<project>.<session>` alone, on which it stores Dispatch's sends to a session with `DISPATCH_SESSION_COPY_FORM=on`.
+Before you turn that setting on, read `publish.deny` under `dispatch-listener` in the `listener-grant.json` of the auth service's release: where it holds `notifications.dispatch.>`, NATS refuses each of these copies and the send answers `403`.
 Keep the machine id of the two the same, since the listener's durable consumer, its queue group and its delivery lease carry it.
 A `listener` entry does not fit this listener: it also grants the session consumers' calls and the role service's hand-overs, which it does not use.
 With `-` in place of `*` the auth service refuses the connection, since it cannot hold the grant to projects.
@@ -217,6 +219,17 @@ does without `roles`, becomes ready, and its outbox sends nothing. False leaves 
 under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
 Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
 runs no Dispatch.
+
+`nativeNatsUrls`, a list of plain strings and empty by default, names a second set of NATS servers,
+for agents that do not connect to `natsUrl`'s. The component joins the list with commas in
+`DISPATCH_NATIVE_NATS_URLS` on `envoy-dispatch`, and Dispatch's live view of an agent then reads
+both sets. It uses `natsUrl`'s login and proxy, so the second set must admit the same identity. The
+URLs are not secret, so write no user name or password in them. The component refuses a URL that
+holds a seed, names a local server, is empty, holds a comma or a control character, or that Dispatch
+could not read. The migrate Job of `migrateStep` gets the variable too. An image that does not know
+it ignores it, so the live view then reads `natsUrl`'s servers alone, and its migrate Job does what
+`roleDelivery` (below) says of a name that it does not know. Each change of the input replaces the
+app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
 `roleDelivery` says who delivers what Dispatch sends to a role: `listener`, the default, or `service`,
 Envoy's role service. At `service` the component sets `DISPATCH_ROLE_DELIVERY=service` on
@@ -582,11 +595,10 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (142), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (141), among them a shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`), the background index builds' pool of 6 (`store.IndexBuildConnections`), which holds the sessions and lock watches of the owed and search index builds and the session of the meaning graph pass, the document checks' pool of 3 (`store.DocumentChecksPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener connections and the direct HNSW freeze connection.
 An entry's `poolSizes.shared` is 48 by default (`store.sharedPoolSize`), whatever its roles.
 An entry whose roles include `worker` counts the background index builds' pool in that size, set or not: its shared pool is the size less `store.IndexBuildConnections`, and the component, like `envoy-dispatch`, refuses a size below 9 there.
 An entry whose roles leave out `worker` opens no background index builds' pool, its shared pool is that size, and the floor of the size is 3.
-The event stream relay opens no listener: its row counts the one that a pod of the previous release can hold during a rolling update.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
 Use the fixed replica count or the autoscaler's maximum as the pod count for each entry.
@@ -879,22 +891,15 @@ The other Dispatch connections in this step-off baseline are the migration runne
 With the migrate step on, replace the shared-key session count with 2, for the two migrate Jobs.
 Each shared-key session has a 60-second idle timeout renewed every 20 seconds and ends when the run finishes.
 Also count two Jobs, each while declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
-Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
+Each migrates the database before it runs, so its shared pool of 42 (`store.sharedPoolSize` less `store.IndexBuildConnections`, the default of a store opened with every role, as each operator command opens its own) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection, one lock watch and one migration-run-key session total at most 53, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
-The transition operators `restore-answered-asks` and `convert-decisions` also connect as the server's role.
 Declare each concurrently running operator in `otherProcesses`, with its command as `kind` and its process count.
-Use one conservative bound for each command's modes: 67 connections, the sum of shared 42, the two GitHub GraphQL lanes' 8, rooms 4, document checks 3, room-appends 8 and compaction 2.
-The migration phase ends before the document service starts; that phase's shared pool and lanes, one detached migration connection, one lock watch and one migration-run-key session total at most 53, within the same 67 bound.
-The command starts no block-index reconciliation loop, so it opens no separate block-index horizon pool; the decision step's own horizon uses the shared pool.
-For example, one `restore-answered-asks` process adds `- { kind: restore-answered-asks, count: 1, connections: 67 }`; keep the same bound when using `--dry-run`.
-`keyword-versions-restore` and `refill-issue-list-times` can each open only the shared pool, the lanes and the migration-phase connections, so declare each with `connections: 53`.
-Neither starts a document service or a permanent listener.
-`lens-kind-add` and `premortem-convert` can open only the shared pool and the lanes and migrate nothing, so declare each with `connections: 50`, though each holds one connection for its one transaction.
+`lens-kind-add` can open only the shared pool and the lanes and migrates nothing, so declare it with `connections: 50`, though it holds one connection for its one transaction.
 `graph-copies` opens one connection and migrates nothing, so declare it with `connections: 1`.
 These operators are not included in the baseline below; declare them before running them and make the account fit, as for a backfill Job.
 
 The instance's budget is 800 less 165 less 3, 632.
-With no backfill Job or restore/conversion operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
+With no backfill Job or other operator declared the account holds `roles.server` + 11, or 736 at the bridge bound, above 632, so at that `max_connections` the component refuses the account until `maxConnections` covers it (below).
 The following block budgets for five processes at that larger bound and is accepted:
 
 ```yaml

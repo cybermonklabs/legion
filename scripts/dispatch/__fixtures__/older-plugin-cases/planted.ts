@@ -14,10 +14,8 @@ const READ_TABLES = [
   "events",
 ];
 const OF_THOSE_TABLES = [
-  "20261222175100_baseline.up.sql",
-  "20261222210717_delivery_intents.up.sql",
+  "20261231211518_baseline.up.sql",
   "20261230200000_delivery_intents_comment_relay_first_tried_at.up.sql",
-  "20261230170000_comments_direct_posts.up.sql",
   "20261230200003_comment_deliveries_acts.up.sql",
   "20261230200016_comments_moved.up.sql",
 ];
@@ -210,8 +208,8 @@ async function migrate(sql: SQL): Promise<void> {
     const text = await readFile(join(MIGRATIONS, file), "utf8");
     for (const match of text.matchAll(/^(?:create|alter) table (?:only )?(?:public\.)?(\w+)/gim)) {
       const statement = statementAt(text, match.index);
-      const ofAnotherTable = /\breferences\b|\bnextval\b/i.test(statement);
-      if (READ_TABLES.some((table) => table === match[1]) && !ofAnotherTable) {
+      const ofAnotherObject = /\breferences\b|\bnextval\b|\btrigger\b/i.test(statement);
+      if (READ_TABLES.some((table) => table === match[1]) && !ofAnotherObject) {
         statements.push(statement);
       }
     }

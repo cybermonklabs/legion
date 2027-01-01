@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modelrun"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
@@ -55,8 +56,6 @@ func NewTestHookFanoutForTest(f TestHookFanoutFieldsForTest) *core.TestHookFanou
 }
 
 var OpenAPIDocumentForForTest = openAPIDocumentFor
-
-type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
@@ -181,7 +180,7 @@ var ServerResolveIDPrefixesForTest = func(s *server, route apicore.ApiRoute, han
 	return usecases.Of(s.Server).ResolveIDPrefixes(route, handler)
 }
 
-var ServerResolverOfForTest = func(s *server, of apicore.ProjectPathForAPI) (apicore.ProjectResolver, bool) {
+var ServerResolverOfForTest = func(s *server, of routing.ProjectPath) (apicore.ProjectResolver, bool) {
 	return usecases.Of(s.Server).ResolverOf(of)
 }
 

@@ -53,6 +53,9 @@ func holdSessionUse(t *testing.T, database *store.Store, session string) (releas
 	if _, err := store.RecordSessionUse(t.Context(), hold, store.SessionUse{Session: session}); err != nil {
 		t.Fatalf("hold the first use of %s: %v", session, err)
 	}
+	if _, err := hold.Exec(t.Context(), `set local transaction_timeout = 0`); err != nil {
+		t.Fatalf("let the hold of %s last until its release: %v", session, err)
+	}
 	return release
 }
 
@@ -377,25 +380,24 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 		mend := breakSessionUse(t, rig.Database, useWriteRefused, "")
 		defer mend()
 		for _, text := range []struct {
-			name, sent, field, stored string
+			name, sent, attempt, field, stored string
 		}{
 			{"the error of a delivery", `
 				with post as (
 					insert into comments (issue_key, author, body)
 					values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?') returning id
-				), mention as (
-					insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
-					select id, 'session:' || $2::text, 'steer', $2 from post
 				)
-				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
-				select id, 'session:' || $2::text, 1, 'steer', $2, 'sent', true from post returning comment_id::text`,
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				select id, 'session:' || $2::text, 'steer', $2 from post returning comment_id::text`,
+				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+				values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', true)`,
 				"error", `select count(*) from comment_deliveries where comment_id = $1 and error = $2`},
 			{"the answer to a definition", `
 				with ask as (
 					insert into asks (issue_key, author, question) values ($1, '{"kind":"user","id":"alice"}', 'Which store?') returning id
 				)
 				insert into definitions (id, person, ask_id, words, writer, agent_question)
-				select gen_random_uuid(), 'alice', id, '{store}', $2, 'What is the store?' from ask returning id::text`,
+				select gen_random_uuid(), 'alice', id, '{store}', $2, 'What is the store?' from ask returning id::text`, "",
 				"body", `select count(*) from definitions where id = $1 and agent_answer = $2`},
 		} {
 			for _, restricted := range []bool{true, false} {
@@ -409,6 +411,9 @@ func TestAnUnrecordedSessionUseIsRefusedOnlyWhereItsRecordHidesTheAgent(t *testi
 					var id string
 					if err := rig.Database.Pool.QueryRow(t.Context(), text.sent, issue, session).Scan(&id); err != nil {
 						t.Fatalf("store the item: %v", err)
+					}
+					if text.attempt != "" {
+						apitest.SeedExec(t, rig.Database, "store its attempt", text.attempt, id, session)
 					}
 					answer := apitest.LiveNamedToken(caller.Jkt)
 					answer.Session = session

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -60,19 +61,19 @@ func callbackRequest(t *testing.T, rig *signInRig, claims map[string]any) *http.
 	return request
 }
 
-func leaveOncePendingLinksAreWaitedFor(t *testing.T, rig linkCompletionRig, leave func()) {
+func onceWaitedFor(t *testing.T, database *store.Store, lock string, then func()) {
 	t.Helper()
-	holder, err := rig.database.Pool.Begin(t.Context())
+	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
-		t.Fatalf("begin the transaction that holds the pending links: %v", err)
+		t.Fatalf("begin the transaction that holds %s: %v", lock, err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `lock table github_pending_links in exclusive mode`); err != nil {
-		t.Fatalf("hold the pending links: %v", err)
+	if _, err := holder.Exec(t.Context(), "lock table "+lock); err != nil {
+		t.Fatalf("hold %s: %v", lock, err)
 	}
 	go func() {
-		defer leave()
-		testwait.Eventually(t, "the request to wait for the pending links", func() bool {
+		defer then()
+		testwait.Eventually(t, "the request to wait for "+lock, func() bool {
 			var waits bool
 			err := holder.QueryRow(context.Background(), `select exists (select from pg_locks
 				where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&waits)
@@ -109,13 +110,13 @@ func TestASignInOrALinkWhoseClientLeavesWritesNoErrorLine(t *testing.T) {
 		}},
 		{"a GitHub link starts", githubLinkStartPath, http.StatusInternalServerError, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRig(t, &linkGitHub{})
-			leaveOncePendingLinksAreWaitedFor(t, rig, leave)
+			onceWaitedFor(t, rig.database, "github_pending_links in exclusive mode", leave)
 			return rig.handler, linkStartRequest(linkOrigin, rig.cookies)
 		}},
 		{"a GitHub link completes", githubLinkCompletePath, http.StatusInternalServerError, func(t *testing.T, leave func()) (http.Handler, *http.Request) {
 			rig := newLinkCompletionRig(t, &linkGitHub{})
 			flow := rig.startAt(t, linkOrigin, rig.cookies)
-			leaveOncePendingLinksAreWaitedFor(t, rig, leave)
+			onceWaitedFor(t, rig.database, "github_pending_links in exclusive mode", leave)
 			form := url.Values{"code": {"the-code"}, "state": {flow.state}}.Encode()
 			request := httptest.NewRequest(http.MethodPost, linkOrigin+githubLinkCompletePath, strings.NewReader(form))
 			request.Header.Set("Content-Type", "application/x-www-form-urlencoded")

@@ -81,6 +81,7 @@ type fakeGraph struct {
 	behind          string
 	fails, refused  error
 	progress        error
+	beforeStatement bool
 }
 
 func (g fakeGraph) asBuild() MeaningGraphBuild {
@@ -145,7 +146,7 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 	go func() {
 		f.sleep(spec.build)
 		f.mu.Lock()
-		f.past[backend] = true
+		f.past[backend] = !spec.beforeStatement
 		var behind chan struct{}
 		if spec.behind != "" && slices.ContainsFunc(f.runningNames(), func(n string) bool { return n == spec.behind }) {
 			behind = f.returned[spec.behind]
@@ -264,6 +265,15 @@ func TestADeferredGraphBuildEndsThePassAndHidesNoFailure(t *testing.T) {
 		if !slices.Equal(f.launched, []string{"a_300"}) || !slices.Equal(built, []string{"a_300"}) || !errors.Is(err, ErrIndexBuildGaveWay) {
 			t.Errorf("the pass whose progress read gave way started %v, built %v and answered %v, want a_300 alone started and built, and the give-way", f.launched, built, err)
 		}
+		cancelled := fmt.Errorf("build the graph: %w", ErrIndexBuildGaveWay)
+		f, built, err = playScheduler(t, budget, budget, []fakeGraph{
+			{partition: "a", name: "a_300", needMB: 300, build: time.Minute, wait: 15 * time.Second, fails: cancelled},
+			{partition: "b", name: "b_200", needMB: 200, build: time.Minute},
+			{partition: "c", name: "c_100", needMB: 100, build: time.Minute},
+		})
+		if !slices.Equal(f.launched, []string{"a_300", "b_200"}) || f.most != 2 || !slices.Equal(built, []string{"b_200"}) || !errors.Is(err, ErrIndexBuildGaveWay) {
+			t.Errorf("the pass whose build gave way past its build phase started %v, at most %d at once, built %v and answered %v, want b_200 started beside it and built, c_100 not started, and the give-way", f.launched, f.most, built, err)
+		}
 	})
 }
 
@@ -299,10 +309,10 @@ func requireThePassEndsAndHidesNoFailure(t *testing.T, end error) {
 		launched, built []string
 		failed          bool
 	}{
-		{"right before the first statement", fakeGraph{fails: ended}, fakeGraph{}, []string{"a_300"}, nil, false},
+		{"right before the first statement", fakeGraph{fails: ended, beforeStatement: true}, fakeGraph{}, []string{"a_300"}, nil, false},
 		{"at the second start", fakeGraph{}, fakeGraph{refused: ended}, []string{"a_300", "b_200"}, []string{"a_300"}, false},
 		{"at the second start after a failure", fakeGraph{fails: failure}, fakeGraph{refused: ended}, []string{"a_300", "b_200"}, nil, true},
-		{"right before the second statement after a failure", fakeGraph{fails: failure}, fakeGraph{fails: ended}, []string{"a_300", "b_200"}, nil, true},
+		{"right before the second statement after a failure", fakeGraph{fails: failure}, fakeGraph{fails: ended, beforeStatement: true}, []string{"a_300", "b_200"}, nil, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

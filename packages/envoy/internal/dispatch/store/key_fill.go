@@ -39,12 +39,6 @@ type keyFill struct {
 	waitsFor   func(*Store, context.Context) (string, error)
 }
 
-// walksItsTable says whether the step gives each row of its table the keys that the registry says, rather than running a
-// statement of its own.
-func (fill keyFill) walksItsTable() bool {
-	return fill.statement == "" && fill.places == "" && fill.render == nil
-}
-
 var errKeyFillFirstUseHeld = errors.New("a session's first use holds a key needed by the fill, or another batch moved its progress")
 
 var errSessionTupleMarkLeft = errors.New("a session tuple mark is left")
@@ -299,10 +293,6 @@ var errorReceipts = map[string]errorReceipt{
 	"message_deliveries": {events: []string{"message.delivery"}, post: "message_id"},
 }
 
-func errorAuthorStepOf(table string) string { return table + "_error_author" }
-
-func errorReceiptsStep(table string) string { return table + "_error_receipts" }
-
 func (r errorReceipt) of(delivery, event string) string {
 	return r.ofAttempt(delivery, event) + " and " + event + ".payload ->> 'error' = " + delivery + ".error"
 }
@@ -425,7 +415,12 @@ func (s *Store) KeyFillStepsEnded(ctx context.Context) (ended bool, err error) {
 
 // KeyFillsDone says whether every key fill has its done_at, a step that only another release knows included, the fill is not paused,
 // and no class-declared stored-key repair mark remains. A watch that has ended does not count as a pause here, because
-// whoever watches the fill leaves once it is done.
+// whoever watches the fill leaves once it is done. A session tuple mark is such a mark, so the answer can go from true back
+// to false: a session that names more than 200 tuples gets a mark each time its keys change, also long after the fill.
+//
+// It says that the walks have ended, not that every row has its keys: a row that names a source which nothing knows yet
+// stays without keys, and key_fills.unsourced counts it. The checks of the stored keys that a later release adds are the
+// proof, once they are validated.
 func (s *Store) KeyFillsDone(ctx context.Context) (bool, error) {
 	left, err := keyFillsLeft(ctx, s.Pool)
 	return err == nil && len(left) == 0, err
@@ -525,16 +520,11 @@ func (s *Store) fillKeys(ctx context.Context, log *slog.Logger, classes RowSecur
 		if held[fill.table] {
 			continue
 		}
-		if fill.waitsFor != nil {
-			reason, err := fill.waitsFor(s, ctx)
-			if err != nil {
-				failed = append(failed, err)
-				break
-			}
-			if reason != "" {
-				log.Info("dispatch: a step of the key fill waits", "step", fill.progress, "for", reason)
-				continue
-			}
+		if waits, err := s.stepWaits(ctx, log, fill); err != nil {
+			failed = append(failed, err)
+			break
+		} else if waits {
+			continue
 		}
 		err := s.fillTable(ctx, log, classes, fill)
 		for tries := 1; tries < keyFillFaultTries && fill.faulted(err) != ""; tries++ {

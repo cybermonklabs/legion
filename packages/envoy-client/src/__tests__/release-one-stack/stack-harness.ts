@@ -167,7 +167,7 @@ const TRAIL_REQUESTS = 4;
 const TRAIL_CHARACTERS = 600;
 
 function deadlineEnd(): number {
-  const end = Number(process.env.LEGION_DEADLINE_END);
+  const end = Number(process.env["LEGION_DEADLINE_END"]);
   return end > 0 ? end * 1_000 - performance.timeOrigin : LANE_ATTEMPT_MS;
 }
 
@@ -490,7 +490,7 @@ export function createStackHarness(lane: Lane) {
             ? { sid: running(claude.get(turn.label), turn.label).sid, host: "claude" as const }
             : undefined;
       if (target === undefined || turn.afterTool || turn.newest.includes("<btw>")) return undefined;
-      const said = JSON.stringify(turn.request.body.messages ?? null);
+      const said = JSON.stringify(turn.request.body["messages"] ?? null);
       const posts = await database(
         (db) => db<{ id: string; body: string }[]>`
         select id::text, body from comments
@@ -514,7 +514,7 @@ export function createStackHarness(lane: Lane) {
   function answerRewriteAndDefine(stand: StubModel): void {
     stand.answer((turn) => {
       if (turn.label !== DISPATCH_MODEL_LABEL) return undefined;
-      const system = JSON.stringify(turn.request.body.system ?? null);
+      const system = JSON.stringify(turn.request.body["system"] ?? null);
       if (system.includes("You define words for a reader.")) {
         const definitions = [
           { links: [], meaning: "The first build a change reaches.", words: DEFINED_WORD },
@@ -670,17 +670,17 @@ export function createStackHarness(lane: Lane) {
       }
       const scratchPlugin = path.join(scratch, "pi-envoy-plugin");
       const runfile = path.join(
-        running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+        running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
         setup.olderPlugins
           ? path.dirname(
               running(
-                process.env.BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST,
+                process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST"],
                 "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST"
               )
             )
           : path.join(
               running(
-                process.env.BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN,
+                process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN"],
                 "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN"
               ),
               "package"
@@ -700,14 +700,14 @@ export function createStackHarness(lane: Lane) {
       }
       const runfile = setup.olderPlugins
         ? path.join(
-            running(process.env.TEST_SRCDIR, "TEST_SRCDIR"),
+            running(process.env["TEST_SRCDIR"], "TEST_SRCDIR"),
             running(
-              process.env.BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST,
+              process.env["BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST"],
               "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST"
             ),
             ".."
           )
-        : running(process.env.LOCAL_STACK_CLAUDE_PLUGIN, "LOCAL_STACK_CLAUDE_PLUGIN");
+        : running(process.env["LOCAL_STACK_CLAUDE_PLUGIN"], "LOCAL_STACK_CLAUDE_PLUGIN");
       copies.push(async () => {
         plugin = await phase("Claude Code plugin copy", () =>
           ownPluginCopy(runfile, path.join(scratch, "claude-plugin"))

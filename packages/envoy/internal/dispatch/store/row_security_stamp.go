@@ -234,7 +234,7 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 		body.WriteString(unnamedHolderStep)
 	}
 	body.WriteString(form.fixed + "return new;\n")
-	reads, err := cache.readSQL(guardParent, table.primaryKeyRead)
+	reads, err := cache.readSQL(guardParent)
 	if err != nil {
 		return "", err
 	}

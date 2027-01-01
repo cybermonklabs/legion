@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -43,9 +44,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"attempt of 1 or more the message does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).replyMessageV2,
-		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "replies", Kind: routing.KindCollection, Key: "{id}",
 		Query: MessageRepliesV2Query{},
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: MessageReplyInput{}},
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: MessageReplyInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusCreated, Response: core.ReplyRead{},
 			Also: []core.RouteAnswer{

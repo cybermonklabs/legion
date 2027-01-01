@@ -117,7 +117,6 @@ func (state *startupState) configureWakes() {
 	keptCountsWake := wakeFor(jobKeptCounts, refs.KeptCountsChannel)
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
-		agreed:                 make(chan struct{}, 1),
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,
@@ -145,6 +144,7 @@ func (state *startupState) configureWakes() {
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,
+		messageDropMembership:  wakeFor(jobMessageDrop, processes.MembershipChannel),
 		announcerAnnounced:     announcerAnnouncedWake,
 		privateProjects:        privateProjectsWake,
 		eventStore:             eventStoreWake,
@@ -163,7 +163,7 @@ func (state *startupState) configureLogWaker() {
 		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
 	failures.Declare()
 	queueFailures := state.met.NewCounter(searchQueueWakeFailuresMetric,
-		"Reads of whether the search queue holds a row that failed. The process's readers of the queue are woken by the next event or the next read that succeeds")
+		"Reads of whether the search queue holds a row that failed. Each wakes the process's readers of the queue, which then look for themselves")
 	queueFailures.Declare()
 	waker := events.NewLogWaker(pool)
 	state.listenerHub.SignalOnly(events.EventsChannel)

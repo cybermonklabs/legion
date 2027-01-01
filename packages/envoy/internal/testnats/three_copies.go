@@ -150,7 +150,7 @@ func (c *ThreeCopies) message(request []byte, answer map[string]any) error {
 	if c.reading != nil {
 		c.reading()
 	}
-	if asked.Seq >= c.laterFrom {
+	if stored, _ := message["seq"].(float64); asked.Seq != 0 && uint64(stored) >= c.laterFrom {
 		message["time"] = c.laterAt.Format(time.RFC3339Nano)
 	}
 	return nil

@@ -48,7 +48,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       const found = framesOf(running(frames, "the frame capture"), t.sid, post.id);
       return found.length > 0 ? found : undefined;
     });
-    expect(frame?.event?.payload.deliveries).toMatchObject([{ urgency: "high" }]);
+    expect(frame?.event?.payload["deliveries"]).toMatchObject([{ urgency: "high" }]);
     expectNoMessageRoute(mark, "the urgent post");
   });
 
@@ -86,7 +86,7 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
     ]);
     expect(
       framesOf(running(frames, "the frame capture"), t.sid, post.id).map(
-        (frame) => frame.delivery?.mode
+        (frame) => frame.delivery?.["mode"]
       )
     ).toEqual(["steer", "btw"]);
     expectNoMessageRoute(mark, "the retry in another mode");

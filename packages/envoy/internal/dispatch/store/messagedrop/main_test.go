@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	beforeTheMigration = 20270101060200
-	theMigration       = 20270101070000
+	beforeTheMigration = 20270101140200
+	theMigration       = 20270101150000
 )
 
 func TestMain(m *testing.M) {

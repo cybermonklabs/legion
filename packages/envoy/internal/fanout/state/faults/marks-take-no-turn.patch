@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/state/claim.go b/packages/envoy/internal/fanout/state/claim.go
+--- a/packages/envoy/internal/fanout/state/claim.go
++++ b/packages/envoy/internal/fanout/state/claim.go
+@@ -183,7 +183,7 @@
+ func (s *State) lock(w write) func() {
+ 	own := s.turn(w.key)
+ 	own.take(false)
+-	if w.condition == w.key {
++	if w.condition == w.key || w.mark {
+ 		return own.give
+ 	}
+ 	owners := s.turn(w.condition)

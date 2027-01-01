@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -161,4 +162,25 @@ func (s *Store) directPostsWaitFor(ctx context.Context) (string, error) {
 		return "the steps " + strings.Join(steps, ", "), nil
 	}
 	return "", nil
+}
+
+// walksItsTable says whether the step gives each row of its table the keys that the registry says, rather than running a
+// statement of its own.
+func (fill keyFill) walksItsTable() bool {
+	return fill.statement == "" && fill.places == "" && fill.render == nil
+}
+
+func errorAuthorStepOf(table string) string { return table + "_error_author" }
+
+func errorReceiptsStep(table string) string { return table + "_error_receipts" }
+
+func (s *Store) stepWaits(ctx context.Context, log *slog.Logger, fill keyFill) (bool, error) {
+	if fill.waitsFor == nil {
+		return false, nil
+	}
+	reason, err := fill.waitsFor(s, ctx)
+	if err == nil && reason != "" {
+		log.Info("dispatch: a step of the key fill waits", "step", fill.progress, "for", reason)
+	}
+	return reason != "", err
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,9 +40,7 @@ type ReasoningWrite struct {
 }
 
 func LockIssueOwner(ctx context.Context, tx pgx.Tx, key string) (string, error) {
-	var project string
-	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), `select project_key from issues where key = $1`, []any{key}, &project)
-	return project, err
+	return issues.LockedProjectOf(ctx, tx, key, store.IssueOwner(key))
 }
 
 // UnlockedDocuments are the ref_keys of the documents a write names and does not hold the owners of.
@@ -61,6 +60,26 @@ func checkDocument(address string) (refKey string, ok bool) {
 	}
 	refKey, _, ok = strings.Cut(id, "#")
 	return refKey, ok
+}
+
+// BeginReasoningWrite is BeginCheckedWrite for a write that names no check.
+func (s *Server) BeginReasoningWrite(ctx context.Context, key string) (pgx.Tx, error) {
+	tx, _, err := s.BeginCheckedWrite(ctx, model.Actor{}, key, nil)
+	return tx, err
+}
+
+// BeginCheckedWrite opens the transaction of a write on the reasoning of issue key once the write has
+// its turn, with the owners that LockReasoningOwners locks. Where there is no such issue it holds
+// none, and the write's next read finds that out.
+func (s *Server) BeginCheckedWrite(ctx context.Context, reader model.Actor, key string, checks []string) (pgx.Tx, UnlockedDocuments, error) {
+	var unlocked UnlockedDocuments
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if unlocked, err = LockReasoningOwners(ctx, tx, reader, key, checks); !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		return nil
+	})
+	return tx, unlocked, err
 }
 
 // LockReasoningOwners locks the owner of issue and of each document of checks that reader finds. The

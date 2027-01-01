@@ -16,6 +16,12 @@ import (
 
 var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
 
+const eventAwaitsSendWindow = "dispatch outbox: event waits for its post's send window"
+
+type sendWindowWait struct{ text string }
+
+func (e sendWindowWait) Error() string { return e.text }
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
@@ -62,6 +68,8 @@ func relayIntentDestination(
 		}
 		var failure error = intentRetryError{text: outcome.Error}
 		switch {
+		case outcome.SendWindowPassed:
+			failure = sendWindowWait{text: outcome.Error}
 		case outcome.AwaitsRoleService:
 			failure = roleServiceWait{text: outcome.Error}
 		case !outcome.Retry:
@@ -81,7 +89,7 @@ func relayIntentDestination(
 // by side, on two chains or on one, never trip ErrNestedAcquire. Once the relay returns it
 // releases turn: as sent where the relay settled the intent, as not sent otherwise, which stops
 // every turn behind it. A relay that sent hands its turn on itself before its settle (api's
-// relayIntent), and this release then does nothing; every other turn is released here, a relay's
+// RelayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context
 // ends.
@@ -169,12 +177,16 @@ func (r *relayingIntents) release(id string) {
 // runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	relaying := deps.relaying
-	fence := model.Fence{Deadline: deps.holdDeadline, Guard: func(first model.DeliveryIntent) (func(), bool) {
-		if !relaying.take(first) {
-			return nil, false
-		}
-		return func() { relaying.release(first.ID) }, true
-	}}
+	fence := model.Fence{
+		Deadline:       deps.holdDeadline,
+		OnAcknowledged: func(roundTrip time.Duration) { deps.RoundTrips.observe(sendIntent, roundTrip) },
+		Guard: func(first model.DeliveryIntent) (func(), bool) {
+			if !relaying.take(first) {
+				return nil, false
+			}
+			return func() { relaying.release(first.ID) }, true
+		},
+	}
 	if intent.EventCreatedAt != nil {
 		fence.OnDelivered = func(destination string) {
 			switch destination {

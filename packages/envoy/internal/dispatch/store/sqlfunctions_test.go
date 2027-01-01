@@ -41,7 +41,7 @@ func TestTheMigrationsFunctionListIsTheMigrations(t *testing.T) {
 	}
 }
 
-const messageTablesGone = 20270101080000
+const messageTablesGone = 20270101160000
 
 func openTestStoreWithMessages(t *testing.T) *Store {
 	t.Helper()

@@ -21,8 +21,6 @@ func AnswerHoldingsVersionNumbersForTest(v *answerHoldings) []int64 { return v.v
 
 var AtCallStepForTest = AtCallStep
 
-type BodyKindForTest = BodyKind
-
 var CliBindingStepsForTest = CliBindingSteps
 
 var CommandCallOfForTest = commandCallOf

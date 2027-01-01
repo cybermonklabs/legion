@@ -483,7 +483,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
     const waiting = waitingOf(issuePage(page));
-    const counted = (items: number) => `Waiting on you (${items})`;
+    const counted = (items: number) => `Waiting on you · ${items}`;
 
     await gotoIssue(page, presetPath(key, "dashboard"));
     await expectDashboard(page, "/dashboard");

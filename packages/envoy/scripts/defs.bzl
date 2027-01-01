@@ -17,11 +17,42 @@ block-network, composed as every shell service owner's is (service_runner_test,
 //bazel/sh:defs.bzl). with-tools.sh readies any declared runtime tools before the runner.
 The deadline bounds service startup and the test run.
 
+A scenario with a tag and a shard_count above 1 may set DISPATCH_TWOBUILD_DEDICATED_TESTS in env:
+dedicated shard groups, the groups apart by commas and the tests of one group joined by "+", as
+"TestA+TestB,TestC". Shard i of the first groups runs group i and nothing else; the other shards
+share the remaining tests as rules_go shards them, less every dedicated name and the names of the
+inner's own -test.skip in args, which the runner merges into one skip. Such a run accepts at most
+one skip in args, as the two arguments `-test.skip` and `^(TestA|TestB)$` (anchored writes the
+second), or `--test.skip` and the same pattern, and it takes shard_count above the number of
+groups: each group takes one shard, and the rest share the pool, which needs one at least. An
+empty DISPATCH_TWOBUILD_DEDICATED_TESTS fails at load. Put each top-level test that does not begin
+with t.Parallel in a group: rules_go moves a pool test to another shard whenever a test is added
+before it, and a pool shard runs its sequential tests one after another, so two of them can push it
+past its deadline on one commit and not the next. The runner asks //tools/tagged-tests which of
+the tag's tests those are (--sequential): the tests whose first statement is not `t.Parallel()` on
+the test's own t (a call after another statement, which can return first, or in a branch, a loop
+or a function literal does not count). In each shard of a scenario with a tag and a shard_count
+above 1, with groups or without, it runs no test while one of them is in neither a group nor the
+skip. A pool shard of parallel tests takes about as long as its longest test. A parallel test that
+needs a shard apart from the pool can join a light group: it starts once the group's sequential
+tests end, and runs alone when it is the group's only parallel test.
+
+Such a scenario is medium, and the pull request's CI runs small tests, so the macro also writes
+`<name less _test>_groups_test`, a small test of the runner's checks alone (--guard): the same
+tagged-tests, the package's _test.go files, the groups and shard_count. It fails where a test
+that does not begin with t.Parallel is in no group, with a list or without one, and where a group
+names a test that tagged-tests does not list for the tag, so such a change fails the pull
+request, not the next run of the scenario on main.
+
 No test depends on another having run, and no two write one directory.
 
 dispatch_release_build: builds the pinned source archive and frozen Bun install from
 bazel/dispatch_release_sources.bzl. The build uses only those files and the repository's
 verified Go proxy (GOPROXY=file://); it does not fetch or install anything from the network.
+
+dispatch_release_listener_build: the listener and COMMIT from the same pinned source, built offline
+by build-dispatch-build.sh --listener --archive. Each kind has its own action command, so changing one
+leaves the other build cached.
 
 dispatch_release_fetch: downloads the three as one published archive and checks its SHA-256. Its
 output stays packed, and an action that reads it unpacks it in its own work directory
@@ -48,14 +79,15 @@ build the same app twice on every change to it.
 """
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:defs.bzl", "go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/go:services.bzl", "go_program_inherit")
-load("//bazel/sh:defs.bzl", "service_runner_test")
+load("//bazel/sh:defs.bzl", "harness_test", "service_runner_test")
 load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes")
 load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_fetch = "dispatch_release_fetch",
+    _dispatch_release_listener_build = "dispatch_release_listener_build",
     _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
@@ -75,8 +107,9 @@ def _is_label(value):
 def dispatch_build_inner(name, of, gotags, local_test_tags, data):
     """Compile a scenario's inner with the server fixtures' dependency tags.
 
-    The test inventory reads `gotags` to find the scenario's cases. Tags also listed in
-    `local_test_tags` select sources in the test package and its generated test list.
+    The inner is built with `gotags` and `local_test_tags` together, and the test inventory reads
+    both there to find the scenario's cases. Those in `local_test_tags` select sources in the test
+    package and its generated test list.
     They reach dependencies only when the build configuration also enables them.
     """
     build = native.existing_rule(of + "_inner")
@@ -91,7 +124,7 @@ def dispatch_build_inner(name, of, gotags, local_test_tags, data):
         data = merge_data(data, [":all_files"]),
         x_defs = dict(build.get("x_defs", {})),
         gc_goopts = build.get("gc_goopts", []),
-        gotags = gotags,
+        gotags = gotags + local_test_tags,
         local_test_tags = local_test_tags,
         target_compatible_with = build.get("target_compatible_with", []),
         tags = ["ci-inner"],
@@ -100,6 +133,133 @@ def dispatch_build_inner(name, of, gotags, local_test_tags, data):
     )
 
 def dispatch_build_test(
+        name,
+        inner,
+        builds = {},
+        base = None,
+        tag = None,
+        test = None,
+        skip = [],
+        deadline = None,
+        data = [],
+        declare = {},
+        case_caps = None,
+        args = [],
+        services = None,
+        tags = [],
+        tools = [],
+        apart = {},
+        **kwargs):
+    """A two-build scenario.
+
+    Args:
+      name: the scenario's public test.
+      inner: the go_test binary the scenario runs, compiled with the scenario's build tags;
+        several scenarios may share one.
+      builds: each variable the tests read a build's directory from, mapped to its Bazel label.
+      base: the label of a base release the target holds (dispatch_release_build), whose server
+        the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
+        baseRelease reads it.
+      tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
+        `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
+      test: run the one top-level test of this name, and fail unless it passed, alone, in the
+        run's own events. Exactly one of tag and test. The check reads those events with jq, so
+        the target declares jq among its tools.
+      skip: tests of the tag that the scenario leaves out, which neither DISPATCH_TWOBUILD_DEDICATED_TESTS nor
+        apart names; only with tag.
+      deadline: seconds for service startup and the test run.
+      data: files the tests read beyond the inner test's own data.
+      case_caps: the Go case cap fragment for this scenario, if any.
+      declare: each variable the tests read a file of the target's from, mapped to the file: a
+        label, or a pair of a label of a directory and a path in it. The runner exports each as
+        its absolute path in the runfiles, except a caller-set release-1 base or listener build.
+      args: the inner's arguments after the filter.
+      services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
+        scenario that runs against no server, such as one that runs a listener build alone.
+      tags: the target's tags.
+      tools: runtime tools that with-tools.sh readies before the runner.
+      apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
+        under this scenario, by the target's name: a dict of the test, the variables of builds
+        and declare it reads (reads), and the target's case_caps and tags. The target holds only
+        those variables, and takes every other argument from this scenario, less args,
+        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
+        `-test.skip ^(A|B)$` of skip and of the tests apart at the head of this scenario's args, so that only
+        their targets run the latter, and fails where args hold a skip of their own, in any spelling Go
+        reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
+      **kwargs: passed to sh_test (timeout, size and env among them). A scenario with a tag and a
+        shard_count above 1 gets its small `<name less _test>_groups_test` too; a scenario whose env
+        sets DISPATCH_TWOBUILD_DEDICATED_TESTS gives both, and a nonempty value.
+    """
+    if skip and tag == None:
+        fail("%s: skip leaves tests of the tag out, so it goes with tag, not test" % name)
+    if apart and tag == None:
+        fail("%s: only a scenario with a tag runs a test apart" % name)
+    for target, given in apart.items():
+        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
+        if unknown or "test" not in given or "reads" not in given:
+            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+        unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
+        if unread:
+            fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
+    refused = [arg for arg in args if arg in ["-test.skip", "--test.skip", "--"] or arg.startswith("-test.skip=") or arg.startswith("--test.skip=")]
+    left_out = list(skip) + [given["test"] for given in apart.values()]
+    if left_out and refused:
+        fail("%s: it leaves tests out, so the macro writes its -test.skip at the head of args: take %s out of args" % (name, ", ".join(refused)))
+    own_args = (["-test.skip", anchored(left_out)] if left_out else []) + list(args)
+    _scenario(
+        name = name,
+        inner = inner,
+        builds = builds,
+        base = base,
+        tag = tag,
+        test = test,
+        deadline = deadline,
+        data = data,
+        declare = declare,
+        case_caps = case_caps,
+        args = own_args,
+        services = services,
+        tags = tags,
+        tools = tools,
+        **kwargs
+    )
+    env = kwargs.get("env") or {}
+    shard_count = kwargs.get("shard_count") or 0
+    if "DISPATCH_TWOBUILD_DEDICATED_TESTS" in env and not env["DISPATCH_TWOBUILD_DEDICATED_TESTS"]:
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS is empty, so it groups no test: give its groups" % name)
+    groups = env.get("DISPATCH_TWOBUILD_DEDICATED_TESTS")
+    if groups and (tag == None or shard_count < 2):
+        fail("%s: DISPATCH_TWOBUILD_DEDICATED_TESTS groups a tag's tests over shards, so the scenario gives tag and a shard_count above 1" % name)
+    if tag != None and shard_count > 1:
+        harness_test(
+            name = name.removesuffix("_test") + "_groups_test",
+            size = "small",
+            src = _RUNNER,
+            args = ["--guard", str(shard_count), "--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name(), "--"] + own_args,
+            data = [_TAGGED_TESTS] + native.glob(["*_test.go"], exclude = [".*_test.go"], allow_empty = True),
+            env = {"DISPATCH_TWOBUILD_DEDICATED_TESTS": groups} if groups else {},
+            tags = ["block-network"],
+        )
+    for target, given in apart.items():
+        own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
+        _scenario(
+            name = target,
+            inner = inner,
+            builds = {variable: build for variable, build in builds.items() if variable in given["reads"]},
+            base = base,
+            test = given["test"],
+            deadline = deadline,
+            data = data,
+            declare = {variable: file for variable, file in declare.items() if variable in given["reads"]},
+            case_caps = given.get("case_caps"),
+            services = services,
+            tags = given.get("tags", []),
+            tools = tools,
+            env = {key: value for key, value in (kwargs.get("env") or {}).items() if key != "DISPATCH_TWOBUILD_DEDICATED_TESTS"},
+            **own
+        )
+
+def _scenario(
         name,
         inner,
         builds = {},
@@ -115,33 +275,7 @@ def dispatch_build_test(
         tags = [],
         tools = [],
         **kwargs):
-    """A two-build scenario.
-
-    Args:
-      name: the scenario's public test.
-      inner: the go_test binary the scenario runs, compiled with the scenario's build tags;
-        several scenarios may share one.
-      builds: each variable the tests read a build's directory from, mapped to its Bazel label.
-      base: the label of a base release the target holds (dispatch_release_build), whose server
-        the runner links as $TMPDIR/base-dispatch, with TMPDIR a directory of the test's own, where
-        baseRelease reads it.
-      tag: run the tests of the package's files constrained by `//go:build <tag>` alone or by
-        `//go:build <tag> && testhooks`, the names //tools/tagged-tests prints at test time.
-      test: run the one top-level test of this name, and fail unless it passed, alone, in the
-        run's own events. Exactly one of tag and test.
-      deadline: seconds for service startup and the test run.
-      data: files the tests read beyond the inner test's own data.
-      case_caps: the Go case cap fragment for this scenario, if any.
-      declare: each variable the tests read a file of the target's from, mapped to the file: a
-        label, or a pair of a label of a directory and a path in it. The runner exports each as
-        its absolute path in the runfiles.
-      args: the inner's arguments after the filter.
-      services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
-        scenario that runs against no server, such as one that runs a listener build alone.
-      tags: the target's tags.
-      tools: runtime tools that with-tools.sh readies before the runner.
-      **kwargs: passed to sh_test (timeout, size and env among them).
-    """
+    """One scenario target, as dispatch_build_test documents its arguments."""
     if (tag == None) == (test == None):
         fail("%s: give tag (the tag's tests) or test (one named test), exactly one" % name)
     if not builds and not base:
@@ -170,7 +304,6 @@ def dispatch_build_test(
         runner_args += ["--base-build", "$(rlocationpath %s)" % base]
     runner_args += ["--wrapper", "$(rootpath %s)" % _WRAPPER]
     runner_tools = [_WRAPPER]
-    inner_args = []
     if tag:
         runner_args += ["--tagged", "$(rootpath %s)" % _TAGGED_TESTS, tag, native.package_name()]
         runner_tools.append(_TAGGED_TESTS)
@@ -178,6 +311,8 @@ def dispatch_build_test(
     else:
         runner_args += ["--check", "$(rootpath %s)" % _CHECK, "--test", test]
         runner_tools.append(_CHECK)
+        if "jq" not in tools:
+            tools = list(tools) + ["jq"]
     runner_args += ["$(rootpath %s)" % inner] + list(args)
 
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
@@ -229,5 +364,7 @@ dispatch_release_fetch = _dispatch_release_fetch
 dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
+
+dispatch_release_listener_build = _dispatch_release_listener_build
 
 dispatch_tree_build = _dispatch_tree_build

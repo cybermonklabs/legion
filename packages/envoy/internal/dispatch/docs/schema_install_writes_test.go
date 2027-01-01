@@ -54,15 +54,16 @@ func TestANamedVersionAfterAnEditsAnchorRefreshAcrossAnInstallStoresTheInstalled
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnUploadAnInstallOvertakesAnswersAndStoresTheInstalledSpelling(t *testing.T) {
 	useCalloutKindUncreatable(t)
-	service, id := newResidentReadService(t, calloutsDocument)
+	service, id := newResidentReadService(t, "Outside paragraph.\n\nLast paragraph.\n")
 	placeUploadAnchors(t, service, id, []uploadAnchor{{MarkComment, "Outside paragraph."}})
 	newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	waitForLandedAppends(t, service, id)
+	base := liveDocumentToken(t, service, id)
 	installAtFirstWriteCheck(t, service, pmdoctest.CalloutKindCreatableSince(t, 1))
 	uploaded := strings.Replace(calloutsDocument, "Last paragraph.", "Last paragraph, uploaded.", 1)
 	var answered string
 	if err := joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {
-		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, nil)
+		stored, err := service.ReplaceText(ctx, id, uploaded, reuseAgent, base)
 		if err != nil {
 			return err
 		}
@@ -130,7 +131,7 @@ func TestARebuildAcrossAWaitingTypesInstallStatesNoRemovalItsFirstRunStaged(t *t
 				t.Fatal(err)
 			}
 			const head = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n"
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-gone", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-gone", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-gone", "The database we run.")
 			reconcileBlockIndex(t, issue.service, "")
 			var waiting int
@@ -372,11 +373,12 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			useCalloutKindUncreatable(t)
-			issue := newRestoreIssue(t, head+removedRestoreAsk("q-own", "Which store holds the corpus?"))
+			issue := newSpecIssue(t, head+specAskBlock("q-own", "Which store holds the corpus?"))
 			ask := issue.answer(issue.spec, "q-own", "The database we run.")
 			if row.browser {
 				browserReplaceText(t, issue.service, issue.spec, head, alice)
 			}
+			base := liveDocumentToken(t, issue.service, issue.spec)
 			checks := 0
 			var leave context.CancelFunc
 			issue.service.OnWriteSchemaCheckForTest(func() {
@@ -396,7 +398,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 				uploading, end := context.WithCancel(ctx)
 				defer end()
 				leave = end
-				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, nil); !errors.Is(err, context.Canceled) || checks != 2 {
+				if _, err := issue.service.ReplaceText(uploading, issue.spec, upload, row.actor, base); !errors.Is(err, context.Canceled) || checks != 2 {
 					t.Fatalf("the upload whose caller left in its second overtaken run answered %v after %d checks, want %v after 2", err, checks, context.Canceled)
 				}
 				between = time.Now()
@@ -415,7 +417,7 @@ func TestAnOvertakenUploadItsCallerLeftHoldsNoRemovalItDecided(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("the write: %v", err)
 			}
-			held := heldRemovalsOf(t, issue, ask)
+			held := heldRemovalsOf(t, issue.database, ask)
 			if !row.stated {
 				if len(held) != 0 {
 					t.Errorf("the ask %s holds the removals %+v, want none: only the overtaken upload dropped it", ask, held)

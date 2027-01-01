@@ -40,11 +40,11 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
-		"20270101060020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101060050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101060200_comment_act_tables":  RowSecurityCommentActTablesSQL,
-		"20270101070000_messages_left": func() (string, error) {
-			held, err := os.ReadFile("migrations/20270101070000_messages_left.up.sql")
+		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
+		"20270101140200_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101150000_messages_left": func() (string, error) {
+			held, err := os.ReadFile("migrations/20270101150000_messages_left.up.sql")
 			if err != nil {
 				return "", err
 			}
@@ -52,7 +52,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 			rules, err := RowSecurityMessagesLeftSQL()
 			return byHand + rules, err
 		},
-		"20270101070002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
+		"20270101150002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -79,7 +79,10 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20261231060000_one_plan", RowSecurityOnePlanSQL, RowSecurityOnePlanDownSQL},
 		{"20261231093547_role_failed_event_keys", RowSecurityRoleFailedSQL, RowSecurityRoleFailedDownSQL},
 		{"20261231231143_primary_key_stamp_read", RowSecurityPrimaryKeyReadSQL, RowSecurityPrimaryKeyReadDownSQL},
-		{"20270101054500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
+		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
+		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
+		{"20270101120021_comment_act_event_keys", RowSecurityCommentActsSQL, RowSecurityCommentActsDownSQL},
+		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -105,6 +108,21 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
+	matchCheckInRowSecurity(t)
+}
+
+func matchCheckInRowSecurity(t *testing.T) {
+	t.Helper()
+	const path = "migrations/" + checkInTableMigration + ".up.sql"
+	written, _, found := strings.Cut(heldMigration(t, path), checkInRowSecurityStart)
+	if !found {
+		t.Fatalf("%s has no start of its generated project protection", path)
+	}
+	protection, err := checkInRowSecuritySQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, path, written+checkInRowSecurityStart+protection+checkInKeyFillDone)
 }
 
 func matchContentMigration(t *testing.T, path, rendered string) {

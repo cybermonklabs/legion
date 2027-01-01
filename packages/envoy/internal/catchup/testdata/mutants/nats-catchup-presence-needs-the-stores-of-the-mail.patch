@@ -1,0 +1,15 @@
+# nats-catchup-presence-needs-the-stores-of-the-mail: a presence is written only while both storage connections stand, as a record is, so no presence stands while the stores of the mail are out of reach.
+# package: ./internal/catchup/
+# must fail: TestWhileTheStoresOfTheMailAreOutOfReachEachPresenceStands
+--- a/packages/envoy/internal/catchup/heartbeat.go
++++ b/packages/envoy/internal/catchup/heartbeat.go
+@@ -118,6 +118,9 @@
+ }
+ 
+ func (s *Service) write(p *logins, sid string, request native.HeartbeatRequest) error {
++	if !p.nativeStore.IsConnected() {
++		return nats.ErrDisconnected
++	}
+ 	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), storeTimeout)
+ 	defer cancel()
+ 	began := time.Now()

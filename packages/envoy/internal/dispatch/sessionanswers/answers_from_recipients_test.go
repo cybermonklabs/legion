@@ -226,7 +226,7 @@ func TestASessionItemIsReadableInItsAnswersBeforeItsHintIsPublished(t *testing.T
 				return List(asof.WithCut(t.Context(), asof.CutAt(f.now)), f.database.Pool, *model.ServerViewer, session, window, flags.commandOutcomes, flags.targetedComments)
 			}},
 			{"the after read", func() ([]model.SessionAnswer, error) {
-				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, cursor, f.newest(t), week, flags.commandOutcomes, flags.targetedComments)
+				change, err := Changes(t.Context(), f.database.Pool, *model.ServerViewer, session, false, cursor, f.newest(t), week, flags.commandOutcomes, flags.targetedComments)
 				if len(change.Removed) != 0 {
 					t.Errorf("the after read with %+v names %v removed, want nothing", flags, change.Removed)
 				}
@@ -644,9 +644,7 @@ func TestTheAnswersReadIsTheSameBeforeAndAfterTheBackfill(t *testing.T) {
 		}
 	}
 
-	if _, err := f.database.CatchUpRecipients(t.Context(), model.PersonWordsEventTypesSQL); err != nil {
-		t.Fatalf("run the catch-up pass: %v", err)
-	}
+	catchUp(t, f)
 	for _, read := range reads {
 		for _, session := range sessions {
 			since := read.at.Add(-72 * time.Hour)

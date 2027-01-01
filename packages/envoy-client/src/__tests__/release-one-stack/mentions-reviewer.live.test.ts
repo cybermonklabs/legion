@@ -64,7 +64,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(attempt).toMatchObject({ target: `role:${role}`, delivery: "aside" });
       await until("the aside's frame on C's subject", () =>
         framesOf(running(frames, "the frame capture"), c.sid, id).some(
-          (frame) => frame.delivery?.mode === "aside"
+          (frame) => frame.delivery?.["mode"] === "aside"
         )
       );
       expectNoMessageRoute(mark, "the role mention");
@@ -97,7 +97,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(await directPosts(b.sid)).toEqual(before);
       expect(
         running(frames, "the frame capture").frames.filter((frame) =>
-          String(frame.event?.payload.body ?? "").includes(marker)
+          String(frame.event?.payload["body"] ?? "").includes(marker)
         )
       ).toEqual([]);
       expectNoMessageRoute(mark, "the direct posts with a mention");

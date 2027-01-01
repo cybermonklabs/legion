@@ -43,7 +43,8 @@ describe.skipIf(!stackEnabled)("release 1 direct posts on a local stack", () => 
       await until("a turn of U that holds the queued post", () =>
         running(model, "the stand-in model").turns.some(
           (turn) =>
-            turn.label === "U" && JSON.stringify(turn.request.body.messages ?? null).includes(body)
+            turn.label === "U" &&
+            JSON.stringify(turn.request.body["messages"] ?? null).includes(body)
         )
       );
       expectNoMessageRoute(mark, "the post to an unknown session");

@@ -59,7 +59,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
-		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
 		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")

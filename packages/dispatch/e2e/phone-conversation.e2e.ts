@@ -3,6 +3,7 @@ import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { PHONE_VIEWPORT_QUERY } from "../web/src/features/shell/useDialog";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
+import { listedSession, setLiveSessions } from "./agents";
 import {
   createComment,
   createIssue,
@@ -1306,8 +1307,13 @@ test("Reply keeps its place beside Copy when the reader changes the font size @p
 }) => {
   await createProject({ key: "FONT", name: "Font sizes" });
   const issue = await createIssue({ project: "FONT", title: "A reply in a thread" });
-  const message = await createMessage(issue.key, { body: "The build is green." });
-  await createMessage(issue.key, { body: "Thank you.", in_reply_to: message.id });
+  await setLiveSessions([listedSession(session.actor.id, "Planner")]);
+  const message = await createComment(issue.key, {
+    body: "The build is green.",
+    delivery: "btw",
+    mentions: [{ target: `session:${session.actor.id}` }],
+  });
+  await createComment(issue.key, { body: "Thank you.", reply_to: message.id }, session);
   for (const { font, width } of [
     { font: 14, width: 390 },
     { font: 32, width: 280 },
@@ -1320,8 +1326,8 @@ test("Reply keeps its place beside Copy when the reader changes the font size @p
     try {
       const page = await context.newPage();
       await setDefaultFont(page, font);
-      await page.goto(`/issues/${issue.key}/conversation`);
-      const turn = page.locator("li[data-reply]");
+      await page.goto(`/issues/${issue.key}/comments/${message.id}`);
+      const turn = threadView(page).locator("li[data-reply]");
       const reply = turn.getByRole("button", { exact: true, name: "Reply" });
       await expect(reply).toBeVisible();
       const copy = await turn.getByRole("button", { name: /^Copy reference/ }).boundingBox();

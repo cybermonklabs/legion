@@ -54,7 +54,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
       expect(attempt).toMatchObject({ attempt: 1, delivery: "btw", session_id: b.sid });
       expect(
         framesOf(running(frames, "the frame capture"), b.sid, id).map(
-          (frame) => frame.delivery?.mode
+          (frame) => frame.delivery?.["mode"]
         )
       ).toEqual(["btw"]);
       expect(wrote(mark, `/api/v1/comments/${id}/reply`)).toHaveLength(1);

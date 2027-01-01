@@ -297,7 +297,8 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 //
 // It runs two scenarios of newCutReadsCorpus's fixture: original, whose forty tied windows of each
 // kind stand at the front of each arm's list, and one_ask_crosses_cap, where one ask holds more
-// windows at one vector than the ask arm's list has room for behind its tie group
+// windows at one vector than the ask arm's list has room for behind its tie group, and one nearer
+// window, which each side then shows for that ask, whichever of the tied ones it keeps
 // (cutReadsCrossingFixture). Each adds an ask of no issue on a document of the project searched
 // (cutReadsDocumentAsk), original adds an issue row with no whole-issue event in that project with
 // three asks on it and one in another project with one ask on it (cutReadsEventlessIssue).
@@ -1403,6 +1404,9 @@ func cutRoutedStatement(t *testing.T, routed, live explaintest.Statement, offset
 			}
 			continue
 		}
+		if encoded, bytes := expected[at].([]byte); bytes {
+			expected[at] = string(encoded)
+		}
 		if !reflect.DeepEqual(routed.Args[at], expected[at]) {
 			t.Errorf("%s: the route sent $%d as %#v, the head's statement takes %#v", label, at+1, routed.Args[at], expected[at])
 		}
@@ -1449,8 +1453,8 @@ func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, pa
 	t.Helper()
 	answer := core.NewPastAnswerForTest(core.PastAnswerFieldsForTest{ResponseWriter: httptest.NewRecorder(), Route: cutSearchRoute, Absent: testserver.DeclaredAbsent(cutSearchRoute), Cut: cut, Misnamed: requestkit.MisnamedAbsentForTest})
 	ctx := asof.WithLeaver(asof.WithCut(t.Context(), cut), core.PastAnswerLeaveFuncForTest(answer))
-	if err := searchkit.ServerSearchAsksAtTheCutForTest(served.Server, ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
-		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
+	if err := searchkit.LeaveOutAsksAtTheCutForTest(ctx, api.ServerDepsForTest(served).Store.Pool, page.Results, searchkit.PageItemsAsksForTest(page.Results), false); err != nil {
+		t.Fatalf("read the asks of main's page at the cut: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)
@@ -1597,13 +1601,16 @@ func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.Fak
 			select $1 || '-' || n, $1, n, $4, '{"kind":"user","id":"alice"}', 'V' || n
 			  from generate_series($2::int, $3::int) n
 			returning key, number, title, created_by, rank, created_at, updated_at
+		), written as (
+			insert into public.events (issue_key, seq, type, actor, payload, notify, created_at)
+			select key, 1, 'issue.created', created_by,
+			       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
+			                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
+			       false, created_at
+			  from extra
+			returning id, created_at
 		)
-		insert into public.events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
-		select key, 1, 'issue.created', created_by,
-		       jsonb_build_object('key', key, 'number', number, 'project', $1, 'title', title, 'status', 'triage',
-		                          'rank', rank, 'created_at', created_at, 'updated_at', updated_at),
-		       false, created_at, created_at
-		  from extra`, project, last+1, last+added, title)
+		insert into event_delivery_state (id, published_at) select id, created_at from written`, project, last+1, last+added, title)
 	vectors := make([]string, added)
 	for at := range vectors {
 		vectors[at] = embed.Literal(apitest.AngledVector(0.1+0.1*float64(at)/float64(added), 2))
@@ -1656,6 +1663,9 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 	const block = "b1"
 	crowdOneItemsWindows(t, database, embedder, "ask", refs.ItemAsk.WindowOwnerKey(ask), project,
 		searchkit.SearchWindowCandidatesForTest+3, apitest.AngledVector(0.979, 2), block)
+	apitest.SeedExec(t, database, "the nearest window of the ask that crosses the cap", `
+		update public.embeddings set embedding = $2::vector where kind = 'ask_part' and id = $1`,
+		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", embed.Literal(apitest.AngledVector(0.9795, 2)))
 	var rows, exact int
 	if err := database.Pool.QueryRow(ctx, `select count(*),
 		count(*) filter (where covers = array[$2::text])
@@ -1667,7 +1677,7 @@ func cutReadsCrossingFixture(t *testing.T, database *store.Store, handler http.H
 		t.Fatalf("ask %s has %d windows, %d that cover block %s alone; want %d", ask, rows, exact, block, searchkit.SearchWindowCandidatesForTest+3)
 	}
 	cut := cutNow()
-	t.Logf("one_ask_crosses_cap: ask %s holds %d windows at a cosine of 0.979, against the window limit of %d, covering %q; the cut is %s",
+	t.Logf("one_ask_crosses_cap: ask %s holds %d windows, one at a cosine of 0.9795 and the others at 0.979, against the window limit of %d, covering %q; the cut is %s",
 		ask, searchkit.SearchWindowCandidatesForTest+3, searchkit.SearchWindowCandidatesForTest, block, cut)
 	return cut, ask
 }

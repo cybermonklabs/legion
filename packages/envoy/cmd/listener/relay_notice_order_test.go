@@ -95,7 +95,7 @@ func newNoticeOrderRig(t *testing.T, holder, role, key string) noticeOrderRig {
 	receipts := &atomic.Int32{}
 	base.relays.cfg.publishDeadLetter = countingPublish(receipts, 0)(base.relays.cfg.publishDeadLetter)
 	rig := outcomeRigOver(base)
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	session := startSessionStandIn(t, rig.url, holder, nil)
 	rig.register(t, holder)
 	rig.awaitStarted(t, holder)

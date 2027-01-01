@@ -31,7 +31,7 @@ var directPostEventTypes = []string{"comment.answered", "comment.created", "comm
 var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
 
 // placeDirectPosts gives comments, and the tables that take their keys from one, the rule of a post without an issue or a
-// document. The files before 20270101060000_direct_post_columns_other render beforeDirectPosts.
+// document. The files before 20270101140000_direct_post_columns_other render beforeDirectPosts.
 func placeDirectPosts(classes RowSecurityList) {
 	change := func(name string, change func(table *RowSecurityTable)) {
 		table := classes[name]
@@ -46,7 +46,7 @@ func placeDirectPosts(classes RowSecurityList) {
 		table.Class, table.EachTarget = RowSecurityLink, true
 		table.Owner, table.Writer, table.WriterActor = actorOwner("author"), true, "t.author"
 		table.WriterWhen, table.WriterFactsFrom = directPost, "messages"
-		table.Recipient = "'session:' || t.direct_session_id"
+		table.Recipient, table.reachesUnseen = "'session:' || t.direct_session_id", true
 		table.Answered = rowOf("comments", directPost+" and p.id = "+answeredPost)
 		table.Targets = copiedRowsOf(from{quoted, secondProjectOf(quoted), rewritten})
 		table.CopyChanges = []string{"answers", "reply_to", "replies_to_quote", "replies_to_block"}
@@ -77,7 +77,7 @@ func placeDirectPosts(classes RowSecurityList) {
 	change("events", func(table *RowSecurityTable) {
 		index := slices.IndexFunc(table.Parents, func(edge RowSecurityParent) bool { return edge.Table == "comments" })
 		table.Targets = append(table.Targets, secondProjectOf(table.Parents[index]))
-		table.EveryProjectWhen = eventsOfEveryProject(slices.Concat(ownerlessEventTypes, directPostEventTypes), judgedBeforeCommentActs())
+		table.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(judgedEventTypes), slices.Concat(ownerlessEventTypes, directPostEventTypes))
 	})
 	change("going_request_posts", func(table *RowSecurityTable) {
 		post := secondProjectOf(commentOf("comment_id"))
@@ -324,7 +324,7 @@ func changedStatements(earlier, later RowSecurityList) (string, error) {
 // all content tables does.
 var sideTableWatermark = regexp.MustCompile(`^create or replace function public\.comment_side_table_watermark\(`)
 
-const directPostStampsHead = `-- 20270101060020_direct_post_stamps.up.sql: a direct post, a comment of a conversation with an agent, takes the keys of its
+const directPostStampsHead = `-- 20270101140020_direct_post_stamps.up.sql: a direct post, a comment of a conversation with an agent, takes the keys of its
 -- writer, of the agent and of the post that it answers, as a message does. Its words, its deliveries, its events and its
 -- broadcast take theirs from it.
 -- A comment of an issue or a document keeps the short stamp that it had: the trigger of a direct post has a condition, so
@@ -343,7 +343,7 @@ func RowSecurityDirectPostStampsSQL() (string, error) {
 		RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}})), nil
 }
 
-const directPostLookupsHead = `-- 20270101060050_direct_post_lookups.up.sql: the functions that find rows of comments for a request apply the rule that
+const directPostLookupsHead = `-- 20270101140050_direct_post_lookups.up.sql: the functions that find rows of comments for a request apply the rule that
 -- comments has now. dispatch_direct_message_keys also finds the posts of a person's conversations that are comments, and
 -- the look-ups of receipts and of failed deliveries read the events that a comment writes in place of a message.
 -- Each function keeps its name, its answer and its rights. No table is locked.
@@ -390,14 +390,14 @@ func functionsOf(sql string) []string {
 
 var (
 	directPostColumns = tableStage{
-		Step: "direct_post_columns", First: "20270101060001", Other: "20270101060000", Wait: "500ms",
+		Step: "direct_post_columns", First: "20270101140001", Other: "20270101140000", Wait: "500ms",
 		About: "A row of %s that a conversation with an agent holds stores its owner, the persons who read it and its second projects.\n" +
 			"-- A constant default writes no stored row, and it is what the row of an issue or a document has, so none has to be filled again.",
 		AboutOther: "A row of a conversation with an agent stores its owner, the persons who read it and its second projects in these tables too.\n" +
 			"-- A constant default writes no stored row, and it is what the row of an issue or a document has, so none has to be filled again.",
 	}
 	directPostPolicies = tableStage{
-		Step: "direct_post_policy", First: "20270101060031", Other: "20270101060030", Wait: "500ms",
+		Step: "direct_post_policy", First: "20270101140031", Other: "20270101140030", Wait: "500ms",
 		About:      "A row of %s that belongs to no project is for its owner and its parties, and one with second projects for who sees them all.",
 		AboutOther: "A row of these tables that belongs to no project is for its owner and its parties, and one with second projects for who sees them all.",
 	}

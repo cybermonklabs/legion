@@ -86,6 +86,13 @@ func (s *Server) judgeCommentReply(
 		return nil, err
 	}
 	if !conversations.AttemptIsFor(core.Deref(attempt.SessionID), actor.ID) && !intentNamesActor {
+		shown, err := conversations.ShowsAttempt(core.WithHeldViewer(ctx, caller.Viewer), q, attempt)
+		if err == nil && !shown {
+			err = conversations.ErrAttemptMissing
+		}
+		if err != nil {
+			return nil, err
+		}
 		return core.RuleAtCallOf(apicode.ReplyForbidden,
 			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}

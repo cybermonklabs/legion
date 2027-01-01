@@ -7,6 +7,18 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const commentActKeysHead = `-- 20270101120021_comment_act_event_keys.up.sql: an event of a session that took a post, or gave it back, takes the keys of its post.
+-- comment.accepted and comment.withdrawn name one comment and one delivery of it, as comment.delivery does, so they join the event
+-- types that events_row_security_stamp judges, and take the second keys of that delivery.
+-- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
+`
+
+const commentActKeysDownHead = `-- Puts back events_row_security_stamp as 20270101114857 made it: a comment.accepted or comment.withdrawn written after this
+-- is for readers of every project alone. Run it only once no process serves a build that writes one.
+`
+
+const commentActKeysDownVersion = "delete from public.schema_migrations where version = 20270101120021;\n"
+
 // commentActTypes are the events of a session that took a post, or gave it back. Each names one comment and one delivery of
 // it, as comment.delivery does.
 var commentActTypes = []string{"comment.accepted", "comment.withdrawn"}
@@ -18,7 +30,7 @@ var commentActTables = []string{"comment_acceptances", "comment_send_request_key
 // commentCopyTables are the server's own record of how far the copy of the messages, and what follows it, has come.
 var commentCopyTables = []string{"comment_block_texts_owed", "comment_parties_cursor", "moved_posts_copy"}
 
-// contentWithDirectPosts is what the files up to 20270101060100_direct_posts_fill install.
+// contentWithDirectPosts is what the files up to 20270101140100_direct_posts_fill install.
 var contentWithDirectPosts RowSecurityList
 
 func commentDeliveryOf(types string) RowSecurityParent {
@@ -26,13 +38,9 @@ func commentDeliveryOf(types string) RowSecurityParent {
 		" and p.attempt::text = t.payload ->> 'attempt' and p.target = t.payload ->> 'target'")
 }
 
-func judgedBeforeCommentActs() []string {
-	return slices.DeleteFunc(slices.Clone(judgedEventTypes), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
-}
-
 func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(ownerlessEventTypes, judgedBeforeCommentActs())
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentActs(judgedEventTypes), ownerlessEventTypes)
 	for index, target := range events.Targets {
 		if target.Table == "comment_deliveries" {
 			events.Targets[index].On = commentDeliveryOf("t.type = 'comment.delivery'").On
@@ -42,10 +50,24 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
-// and its delivery. A file older than 20270101060200_comment_act_tables renders contentWithDirectPosts or an earlier
-// registry, which has the tables without a class.
-func placeCommentActs(classes RowSecurityList) {
+func withoutCommentActs(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(commentActTypes, kind) })
+}
+
+// RowSecurityCommentActsSQL replaces the stamp of events by one that judges comment.accepted and comment.withdrawn.
+func RowSecurityCommentActsSQL() (string, error) {
+	classes := beforeDirectPosts(RowSecurityClasses)
+	judgeCommentActs(classes, ownerlessEventTypes)
+	return eventsStampSQL(commentActKeysHead, classes)
+}
+
+// RowSecurityCommentActsDownSQL puts back the stamp of events that stood before.
+func RowSecurityCommentActsDownSQL() (string, error) {
+	stamp, err := eventsStampSQL(commentActKeysDownHead, beforeDirectPosts(RowSecurityClasses))
+	return stamp + commentActKeysDownVersion, err
+}
+
+func judgeCommentActs(classes RowSecurityList, ownerless []string) {
 	events := classes["events"]
 	events.Targets = slices.Clone(events.Targets)
 	for index, target := range events.Targets {
@@ -53,8 +75,15 @@ func placeCommentActs(classes RowSecurityList) {
 			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, commentActTypes)) + ")").On
 		}
 	}
-	events.EveryProjectWhen = eventsOfEveryProject(slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes), judgedEventTypes)
+	events.EveryProjectWhen = eventsOfEveryProject(judgedEventTypes, ownerless)
 	classes["events"] = events
+}
+
+// placeCommentActs gives commentActTables the keys of their comment, and the events commentActTypes those of their comment
+// and its delivery. A file older than 20270101140200_comment_act_tables renders contentWithDirectPosts or an earlier
+// registry, which has the tables without a class.
+func placeCommentActs(classes RowSecurityList) {
+	judgeCommentActs(classes, slices.Concat(ownerlessEventTypes, directPostEventTypes, commentActTypes))
 	for _, name := range commentActTables {
 		table := RowSecurityTable{Class: RowSecurityLink, Parents: from{commentOf("comment_id")}, EachTarget: true, KeysOfParent: true, Surface: "content", Activated: true, onePlan: true}
 		if name == "user_agent_comment_thread_dismissed" {
@@ -73,7 +102,7 @@ func beforeCommentActTables(classes RowSecurityList) RowSecurityList {
 	return earlier
 }
 
-const commentActTablesHead = `-- 20270101060200_comment_act_tables.up.sql: what became of a comment is for who reads the comment.
+const commentActTablesHead = `-- 20270101140200_comment_act_tables.up.sql: what became of a comment is for who reads the comment.
 -- Three tables say it: somebody took the comment, it was sent under a key, a person put its thread away. Each row stores the
 -- keys of its comment. An event of an agent that took a comment, or gave it back, takes the keys of the comment and of that
 -- delivery. Any other type that no rule names is for readers of every project alone.

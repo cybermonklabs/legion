@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:      http.MethodGet,
 	Pattern:     "/api/v1/issues/{key}/messages/{id}",
-	Caller:      core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:       core.SightPathForAPI,
+	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:       routing.SightPath,
 	Description: "Read one message with its deliveries and replies.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).getMessage(arg0, arg1)

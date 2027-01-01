@@ -133,7 +133,7 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 	comment.Body = ""
 	comment.Suggestion = nil
 	if quoteIsBody {
-		comment.Anchor.Quote = ""
+		comment.Anchor.Quote, comment.Anchor.TornParts = "", ""
 	}
 	comment.DeletedAt = &deletedAt
 	comment.DeletedBy = &actor
@@ -206,6 +206,13 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 		return nil
 	}); err != nil {
 		return model.Comment{}, err
+	}
+	removed, err := s.RemoveDeletedThreadCheckIn(r.Context(), tx, ledger, comment, actor)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	if removed != nil {
+		events = append(events, removed)
 	}
 	if settled != nil {
 		versionEvent, err := documentkit.Of(s.Server).CommitArtifactVersionEvent(ledger, core.OwnerOf(comment.IssueKey, comment.ArtifactID), actor, comment.Anchor.ArtifactID, artifactName, *settled, nil)

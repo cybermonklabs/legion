@@ -85,7 +85,13 @@ export function restore(
     if (isNewBucket) {
       const { log_id, log_seq } = state.fanout.place;
       const began = { log_id: state.log.id, log_seq: readThrough(state.fanout, state.log) + 1n };
-      state.fanout = { ...state.fanout, place: { log_id, log_seq }, began, rows: new Map() };
+      state.fanout = {
+        ...state.fanout,
+        place: { log_id, log_seq },
+        began,
+        rows: new Map(),
+        behind: new Map(),
+      };
     }
   }
 }

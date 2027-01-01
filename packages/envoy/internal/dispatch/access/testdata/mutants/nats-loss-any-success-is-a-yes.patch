@@ -5,15 +5,15 @@
 # must fail: TestEachLossIsSentUntilItsYes
 --- a/packages/envoy/internal/dispatch/cipher/client.go
 +++ b/packages/envoy/internal/dispatch/cipher/client.go
-@@ -226,10 +226,7 @@
- 		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
+@@ -229,10 +229,7 @@
  	}
- 	patient := &Client{URL: c.URL, Account: c.Account, HTTP: redirects.Refused(&http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout})}
--	status, _, err := patient.exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
+ 	patient := *c.HTTP
+ 	patient.Timeout = LossesTimeout
+-	status, _, err := (&Client{URL: c.URL, Account: c.Account, HTTP: &patient}).exchange(ctx, http.MethodPost, "/v1/access-losses", body, false)
 -	if err == nil && status != http.StatusNoContent {
 -		return &Error{Status: status}
 -	}
-+	_, err = patient.do(ctx, http.MethodPost, "/v1/access-losses", body)
++	_, err = (&Client{URL: c.URL, Account: c.Account, HTTP: &patient}).do(ctx, http.MethodPost, "/v1/access-losses", body)
  	return err
  }
  

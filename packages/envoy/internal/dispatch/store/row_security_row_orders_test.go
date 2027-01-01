@@ -15,6 +15,7 @@ import (
 )
 
 var statementOrders = map[string][]string{
+	"artifact_version_forms":              {"artifact_id, number"},
 	"ask_followers":                       {"ask_id, session_id"},
 	"asks":                                {"id", "created_at, id"},
 	"block_refs":                          {"artifact_id, block_id, to_kind, to_id, kind"},
@@ -35,9 +36,9 @@ var statementOrders = map[string][]string{
 	"pull_request_link_reads":             {"number"},
 	"pull_request_window_facts":           {"number"},
 	"refs":                                {"to_kind, to_id"},
-	"user_agent_comment_thread_dismissed": {"comment_id"},
 	"user_agent_reply_read":               {"reply_id"},
 	"user_threads":                        {"thread_id"},
+	"user_agent_comment_thread_dismissed": {"comment_id"},
 }
 
 // TestARestampTakesRowsInTheOrderOfTheServersStatements: a table whose rows a statement of the server locks in an order,

@@ -90,7 +90,7 @@ func (*Server) JudgeCallerRuleLate(ctx context.Context, q core.Queryer, caller c
 		return conversations.LayerJudgement{}, nil
 	}
 	named, _ := step.Decoded.Body.(core.ActorInput)
-	if rule.WritesAnotherSession(caller.Actor, step.Path, func() (model.Actor, error) { return core.SessionActorOf(ctx, q, caller.Actor, named.Actor) }) {
+	if core.WritesAnotherSession(rule, caller.Actor, step.Path, func() (model.Actor, error) { return core.SessionActorOf(ctx, q, caller.Actor, named.Actor) }) {
 		return conversations.LayerJudgement{Refusal: core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)}, nil
 	}
 	return conversations.LayerJudgement{}, nil

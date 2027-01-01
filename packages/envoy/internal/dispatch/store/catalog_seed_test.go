@@ -54,6 +54,8 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"handed_back_reply_id": "null", "artifact_id": "null", "issue_key": "(select max(key) from issues)"},
 		},
 	},
+	"check_ins.interval_hours": {literal: "1"},
+	"check_ins.state":          {literal: "'active'"},
 	"check_results": {
 		rows: []map[string]string{
 			{"id": "'00000000-0000-4000-8000-000000000001'", "created_at": "'2026-01-01 00:00:00+00'"},

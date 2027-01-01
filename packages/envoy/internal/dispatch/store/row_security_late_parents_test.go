@@ -27,8 +27,7 @@ var judgedEdges = []judgedEdge{
 	{
 		children: []string{"comments"},
 		parents:  []string{"comments"},
-		on:       "t.answers = p.id or t.answers is null and t.reply_to = p.id",
-		why:      "answers and reply_to are each a foreign key to comments, so the post that an answer names is there before it",
+		why:      "a direct post names the post that it answers in one of two columns, and each has a foreign key",
 	},
 	{
 		children: []string{"event_write_ids"},
@@ -172,20 +171,6 @@ func (key foreignKey) holds(child string, edge RowSecurityParent) bool {
 		!slices.ContainsFunc(key.Joins, func(join string) bool { return !slices.Contains(joined, join) })
 }
 
-// turned is an edge of Changes as an edge of the row that takes the keys.
-func turned(changing string, edge RowSecurityParent) RowSecurityParent {
-	other := func(condition string) string {
-		return rowAlias.ReplaceAllStringFunc(condition, func(alias string) string {
-			if alias == "t." {
-				return "p."
-			}
-			return "t."
-		})
-	}
-	edge.Table, edge.On, edge.LateWhen = changing, other(edge.On), other(edge.LateWhen)
-	return edge
-}
-
 // alwaysLate says that the parent's insert reaches every row that the edge joins. A LateWhen that only asks whether the
 // parent's joined column is there leaves out none.
 func alwaysLate(edge RowSecurityParent) bool {
@@ -229,7 +214,8 @@ func TestALateParentsInsertReachesItsRowsAlone(t *testing.T) {
 				edges := classes.liveEdges(parent, child)
 				for _, changed := range classes[parent].Changes {
 					if changed.Table == child && classes[parent].NarrowInsert {
-						edges = append(edges, turned(parent, changed))
+						changed.Table, changed.On, changed.LateWhen = parent, turned(changed.On), turned(changed.LateWhen)
+						edges = append(edges, changed)
 					}
 				}
 				for _, edge := range edges {

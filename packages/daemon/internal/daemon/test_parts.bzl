@@ -115,6 +115,10 @@ _ADMISSION_GRANT = [
     "TestProductionOutsideTaskUsesExecutingAdmission",
 ]
 
+_POD_UPDATE_ORDERS = [
+    "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -134,6 +138,7 @@ PART_TESTS = (
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
+    + _POD_UPDATE_ORDERS
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -500,6 +505,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_pod_update_orders_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(

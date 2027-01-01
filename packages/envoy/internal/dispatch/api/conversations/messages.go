@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -339,7 +340,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, result)
+		routing.WriteJSON(w, http.StatusOK, result)
 		return
 	}
 	roots, err := s.issueMessageRoots(r.Context(), r.PathValue("key"))
@@ -353,7 +354,7 @@ func (s *Server) listIssueMessages(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	messagesAtTheCut(r.Context(), result, asof.ElementsOf(""), trees)
-	core.WriteJSON(w, http.StatusOK, result)
+	routing.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) issueMessageRoots(ctx context.Context, key string) ([]model.Comment, error) {
