@@ -242,7 +242,7 @@ func (a *schemaAdmissions) revokeUnless(fleet schemaFleet) []*schemaAdmission {
 // (schemaRecheckCounts), which a test reads through the test hooks (SchemaRechecks) where it would
 // otherwise wait out a window it cannot see end.
 func (s *Service) RunSchemaAdmission(ctx context.Context, period time.Duration) {
-	ticker := clock.NewTicker(s.clock, cmp.Or(period, processes.LiveWindow), false)
+	ticker := clock.NewTicker(s.clock, cmp.Or(period, 2*processes.LiveWindow) /* PLANT recheck-period-doubled */, false)
 	defer ticker.Stop()
 	for {
 		select {
