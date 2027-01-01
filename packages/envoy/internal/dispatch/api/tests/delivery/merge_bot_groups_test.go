@@ -180,7 +180,7 @@ func TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory(t *testing
 		Rank              *delivery.MergeBotRankV2ForTest `json:"rank"`
 		HistoryIncomplete bool                            `json:"history_incomplete"`
 	}
-	const path = "/api/v2/merge-bot/first-readiness?repo=acme/widgets&numbers=7,8,9"
+	const path = "/api/internal/merges?kind=first_readiness&repo=acme/widgets&numbers=7,8,9"
 	expiredStart := url.QueryEscape(floor.PassAt.Format(time.RFC3339Nano))
 	apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, path+"&at="+expiredStart, nil, "alice"),
 		http.StatusGone, "MERGE_BOT_DAY_NOT_KEPT")
