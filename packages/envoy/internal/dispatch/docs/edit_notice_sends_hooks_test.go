@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -205,6 +206,33 @@ func TestAnEditNoticeWhoseIssueClosedAfterItsReadIsDropped(t *testing.T) {
 	}
 	if rows := editNoticeRows(t, service.store, document, false); rows != 0 {
 		t.Fatalf("notice rows left = %d, want the closed issue's notice gone", rows)
+	}
+}
+
+func TestAnEditNoticeThatHoldsItsIssueTooLongEndsAndGoesWithTheNextPass(t *testing.T) {
+	t.Parallel()
+	service, _ := newTestService(t)
+	document := createProjectDocument(t, service.store, "First.")
+	addPersonsVersion(t, service.store, document, 2, "Second.\n", model.Actor{Kind: "user", ID: "alice@example.com"})
+	usual := service.store.Pool.TurnLimits()
+	short := usual
+	short.Hold = 100 * time.Millisecond
+	service.store.Pool.SetTurnLimitsForTest(short)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := service.store.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`create function claim_slowly() returns trigger language plpgsql as $$ begin perform pg_sleep(1); return old; end $$`)
+	exec(`create trigger claim_slowly before delete on document_edit_notices for each row execute function claim_slowly()`)
+	if sent, err := service.sendDueEditNotices(t.Context()); err != nil || sent != 0 {
+		t.Fatalf("the pass whose notice held its issue for too long = %d sent, %v; want none sent and no failure", sent, err)
+	}
+	service.store.Pool.SetTurnLimitsForTest(usual)
+	exec(`drop trigger claim_slowly on document_edit_notices`)
+	if sent, err := service.sendDueEditNotices(t.Context()); err != nil || sent != 1 {
+		t.Fatalf("the next pass = %d sent, %v; want the notice", sent, err)
 	}
 }
 

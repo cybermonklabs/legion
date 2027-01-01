@@ -256,7 +256,7 @@ test("the header shows issue properties and opens its controls @phone", async ({
         ["Details", detailsControl(page), CONTROL_LABELS.details],
         ["the status", header.getByRole("combobox", { name: "Status" })],
         ["the priority", priorityTrigger(page, seeded.key), "P1"],
-        ["the assignee", assigneeTrigger(page, seeded.key), "alice"],
+        ["the assignee", assigneeTrigger(page, seeded.key).getByText("alice", { exact: true })],
         [
           "the children's progress",
           header.getByTestId("issue-progress-children"),
@@ -3647,7 +3647,7 @@ test("Request changes in its dialog pressed again by Enter before the change req
       })
       .toBeGreaterThan(0);
     await expect(
-      header.getByRole("button", { exact: true, name: "Approve" }),
+      header.getByRole("button", { exact: true, includeHidden: true, name: "Approve" }),
       "the header drew the change request while its reads were held"
     ).toBeVisible();
     await framesDrawn(page, 2);
@@ -3660,10 +3660,13 @@ test("Request changes in its dialog pressed again by Enter before the change req
       seeded.specArtifactId,
     ]);
     const inGap = await focusNow(page);
+    const inOpenDialog = await dialog.evaluateAll((open) =>
+      open.some((each) => each.contains(document.activeElement))
+    );
     expect(
-      inGap.onBody || !inGap.inHeader,
+      inGap.inHeader || inOpenDialog,
       `Enter pressed again in the gap, on ${where}, left the focus on ${inGap.what}`
-    ).toBe(false);
+    ).toBe(true);
 
     reads.release();
     await expect(

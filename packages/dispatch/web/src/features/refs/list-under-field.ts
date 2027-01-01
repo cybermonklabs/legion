@@ -1,8 +1,8 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { caretLine } from "../conversation/textarea-edit";
+import { caretLine } from "../../lib/textarea-edit";
 import {
-  moveTheScroll,
+  moveTheScrollToShow,
   placeInView,
   placingRoom,
   scrollportHeight,
@@ -16,7 +16,7 @@ const LIMIT = "--picker-limit";
 const ROUNDING_PX = 1;
 
 const LEAST_PART = 1 / 4;
-const PART_UNDER_WHOLE_BOX = 1 / 2;
+const PART_UNDER_WHOLE_BOX = 2 / 5;
 
 export function showInList(option: HTMLElement): void {
   const list = option.closest<HTMLElement>('[role="listbox"]');
@@ -88,7 +88,7 @@ function comeOutFromSticky(list: HTMLElement, field: HTMLTextAreaElement): boole
   const { height } = list.getBoundingClientRect();
   const { from, room } = roomUnder(list, field, { bottom, top });
   limitTo(list, Math.max(height * LEAST_PART, room), height);
-  moveTheScroll(field, from - top);
+  moveTheScrollToShow(field, from - top);
   return true;
 }
 
