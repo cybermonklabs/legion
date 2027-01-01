@@ -2005,7 +2005,7 @@ func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number i
 }
 
 func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, artifactID string, ops []model.EditOp, precondition *model.EditPrecondition, actor model.Actor, working stillWorking) (*prevalidatedBatch, error) {
-	read, err := s.prevalidationTree(ctx, artifactID)
+	read, rendered, err := s.prevalidationTree(ctx, artifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -2013,7 +2013,9 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, err
 	}
-	prevalidated, err := s.prevalidateOperations(ctx, artifactID, tree, ops, *precondition, working)
+	start := newBatchTree(tree)
+	start.rendered = rendered
+	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition, working: working, asRead: read}, actor, func() (string, error) {
 			return documentMarkdown(tree)
@@ -2022,23 +2024,25 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	return prevalidated, nil
 }
 
-func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, func() (*pmdoc.RenderedDocument, error), error) {
 	write := joinedLiveWrite(ctx, artifactID)
 	if write == nil || len(write.updates) > 0 {
-		return s.docTree(ctx, artifactID)
+		tree, err := s.docTree(ctx, artifactID)
+		return tree, nil, err
 	}
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if write.prepared.tree.Node() == nil {
 		read, err := s.readMarkedTree(fork)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		write.prepared = read
 	}
-	return write.prepared.tree.Node(), nil
+	tree := write.prepared.tree.Node()
+	return tree, write.renderingOf(tree), nil
 }
 
 var (
@@ -2196,7 +2200,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 				return
 			}
 			tree := start.node
-			start.asRead = write.asRead
+			start.asRead, start.rendered = write.asRead, previous
 			read := cmp.Or(write.asRead, tree)
 			if err := checkEditPrecondition(read, *precondition); err != nil {
 				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
@@ -2411,6 +2415,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			return err
 		}
 		tree := start.node
+		start.rendered = previous
 		stamped := stampAskBlockIDs(tree)
 		if write.batch, err = s.applyOperations(ctx, artifactID, start, ops, working); err != nil {
 			return err
