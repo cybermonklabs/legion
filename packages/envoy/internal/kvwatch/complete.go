@@ -125,7 +125,7 @@ func (w *Watcher) settleFor(delivered uint64) (uint64, error) {
 	w.mu.RUnlock()
 	newest, err := kv.LastRevisionFromLeader(context.Background(), w.keys)
 	for errors.Is(err, bus.ErrUnreadableSubject) {
-		readable, nextErr := w.nextReadable(kv, delivered)
+		readable, nextErr := nextReadable(context.Background(), kv, w.keys, delivered)
 		if nextErr != nil || readable == delivered {
 			return readable, nextErr
 		}
@@ -135,8 +135,8 @@ func (w *Watcher) settleFor(delivered uint64) (uint64, error) {
 	return newest, err
 }
 
-func (w *Watcher) nextReadable(kv bus.KeyValue, delivered uint64) (uint64, error) {
-	next, err := kv.NextFromLeader(context.Background(), w.keys, delivered+1)
+func nextReadable(ctx context.Context, kv bus.KeyValue, keys string, delivered uint64) (uint64, error) {
+	next, err := kv.NextFromLeader(ctx, keys, delivered+1)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return delivered, nil
 	}

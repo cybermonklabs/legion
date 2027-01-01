@@ -68,6 +68,7 @@ go_test(
         "resume_from_test.go",
         "retired_scan_wait_test.go",
         "rewatch_outlives_run_test.go",
+        "scan_beside_damage_test.go",
         "scan_end_test.go",
         "scan_whole_test.go",
         "scheduled_read_test.go",
@@ -86,6 +87,7 @@ go_test(
     embed = [":kvwatch"],
     race = "on",  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
