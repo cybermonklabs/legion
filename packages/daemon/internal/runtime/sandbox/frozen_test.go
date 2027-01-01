@@ -421,8 +421,13 @@ func TestAPodThatOnlyTheDaemonDoesNotReachIsReplacedAfterFiveMinutesOfTries(t *t
 	t.Parallel()
 	for name, try := range map[string]func(*testing.T, *rig, runtime.Locator, *runtime.SpawnSpec){
 		"a task for an idle agent": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.SpawnSpec) {
-			if !g.r.LauncherMissed(g.ctx, testTree, loc) {
+			if !g.r.LauncherMissed(g.ctx, loc) {
 				t.Fatal("the task went to a launcher that is not connected")
+			}
+		},
+		"a look at its agent": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.SpawnSpec) {
+			if obs := g.observed(loc); obs.Kind != runtime.Uncertain {
+				t.Fatalf("an agent whose launcher is not connected = %+v, want it uncertain", obs)
 			}
 		},
 		"a stop": func(t *testing.T, g *rig, loc runtime.Locator, _ *runtime.SpawnSpec) {
@@ -458,9 +463,10 @@ func TestAPodThatOnlyTheDaemonDoesNotReachIsReplacedAfterFiveMinutesOfTries(t *t
 			}
 			g.advance(time.Second)
 			try(t, g, loc, &spec)
-			if s := g.sandbox(name); s.mode() != modeSuspended || s.Annotations[frozenPodAnnotation] != uid {
-				t.Fatalf("after five minutes of failed tries the Sandbox is %s with %v, want it suspended over pod %s", s.mode(), s.Annotations, uid)
-			}
+			g.eventually("the Sandbox to be suspended over the pod that was missed for five minutes", func() bool {
+				s := g.sandbox(name)
+				return s.mode() == modeSuspended && s.Annotations[frozenPodAnnotation] == uid
+			})
 			g.eventually("the agent of the replaced pod to be seen as displaced", func() bool {
 				obs := g.observed(loc)
 				return obs.Kind == runtime.Gone && obs.Displaced && obs.PodEnd == runtime.FrozenPodEnd
@@ -480,7 +486,10 @@ func TestAPodIsNotReplacedWhileNoOtherLauncherIsConnected(t *testing.T) {
 	g.answers(loc.Sandbox.Name)
 	launcherSessionOf(g, spec.Claim).Close()
 	for range 3 {
-		if g.r.LauncherMissed(g.ctx, testTree, loc) {
+		if obs := g.observed(loc); obs.Kind != runtime.Uncertain {
+			t.Fatalf("an agent whose launcher is not connected = %+v, want it uncertain", obs)
+		}
+		if g.r.LauncherMissed(g.ctx, loc) {
 			t.Fatal("a try counts although no other launcher is connected")
 		}
 		g.advance(launcherMissedDue)

@@ -480,12 +480,10 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
 	container := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
-	if l.microVM == nil {
-		container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
-		container.ReadinessProbe = &corev1.Probe{
-			ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
-			PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
-		}
+	container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
+		PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
 	}
 	return container
 }

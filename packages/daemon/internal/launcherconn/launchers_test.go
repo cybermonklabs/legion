@@ -295,10 +295,26 @@ func TestTheFailedTriesAtAPodAddUpOnlyWhileJustItsLaunchersAreAway(t *testing.T)
 				return launchers.Accept(token, testTree, time.Time{}, shimwire.LauncherHello{PodUID: pod, LauncherID: string(token)})
 			}, func(minute int, missed bool, row time.Duration) {
 				t.Helper()
-				if got, length := launchers.Missed(pod, began.Add(time.Duration(minute)*time.Minute)); got != missed || length != row {
+				if got, length := launchers.Missed(pod, true, began.Add(time.Duration(minute)*time.Minute)); got != missed || length != row {
 					t.Fatalf("the try at minute %d = %t after %s, want %t after %s", minute, got, length, missed, row)
 				}
 			})
 		})
+	}
+}
+
+func TestTheRowOfFailedTriesStartsAnewWhileTheContainerIsNotReady(t *testing.T) {
+	t.Parallel()
+	launchers := testLaunchers()
+	launchers.Accept("legion-legion-legion-209-tester", testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod-2", LauncherID: "elsewhere"})
+	began := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+	for _, try := range []struct {
+		minute int
+		ready  bool
+		row    time.Duration
+	}{{0, true, 0}, {4, false, 0}, {6, true, 2 * time.Minute}} {
+		if missed, row := launchers.Missed("pod-away", try.ready, began.Add(time.Duration(try.minute)*time.Minute)); !missed || row != try.row {
+			t.Errorf("the try at minute %d, ready %t = %t after %s, want true after %s", try.minute, try.ready, missed, row, try.row)
+		}
 	}
 }

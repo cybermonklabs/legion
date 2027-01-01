@@ -1,9 +1,9 @@
 kind: Added
 body: |-
   The daemon now replaces an issue pod that stops answering, without a person. The launcher's container in
-  each issue pod outside a microVM has a readiness probe. When the launcher has not answered it for 5
-  minutes, the daemon ends the pod, and the agents go on in a new pod with their tasks and conversations.
-  It does the same when only the daemon has not reached a pod's launcher for 5 minutes of tries. No agent
+  each issue pod has a readiness probe. When the launcher has taken no order for 5 minutes, the daemon ends
+  the pod, and the agents go on in a new pod with their tasks and conversations. It does the same when a
+  pod's launcher has had no connection to the daemon for 5 minutes while others had one. No agent
   starts before the end of the old pod is proved. When that takes longer than 10 minutes, the architect of
   the issue is told once what to do. When a pod of the issue stops answering again within 6 hours, only a
   person starts its agents again. A pod that already runs has no probe until it is replaced.

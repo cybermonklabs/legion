@@ -337,7 +337,7 @@ func (e *FrozenPodHolds) Is(target error) bool { return target == ErrFrozenPodHo
 type FrozenPodReplacer interface {
 	ReplaceFrozenPod(ctx context.Context, issue, podUID string) (again *FrozenPodHolds, err error)
 	FrozenAgainSettled(ctx context.Context, issue, podUID string) error
-	LauncherMissed(ctx context.Context, issue string, loc Locator) bool
+	LauncherMissed(ctx context.Context, loc Locator) bool
 }
 
 type LaunchSessionNamer interface {

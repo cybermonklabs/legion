@@ -215,7 +215,7 @@ type missedPod struct {
 	others map[uint64]bool
 }
 
-func (d *Launchers) Missed(podUID string, now time.Time) (missed bool, row time.Duration) {
+func (d *Launchers) Missed(podUID string, ready bool, now time.Time) (missed bool, row time.Duration) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	others := map[uint64]bool{}
@@ -227,7 +227,7 @@ func (d *Launchers) Missed(podUID string, now time.Time) (missed bool, row time.
 	}
 	before := d.missed[podUID]
 	maps.DeleteFunc(before.others, func(session uint64, _ bool) bool { return !others[session] })
-	if len(before.others) == 0 {
+	if len(before.others) == 0 || !ready {
 		before = missedPod{since: now, others: others}
 	}
 	d.missed[podUID] = before

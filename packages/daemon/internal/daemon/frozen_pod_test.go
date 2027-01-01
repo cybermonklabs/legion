@@ -9,11 +9,13 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -50,7 +52,7 @@ func (r *frozenReplacerStandIn) FrozenAgainSettled(_ context.Context, issue, pod
 	return nil
 }
 
-func (r *frozenReplacerStandIn) LauncherMissed(context.Context, string, runtime.Locator) bool {
+func (r *frozenReplacerStandIn) LauncherMissed(context.Context, runtime.Locator) bool {
 	return false
 }
 
@@ -347,4 +349,51 @@ func TestOnlyAFrozenPodOfAnIssueIsReplacedAndOnlyOnceAtATime(t *testing.T) {
 	if calls := replacer.calls(); !slices.Equal(calls, []string{"LEGION-2 " + frozenTestPod}) {
 		t.Fatalf("the replaced pods are %q, want the frozen pod of the issue once", calls)
 	}
+}
+
+func TestAStartThatAFrozenPodHoldsIsTriedAgainAfterThirtySecondsBesideALongerWait(t *testing.T) {
+	t.Parallel()
+	w := &workflowRuntime{dispatchProject: "LEGION", log: quietLogger(), issueReconcileWake: make(chan struct{}, 1)}
+	w.taskIssues = &taskIssueQueue{work: w, issues: map[string]*pendingTaskIssue{"LEGION-9": {count: 2}}}
+	var mu sync.Mutex
+	var wait time.Duration
+	at, fire := time.Unix(1_800_000_000, 0), make(chan time.Time)
+	w.recheckAfter = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		wait = d
+		return fire
+	}
+	loop, stop := context.WithCancel(t.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		w.runIssueReconciliation(loop, nil, func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return at
+		})
+	}()
+	t.Cleanup(func() { stop(); <-ended })
+	wants := func(want time.Duration) {
+		t.Helper()
+		testwait.Until(t, "a wait of "+want.String()+" before the next try", func() (struct{}, bool) {
+			mu.Lock()
+			defer mu.Unlock()
+			return struct{}{}, wait == want
+		})
+	}
+	hint := intake.IssueHint{Issue: "LEGION-9", Revision: 1}
+	w.taskIssues.deferRead(hint)
+	for spacing := 30 * time.Second; spacing < 8*time.Minute; spacing *= 2 {
+		wants(spacing)
+		mu.Lock()
+		at, wait = at.Add(spacing), 0
+		now := at
+		mu.Unlock()
+		fire <- now
+	}
+	wants(8 * time.Minute)
+	w.taskIssues.deferFrozen(hint)
+	wants(30 * time.Second)
 }

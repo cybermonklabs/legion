@@ -752,8 +752,8 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	sessionOwed := readyProcess && launch.Session == ""
 	if replacer, ok := sup.deps.Runtime.(runtime.FrozenPodReplacer); ok && sessionOwed && processByCommand && w.taskIssues != nil &&
-		replacer.LauncherMissed(ctx, issue, *c.Locator) {
-		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		replacer.LauncherMissed(ctx, *c.Locator) {
+		w.taskIssues.deferFrozen(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		return nil
 	}
 	attachRecoverySession := false
@@ -1134,9 +1134,14 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if errors.As(err, &refusal) {
 		return w.settleRefusedLaunch(ctx, client, issue, snapshot.Revision, slot, launch, err)
 	}
-	frozen := errors.Is(err, runtime.ErrFrozenPodHolds)
-	if frozen || errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
-		if (frozen || productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
+	if errors.Is(err, runtime.ErrFrozenPodHolds) {
+		if w.taskIssues != nil {
+			w.taskIssues.deferFrozen(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
+		}
+		return nil
+	}
+	if errors.Is(err, runtime.ErrTaskPodHeld) || errors.Is(err, runtime.ErrAwaitingPodRound) {
+		if (productionInPod && !outsideTask || errors.Is(err, runtime.ErrAwaitingPodRound)) && w.taskIssues != nil {
 			w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 		}
 		return nil

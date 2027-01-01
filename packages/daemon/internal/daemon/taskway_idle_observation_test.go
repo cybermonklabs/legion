@@ -339,7 +339,7 @@ type unreachedLauncherRuntime struct {
 	tries atomic.Int64
 }
 
-func (r *unreachedLauncherRuntime) LauncherMissed(context.Context, string, runtime.Locator) bool {
+func (r *unreachedLauncherRuntime) LauncherMissed(context.Context, runtime.Locator) bool {
 	r.tries.Add(1)
 	return r.away.Load()
 }

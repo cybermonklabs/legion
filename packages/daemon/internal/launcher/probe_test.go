@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -57,4 +58,34 @@ func TestTheLauncherAnswersItsReadinessProbeWhileItRunsAndNoDaemonAnswers(t *tes
 		_ = response.Body.Close()
 		t.Errorf("a launcher that ended still answers its readiness probe with %s", response.Status)
 	}
+}
+
+type ordersBehindALock struct{ toldOrders }
+
+func (*ordersBehindALock) Taken(ctx context.Context) bool {
+	<-ctx.Done()
+	return false
+}
+
+func TestTheReadinessProbeFailsWhileOneRoleTakesNoOrder(t *testing.T) {
+	t.Parallel()
+	managers := []*manager{{role: "architect"}, {role: "tester", child: &child{orders: &toldOrders{}}}}
+	handler := &probeHandler{bound: 100 * time.Millisecond}
+	answers := func(when string, want int) {
+		t.Helper()
+		answer := httptest.NewRecorder()
+		handler.ServeHTTP(answer, httptest.NewRequest(http.MethodGet, ProbePath, nil))
+		if answer.Code != want {
+			t.Errorf("%s the readiness probe is answered %d %s, want %d", when, answer.Code, answer.Body, want)
+		}
+	}
+	answers("before the roles are known", http.StatusOK)
+	handler.managers.Store(&managers)
+	answers("while each role takes orders", http.StatusOK)
+	managers[1].mu.Lock()
+	answers("while the lock of a role is held", http.StatusServiceUnavailable)
+	managers[1].mu.Unlock()
+	answers("after the lock of the role came free", http.StatusOK)
+	managers[1].child.orders = &ordersBehindALock{}
+	answers("while the agent's runner takes no order", http.StatusServiceUnavailable)
 }

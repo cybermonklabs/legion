@@ -287,6 +287,7 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		return gone
 	}
 	if !connected {
+		r.LauncherMissed(ctx, loc)
 		return observe(runtime.Uncertain, "pod %s (uid %s) role %s's launcher is disconnected%s", name, pod.UID, role, containerRestarts(status))
 	}
 	switch {

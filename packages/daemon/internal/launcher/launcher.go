@@ -140,9 +140,8 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	if cfg.ProbeAddress != "" {
-		defer serveProbe(cfg)()
-	}
+	probe, stopProbe := serveProbe(cfg)
+	defer stopProbe()
 	var address string
 	network := "tcp"
 	var err error
@@ -189,6 +188,7 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return err
 	}
+	probe.managers.Store(&managers)
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if cfg.ReapOrphans {

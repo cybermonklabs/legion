@@ -889,9 +889,7 @@ func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, r.stopFrame(loc.Sandbox.Generation)); err != nil {
-		if issue, ofIssue := loc.Claim.IssueKey(); ofIssue {
-			r.LauncherMissed(ctx, issue, loc)
-		}
+		r.LauncherMissed(ctx, loc)
 		return fmt.Errorf("suspend %s: %w", loc.Claim, err)
 	}
 	r.forgetIf(loc)

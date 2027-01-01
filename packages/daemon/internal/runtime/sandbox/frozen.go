@@ -229,30 +229,46 @@ func (r *Runtime) startMissedLauncher(ctx context.Context, issue string, s *sand
 		}
 		return frozen(pod)
 	}
-	missed, row := r.launchers.Missed(string(uid), r.now())
+	missed, row := r.launchers.Missed(string(uid), true, r.now())
 	if missed && kept && row >= launcherMissedDue {
 		r.endPodAfterFailedTries(ctx, issue, s, pod)
 	}
 	return missed && kept
 }
 
-func (r *Runtime) LauncherMissed(ctx context.Context, issue string, loc runtime.Locator) bool {
-	s, err := r.storedSandbox(loc.Sandbox.Name)
-	if err != nil || s == nil || s.mode() == modeSuspended || ctx.Err() != nil {
+func (r *Runtime) LauncherMissed(ctx context.Context, loc runtime.Locator) bool {
+	issue, ofIssue := loc.Claim.IssueKey()
+	if name, err := r.issueSandbox(issue); !ofIssue || err != nil || name != loc.Sandbox.Name || ctx.Err() != nil {
 		return false
 	}
-	pod := r.storedPod(s.Name)
-	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+	_, pod := r.runningPod(loc)
+	if pod == nil {
 		return false
 	}
-	missed, row := r.launchers.Missed(loc.Sandbox.PodUID, r.now())
-	if missed && row >= launcherMissedDue && !unanswered(pod) {
-		if release, free := r.tryLockPod(s.Name); free {
-			defer release()
-			r.endPodAfterFailedTries(ctx, issue, s, pod)
+	missed, row := r.launchers.Missed(loc.Sandbox.PodUID, !unanswered(pod), r.now())
+	if missed && row >= launcherMissedDue {
+		if release, free := r.tryLockPod(loc.Sandbox.Name); free {
+			go func() {
+				defer release()
+				if s, pod := r.runningPod(loc); pod != nil {
+					r.endPodAfterFailedTries(ctx, issue, s, pod)
+				}
+			}()
 		}
 	}
 	return missed
+}
+
+func (r *Runtime) runningPod(loc runtime.Locator) (*sandbox, *corev1.Pod) {
+	s, err := r.storedSandbox(loc.Sandbox.Name)
+	if err != nil || s == nil || s.mode() == modeSuspended || frozenPodMarked(s, loc) {
+		return nil, nil
+	}
+	pod := r.storedPod(s.Name)
+	if !ownedBy(pod, s.UID) || string(pod.UID) != loc.Sandbox.PodUID || pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
+		return nil, nil
+	}
+	return s, pod
 }
 
 func (r *Runtime) FrozenAgainSettled(ctx context.Context, issue, podUID string) error {

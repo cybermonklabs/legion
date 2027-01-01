@@ -66,6 +66,8 @@ func (noAgent) CancelTurn(context.Context, string, string) (bool, error) {
 	return false, agentrun.ErrStale
 }
 
+func (noAgent) Taken(context.Context) bool { return true }
+
 func (noAgent) Compact(context.Context, string, string) (agentrun.Compaction, error) {
 	return agentrun.Compaction{}, agentrun.ErrStale
 }
