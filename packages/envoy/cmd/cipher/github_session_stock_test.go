@@ -597,7 +597,7 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("no read after the original grant expired: %d, %v", status, err)
 			}
 			current, _, err := c.Self(t.Context(), signer)
-			if err != nil || len(current.Grants) != 1 || slices.ContainsFunc(current.Grants, func(g Grant) bool { return g.GrantID == first.id }) {
+			if err != nil || len(current.Grants) != 1 || slices.ContainsFunc(current.Grants, func(g Grant) bool { return g.ID == first.id }) {
 				t.Fatalf("the live grant after renewal is not the successor: count %d, %v", len(current.Grants), err)
 			}
 			if err := stop.Close(); err != nil {

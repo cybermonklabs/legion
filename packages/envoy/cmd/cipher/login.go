@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -265,9 +266,7 @@ func enrollUnderCredential(ctx context.Context, base cipheraddr.Address, key *ec
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(map[string]any{
-		"kind": "session", "runtime_id": hostname, "thumbprint": thumbprint,
-	})
+	body, err := json.Marshal(wire.CreateEnrollmentBody{Kind: "session", RuntimeID: hostname, Thumbprint: thumbprint})
 	if err != nil {
 		return "", err
 	}
@@ -276,9 +275,7 @@ func enrollUnderCredential(ctx context.Context, base cipheraddr.Address, key *ec
 	if err != nil {
 		return "", fmt.Errorf("register %s's session on this machine: %w", who, err)
 	}
-	var answer struct {
-		EnrollmentID string `json:"enrollment_id"`
-	}
+	var answer wire.EnrollmentResponse
 	if err := json.Unmarshal(raw, &answer); err != nil || answer.EnrollmentID == "" {
 		return "", fmt.Errorf("the broker registered %s's session but named no enrollment", who)
 	}

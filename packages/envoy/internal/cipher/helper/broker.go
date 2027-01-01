@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ctxlock"
 	"github.com/sjawhar/envoy/internal/oauthrefusal"
@@ -556,19 +557,10 @@ func devicePoll(ctx context.Context, client *http.Client, cfg *oauth2.Config, da
 			}
 		}
 	} else {
-		var fields struct {
-			AccessToken  string      `json:"access_token"`
-			TokenType    string      `json:"token_type"`
-			RefreshToken string      `json:"refresh_token"`
-			ExpiresIn    json.Number `json:"expires_in"`
-			Error        string      `json:"error"`
-			Description  string      `json:"error_description"`
-			URI          string      `json:"error_uri"`
-		}
-		raw := map[string]any{}
-		if json.Unmarshal(body, &fields) == nil && json.Unmarshal(body, &raw) == nil {
-			answer.ErrorCode, answer.ErrorDescription, answer.ErrorURI = fields.Error, fields.Description, fields.URI
-			tok = (&oauth2.Token{AccessToken: fields.AccessToken, TokenType: fields.TokenType, RefreshToken: fields.RefreshToken}).WithExtra(raw)
+		var fields oauthwire.TokenResponse
+		if json.Unmarshal(body, &fields) == nil {
+			answer.ErrorCode, answer.ErrorDescription, answer.ErrorURI = fields.Error, fields.ErrorDescription, fields.ErrorURI
+			tok = (&oauth2.Token{AccessToken: fields.AccessToken, TokenType: fields.TokenType, RefreshToken: fields.RefreshToken}).WithExtra(fields.Extra)
 			if seconds, _ := fields.ExpiresIn.Int64(); seconds > 0 {
 				tok.Expiry, tok.ExpiresIn = time.Now().Add(time.Duration(seconds)*time.Second), seconds
 			}
@@ -1121,29 +1113,6 @@ func (b *Broker) dropOutsideRefresh(ctx context.Context, cred *machineCredential
 var expiresSoonMsg = "the launcher credential lapses soon: no refresh has moved its expiry; the machine login renews itself while the helper reaches the broker, otherwise " +
 	cipherclient.Hint(cipherclient.FailureNoMachineLogin)
 
-// enrollBody is POST /v1/enrollments's shape in the shared broker contract (the v8 "approver"
-// field is gone: the broker's policy picks a request's approver, never the enrollment).
-// Operator is a pointer because the field is optional and "" is not an absent operator: the
-// broker reads a stated empty operator as an operator that matches no credential and refuses
-// the enrolment (enroll.Service.Create, ErrOperatorMismatch), so a credential that carries
-// none sends no field at all.
-type enrollBody struct {
-	Kind       string  `json:"kind"`
-	RuntimeID  string  `json:"runtime_id"`
-	Operator   *string `json:"operator,omitempty"`
-	Thumbprint string  `json:"thumbprint"`
-	SessionID  *string `json:"session_id"`
-	PodToken   *string `json:"pod_token"`
-	// Projects are the Dispatch projects the session names; omitted for none, so a broker from
-	// before the field reads the body as it always did.
-	Projects []string `json:"projects,omitempty"`
-}
-
-type leaseReply struct {
-	EnrollmentID   string    `json:"enrollment_id"`
-	LeaseExpiresAt time.Time `json:"lease_expires_at"`
-}
-
 func (b *Broker) launcherProof(method, url string) (string, *machineCredential, error) {
 	cred := b.cred.Load()
 	if cred == nil {
@@ -1315,7 +1284,7 @@ func (b *Broker) enrollUnder(ctx context.Context, authority *cipherclient.Author
 	if authority.Operator != "" {
 		operator = &authority.Operator
 	}
-	body, err := json.Marshal(enrollBody{Kind: kind, RuntimeID: runtimeID, Operator: operator, Thumbprint: thumbprint, SessionID: sessionID, Projects: projects})
+	body, err := json.Marshal(wire.CreateEnrollmentBody{Kind: kind, RuntimeID: runtimeID, Operator: operator, Thumbprint: thumbprint, SessionID: sessionID, Projects: projects})
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -1326,7 +1295,7 @@ func (b *Broker) enrollUnder(ctx context.Context, authority *cipherclient.Author
 	}
 	req.Header.Set("Proof", compact)
 	req.Header.Set("Content-Type", "application/json")
-	var out leaseReply
+	var out wire.EnrollmentResponse
 	if err := b.do(req, []int{http.StatusOK, http.StatusCreated}, &out); err != nil {
 		err = reach.settle(err)
 		if cred != nil {
@@ -1361,7 +1330,7 @@ func (b *Broker) renewIdentity(ctx context.Context, cur identity) (time.Time, er
 		return time.Time{}, b.URL.Error(err)
 	}
 	req.Header.Set("Proof", compact)
-	var out leaseReply
+	var out wire.LeaseResponse
 	if err := b.do(req, []int{http.StatusOK}, &out); err != nil {
 		return time.Time{}, err
 	}
@@ -1435,10 +1404,7 @@ func (b *Broker) do(req *http.Request, ok []int, out any) error {
 		return b.URL.Error(err)
 	}
 	if !slices.Contains(ok, resp.StatusCode) {
-		var e struct {
-			Code  string `json:"code"`
-			Error string `json:"error"`
-		}
+		var e wire.ErrorResponse
 		_ = json.Unmarshal(data, &e)
 		return &BrokerError{Status: resp.StatusCode, Code: e.Code, Message: b.URL.Words(e.Error), said: &e.Error, withheld: !b.URL.Clean()}
 	}

@@ -1087,7 +1087,7 @@ func cmdSelf(name string, args []string, stdout, stderr io.Writer) int {
 		if g.ExpiresAt != nil {
 			lifetime = "expires " + g.ExpiresAt.Format(time.RFC3339)
 		}
-		fmt.Fprintf(stdout, "grant: %s (request %s, %s)\n", idWords(c.baseURL, g.GrantID), idWords(c.baseURL, g.RequestID), lifetime)
+		fmt.Fprintf(stdout, "grant: %s (request %s, %s)\n", idWords(c.baseURL, g.ID), idWords(c.baseURL, g.RequestID), lifetime)
 		if result.PendingRequests != nil {
 			fmt.Fprintf(stdout, "  session: %s\n  reason: %s\n", words(orDashPtr(g.SessionID)), words(orDash(g.Reason)))
 		}

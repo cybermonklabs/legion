@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 // PersonContainers is Deps.PersonContainers: the domain whose people own containers, the kinds
@@ -39,31 +40,12 @@ func (p PersonContainers) kind(name string) (policy.ContainerKind, bool) {
 // token a person stores.
 const maxContainerValueBytes = 64 << 10
 
-// containerBody is PUT /v1/operator/containers/{name}'s body.
-type containerBody struct {
-	// Value is the credential the container holds from then on, which no answer quotes.
-	Value string `json:"value"`
-	// Tier is the tier the person stores it at, one the kind offers, and "" for the kind's first.
-	Tier string `json:"tier"`
-}
+// containerBody is PUT /v1/operator/containers/{name}'s body: wire.ContainerBody itself.
+type containerBody = wire.ContainerBody
 
-// containerResponse is PUT /v1/operator/containers/{name}'s answer once the write landed.
-type containerResponse struct {
-	// Name is the container written, <kind>.<the local part of the person's email>.
-	Name string `json:"name"`
-	// Created is true where the broker made the container, and false where it added a value to
-	// the person's own.
-	Created bool `json:"created"`
-	// Tier is the tier the container carries after the write.
-	Tier string `json:"tier"`
-	// Served is whether the broker serves the name after its reread of it; for a github-app
-	// container, whether it serves the App's first access word, through which a dotted App is
-	// served.
-	Served bool `json:"served"`
-	// Reason is the policy's reason the name is not served, or why its reread failed; absent when
-	// it is served.
-	Reason string `json:"reason,omitempty"`
-}
+// containerResponse is PUT /v1/operator/containers/{name}'s answer once the write landed:
+// wire.ContainerResponse itself.
+type containerResponse = wire.ContainerResponse
 
 // writePersonContainer is PUT /v1/operator/containers/{name}. The calling machine login's operator
 // (operatorOf, which refuses a person's pod login and a service's) stores a credential in

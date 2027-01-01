@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  agent-secrets and its helper now read and write each secrets broker body
+  with the broker's own wire types (`internal/cipher/wire` and `internal/cipher/oauthwire`).
+  They no longer use copies, maps or anonymous structs.
+  The broker's handlers answer with the same types, so the client and the broker share one shape for each route.
+  `wirecheck.Check` now takes an owner set and a route-to-owner table.
+  It reports a body whose type the route does not declare, including a type with equal fields
+  or a type from the wrong owner package.
+  It also reports a route that the table does not declare.
+  Wire values and JSON member names do not change.
+  The helper no longer sends `"session_id":null` and `"pod_token":null` in an enrollment;
+  the broker reads an absent member the same way.
+time: 2027-01-01T10:04:44Z
+custom:
+    Issue: INFRA-9035

@@ -10,17 +10,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/shellword"
 )
-
-// containerStored is PUT /v1/operator/containers/{name}'s answer (api.containerResponse).
-type containerStored struct {
-	Name    string `json:"name"`
-	Created bool   `json:"created"`
-	Tier    string `json:"tier"`
-	Served  bool   `json:"served"`
-	Reason  string `json:"reason"`
-}
 
 func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 	const form = "container set"
@@ -66,7 +58,7 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return exitUsageError
 	}
-	body, err := json.Marshal(map[string]string{"value": value, "tier": *tier})
+	body, err := json.Marshal(wire.ContainerBody{Tier: *tier, Value: value})
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets %s: %v\n", form, err)
 		return 1
@@ -79,7 +71,7 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 		writeVerbatim(stdout, raw)
 		return 0
 	}
-	var stored containerStored
+	var stored wire.ContainerResponse
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		fmt.Fprintf(stderr, "agent-secrets %s: the broker's answer is no container: %v\n", form, err)
 		return 1
@@ -97,21 +89,21 @@ func cmdContainerSet(args []string, stdout, stderr io.Writer) int {
 	return 1
 }
 
-func containerKindFor(settings Settings, kind, tier string) (policy.ContainerKind, string) {
+func containerKindFor(settings Settings, kind, tier string) (wire.ContainerKind, string) {
 	if len(settings.PersonContainers) == 0 {
-		return policy.ContainerKind{}, "this broker writes no person's container: it declares no container kind"
+		return wire.ContainerKind{}, "this broker writes no person's container: it declares no container kind"
 	}
-	i := slices.IndexFunc(settings.PersonContainers, func(k policy.ContainerKind) bool { return k.Kind == kind })
+	i := slices.IndexFunc(settings.PersonContainers, func(k wire.ContainerKind) bool { return k.Kind == kind })
 	if i < 0 {
 		names := make([]string, len(settings.PersonContainers))
 		for j, k := range settings.PersonContainers {
 			names[j] = k.Kind
 		}
-		return policy.ContainerKind{}, "the broker declares no container kind of that name (not printed); its kinds are " + strings.Join(names, ", ")
+		return wire.ContainerKind{}, "the broker declares no container kind of that name (not printed); its kinds are " + strings.Join(names, ", ")
 	}
 	declared := settings.PersonContainers[i]
 	if tier != "" && !slices.Contains(declared.Tiers, tier) {
-		return policy.ContainerKind{}, fmt.Sprintf("a %s container is stored at %s, not %q", declared.Kind, strings.Join(declared.Tiers, " or "), tier)
+		return wire.ContainerKind{}, fmt.Sprintf("a %s container is stored at %s, not %q", declared.Kind, strings.Join(declared.Tiers, " or "), tier)
 	}
 	return declared, ""
 }

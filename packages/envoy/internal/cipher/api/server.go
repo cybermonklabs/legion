@@ -341,7 +341,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		panic("api: Deps.SessionPaths.Token needs the Store of the sessions' paths")
 	}
 	for key := range deps.SettingsFields {
-		if slices.Contains(fixedSettingsFields, key) {
+		if slices.Contains(wire.SettingsFixedFields, key) {
 			panic("api: Deps.SettingsFields holds " + key + ", a fixed field of GET /v1/settings")
 		}
 	}
@@ -983,7 +983,7 @@ func requireApprover(w http.ResponseWriter, login string) bool {
 func writeError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]string{"code": code, "error": msg})
+	json.NewEncoder(w).Encode(wire.ErrorResponse{Code: code, Error: msg})
 }
 
 // pageRefusal is the body of a refusal that names the approval page where a person decides the

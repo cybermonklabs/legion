@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 )
 
 //nolint:paralleltest // it sets environment variables of the whole process (main.onEachStore, main.startSecretBrokerWith, t.Setenv at secret_test.go:315); it signals the test process or changes its signal handling (main.runSecretOn, (*testStores).env, main.runChild, main.watchSignalsWhileChildRuns, signal.Notify at children.go:119); it sets a package variable the package's other tests read (main.useStdin, secretStdin set at secret_test.go:388).
@@ -214,7 +215,7 @@ func startSecretBroker(t *testing.T, answer func(name string) Reread) *secretBro
 }
 
 func awsTestSettings() Settings {
-	return Settings{SecretsPrefix: policytest.Prefix, SecretTypeTag: true, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": testAccount, "aws_region": "us-east-1"}}
+	return Settings{Settings: wire.Settings{SecretsPrefix: policytest.Prefix, SecretTypeTag: true, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": testAccount, "aws_region": "us-east-1"}}}
 }
 
 func (b *secretBroker) readNoTypeTag() {
@@ -601,9 +602,9 @@ func TestSecretRefusesSettingsInconsistentWithKeyARN(t *testing.T) {
 		settings Settings
 		want     string
 	}{
-		{"account differs", Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": "999999999999", "aws_region": region}}, "999999999999"},
-		{"region differs", Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": account, "aws_region": "eu-west-1"}}, "eu-west-1"},
-		{"invalid key ARN", Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": "not-an-arn", "aws_account_id": account, "aws_region": region}}, "invalid KMS key ARN"},
+		{"account differs", Settings{Settings: wire.Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": "999999999999", "aws_region": region}}}, "999999999999"},
+		{"region differs", Settings{Settings: wire.Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": awstest.KeyARN, "aws_account_id": account, "aws_region": "eu-west-1"}}}, "eu-west-1"},
+		{"invalid key ARN", Settings{Settings: wire.Settings{SecretsPrefix: policytest.Prefix, Fields: map[string]string{"kms_key_arn": "not-an-arn", "aws_account_id": account, "aws_region": region}}}, "invalid KMS key ARN"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

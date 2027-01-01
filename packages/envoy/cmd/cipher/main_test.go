@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testtmp"
@@ -386,9 +387,11 @@ func fakeBroker(t *testing.T) (*httptest.Server, *brokerCounters) {
 }
 
 var fakeSettings = Settings{
-	Store:         gcp.Name,
-	SecretsPrefix: "projects/000000000000/secrets/agent-secrets-",
-	Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
+	Settings: wire.Settings{
+		Store:         gcp.Name,
+		SecretsPrefix: "projects/000000000000/secrets/agent-secrets-",
+		Fields:        map[string]string{"kms_key_name": "projects/000000000000/locations/global/keyRings/example/cryptoKeys/agent-secrets", "gcp_project": "000000000000"},
+	},
 }
 
 var fakeSettingsKinds = []SettingsKind{

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/helper"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
@@ -39,15 +40,15 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 		source   string
 		store    string
 	}{
-		{"gcp", "https://secrets.internal.example/", Settings{Store: gcp.Name, Fields: map[string]string{"gcp_project": "000000000000"}},
+		{"gcp", "https://secrets.internal.example/", Settings{Settings: wire.Settings{Store: gcp.Name, Fields: map[string]string{"gcp_project": "000000000000"}}},
 			"the broker AGENT_SECRETS_URL names (GCP Secret Manager)", "GCP Secret Manager project 000000000000"},
-		{"aws", "http://127.0.0.1:13380", Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}},
+		{"aws", "http://127.0.0.1:13380", Settings{Settings: wire.Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333 in us-east-1"},
-		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{Fields: map[string]string{"aws_account_id": "111122223333"}},
+		{"a broker from before the store field", "http://127.0.0.1:13380", Settings{Settings: wire.Settings{Fields: map[string]string{"aws_account_id": "111122223333"}}},
 			"the broker AGENT_SECRETS_URL names (AWS Secrets Manager)", "AWS Secrets Manager account 111122223333"},
-		{"memory", "http://127.0.0.1:13380", Settings{Store: "memory", Fields: map[string]string{"memory_secrets_file": "/tmp/memory-secrets.json"}},
+		{"memory", "http://127.0.0.1:13380", Settings{Settings: wire.Settings{Store: "memory", Fields: map[string]string{"memory_secrets_file": "/tmp/memory-secrets.json"}}},
 			"the broker AGENT_SECRETS_URL names (memory)", "memory file /tmp/memory-secrets.json"},
-		{"a store this release does not know", "http://127.0.0.1:13380", Settings{Store: "vault"},
+		{"a store this release does not know", "http://127.0.0.1:13380", Settings{Settings: wire.Settings{Store: "vault"}},
 			"the broker AGENT_SECRETS_URL names (vault)", "vault"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -96,9 +97,9 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 		line     string
 	}{
 		{"gcp", withKinds(fakeSettings), prefix + " (GCP Secret Manager)\n"},
-		{"aws", withKinds(Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}), prefix + " (AWS Secrets Manager)\n"},
-		{"a broker from before the store field", &Settings{Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, prefix + " (AWS Secrets Manager)\n"},
-		{"a store this release does not know", withKinds(Settings{Store: "vault"}), prefix + " (vault)\n"},
+		{"aws", withKinds(Settings{Settings: wire.Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}}), prefix + " (AWS Secrets Manager)\n"},
+		{"a broker from before the store field", &Settings{Settings: wire.Settings{Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}}, prefix + " (AWS Secrets Manager)\n"},
+		{"a store this release does not know", withKinds(Settings{Settings: wire.Settings{Store: "vault"}}), prefix + " (vault)\n"},
 		{"no settings route", nil, prefix + "\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -349,8 +350,8 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 		source   string
 	}{
 		{"gcp", &fakeSettings, "the broker AGENT_SECRETS_URL names (GCP Secret Manager)"},
-		{"aws", &Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}, "the broker AGENT_SECRETS_URL names (AWS Secrets Manager)"},
-		{"a store this release does not know", &Settings{Store: "vault"}, "the broker AGENT_SECRETS_URL names (vault)"},
+		{"aws", &Settings{Settings: wire.Settings{Store: aws.Name, Fields: map[string]string{"aws_account_id": "111122223333", "aws_region": "us-east-1"}}}, "the broker AGENT_SECRETS_URL names (AWS Secrets Manager)"},
+		{"a store this release does not know", &Settings{Settings: wire.Settings{Store: "vault"}}, "the broker AGENT_SECRETS_URL names (vault)"},
 		{"no settings route", nil, "the broker AGENT_SECRETS_URL names"},
 	} {
 		broker, counters := fakeBroker(t)

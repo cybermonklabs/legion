@@ -38,7 +38,6 @@ func writeGitHubAppRefusal(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-
 // writeProfileRefusal answers the refusals of a GitHub profile that POST /v1/requests and the
 // release route share, and reports true, so neither route can answer the same refusal
 // differently. Each route asks it before its own arms: neither class is ever wrapped in an

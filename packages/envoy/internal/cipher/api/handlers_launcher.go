@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -22,24 +22,12 @@ func launcherLoginKey(obj record.RequestObject) string {
 	return "person:" + record.CanonicalLogin(obj.LoginHint)
 }
 
-// tokenLoginBody is POST /v1/launcher-credentials/token's exact shape.
-type tokenLoginBody struct {
-	// The service's projected Kubernetes ServiceAccount token, whose audience is one the broker
-	// takes (BROKER_K8S_OIDC_AUDIENCE lists it) and whose account BROKER_SERVICE_LOGINS names.
-	Token string `json:"token"`
-	// A machine request object signed by the key the credential is bound to: a compact ES256 JWS
-	// carrying that public key, with one launcher_credential detail naming the account's service.
-	Request string `json:"request"`
-}
+// tokenLoginBody is POST /v1/launcher-credentials/token's exact shape: wire.TokenLoginBody itself.
+type tokenLoginBody = wire.TokenLoginBody
 
-// tokenLoginResponse is POST /v1/launcher-credentials/token's answer.
-type tokenLoginResponse struct {
-	// The launcher credential's id, which every launcher proof the key signs names.
-	CredentialID string `json:"credential_id"`
-	// When the credential expires: the token's own expiry, at most an hour after the login. The
-	// service logs in again before then with its current token, and no person approves it.
-	ExpiresAt time.Time `json:"expires_at"`
-}
+// tokenLoginResponse is POST /v1/launcher-credentials/token's answer: wire.TokenLoginResponse
+// itself.
+type tokenLoginResponse = wire.TokenLoginResponse
 
 // tokenLogin is POST /v1/launcher-credentials/token: public. A service (the Legion daemon) logs
 // in with its own projected Kubernetes ServiceAccount token, and no person approves it
