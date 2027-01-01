@@ -314,20 +314,26 @@ func stoppedBy(c clock.Clock, stopped <-chan struct{}, by time.Time) bool {
 }
 
 func waitUntilIdle(drained <-chan struct{}, pool *store.Pool, bounds silenceBounds) bool {
+	idle := func() bool {
+		select {
+		case <-drained:
+			return pool.Use().InUse == 0
+		default:
+			return false
+		}
+	}
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
-		select {
-		case <-drained:
-			if before.InUse == 0 {
-				return true
-			}
-		default:
+		if idle() {
+			return true
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, idle) {
 			return false
 		}
-		<-bounds.clock.After(bounds.pause)
+		if !idle() {
+			<-bounds.clock.After(bounds.pause)
+		}
 	}
 }
 
@@ -337,6 +343,7 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 		defer close(closed)
 		pool.Close()
 	}()
+	allButHealth := func() bool { return closedButHealth(pool) }
 	silent := silence{bounds: bounds}
 	for {
 		before := pool.Use()
@@ -345,10 +352,17 @@ func closePool(pool *store.Pool, bounds silenceBounds) {
 			return
 		case <-bounds.clock.After(bounds.pause):
 		}
-		if silent.probe(pool, before) {
+		if silent.probe(pool, before, allButHealth) || allButHealth() {
 			return
 		}
 	}
+}
+
+func closedButHealth(pool *store.Pool) bool {
+	ended, end := context.WithCancel(context.Background())
+	end()
+	_, err := pool.HealthyOn(ended, nil)
+	return errors.Is(err, store.ErrPoolClosed)
 }
 
 type silence struct {
@@ -356,12 +370,16 @@ type silence struct {
 	bounds silenceBounds
 }
 
-func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
-	probing, cancel := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
-	defer cancel()
+func (s *silence) probe(pool *store.Pool, before store.ConnectionUse, done func() bool) bool {
+	began := s.bounds.clock.Now()
+	probing, end := s.bounds.clock.WithTimeout(context.Background(), s.bounds.probeTimeout)
+	ended := make(chan bool, 1)
+	go func() { ended <- s.bounds.endOnce(probing, end, began, done) }()
 	_, err := pool.HealthyOn(probing, s.bounds.clock)
+	end()
+	over := <-ended || done()
 	after := pool.Use()
-	if err == nil || after.Returned > before.Returned {
+	if err == nil || over || after.Returned > before.Returned {
 		s.failed = 0
 		return false
 	}
@@ -370,5 +388,22 @@ func (s *silence) probe(pool *store.Pool, before store.ConnectionUse) bool {
 	}
 	slog.Warn("dispatch: exit with database connections still in use once the database stopped answering",
 		"in_use", after.InUse, "failed_probes", s.failed, "error", err)
+	return true
+}
+
+func (b silenceBounds) endOnce(probing context.Context, end context.CancelFunc, began time.Time, done func() bool) bool {
+	for at := began.Add(b.pause); !done(); at = at.Add(b.pause) {
+		if !at.Before(began.Add(b.probeTimeout)) {
+			return false
+		}
+		next := b.clock.NewTimerAt(at)
+		select {
+		case <-probing.Done():
+			next.Stop()
+			return false
+		case <-next.C():
+		}
+	}
+	end()
 	return true
 }

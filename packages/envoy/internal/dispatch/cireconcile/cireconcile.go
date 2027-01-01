@@ -124,6 +124,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
@@ -225,12 +226,11 @@ type Reconciler struct {
 	servedAt      time.Time
 	servingSince  time.Time
 	// githubNames is the name GitHub gives each row's repository, as a head's read answered it
-	// (learnGitHubName), keyed by the row's name. appCheckedAt is when a pass last compared the
-	// repositories projects default to with the App's installations (checkApp). startRead says
+	// (learnGitHubName), keyed by the row's name. startRead says
 	// this process's start read has run (readStart), at its first pass that read the heads it
 	// takes up. Only Pass touches them.
 	githubNames     map[string]string
-	appCheckedAt    time.Time
+	appCoverage     delivery.ProjectAppCoverage
 	startRead       bool
 	carriedRepairs  map[headKey]time.Time
 	deferredRollups map[headKey]time.Time

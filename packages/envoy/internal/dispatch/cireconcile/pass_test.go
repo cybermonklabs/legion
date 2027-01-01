@@ -962,7 +962,7 @@ func TestAPassNamesAProjectDefaultTheAppIsMissingFromOnceAnHour(t *testing.T) {
 	if len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
 		t.Fatalf("the first pass logged %v, want one line naming acme/gone alone", lines)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if lines := h.lines(warning); len(lines) != 1 {
 		t.Fatalf("a pass inside the hour logged the warning again: %v", lines)
@@ -1026,7 +1026,7 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if calls := h.github.sincePath(0, "/app/installations/2/access_tokens"); len(calls) != 0 {
 		t.Fatalf("the pass tried to mint a token for a suspended installation: %v", calls)
 	}
-	advance(AppCheckInterval - time.Second)
+	advance(delivery.AppCheckInterval - time.Second)
 	h.pass()
 	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
 		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))

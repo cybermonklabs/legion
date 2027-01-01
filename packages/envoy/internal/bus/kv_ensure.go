@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"weak"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -54,7 +53,7 @@ func messageTTLsOf(ctx context.Context) bool {
 
 func ensureKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration, owner *Client, conn *nats.Conn, js nats.JetStreamContext, config *nats.KeyValueConfig) (KeyValue, error) {
 	mode := openOnly
-	if _, fixture := fixtureConns.Load(weak.Make(conn)); fixture || !slices.Contains(CopiedBuckets(), config.Bucket) {
+	if fixtureConn(conn) || !slices.Contains(CopiedBuckets(), config.Bucket) {
 		mode = openOrCreate
 	}
 	return openKeyValue(ctx, logger, guard, owner, conn, js, config, mode)

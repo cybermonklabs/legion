@@ -205,6 +205,18 @@ func heldByREST(newUntil string) string {
 		shared_started_at = case when greatest(l.until, ` + newUntil + `) > ` + oldSharedEnd + ` then ` + oldSharedStarted + ` end`
 }
 
+// Record records that GitHub asked for wait before the next request under scope, from every
+// transport, for cause. The limit ends at the later of now() plus wait and a limit already
+// recorded: two processes meeting one limit moments apart never shorten it. It writes in a
+// transaction of its own that takes none of the checks and commit steps of the request whose GitHub
+// call met the limit, but the Legion fence's: that request can still be refused and store nothing,
+// and its Idempotency-Key must then stay free for a repeat. It returns the hold that holds every
+// transport, the one it set or extended, with the write's cause, process and start where it sets
+// that end (heldBy), whose hold its caller reports (HoldOf).
+//
+// Record, RecordRESTPrimary and Strike each add one to shared_until_writes. Migration
+// 20261222194400's trigger makes a write that does not, one of an earlier release that knows
+// nothing of the limit's kind, hold every transport for the whole hold.
 func (s *Store) Record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause) (limitstate.Limit, error) {
 	return s.record(ctx, scope, wait, cause, `
 		insert into github_rate_limits as l (scope, until, shared_until_writes, updated_at, cause, set_by, started_at)
@@ -231,8 +243,13 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 		returning `+columns)
 }
 
+// record runs statement, one write of a limit that returns its row, for Record and
+// RecordRESTPrimary. The rate limit is no part of the request's own change, so its transaction takes
+// neither the check of the request's writes nor the step that marks the request's key committed
+// (store.AsideFromRequest): a repeat under a marked key is told that the write landed, though the
+// limit stopped it. A repeat that meets the limit again records it again, and never shortens it.
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause, statement string) (limitstate.Limit, error) {
-	ctx = store.WithoutBeforeCommit(ctx)
+	ctx = store.AsideFromRequest(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)

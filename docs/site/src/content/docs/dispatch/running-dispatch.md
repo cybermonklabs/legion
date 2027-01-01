@@ -516,6 +516,7 @@ The creator reads a run with `GET /api/v2/going-runs/{id}` and stops it with `PU
 The stop releases the worker's lease before returning.
 While every project is public, each credential of the creator that holds the person scope can do so.
 Once a project is private, only the creator at their own sign-in and the personal token that asked the run can, and only while they see each project that the run, or a run that it continues, names.
+The token also loses its runs while its own list names a private project that the creator does not see, whatever each run names, because a reply can hold that project's words.
 Everybody else gets the answer for a missing run, because a run answers with all that the credential which started it may read, whichever project it was asked in.
 To reconnect to a run's events, send `Last-Event-ID` on `GET /api/v2/going-runs/{id}/events`.
 
@@ -733,9 +734,8 @@ The [redelivery sweep](/legion/dispatch/server/webhook-redelivery/) runs in the 
 - `delivery_reconcile`: the read of pull-request check runs, missing details of stored pull requests,
   and pull request heads, every 5 minutes. Each hour it also reads the open pull requests of a fork's
   parent that Dispatch learned from the fork's commits, of a repository its App is installed on
-  nowhere, which no event reaches. It neither searches for nor lists missed merge and deploy-run deliveries. Each pass also runs the
-  [CI-results repair](/legion/dispatch/server/ci-results-repair/), which reads the CI-results runs
-  no event brought.
+  nowhere, which no event reaches.
+  The webhook redelivery sweep recovers missed merge and deploy-run deliveries.
 - `ci_reconcile`: the [legacy CI reconcile](/legion/dispatch/server/ci-reconcile/) reads from GitHub, in passes every 5 minutes, checks of open heads whose CI record may be behind. It stops when [CI lane controls](/legion/dispatch/server/ci-lane/) switch serving to the event-fed record and resumes on `ci-lane legacy` or `ci-lane suspend`.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
@@ -819,10 +819,6 @@ The second kind is a part of its read that a loop gives up:
 - The legacy CI reconcile: a project's default repository has no live App installation, a read of a head, workflow run or commit status fails, or a rate limit ends the pass.
   It checks App installations about once an hour, so a pass between checks can report `succeeded`.
   Its [diagnostics](/legion/dispatch/server/ci-reconcile/) distinguish a failed read from a pass that ran out of time.
-- The CI-results repair, in the delivery reconcile's pass: a listing of a repository's CI-results
-  runs fails, a read of one of those runs fails, a listing of the jobs of a run GitHub holds queued
-  fails, a project's default repository is one the App is not installed on or whose App installation is suspended (also looked for about once an hour), or a rate limit ends the repair, also one already in force when it
-  starts. A request that the repair's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -835,6 +831,8 @@ The second kind is a part of its read that a loop gives up:
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
+  The hourly App coverage check also reports default repositories with a missing or suspended installation.
+  Its warnings name missing repositories in `repositories_without_app` and defaults on suspended accounts in `defaults_unchecked`.
 
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
@@ -851,10 +849,6 @@ These answers are not failures. The loop takes each one as data and goes on, so 
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI-results
-  repair passes over it);
-- a repository that holds no CI-results workflow file, which GitHub answers `404 Not Found` for
-  its listing of that workflow's runs (the CI-results repair lists nothing there);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
@@ -1043,6 +1037,12 @@ No request has a limit, in time or in number, but the write of an approved Going
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
 
+Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
+`envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
+`envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
+The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+`envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
+
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
@@ -1090,7 +1090,7 @@ its first reading, and after GitHub no longer has the repository it read before.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
   (the import a push of a source's branch starts counts as `architecture_import` too),
-  `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
+  `ci_reconcile` and `ci_verify` (the legacy polling loops),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the

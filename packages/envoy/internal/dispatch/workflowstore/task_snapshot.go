@@ -429,8 +429,8 @@ func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, 
 		rows, err := q.Query(ctx, `
 			select payload->>'receipt', payload->>'run', min(created_at)
 			from events
-			where issue_key = $1 and type = $2 and payload->>'receipt' = any($3::text[])
-			group by payload->>'receipt', payload->>'run'`, w.Issue, report.Event, receipts)
+			where issue_key = $1 and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
+			group by payload->>'receipt', payload->>'run'`, w.Issue, receipts)
 		if err != nil {
 			return err
 		}

@@ -105,6 +105,11 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 			if r.ID != "" && r.Run == source.ID && r.Launch != 0 {
 				fmt.Fprintf(&text, "Input report %s (attempt %s, launch %d).\n", r.ID, r.Run, r.Launch)
 			}
+			if word := report.HandoffPhase(source.Definition.Role); word != "" && r.HandoffID != "" &&
+				r.HandoffVersion > 0 && r.Issue != "" && r.Session != "" {
+				fmt.Fprintf(&text, "Handoff %s from session %s. Read it with `dispatch handoff-read --issue %s --phase %s --version %d`.\n",
+					r.HandoffID, r.Session, r.Issue, word, r.HandoffVersion)
+			}
 			text.WriteString(r.Body)
 		}
 	}

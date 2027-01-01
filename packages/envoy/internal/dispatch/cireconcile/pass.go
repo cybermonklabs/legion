@@ -498,7 +498,7 @@ func (r *Reconciler) Pass(ctx context.Context) {
 		r.Logger.Info("ci reconcile pass bound no CI record writer", "error", err)
 		return
 	}
-	r.checkApp(ctx)
+	r.appCoverage.Check(ctx, r.clock(), r.Pool, r.GitHub, r.Logger, "ci reconcile")
 	marks := r.readMarks(ctx, writer, &c)
 	now := r.clock()
 	c.marks = r.besideMarks(now)
