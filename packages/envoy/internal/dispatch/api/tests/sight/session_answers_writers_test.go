@@ -13,6 +13,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"sync"
@@ -2226,10 +2229,40 @@ func TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChange
 
 func eachWriterKeepsAfterReadsWhole(t *testing.T, rows []answersWriterRow) {
 	t.Helper()
+	profileSessionAnswersCPU(t)
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			row.run(t)
 		})
 	}
+}
+
+func profileSessionAnswersCPU(t *testing.T) {
+	t.Helper()
+	target := os.Getenv("LEGION_CASE_CAP_TARGET")
+	writers := strings.HasSuffix(target, ":session_answers_writers_test") &&
+		t.Name() == "TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWhole"
+	attempts := strings.HasSuffix(target, ":session_answers_attempts_test") &&
+		t.Name() == "TestEveryWriterOfASessionsAnswersKeepsItsAfterReadsWholeWhenAnAttemptChanges"
+	if !writers && !attempts {
+		return
+	}
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("the session answers CPU profile needs TEST_UNDECLARED_OUTPUTS_DIR")
+	}
+	profile, err := os.Create(filepath.Join(output, "session-answers.cpu.pprof"))
+	if err != nil {
+		t.Fatalf("create the session answers CPU profile: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := profile.Close(); err != nil {
+			t.Errorf("close the session answers CPU profile: %v", err)
+		}
+	})
+	if err := pprof.StartCPUProfile(profile); err != nil {
+		t.Fatalf("start the session answers CPU profile: %v", err)
+	}
+	t.Cleanup(pprof.StopCPUProfile)
 }

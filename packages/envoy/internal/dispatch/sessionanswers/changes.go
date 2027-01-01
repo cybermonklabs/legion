@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -200,7 +203,8 @@ func readableEvent(viewer string) string {
 func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	args := []any{horizon, floor, access.VisibilityArgument(viewer)}
+	if err := db.QueryRow(ctx, positionQuery, args...).Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
@@ -209,7 +213,43 @@ func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon
 	if unsettled != nil {
 		position.Unsettled = unsettled.UTC()
 	}
+	capturePositionPlan(ctx, db, unsettled != nil, args)
 	return position, nil
+}
+
+var positionPlanCalls atomic.Uint64
+
+func capturePositionPlan(ctx context.Context, db queryRower, unsettled bool, args []any) {
+	target := os.Getenv("LEGION_CASE_CAP_TARGET")
+	if !strings.HasSuffix(target, ":session_answers_writers_test") &&
+		!strings.HasSuffix(target, ":session_answers_attempts_test") {
+		return
+	}
+	tx, inSnapshot := db.(pgx.Tx)
+	if !inSnapshot {
+		return
+	}
+	sample := positionPlanCalls.Add(1)
+	if sample%20 != 0 {
+		return
+	}
+	probe, err := tx.Begin(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "answer-position-profile sample=%d error=%v\n", sample, err)
+		return
+	}
+	var plan []byte
+	err = probe.QueryRow(ctx, "explain (analyze, buffers, timing off, settings, format json) "+positionQuery, args...).Scan(&plan)
+	if err := errors.Join(err, probe.Rollback(ctx)); err != nil {
+		fmt.Fprintf(os.Stderr, "answer-position-profile sample=%d error=%v\n", sample, err)
+		return
+	}
+	name := fmt.Sprintf("session-answers-position-%06d.json", sample)
+	if err := os.WriteFile(filepath.Join(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), name), plan, 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "answer-position-profile sample=%d error=%v\n", sample, err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "answer-position-profile sample=%d unsettled=%t file=%s\n", sample, unsettled, name)
 }
 
 // queryRower is what PositionAt reads through: a pool, or an after read's transaction.
