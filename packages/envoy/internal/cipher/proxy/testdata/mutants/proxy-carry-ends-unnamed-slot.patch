@@ -5,7 +5,7 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1131,7 +1131,7 @@
+@@ -1441,7 +1441,7 @@
  	if !carried {
  		return &cutCall{http.StatusForbidden, codeNoValue, chosen.name + " is no longer a name of this grant"}
  	}
