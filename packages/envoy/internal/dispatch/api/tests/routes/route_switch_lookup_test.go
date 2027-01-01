@@ -193,7 +193,8 @@ func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 
 // The look-up of a case sees what its caller sees, and for a write by a token for results or a
 // delegated one the project of that token alone, which is where the scope gate of the entry lets it
-// write. What it doesn't see is a missing thing, whatever else the request says.
+// write. A delegated token keeps its caller's view where a case that the request can reach states
+// DelegationRead. What it doesn't see is a missing thing, whatever else the request says.
 func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newLookUpRigOn(t, newSwitchRigServing(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, apitest.ServeDelegationForTest))

@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -164,7 +164,7 @@ func TestASwitchAnswersAtTheAddressOfAProgram(t *testing.T) {
 	if answer := rig.post(t, "/api/v2/made-up-calls", rig.check(""), ""); answer.Code != http.StatusNotFound {
 		t.Errorf("a call for programs alone at its public address: answered %d %s, want 404", answer.Code, answer.Body.String())
 	}
-	document := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, api.OpenAPIInternalPath, nil), apitest.BrokerTestPerson))
+	document := rig.Serve(apitest.WithPerson(httptest.NewRequest(http.MethodGet, requestkit.OpenAPIInternalPath, nil), apitest.BrokerTestPerson))
 	for _, name := range []string{"/api/internal/made-up-calls", "/api/internal/made-up-results", `"x-cases"`} {
 		if !strings.Contains(document.Body.String(), name) {
 			t.Errorf("the document of the calls for programs does not hold %s: %d", name, document.Code)
