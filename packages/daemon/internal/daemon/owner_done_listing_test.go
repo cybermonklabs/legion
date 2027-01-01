@@ -3,8 +3,11 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -201,6 +204,99 @@ func TestABootListingJudgesTheOwningArchitectsDoneUnderTheParentOfItsOwnEvent(t 
 				t.Fatalf("%s after the done of %s's architect that moved it under %s = phase %s, status %s, change %d; want it kept planning on change 2",
 					writeChild, subArchitect, tc.doneParent, got.Phase, got.Status, got.NextChange)
 			}
+		})
+	}
+}
+
+// listedPullRequest records a pull request of writeChild on acme/widgets, as an earlier daemon left it: its row, whether
+// the record links it, and whether it ended while the child worked on another repository.
+func listedPullRequest(t *testing.T, w *workflowRuntime, number int, state record.PullRequestState, linked, endedWhileLeft bool) string {
+	t.Helper()
+	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: writeChild, Repo: "acme/widgets", Number: number,
+			Branch: fmt.Sprintf("feature/%d", number), Base: "main", HeadSHA: fmt.Sprintf("head-%d", number), State: state, Failing: []string{}}); err != nil {
+			return err
+		}
+		if linked {
+			if err := records.ReplacePullRequestLinks(ctx, tx, writeChild, []record.PullRequestLink{{Issue: writeChild, Repo: "acme/widgets", Number: number}}); err != nil {
+				return err
+			}
+		}
+		if endedWhileLeft {
+			return records.MarkPullRequestEndedWhileLeft(ctx, tx, "acme/widgets", number)
+		}
+		return nil
+	})
+	return fmt.Sprintf("https://github.com/acme/widgets/pull/%d", number)
+}
+
+func ownersListedDoneLeaves(t *testing.T, w *workflowRuntime, closes bool, why string) {
+	t.Helper()
+	if before := readIssue(t, w.pool, writeChild); before == nil || before.Phase != phase.Planning || !record.OnNextChange(*before) {
+		t.Fatalf("premise: %s before the listing = %+v, want it planning on its next change", writeChild, before)
+	}
+	if err := w.reconcile(context.Background()); err != nil {
+		t.Fatalf("reconcile the listing's done: %v", err)
+	}
+	got := readIssue(t, w.pool, writeChild)
+	if closes {
+		if got.Phase != phase.Done || got.NextChange != 0 {
+			t.Fatalf("%s after the listing's done by its owning architect, %s = phase %s, status %s, change %d; want done with no change open",
+				writeChild, why, got.Phase, got.Status, got.NextChange)
+		}
+		return
+	}
+	if got.Phase != phase.Planning || got.NextChange != 2 {
+		t.Fatalf("%s after the listing's done by its owning architect, %s = phase %s, status %s, change %d; want it kept planning on change 2",
+			writeChild, why, got.Phase, got.Status, got.NextChange)
+	}
+}
+
+// Intake takes the links of the done's event before it judges the close, and taking a link again opens a pull request
+// of the issue that ended while the issue worked on another repository (linkAdded). So that pull request holds the
+// owning architect's done, and a boot listing judges the done as intake does.
+func TestABootListingsOwnerDoneIsHeldByAPullRequestItsEventLinksAgainThatEndedWhileTheChildWasLeft(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		endedWhileLeft bool
+	}{
+		{name: "a closed pull request that ended while the child was left, which the done links again, holds it", endedWhileLeft: true},
+		{name: "control: a closed pull request that the done links again, which ended while the child was on its repository, does not hold it"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, nil, nil)
+			url := listedPullRequest(t, w, 93, record.PullRequestClosed, false, tc.endedWhileLeft)
+			client.logs[writeChild] = []json.RawMessage{listedEvent(t, 2, "issue.closed", "session", listedOwner, writeRoot, []string{url}, "status", "closed_at", "external_links")}
+			recordListedArchitect(t, w, writeRoot, writeRoot, listedOwner)
+			ownersListedDoneLeaves(t, w, !tc.endedWhileLeft, fmt.Sprintf("whose event links %s again (ended while left: %t)", url, tc.endedWhileLeft))
+		})
+	}
+}
+
+// Intake takes the links of the done's event before it judges the close, so a link the done removes no longer holds it.
+// A boot listing judges the done on the links of its event too, not on a link the record still mirrors.
+func TestABootListingsOwnerDoneIsJudgedWithoutALinkItsEventRemoved(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		kept bool
+	}{
+		{name: "an open pull request whose link the done removed, which the record still mirrors, does not hold it"},
+		{name: "control: an open pull request whose link the done keeps holds it", kept: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, client, _ := writeBoard(t, noIdentity, "", record.DoneStatus, 2, nil, nil)
+			url := listedPullRequest(t, w, 94, record.PullRequestOpen, true, false)
+			var links []string
+			if tc.kept {
+				links = []string{url}
+			}
+			client.logs[writeChild] = []json.RawMessage{listedEvent(t, 2, "issue.closed", "session", listedOwner, writeRoot, links, "status", "closed_at", "external_links")}
+			recordListedArchitect(t, w, writeRoot, writeRoot, listedOwner)
+			ownersListedDoneLeaves(t, w, !tc.kept, fmt.Sprintf("whose event links %v while the record links %s", links, url))
 		})
 	}
 }
