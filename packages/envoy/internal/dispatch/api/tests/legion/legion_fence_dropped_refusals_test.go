@@ -224,12 +224,16 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 }
 
 // TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal: a close by FENCEA's daemon
-// at FENCEA/2 asks GitHub for the pull requests of a commit and learns of one that no record holds.
+// at FENCEA/2 asks GitHub for the pull requests of a result's commit that no record holds, and
+// learns of one.
 // A raise to 3 overtakes the transaction that stores it. Each way to close answers 409 STALE_EPOCH,
 // not 503 ISSUE_CHECKS_CHANGED, stores nothing that GitHub answered and leaves the issue open.
 func TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
-	const learned = fenceCIPull + 1
+	const (
+		learned = fenceCIPull + 1
+		unheld  = "00000000000000000000000000000000000000a3"
+	)
 	for _, row := range []struct {
 		name  string
 		write func(issue string, sequence int) (method, path string, body map[string]any)
@@ -249,9 +253,13 @@ func TestACloseWhoseStoreOfGitHubsAnswerTheFenceRefusedAnswersThatRefusal(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ci := newFenceCIRig(t)
+			ci := newFenceCIRig(t, apitest.CiCheckBlock("c2", apitest.CiCheckOrdinary))
 			ci.approveChecks(t)
 			ci.mergePulls(t)
+			for _, commit := range []string{fenceCIMerged, ci.head, unheld} {
+				testserver.CloseCheckResult(t, ci.Handler, ci.issue, "c2", "pass", commit)
+			}
+			testserver.ForgetCommitPullReads(t, ci.Served)
 			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 			reached := make(chan struct{})
 			released, release := apitest.HeldUntilReleased(t)
@@ -346,7 +354,7 @@ type fenceCIRig struct {
 	list, pulls atomic.Pointer[http.HandlerFunc]
 }
 
-func newFenceCIRig(t *testing.T) *fenceCIRig {
+func newFenceCIRig(t *testing.T, checks ...string) *fenceCIRig {
 	t.Helper()
 	ci := &fenceCIRig{
 		runs: apitest.NewCheckRunsFake(), head: "00000000000000000000000000000000000000a2",
@@ -385,7 +393,7 @@ func newFenceCIRig(t *testing.T) *fenceCIRig {
 	apitest.SeedExec(t, ci.Database, "the default branch of "+fenceCIRepo,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
 		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, fenceCIRepo)
-	ci.issue = apitest.IssueOfProject(t, ci.Handler, fenceTestProject, "An issue a daemon closes", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	ci.issue = apitest.IssueOfProject(t, ci.Handler, fenceTestProject, "An issue a daemon closes", strings.Join(append([]string{apitest.CiCheckBlock("c1", apitest.CiCheckKept)}, checks...), "\n"))
 	for _, pull := range []struct {
 		number      int
 		head, state string
