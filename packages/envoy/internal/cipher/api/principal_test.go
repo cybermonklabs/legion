@@ -25,6 +25,7 @@ import (
 var theAdapters = []string{
 	"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth",
 	"accountAuth", "serviceAuth", "edgeListenerAuth", "signInAuth", "operatorAuth", "sessionMoveAuth", "holdReadAuth",
+	"accountOrOperatorAuth",
 }
 
 var theSelfAuthenticatingHandlers = map[string]string{
@@ -62,6 +63,8 @@ func adapterOf(h routeHandler) string {
 		return "sessionMoveAuth"
 	case authHoldRead:
 		return "holdReadAuth"
+	case authAccountOrOperator:
+		return "accountOrOperatorAuth"
 	}
 	return fmt.Sprintf("an adapter of authentication %d", h.auth)
 }
@@ -103,6 +106,9 @@ func principalRows() map[string]principalRow {
 		"sessionEndAuth":  {auth: authProof, caller: session, want: sessionWant},
 		"renewAuth":       {auth: authRenewProof, caller: session, want: sessionWant},
 		"accountAuth": {auth: authAccount,
+			caller: caller{account: Account{Name: "dispatch"}, proved: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
+			want:   Principal{Kind: answer.CallerAccount, Subject: exampleAccount, Service: "dispatch", recorded: "dispatch"}},
+		"accountOrOperatorAuth": {auth: authAccountOrOperator,
 			caller: caller{account: Account{Name: "dispatch"}, proved: identity.Account{Kind: "kubernetes", Address: exampleAccount}},
 			want:   Principal{Kind: answer.CallerAccount, Subject: exampleAccount, Service: "dispatch", recorded: "dispatch"}},
 		"serviceAuth": {auth: authService, caller: caller{service: login}, want: loginWant},
@@ -178,6 +184,9 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 	operatorRead := Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}
 	if got := (caller{operator: exampleAccount}).principal(authHoldRead); !reflect.DeepEqual(got, operatorRead) {
 		t.Errorf("the operator's read of the hold normalizes to %#v, want %#v", got, operatorRead)
+	}
+	if got := (caller{operator: exampleAccount}).principal(authAccountOrOperator); !reflect.DeepEqual(got, operatorRead) {
+		t.Errorf("the operator on a route it shares with a listed caller normalizes to %#v, want %#v", got, operatorRead)
 	}
 
 	t.Run("sessionAuth through a real proof", func(t *testing.T) {

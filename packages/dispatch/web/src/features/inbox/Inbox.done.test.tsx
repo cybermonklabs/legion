@@ -252,7 +252,8 @@ test("Done draws dismissed threads and answered asks with the Inbox's short row,
   }
 });
 
-test("Answered by keeps the answers an agent made through the reader's approve token, under its chip", async () => {
+test("Answered by keeps the answers an agent made through the reader's approve token, as its Filter row says", async () => {
+  const user = userEvent.setup();
   const restoreViewport = besideTheColumn();
   doneReads({
     answers: () =>
@@ -277,14 +278,24 @@ test("Answered by keeps the answers an agent made through the reader's approve t
   const { unmount } = renderInbox("/?show=done&answered_by=agent");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-token"]));
-    expect(screen.getAllByText("Answered by: an agent").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byAn agent, through your token");
   } finally {
     unmount();
   }
   const you = renderInbox("/?show=done&answered_by=you");
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-1", "ask-plain"]));
-    expect(screen.getAllByText("Answered by: you").length).toBeGreaterThan(0);
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
+    expect(
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
+        name: "Filter by answered by",
+      })
+    ).toHaveTextContent("Answered byYou");
   } finally {
     you.unmount();
     restoreViewport();
