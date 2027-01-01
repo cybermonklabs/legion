@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -200,6 +201,13 @@ func migration(t *testing.T, set []pgmigrate.Migration, name string) pgmigrate.M
 	}
 	t.Fatalf("the set holds no migration %s", name)
 	return pgmigrate.Migration{}
+}
+
+func withoutCoveredFiles(set []pgmigrate.Migration) []pgmigrate.Migration {
+	newest, _ := pgmigrate.NewestBaseline(set)
+	return slices.DeleteFunc(slices.Clone(set), func(m pgmigrate.Migration) bool {
+		return m.Baseline != nil && m.Version != newest.Version || coversVersion(newest, m.Version)
+	})
 }
 
 func editedFixtureFile() crafted {

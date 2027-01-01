@@ -29,6 +29,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/tunnelconn"
 )
 
 const (
@@ -37,6 +38,7 @@ const (
 	otherHost        = "other.example"
 	gitHost          = "github.com"
 	closerHost       = "closer.example"
+	silentHost       = "silent.example"
 	directToken      = "ghs_direct_read_token"
 	placeholderToken = "ghs_airlock_placeholder"
 	realToken        = "ghs_real_installation_token"
@@ -46,6 +48,7 @@ const (
 	answerStatus     = "X-Test-Answer-Status"
 	breakBodyHeader  = "X-Test-Break-Body"
 	hangUpHeader     = "X-Test-Hang-Up"
+	slowBodyHeader   = "X-Test-Slow-Body"
 	answerTrailer    = "X-Test-Answer-Trailer"
 	standinTrailer   = "X-Standin-Trailer"
 )
@@ -65,6 +68,7 @@ type rig struct {
 	control     string
 	proxyCA     *authority
 	stdout      *lockedBuffer
+	silentHeard <-chan string
 	calls       atomic.Int64
 }
 
@@ -108,7 +112,8 @@ func newRig(t *testing.T) *rig {
 func newRigWith(t *testing.T, o rigOptions) *rig {
 	t.Helper()
 	githubCA, airlockCA, proxyCA := mustAuthority(t), mustAuthority(t), mustAuthority(t)
-	github := &standinGitHub{}
+	github := &standinGitHub{slow: make(chan struct{})}
+	t.Cleanup(github.releaseSlow)
 	githubServer := httptest.NewUnstartedServer(github)
 	leaf, err := githubCA.leaf(apiHost)
 	if err != nil {
@@ -123,12 +128,14 @@ func newRigWith(t *testing.T, o rigOptions) *rig {
 	t.Cleanup(githubServer.Close)
 	echo := startEcho(t)
 	closer := startHalfCloser(t)
+	silent, silentHeard := startSilent(t)
 	routes := map[string]string{
 		apiHost + ":443":    githubServer.Listener.Addr().String(),
 		otherHost + ":443":  echo,
 		gitHost + ":443":    echo,
 		apiHost + ":80":     echo,
 		closerHost + ":443": closer.addr,
+		silentHost + ":443": silent,
 	}
 	dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if routed, ok := routes[addr]; ok {
@@ -169,7 +176,7 @@ func newRigWith(t *testing.T, o rigOptions) *rig {
 	t.Cleanup(controlServer.Close)
 	proxyURL, _ := url.Parse(proxyServer.URL)
 	return &rig{clock: fake, start: start, github: github, githubAddr: githubServer.Listener.Addr().String(), githubRoots: githubCA.pool(), airlock: airlock,
-		closer: closer, proxy: p, proxyURL: proxyURL, control: controlServer.URL, proxyCA: proxyCA, stdout: stdout}
+		closer: closer, proxy: p, proxyURL: proxyURL, control: controlServer.URL, proxyCA: proxyCA, stdout: stdout, silentHeard: silentHeard}
 }
 
 func (r *rig) readsClient() *http.Client {
@@ -1050,7 +1057,6 @@ func TestAReadThatWasHeldIsNeverHeldAgain(t *testing.T) {
 	board.disarmLocked(func(s *armedSwitch) bool { return s.id == first.ID })
 	second, refused := board.armLocked(kindWithhold, scratchRepo, 7, time.Hour)
 	board.mu.Unlock()
-	board.flush()
 	if refused != nil {
 		t.Fatal(refused.reason)
 	}
@@ -1155,8 +1161,10 @@ func TestOtherHostsAndPortsAreTunnelsOfBytes(t *testing.T) {
 		t.Fatalf("the log has %d switch-armed lines, want the 2 armings", len(armedLines))
 	}
 	requireCalls(t, entries, nil)
-	if r.clock.Arms() != 0 {
-		t.Fatal("a tunnel's bytes were held as a read")
+	for _, at := range r.clock.Armed() {
+		if !at.Equal(r.start.Add(defaultTunnelIdle)) {
+			t.Fatalf("a timer is armed for %s, which is no tunnel's idle limit: a tunnel's bytes were held as a read", at)
+		}
 	}
 }
 
@@ -1488,6 +1496,11 @@ func TestTheLogHasOneLineForEachEventWithItsFields(t *testing.T) {
 			}
 			time.Sleep(5 * time.Millisecond)
 		}
+		written, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		if !r.proxy.switches.awaitWritten(written) {
+			t.Fatal("standard output did not take the log's lines within a minute")
+		}
 		if body != r.stdout.String() {
 			t.Fatalf("GET /log answered\n%s\nand standard output holds\n%s", body, r.stdout.String())
 		}
@@ -1595,7 +1608,12 @@ func TestTheLogHasOneLineForEachEventWithItsFields(t *testing.T) {
 type standinGitHub struct {
 	mu   sync.Mutex
 	seen []seenCall
+
+	slow     chan struct{}
+	slowOnce sync.Once
 }
+
+func (g *standinGitHub) releaseSlow() { g.slowOnce.Do(func() { close(g.slow) }) }
 
 type seenCall struct {
 	id            string
@@ -1610,6 +1628,8 @@ type seenCall struct {
 	answered      []byte
 	answerTrailer http.Header
 }
+
+const standinListBody = `[{"filename":"a.go","status":"modified"}]`
 
 func standinETag(path string) string { return `W/"etag-` + path + `"` }
 
@@ -1668,7 +1688,7 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 		answer = `{"data":{"repository":{"pullRequest":{"mergeable":"MERGEABLE"}}}}`
 	default:
-		answer = `[{"filename":"a.go","status":"modified"}]`
+		answer = standinListBody
 		h.Set("Link", `<https://api.github.com/next>; rel="next"`)
 	}
 	h.Set("X-GitHub-Request-Id", "standin-"+id)
@@ -1701,6 +1721,16 @@ func (g *standinGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(written[:len(written)/2])
 		w.(http.Flusher).Flush()
 		panic(http.ErrAbortHandler)
+	}
+	if r.Header.Get(slowBodyHeader) != "" {
+		_, _ = w.Write(written[:len(written)/2])
+		w.(http.Flusher).Flush()
+		select {
+		case <-g.slow:
+		case <-r.Context().Done():
+			return
+		}
+		written = written[len(written)/2:]
 	}
 	_, _ = w.Write(written)
 	for name, values := range trailer {
@@ -1756,7 +1786,7 @@ type standinAirlock struct {
 	ca         *authority
 	dial       dialFunc
 	inner      *http.Server
-	innerLn    *chanListener
+	innerLn    *tunnelconn.Listener
 	refuseNext atomic.Bool
 	refuseHuge atomic.Bool
 
@@ -1770,7 +1800,7 @@ type seenConnect struct {
 }
 
 func newStandinAirlock(t *testing.T, ca *authority, githubRoots *x509.CertPool, dial dialFunc) *standinAirlock {
-	a := &standinAirlock{ca: ca, dial: dial, innerLn: newChanListener()}
+	a := &standinAirlock{ca: ca, dial: dial, innerLn: tunnelconn.NewListener()}
 	forward := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(&url.URL{Scheme: "https", Host: apiHost})
@@ -1841,7 +1871,7 @@ func (a *standinAirlock) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	decrypted := tls.Server(client, &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return a.ca.leaf(apiHost) }})
-	if !a.innerLn.hand(decrypted) {
+	if !a.innerLn.Hand(decrypted) {
 		_ = decrypted.Close()
 	}
 }
@@ -1919,4 +1949,158 @@ func gunzip(t *testing.T, body []byte) []byte {
 		t.Fatal(err)
 	}
 	return plain
+}
+
+func startSilent(t *testing.T) (string, <-chan string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	heard := make(chan string, 8)
+	var mu sync.Mutex
+	var held []net.Conn
+	t.Cleanup(func() {
+		_ = listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, conn)
+			mu.Unlock()
+			go func() {
+				read, err := io.ReadAll(conn)
+				if err != nil {
+					return
+				}
+				select {
+				case heard <- string(read):
+				default:
+				}
+			}()
+		}
+	}()
+	return listener.Addr().String(), heard
+}
+
+func TestASlowAnswerReachesTheCallerAsGitHubSendsIt(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+apiHost+"/repos/"+scratchRepo+"/pulls/7/files", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+directToken)
+	req.Header.Set("X-Test-Call", "slow")
+	req.Header.Set(slowBodyHeader, "yes")
+	half := len(standinListBody) / 2
+	first, rest := make(chan string, 1), make(chan string, 1)
+	go func() {
+		defer close(rest)
+		resp, err := r.readsClient().Do(req)
+		if err != nil {
+			first <- "error: " + err.Error()
+			return
+		}
+		defer resp.Body.Close()
+		head := make([]byte, half)
+		if _, err := io.ReadFull(resp.Body, head); err != nil {
+			first <- "error: " + err.Error()
+			return
+		}
+		first <- string(head)
+		tail, _ := io.ReadAll(resp.Body)
+		rest <- string(tail)
+	}()
+	select {
+	case got := <-first:
+		if got != standinListBody[:half] {
+			t.Fatalf("the caller read %q first, want GitHub's first %d bytes %q", got, half, standinListBody[:half])
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("GitHub's first bytes did not reach the caller within 10 s while GitHub held the rest of its answer")
+	}
+	r.github.releaseSlow()
+	if got := receive(t, "the rest of the slow answer", rest); got != standinListBody[half:] {
+		t.Fatalf("the caller read %q after GitHub sent the rest, want %q", got, standinListBody[half:])
+	}
+}
+
+func TestAHalfClosedTunnelToAHostThatNeverAnswersEndsAtTheIdleLimit(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	conn, reader, resp := connectRaw(t, r.proxyURL.Host, silentHost+":443", "")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("CONNECT answered %d", resp.StatusCode)
+	}
+	if _, err := io.WriteString(conn, "the caller's last words\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	if heard := receive(t, "the caller's words and half-close at the host that never answers", r.silentHeard); heard != "the caller's last words\n" {
+		t.Fatalf("the host that never answers read %q before the half-close, want the caller's words", heard)
+	}
+	r.clock.AwaitArmedWhere(t, "the idle limit of both ends of the tunnel", func(armed []time.Time) bool { return len(armed) >= 2 })
+	r.clock.Advance(time.Hour)
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(reader); err != nil {
+		t.Fatalf("an hour with no byte after the caller's half-close, the tunnel to a host that never answers still held the caller: %v", err)
+	}
+}
+
+func TestABlockedStandardOutputHoldsNoChosenCallAndNoReadOfTheLog(t *testing.T) {
+	t.Parallel()
+	out := &blockedWriter{started: make(chan struct{}), release: make(chan struct{})}
+	t.Cleanup(func() { close(out.release) })
+	b := newSwitchboard(clocktest.New(time.Now()), []string{scratchRepo}, out)
+	armed := make(chan *refusal, 1)
+	go func() {
+		_, refused := b.arm(arming{Kind: kindUnknown, Repo: scratchRepo, Number: 8})
+		armed <- refused
+	}()
+	select {
+	case refused := <-armed:
+		if refused != nil {
+			t.Fatal(refused.reason)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the arming waited on the blocked standard output")
+	}
+	decided := make(chan decision, 1)
+	go func() {
+		decided <- b.plan(call{kind: callMerge, repo: scratchRepo, number: 8}, http.MethodPut, "/repos/"+scratchRepo+"/pulls/8/merge", false)
+	}()
+	select {
+	case d := <-decided:
+		if !d.refused {
+			t.Fatalf("the first merge call was decided %+v, want it refused", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the first merge call of the chosen pull request waited on the blocked standard output, so its 405 could come after the caller gave up")
+	}
+	logged := make(chan [][]byte, 1)
+	go func() { logged <- b.log() }()
+	select {
+	case lines := <-logged:
+		if len(lines) != 2 {
+			t.Fatalf("GET /log answered %d lines, want the arming and the refused merge call", len(lines))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a read of the log waited on the blocked standard output")
+	}
 }
