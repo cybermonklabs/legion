@@ -12,7 +12,7 @@ The [HTTP API reference](https://cybermonklabs.github.io/legion/dispatch/referen
 
 - A module declares each route as an operation in its operation package, with no handler, and binds it in its handler package.
   The operation states its policy; its module's defaults fill each policy field it leaves at its zero value (`packages/envoy/ARCHITECTURE.md`, "The Dispatch server").
-  A row that no module has taken stays a route file in package `api`.
+  A row that no module has taken stays a route file in package `api` or in the package of its subject below it.
 
 - See [The Dispatch server](../../ARCHITECTURE.md#the-dispatch-server) for route and schema changes during rolling releases.
 
