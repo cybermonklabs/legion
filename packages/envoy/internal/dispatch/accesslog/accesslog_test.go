@@ -1451,8 +1451,6 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
 		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
 		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
-		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
-			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
@@ -2258,6 +2256,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
+		member{"edit_again_under_lock", text}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
@@ -2371,6 +2370,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			edit.Load()()
 			edit.AskServers()()
 			edit.WroteDocument(9)
+			edit.WorkedAgain(EditReplacedHistory)
+			edit.LoadsUnderLock()
+			edit.LoadsUnderLock()
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)

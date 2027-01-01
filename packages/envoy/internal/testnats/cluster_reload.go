@@ -27,5 +27,5 @@ func (c *Cluster) memberConfig(i int, config string) string {
 		routes[j] = route.listener.Addr().String()
 	}
 	host := c.routes[i].listener.Addr().(*net.TCPAddr).IP.String()
-	return clusterConfig(c.name, i, routes, host, c.fileStoreLimit) + config
+	return clusterConfig(c.name, c.Name(i), i, routes, host, c.fileStoreLimit) + config
 }
