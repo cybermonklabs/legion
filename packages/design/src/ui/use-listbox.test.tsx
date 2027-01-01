@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { type ListboxKeys, useListbox } from "./index";
+import { type ListboxKeys, useListbox, useListboxRows } from "./index";
 
 const FRUIT = ["Apple", "Banana", "Cherry"];
 
@@ -172,4 +172,87 @@ test.each([
   expect(says("Marked")).toBe("Apple");
   expect(says("Picked")).toBe("");
   expect(says("Left")).toBe("");
+});
+
+function Ready({
+  hold,
+  marksFirst,
+  picks = true,
+  rows,
+  taken,
+}: {
+  hold?: boolean;
+  marksFirst?: boolean;
+  picks?: boolean;
+  rows: readonly string[];
+  taken?: ListboxKeys;
+}) {
+  const [picked, setPicked] = useState<readonly string[]>([]);
+  const list = useListboxRows({
+    hold,
+    marksFirst,
+    onPick: picks ? (row) => setPicked((was) => [...was, row]) : undefined,
+    rows,
+  });
+  return (
+    <>
+      <input aria-label="Words" onKeyDown={(event) => list.keys(event, taken)} />
+      <button onClick={() => list.move("ArrowDown")} type="button">
+        Next
+      </button>
+      <output aria-label="Marked">{list.active}</output>
+      <output aria-label="Picked">{picked.join()}</output>
+    </>
+  );
+}
+
+test("ready rows: the mark goes to the first row when its own leaves, and stays there", () => {
+  const view = render(<Ready rows={["a", "b", "c"]} />);
+  press("ArrowDown");
+  expect(says("Marked")).toBe("b");
+  view.rerender(<Ready rows={["a", "c"]} />);
+  expect(says("Marked")).toBe("a");
+  view.rerender(<Ready rows={["new", "a", "b", "c"]} />);
+  expect(says("Marked")).toBe("a");
+});
+
+test("ready rows: until the caller holds the first row, one that comes before it takes the mark", () => {
+  const view = render(<Ready hold={false} rows={["b"]} />);
+  view.rerender(<Ready hold={false} rows={["a", "b"]} />);
+  expect(says("Marked")).toBe("a");
+  press("ArrowDown");
+  view.rerender(<Ready hold={false} rows={["c", "a", "b"]} />);
+  expect(says("Marked")).toBe("b");
+});
+
+test("ready rows: where the first row takes no mark, Enter picks nothing until an arrow marks one", () => {
+  render(<Ready marksFirst={false} rows={["a", "b", "c"]} />);
+  expect(says("Marked")).toBe("");
+  expect(press("Enter")).toBe(true);
+  press("ArrowUp");
+  expect(says("Marked")).toBe("c");
+  expect(press("Enter")).toBe(false);
+  expect(says("Picked")).toBe("c");
+});
+
+test("ready rows: the arrows go round inside the rows that the caller names", () => {
+  render(<Ready rows={["a", "b", "later"]} taken={{ within: 2 }} />);
+  press("ArrowUp");
+  expect(says("Marked")).toBe("b");
+  press("ArrowDown");
+  expect(says("Marked")).toBe("a");
+});
+
+test("ready rows: with no row, Home and End are still taken where the caller asks for them", () => {
+  const view = render(<Ready rows={[]} taken={{ ends: true }} />);
+  for (const key of ["Home", "End"]) expect(press(key), key).toBe(false);
+  view.rerender(<Ready rows={[]} />);
+  for (const key of ["Home", "End"]) expect(press(key), key).toBe(true);
+});
+
+test("ready rows: a caller that hears the keys itself moves the mark by name and picks by its own rules", () => {
+  render(<Ready picks={false} rows={["a", "b"]} />);
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(says("Marked")).toBe("b");
+  expect(press("Enter")).toBe(true);
 });
