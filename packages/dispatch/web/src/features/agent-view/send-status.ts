@@ -123,7 +123,7 @@ export function sendStatusMarks(
     if (attempt.state === "queued" && listed === false) return { sendStatus: words };
     if (!seen || !knownMode || wait.start === undefined) return {};
     const state = attempt.state === "pending" ? "pending" : "sent";
-    const waits = state === "pending" ? "" : why;
+    const waits = attempt.state === "sent" ? why : "";
     if (now < wait.start && waits === "") return {};
     const waiting = attemptParts({ ...attempt, awaitsAccept: true, state }, recipient);
     return { sendStatus: `${waiting.join("")}${waits}` };

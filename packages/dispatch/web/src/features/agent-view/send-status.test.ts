@@ -446,6 +446,17 @@ test.each([
 });
 
 test.each([
+  ["at 12 s in a running turn", { ...TURN, ...after(12_000) }, {}],
+  ["at 12 s with an unsaved record", { ...UNSAVED, ...after(12_000) }, {}],
+  ["at 30 s in a running turn", { ...TURN, ...after(30_000) }, { sendStatus: UNACCEPTED }],
+] as const)(
+  "a Send that Dispatch still has queued for a listed session %s",
+  (_, context, expected) => {
+    expect(line([attempt({ state: "queued" })], context)).toEqual(expected);
+  }
+);
+
+test.each([
   ["at 9 s in a running turn", { ...TURN, ...after(9_999) }, { sendStatus: ACCEPTED }],
   [
     "at 10 s in a running turn",
