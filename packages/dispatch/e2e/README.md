@@ -30,6 +30,33 @@ DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake bun run e2e -- --project=ch
 
 In CI, `e2e/going-bar-ci.sh` runs each command-bar target except `e2e_going_agent`, whose `e2e/going-card-ci.sh` also runs rows with no model. It takes the Playwright projects as `--project=<name>` and the spec files, sets both switches, and runs all the target's spec files in one Playwright run, so each target starts one server. `//packages/dispatch:e2e_going_approve` runs the plan card's first turn, its kept plans, and the wait and the unticks of the next paragraph; `//packages/dispatch:e2e_going_turns` runs its later turns, the follow-up under a long result and the follow-up on a reopened result; and `//packages/dispatch:e2e_going_stop` runs the stop while the changes land and the Stop before the server names the run.
 
+`DISPATCH_E2E_DECISIONS=real` gives the server the decision model named by `DISPATCH_DECISION_MODEL`, `DISPATCH_DECISION_MODEL_ENDPOINT` and `DISPATCH_DECISION_MODEL_TOKEN_FILE`, which `e2e/run-server.sh` otherwise drops with every other inherited `DISPATCH_*` setting. The rows of `e2e/bar-latency.e2e.ts` that time a run in the panel and a plan's first row (checks c34 and c35) need it with `DISPATCH_E2E_MODELS=real`, because a run decides what to read and what to change with that model:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=real DISPATCH_E2E_DECISIONS=real \
+  DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic DISPATCH_COMMAND_BAR_MODEL_ENDPOINT=<endpoint> \
+  DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=<deployment> DISPATCH_COMMAND_BAR_MODEL_KEY_FILE=<file> \
+  DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=<production quota> \
+  DISPATCH_DECISION_MODEL=jev-latest DISPATCH_DECISION_MODEL_ENDPOINT=<endpoint> \
+  DISPATCH_DECISION_MODEL_TOKEN_FILE=<file> \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/bar-latency.e2e.ts -g "event stream|first step|first row"
+```
+
+Each of the two timings has a control row before it, which holds the run's event stream and expects the bar to fail. Both hold the stream's events in the page (`stageStreamEvents` of `e2e/model-aid-latency-lib.ts`). The plan's control holds the frames before the plan three seconds and the plan ten, and expects the first row after ten, so a row timed at an earlier frame fails it. The run's control holds its first step nine seconds, its first word twelve and its whole answer fifteen, and expects each time between its own hold and the next, so a step timed at the first word, or a word timed at the whole answer, fails it.
+
+The card's rows (check c33) run with `DISPATCH_E2E_MODELS=real` as well. Their control row holds the card's first word six seconds and its end nine, in the page, and expects the first word between the two, with the stand-in models, and the bar asks nothing without a decision model, so that row runs with both stand-ins:
+
+```bash
+cd packages/dispatch
+DISPATCH_E2E_MODELS=fake DISPATCH_E2E_DECISIONS=fake \
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 \
+  e2e/bar-latency.e2e.ts -g "six seconds|key press"
+```
+
+The key press row needs no model. Its time ends in the animation frame that draws the letter, just before the browser paints that frame, so it leaves out the paint itself. Its control row blocks that frame for 300 ms before the time is taken and expects the 200 ms bar to fail, so a time taken before the frame fails the control; both rows run in any model mode. The run rows stamp in the same way: a MutationObserver's callback, after layout and before the paint.
+
 `e2e/going-plan-wait.e2e.ts`, `e2e/going-plan-choices.e2e.ts`, `e2e/going-plan-carry.e2e.ts` and `e2e/going-plan-reopen.e2e.ts` hold the later turns a reader of the card asked for: the wait before Approve beginning again for a corrected plan, a correction that proposes another value for an unticked change, an untick through a second correction and through a stop and its Continue, and a follow-up typed on an earlier result the person reopened. The first three run in `e2e_going_approve`, and the last in `e2e_going_turns`.
 
 `e2e/going-bar-phone.e2e.ts` is what a finger can reach: the default and the outline issue page open the bar from the navigation drawer, because neither the compact header nor those pages draw a Search of their own; a tap 13 px beside a tick, the hit height around a tick's label against the height the box is drawn, and the Close a narrow page draws. Its target is `e2e_going_bar_phone`, and it runs on chromium as well, where the Close must be absent.

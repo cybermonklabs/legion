@@ -369,10 +369,12 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			return err
 		}
 		current, refused := a.authorizeCallOn(ctx, tx, request, true)
-		if refused.HasCode(apicode.AgentSignInUnavailable) {
+		switch {
+		case refused.HasCode(apicode.AgentSignInUnavailable):
 			return identity.ErrSignInUnavailable
-		}
-		if refused != nil {
+		case refused.HasCode(apicode.AgentGrantEnded):
+			return Errorf(apicode.GoingPlanChanged, "your sign-in ended")
+		case refused != nil:
 			return refused
 		}
 		if err := a.S.confirmGoingApproval(ctx, tx, request.Run, plan.Number, current.Actor.ID); err != nil {

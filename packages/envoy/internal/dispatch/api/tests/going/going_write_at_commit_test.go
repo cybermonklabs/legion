@@ -117,7 +117,7 @@ func runIDOf(path string) string { return strings.TrimPrefix(path, apitest.Comma
 // or Auto-review. Where the grant ends while the write waits for a lock, the write commits nothing
 // and answers 409 GOING_PLAN_CHANGED, and the call answers GRANT_ENDED with the grant's reason. A
 // row that Auto-review released keeps its issue change in the route's own transaction, which checks
-// the grant there; its write also changes nothing.
+// the grant there; its write answers the same, and the server logs no failure of a handler.
 func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, approver := range []struct {
@@ -192,6 +192,8 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 			t.Run(fmt.Sprintf("Auto-review releases a rename, %s ends: %t", grant.name, ends), func(t *testing.T) {
 				t.Parallel()
 				w, _ := testserver.NewAutoReviewWitness(t, map[string]string{"row_0": "yes"})
+				logged, logger := apitest.ServerLog()
+				api.ServerDepsForTest(w.Server).Logger = logger
 				key := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, heldTitle)
 				w.SaveMode(t, w.Alice, goingrun.ModeAutoReview)
 				rename := apitest.AutoReviewRename(t, key, renamedTitle)
@@ -231,12 +233,22 @@ func TestAnApprovedCallWhoseSignInEndsWhileItWaitsForALockWritesNothing(t *testi
 					}
 					return
 				}
-				if answers := written(); title != heldTitle || len(answers) != 1 || strings.HasPrefix(answers[0], "2") {
-					t.Fatalf("after the %s ended behind the lock %s is titled %q and the write answered %v; want %q and one refused write",
-						grant.name, key, title, answers, heldTitle)
+				requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock", logged.String())
+				if title != heldTitle || !slices.Equal(written(), []string{signInEnded}) {
+					t.Fatalf("after the %s ended behind the lock %s is titled %q and the write answered %v; want %q and %s",
+						grant.name, key, title, written(), heldTitle, signInEnded)
 				}
 				requireGrantEnded(t, "after the "+grant.name+" ended behind the lock the call", agentwire.CallAnswer{}, err, grant.reason)
 			})
+		}
+	}
+}
+
+func requireNoHandlerFailure(t *testing.T, when, logged string) {
+	t.Helper()
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, `msg="dispatch: API handler failed"`) {
+			t.Errorf("%s the server logged a failure of a handler, which an ended grant is not: %s", when, line)
 		}
 	}
 }
@@ -379,9 +391,9 @@ func routesIssue(r *http.Request, body []byte) (string, string, bool) {
 // TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing: a filing run's plan is approved at
 // its start by the grant the run carries, a sign-in, the front door's assertion or a personal token, and
 // each of its writes, the new issue and its route to the session that takes new issues, checks that grant
-// again at its commit. Where the grant ends while the write waits for a lock, the write commits nothing:
-// the create is refused in its own transaction and the route answers 409 GOING_PLAN_CHANGED. With the
-// grant standing the issue is filed and routed.
+// again at its commit. Where the grant ends while the write waits for a lock, the write commits nothing
+// and answers 409 GOING_PLAN_CHANGED, and the server logs no failure of a handler. With the grant
+// standing the issue is filed and routed.
 func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *testing.T) {
 	t.Parallel()
 	for _, write := range []struct {
@@ -397,6 +409,8 @@ func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *test
 				t.Run(fmt.Sprintf("%s, %s ends: %t", write.name, grant.name, ends), func(t *testing.T) {
 					t.Parallel()
 					w := testserver.NewCommandWitness(t)
+					logged, logger := apitest.ServerLog()
+					api.ServerDepsForTest(w.Server).Logger = logger
 					testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 					session := "ses-0000000000000000000000000001"
 					api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
@@ -429,14 +443,10 @@ func TestAFilingRunWhoseGrantEndsWhileItsWriteWaitsForALockWritesNothing(t *test
 						}
 						return
 					}
-					answers := written()
-					refused := slices.Contains(answers, signInEnded)
-					if write.name == "create" {
-						refused = len(answers) == 1 && !strings.HasPrefix(answers[0], "2")
-					}
-					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !refused {
-						t.Fatalf("after the %s ended behind the lock of the %s the run filed %d issues, routed %q, and the writes answered %v; want %d, no route and the %s refused",
-							grant.name, write.name, filed, route, answers, wantFiled, write.name)
+					requireNoHandlerFailure(t, "after the "+grant.name+" ended behind the lock of the "+write.name, logged.String())
+					if wantFiled := map[string]int{"create": 0, "route": 1}[write.name]; filed != wantFiled || route != "" || !slices.Contains(written(), signInEnded) {
+						t.Fatalf("after the %s ended behind the lock of the %s the run filed %d issues, routed %q, and the writes answered %v; want %d, no route and %s",
+							grant.name, write.name, filed, route, written(), wantFiled, signInEnded)
 					}
 				})
 			}

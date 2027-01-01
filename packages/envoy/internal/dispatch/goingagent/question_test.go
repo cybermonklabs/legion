@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -82,6 +83,62 @@ func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 	}
 	if after := wire.seen(); len(after) != before {
 		t.Errorf("a refused read reached the server: %s", after[before:])
+	}
+}
+
+func TestAQuestionsReadIsLoggedByItsPathAndRefusalCodeWithoutThePersonsWords(t *testing.T) {
+	t.Parallel()
+	const words = "quasar rainfall tuesday"
+	const label = "Searched Dispatch for “" + words + "”"
+	refused := &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: `"/api/v2/search-results?q=quasar+rainfall+tuesday" is no read of this server`}
+	for _, tc := range []struct {
+		name, path string
+		refusal    *agentwire.Error
+	}{
+		{"a read that is not sent", "/api/v2/search-results?q=quasar+rainfall+tuesday%zz", nil},
+		{"a read the server refuses", "/api/v2/search-results?q=quasar+rainfall+tuesday", refused},
+		{"a read with words after a fragment mark", "https://example.com/api/v2/search-results#quasar+rainfall+tuesday", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logged bytes.Buffer
+			wire := &fakeWire{answer: func(context.Context, agentwire.CallRequest) (agentwire.CallAnswer, error) {
+				if tc.refusal != nil {
+					return agentwire.CallAnswer{}, tc.refusal
+				}
+				return agentwire.CallAnswer{Status: 200, Body: []byte(`{"items":[]}`)}, nil
+			}}
+			agent := &Agent{Wire: wire, Log: slog.New(slog.NewJSONHandler(&logged, nil))}
+			read, err := NewWork(agent, agentwire.ClaimedRun{ID: "run-logged", LeaseToken: "lease-logged"}).Question().Get(t.Context(), label, tc.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read.Unread == "" {
+				t.Errorf("the read answered %+v, want it unread", read)
+			}
+			var line map[string]any
+			for _, held := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+				var one map[string]any
+				if err := json.Unmarshal([]byte(held), &one); err != nil {
+					t.Fatalf("the log line %q does not read: %v", held, err)
+				}
+				if msg, _ := one["msg"].(string); strings.Contains(msg, "a question's read") {
+					line = one
+				}
+			}
+			if line == nil {
+				t.Fatalf("the log holds %q, want a line on the read", logged.String())
+			}
+			path, _, _ := strings.Cut(strings.Split(tc.path, "#")[0], "?")
+			if line["run"] != "run-logged" || line["path"] != path || line["refusal_code"] != apicode.AgentBadRequest.FrameName() {
+				t.Errorf("the log line is %v, want the run, the path %s and the refusal code %s", line, path, apicode.AgentBadRequest.FrameName())
+			}
+			for _, word := range strings.Fields(words) {
+				if strings.Contains(logged.String(), word) {
+					t.Errorf("the log line holds %q of the person's words: %s", word, logged.String())
+				}
+			}
+		})
 	}
 }
 

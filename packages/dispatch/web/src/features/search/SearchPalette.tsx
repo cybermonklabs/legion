@@ -1044,7 +1044,13 @@ function PaletteDialog({
   useCloseOnNavigation(true, onClose);
 
   const toPanel = (words: string) => {
-    askInPanel({ level: changeBar.controls?.level, line: "ask", place: scope.place, words });
+    askInPanel({
+      level: changeBar.controls?.level,
+      line: "ask",
+      mode: changeBar.controls?.mode.sent,
+      place: scope.place,
+      words,
+    });
     onClose();
   };
   const keepAtTheSide = () => {
