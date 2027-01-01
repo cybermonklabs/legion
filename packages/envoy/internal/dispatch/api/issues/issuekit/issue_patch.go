@@ -1105,7 +1105,7 @@ func (s *Server) PrepareIssueWrite(
 				}
 				if len(gateEvents) > 0 {
 					current.LastSeq = appendedIssueLastSeq(key, gateEvents)
-					s.Publish(ctx, core.AppendedEvents(gateEvents...)...)
+					s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(gateEvents...)...)
 				}
 			}
 			return IssueWriteResult{Issue: current, Advice: advice, PreviousLastSeq: before.LastSeq, Appended: gateEvents, NeedsChange: needsChange}, nil
