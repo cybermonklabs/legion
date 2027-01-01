@@ -6,7 +6,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const personNodeRelations = `array_remove(array[case when kept.wrote then '` + graphstore.TupleAuthoredBy + `' end, case when kept.received then '` + graphstore.TupleDeliveredTo + `' end], null)`
@@ -124,20 +123,7 @@ var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as
 		order by created_at desc, kind, id desc
 		limit $3 offset $4::bigint - (select passed from start)
 	)
-	select page.total, page.kind, page.id, page.relations,
-	       coalesce(case page.kind
-	         when '` + graphstore.KindComment + `' then comment.body
-	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
-	         else ` + refs.StandingTextSQL("stored", "$2") + `
-	       end, ''),
-	       page.created_at,
-	       case
-	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
-	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
-	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
-	       end,
-	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
-	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
+	` + personNodesPageColumns + `
 	from (
 		select (select count(*) from others) + (select coalesce(max(passed), 0) from days) as total,
 		       chosen.kind, chosen.id, chosen.relations, chosen.created_at, chosen.stored_kind,
@@ -146,16 +132,4 @@ var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as
 		from chosen
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	left join lateral (
-		select c.body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
-		from comments c
-		left join artifacts owner on owner.id = c.artifact_id
-		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
-		limit 1
-	) comment on true
-	left join lateral (
-		select n.kind, n.id, n.attributes from graph_nodes n
-		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
-		limit 1
-	) stored on true
-	order by page.created_at desc, page.kind, page.id desc`
+	` + personNodesPageTexts("c.body")

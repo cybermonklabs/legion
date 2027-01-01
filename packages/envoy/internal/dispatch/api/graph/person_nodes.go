@@ -178,6 +178,37 @@ var personPageShownHidingQuery = personNodeTies("$4") + `
 		        or ` + access.IssueProjectClause(refs.StandingIssueSQL("n.kind", "n.id", "$3"), "$3") + `)) end)
 	)`
 
+var personNodesPageColumns = `select page.total, page.kind, page.id, page.relations,
+	       coalesce(case page.kind
+	         when '` + graphstore.KindComment + `' then comment.body
+	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
+	         else ` + refs.StandingTextSQL("stored", "$2") + `
+	       end, ''),
+	       page.created_at,
+	       case
+	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
+	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
+	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
+	       end,
+	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
+	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2")
+
+func personNodesPageTexts(body string) string {
+	return `left join lateral (
+		select ` + body + `, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
+		from comments c
+		left join artifacts owner on owner.id = c.artifact_id
+		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
+		limit 1
+	) comment on true
+	left join lateral (
+		select n.kind, n.id, n.attributes from graph_nodes n
+		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
+		limit 1
+	) stored on true
+	order by page.created_at desc, page.kind, page.id desc`
+}
+
 var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
 	), written as (
@@ -235,20 +266,7 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		where case when from_kind = '` + graphstore.KindComment + `' then from_id in (select id from chosen where kind = '` + graphstore.KindComment + `') end
 		group by from_id
 	)
-	select page.total, page.kind, page.id, page.relations,
-	       coalesce(case page.kind
-	         when '` + graphstore.KindComment + `' then comment.body
-	         when '` + graphstore.KindInteraction + `' then stored.attributes->>'` + graphstore.AttributeWords + `'
-	         else ` + refs.StandingTextSQL("stored", "$2") + `
-	       end, ''),
-	       page.created_at,
-	       case
-	         when page.kind <> '` + graphstore.KindComment + `' then coalesce('/issues/' || page.issue_key, '')
-	         when comment.issue_key is not null then '/issues/' || comment.issue_key || '/comments/' || page.id
-	         else '/projects/' || comment.project_key || '/documents/' || comment.slug || '?comment=' || page.id
-	       end,
-	       page.stored_state, page.stored_visibility, comment.edited_at, comment.deleted_at, comment.deleted_by,
-	       ` + refs.ScopeColumnByKind("page.kind", store.CastableUUID("page.id"), "$2") + `
+	` + personNodesPageColumns + `
 	from (
 		select (select count(*) from others) + (select coalesce(sum(comments), 0)::bigint from places where listed) as total,
 		       chosen.kind, chosen.id, coalesce(chosen.relations, related.relations) as relations, chosen.created_at, chosen.stored_kind,
@@ -258,19 +276,7 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		left join related on chosen.kind = '` + graphstore.KindComment + `' and related.from_id = chosen.id
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
-	left join lateral (
-		select ` + refs.StatusCommentBodySQL("c.body", "c.author", "$6") + ` as body, c.issue_key, c.edited_at, c.deleted_at, c.deleted_by, owner.project_key, owner.slug
-		from comments c
-		left join artifacts owner on owner.id = c.artifact_id
-		where page.kind = '` + graphstore.KindComment + `' and c.id::text = page.id
-		limit 1
-	) comment on true
-	left join lateral (
-		select n.kind, n.id, n.attributes from graph_nodes n
-		where page.kind <> '` + graphstore.KindComment + `' and n.kind = page.stored_kind and n.id = page.id
-		limit 1
-	) stored on true
-	order by page.created_at desc, page.kind, page.id desc`
+	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`)
 
 func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (PersonNodes, bool, error) {
 	login := model.CanonicalLogin(rawLogin)
