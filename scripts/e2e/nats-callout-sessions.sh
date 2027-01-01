@@ -8,6 +8,8 @@ pg_dsn=${LEGION_TEST_PG_DSN:-${DATABASE_URL:-}}
 evidence=${NATS_CALLOUT_SESSIONS_EVIDENCE_DIR:-}
 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-}
 control=${NATS_CALLOUT_SESSIONS_CONTROL:-}
+trace_clock() { printf 'callout-clock %s %s\n' "$EPOCHREALTIME" "$*"; }
+trace_clock script-start
 hosts=plugins
 packed=false
 wss=false
@@ -348,8 +350,10 @@ if [ "$hosts" = real ]; then
   note "Claude Code $claude_reported from $claude_pin; $omp_reported ($omp_real) as .omp-pin names; $codex_reported ($codex_bin); pi-envoy packed, claude-envoy built, legion built"
 fi
 
+trace_clock codex-pack-start
 codex_pack
 
+trace_clock codex-pack-end
 wait_for() {
   local deadline=$((SECONDS + $1))
   shift
@@ -359,6 +363,7 @@ wait_for() {
   done
 }
 
+trace_clock stack-launch-start
 stack_log=$evidence/dev-stack.log
 echo "nats-callout-sessions: starting dev-stack.sh --callout (log $stack_log)"
 stack_tmp=$(mktemp -d /tmp/ncs-stack.XXXXXX)
@@ -375,6 +380,8 @@ stack_ready() {
   return 1
 }
 wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
+trace_clock stack-banner-observed
+grep "^callout-stack-clock " "$stack_log"
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
@@ -413,11 +420,13 @@ live_registration() {
   printf 'Authorization: Bearer %s' "$ENVOY_TOKEN" |
     curl -fs --max-time 5 -o /dev/null -H @- "$ENVOY_URL/v1/registry/$1"
 }
+trace_clock pod-registrations-start
 [ -z "$omp_session" ] || register_session "$omp_session"
 register_session "$claude_session"
 for label in "${!codex_session[@]}"; do
   register_session "${codex_session[$label]}"
 done
+trace_clock pod-registrations-end
 session_of() {
   case $1 in
     omp) printf '%s' "$omp_session" ;;
@@ -477,7 +486,9 @@ client_fifo omp
     bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
+trace_clock omp-client-wait-start
 wait_for 90 client_ready omp || refuse "the Oh My Pi client did not start: $(tail -n 10 "$work/logs/omp.err")"
+trace_clock omp-client-ready
 send omp "$(jq -cn --arg s "$omp_session" '{op: "start", session: $s}')"
 
 claude_config=$work/claude-config
@@ -509,6 +520,7 @@ fi
     "${claude_flags[@]}") \
   <"$work/claude.stdin" >"${client_out[claude]}" 2>"$work/logs/claude.err" &
 scenario_pids+=($!)
+trace_clock claude-client-wait-start
 wait_for 120 "$claude_startup" claude ||
   refuse "the Claude Code client did not start: $(tail -n 10 "$work/logs/claude.err") $(tail -n 10 "$work/logs/claude-channel.err" 2>/dev/null)"
 else
@@ -581,8 +593,10 @@ else
   note "Claude Code session $claude_session"
 fi
 
+trace_clock codex-clients-start
 codex_start
 
+trace_clock codex-clients-started
 ran=0
 passed=0
 pass() {
@@ -708,9 +722,11 @@ message_each() {
   local -A unready=()
   [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   if [[ $step = receives || $step = receives-after-switch ]]; then
+    trace_clock "registration-wait-start $step"
     for label in omp claude "${codex_labels[@]}"; do
       wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
     done
+    trace_clock "registration-wait-end $step"
   fi
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
@@ -725,7 +741,9 @@ message_each() {
     fi
     marker="nats-callout-sessions $step $label $run"
     floor=$(delivered_through "$session")
+    trace_clock "send-start $step $label"
     code=$(send_to "$session" "$marker" "$step-$label-send")
+    trace_clock "send-returned $step $label $code"
     acked=false
     if [[ $code == 2* ]] && wait_for 45 acked_past "$session" "$floor" >/dev/null; then
       acked=true
@@ -756,6 +774,7 @@ restart() {
   before=$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)
   reconnects=$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)
   # shellcheck disable=SC2153 # DEV_STACK_PID is the banner's, read above by name
+  trace_clock "restart-signal $what $before"
   kill "-$signal" "$DEV_STACK_PID"
   restarted() { [ "$(grep -c "^dev-stack: $what restarted " "$stack_log" || true)" -gt "$before" ]; }
   wait_for 60 restarted || refuse "dev-stack.sh did not restart $what on SIG$signal; see $stack_log"
@@ -763,6 +782,7 @@ restart() {
   if [ "$what" = natsd ]; then
     reconnected() { [ "$(grep -c 'nats reconnected' "$stack_logs/listener.log" 2>/dev/null || true)" -gt "${reconnects:-0}" ]; }
     wait_for 60 reconnected || refuse "the listener did not reconnect to the restarted natsd within 60 s; see $stack_logs/listener.log"
+    trace_clock "listener-reconnect-observed $before"
   fi
 }
 
@@ -783,7 +803,7 @@ times_received() {
   times=$(jq --arg m "$2" "$client_messages | map(select(contains(\$m))) | length" <<<"$reply")
 }
 message_each_while_away() {
-  local step=sent-while-away label session marker code times
+  local step=sent-while-away label session marker code times listed
   local -A away=() floors=() codes=()
   for label in omp claude "${codex_labels[@]}"; do
     floors[$label]=$(delivered_through "$(session_of "$label")")
@@ -795,7 +815,9 @@ message_each_while_away() {
     codes[$label]=$(send_to "$session" "nats-callout-sessions $step $label $run" "$step-$label-send")
     away[$label]=$(hub_connections "$session") || away[$label]=unread
   done
+  trace_clock clients-resume-start
   signal_clients CONT || refuse "the children of a client's process could not be read, so a plugin may still stand"
+  trace_clock clients-resume-end
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
@@ -809,6 +831,10 @@ message_each_while_away() {
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
       failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
     else
+      trace_clock "ack-observed $step $label"
+      if listed=$(hub_connections "$session"); then
+        printf 'callout-connection %s %s %s\n' "$step" "$label" "$(jq -c 'map({cid,start})' <<<"$listed")"
+      fi
       look_at_dial "$label" "$session" "$step"
       times_received "$label" "$marker"
       if [ "$times" = 1 ]; then
@@ -833,6 +859,7 @@ renewed_since() {
     jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
+trace_clock initial-readiness-start
 message_each receives
 
 if [ "$packed" = true ]; then

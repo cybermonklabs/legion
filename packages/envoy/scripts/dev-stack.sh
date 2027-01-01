@@ -443,14 +443,18 @@ RESTARTS=""
 trap 'RESTARTS="$RESTARTS natsd"' USR1
 trap 'RESTARTS="$RESTARTS listener"' USR2
 
+trace_clock() { printf 'callout-stack-clock %s %s\n' "$EPOCHREALTIME" "$*" >&2; }
+trace_clock stack-workdir
 echo "dev-stack: workdir $WORK_DIR" >&2
 
+trace_clock db-create-start
 admin_psql -c "create database ${BROKER_DB};"
 BROKER_DB_CREATED=true
 admin_psql -c "create database ${DISPATCH_DB};"
 DISPATCH_DB_CREATED=true
 echo "dev-stack: created databases $BROKER_DB and $DISPATCH_DB" >&2
 
+trace_clock db-create-end
 for url in "$BROKER_DATABASE_URL" "$DISPATCH_DATABASE_URL"; do
   want="${url%%\?*}"
   want="${want##*/}"
@@ -460,10 +464,12 @@ for url in "$BROKER_DATABASE_URL" "$DISPATCH_DATABASE_URL"; do
     exit 1
   fi
 done
+trace_clock db-connection-verified
 DISPLAY_SERVER="$(pg_url_without_password "$POSTGRES_SERVER")"
 
 if [ -n "$BINARIES_OPTION" ]; then
   echo "dev-stack: copying ${STACK_BINARIES[*]} from $BINARIES_OPTION..." >&2
+  trace_clock prebuilt-copy-start
   for binary in "${STACK_BINARIES[@]}"; do
     cp "$BINARIES_OPTION/$binary" "$BIN_DIR/$binary"
   done
@@ -489,6 +495,7 @@ if [ -n "$DISPATCH_BIN_OPTION" ]; then
   cp "$DISPATCH_BIN_OPTION" "$BIN_DIR/dispatch"
 fi
 
+trace_clock binaries-ready
 awaited=""
 await() {
   local name="$1" pid="$2" log="$3" source="$4" what="$5"
@@ -529,6 +536,7 @@ dispatch_addr_in() {
 }
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 
+trace_clock dispatch-port-start
 echo "dev-stack: holding a port for Dispatch..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$KEEPER_PORT_FILE" --socket "$KEEPER_SOCKET" \
   >"$KEEPER_LOG" 2>&1 &
@@ -536,11 +544,13 @@ KEEPER_PID=$!
 await 'the Dispatch port keeper' "$KEEPER_PID" "$KEEPER_LOG" "$KEEPER_PORT_FILE" 'the port it holds' kept_port_in
 DISPATCH_PORT="$awaited"
 DISPATCH_URL="http://127.0.0.1:${DISPATCH_PORT}"
+trace_clock dispatch-port-ready
 approve_dispatch_setup
 
 (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$SIGNIN_SECRET_FILE")
 (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$DEVICE_SECRET_FILE")
 (umask 077 && od -An -N32 -tx1 /dev/urandom | tr -d ' \n' >"$MACHINE_SECRET_FILE")
+trace_clock issuer-start
 echo "dev-stack: starting dev-oidc-issuer..." >&2
 : >"$ISSUER_LOG"
 env -i PATH="$PATH" "$BIN_DIR/dev-oidc-issuer" "${callout_issuer_args[@]}" \
@@ -560,6 +570,7 @@ env -i PATH="$PATH" "$BIN_DIR/dev-oidc-issuer" "${callout_issuer_args[@]}" \
   >"$ISSUER_LOG" 2>&1 &
 ISSUER_PID=$!
 await dev-oidc-issuer "$ISSUER_PID" "$ISSUER_LOG" "$ISSUER_LOG" 'its URL' issuer_url_in
+trace_clock issuer-ready
 ISSUER_URL="$awaited"
 echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 
@@ -584,6 +595,7 @@ provision_buckets() {
     exit 1
   fi
 }
+trace_clock hub-seed-start
 echo "dev-stack: starting natsd..." >&2
 if [ "$CALLOUT" = true ]; then
   : >"$NATS_BUCKETS_LOG"
@@ -594,8 +606,10 @@ if [ "$CALLOUT" = true ]; then
   provision_buckets "nats://$awaited"
   stop_bounded natsd "$NATS_PID"
 fi
+trace_clock hub-start
 start_natsd -1 -1 -1
 NATS_URL="nats://$NATS_HOST:$NATS_PORT"
+trace_clock hub-ready-observed
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
 if [ "$CALLOUT" != true ]; then
@@ -660,6 +674,7 @@ start_broker() {
     -- "$BIN_DIR/broker"
 }
 echo "dev-stack: starting broker..." >&2
+trace_clock broker-start
 start_broker "$BROKER_LOG"
 BROKER_PID=$started_pid
 await broker "$BROKER_PID" "$BROKER_LOG" "$BROKER_LOG" 'its bound address' broker_addr_in
@@ -668,8 +683,10 @@ await broker "$BROKER_PID" "$BROKER_LOG" "$BROKER_URL/healthz" 'its health check
 echo "dev-stack: broker $BROKER_URL" >&2
 project_access_proxy_check
 approve_proxy_check
+trace_clock first-broker-health-observed
 callout_after_first_broker
 
+trace_clock both-brokers-callout-ready
 registration=$(printf '{"pod_token": "%s", "session": "%s"}' "$(cat "$POD_TOKEN_FILE")" "$EXCHANGE_SESSION")
 if ! curl -sf -X POST "$BROKER_URL/v1/oauth/exchange/pod-sessions" \
   -H @<(printf 'Authorization: Bearer %s' "$(cat "$REGISTRAR_TOKEN_FILE")") \
@@ -679,6 +696,7 @@ if ! curl -sf -X POST "$BROKER_URL/v1/oauth/exchange/pod-sessions" \
   exit 1
 fi
 
+trace_clock initial-pod-registered
 echo "dev-stack: holding a port for the listener..." >&2
 python3 "$HELD_PORT" keep --host 127.0.0.1 --port-file "$LISTENER_KEEPER_PORT_FILE" \
   --socket "$LISTENER_KEEPER_SOCKET" >"$LISTENER_KEEPER_LOG" 2>&1 &
@@ -713,13 +731,16 @@ start_listener() {
   await listener "$LISTENER_PID" "$LISTENER_LOG" "http://$LISTENER_ADDRESS/readyz" \
     'its /v1 serving (/readyz answering 200)' answered_at
 }
+trace_clock listener-start
 echo "dev-stack: starting listener..." >&2
 start_listener
+trace_clock listener-ready-observed
 LISTENER_URL="http://$LISTENER_ADDRESS"
 echo "dev-stack: listener $LISTENER_URL" >&2
 
 DISPATCH_TOKEN_VALUE="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
 project_access_dispatch_env
+trace_clock dispatch-start
 echo "dev-stack: starting dispatch at $DISPATCH_URL..." >&2
 : >"$DISPATCH_LOG"
 dispatch_settings=(PATH="$PATH"
@@ -754,6 +775,7 @@ DISPATCH_PID=$started_pid
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
 DISPATCH_URL="http://$awaited"
 await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_URL/healthz" 'a healthy /healthz' answered_at
+trace_clock dispatch-ready-observed
 echo "dev-stack: dispatch $DISPATCH_URL" >&2
 
 cat >"$METADATA_SCRIPT" <<PY
@@ -863,6 +885,7 @@ mkdir -p "$BOX2_HOME" "$BOX2_RUNTIME_DIR" "$BOX2_STATE_DIR" "$BOX2_KEY_DIR" "$BO
 chmod 700 "$BOX2_DIR" "$BOX2_HOME" "$BOX2_RUNTIME_DIR" "$BOX2_STATE_DIR" "$BOX2_KEY_DIR" "$BOX2_SIGNIN_DIR"
 echo "$APPROVER_LOGIN" >"$BOX2_OPERATOR_FILE"
 
+trace_clock stack-banner-start
 cat <<EOF
 
 dev-stack: ready.
