@@ -1,10 +1,12 @@
---- a/packages/envoy/internal/bus/nats.go
-+++ b/packages/envoy/internal/bus/nats.go
-@@ -947,7 +947,6 @@
- 	if err == nil {
- 		var subjects []string
- 		reads := c.readsOwnRefusals(conn, requestsUnder(ctx, js))
--		reads.heard = heard
- 		if subjects, err = readStreamSubjects(reads); err == nil {
- 			c.keepSubjects(started, subjects)
- 			return true
+--- a/packages/envoy/internal/bus/denials.go
++++ b/packages/envoy/internal/bus/denials.go
+@@ -637,6 +637,9 @@ func answeredDefinitely[T any](ctx context.Context, owner *Client, value T, err
+ 	}
+ 	answer, definite := definiteCall(ctx, owner, repeat)
+ 	if errors.Is(definite, errNoDefiniteAnswer) {
++		if uncertain, ok := errors.AsType[*publishUncertain](err); ok {
++			return value, deniedPublishError(uncertain.subject, uncertain.violation)
++		}
+ 		return value, err
+ 	}
+ 	if errors.Is(definite, ErrPublishDenied) {

@@ -1,11 +1,12 @@
---- a/packages/envoy/internal/bus/heard_errors.go
-+++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -121,7 +121,7 @@
- 	watch.from = h.nextLocked()
- 	switch {
- 	case watch.before == nil:
--		watch.behind = watch.down || handled.reconnects != watch.reconnects
-+		watch.behind = handled.reconnects != watch.reconnects
- 	case errors.Is(watch.before, nats.ErrPermissionViolation):
- 		watch.behind = !SameError(handled.refusal, watch.before)
+--- a/packages/envoy/internal/bus/kv.go
++++ b/packages/envoy/internal/bus/kv.go
+@@ -730,9 +730,6 @@ func RequestOnConnection[T any](ctx context.Context, client *Client, request fun
+ 		if !sentNothingWhileDown(ctx, err) || client.Connection() == nil {
+ 			return value, err
+ 		}
+-		// Nothing of this try went out, so a refusal reported while the request waits for its next
+-		// connection is not its own: the send open in ctx settles until its next publish.
+-		openPublishIn(ctx).settle()
  	}
+ }
+ 
