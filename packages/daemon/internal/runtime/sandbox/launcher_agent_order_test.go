@@ -242,6 +242,8 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 		Program: shimwire.AgentProgramOhMyPi, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(spec.Role),
 		Directory: l.workspace, Executable: r.agent[0], Model: spec.OhMyPiModel(), RoleTextFile: systemPromptPath(spec.Generation),
 		SkillInstaller: skillInstaller, ProviderEnvDir: ProvidersDir, NewTries: launcherconn.AgentNewTries,
+		// The golden deployment has Envoy, so Envoy's program runs beside Oh My Pi under the claim's role.
+		Beside: [][]string{{"/opt/legion/bin/envoy-agent", "-role", string(spec.Claim)}},
 	}
 	if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
 		t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
