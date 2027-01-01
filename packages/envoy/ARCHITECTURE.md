@@ -231,9 +231,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Where that record cannot be read, the sign-in is `unavailable`.
   An event of a topic has the same number of the log in each mailbox, so the session's own copy of one at or below `former_handled` says `maybe` where it would say `no`: the former reader can have handled the event in another mailbox.
   A copy that names the session, by its address or in a mention, or that went to a role never says `maybe` for that, and a number of another log counts for nothing.
+  A message whose mention keys take more than 16,384 bytes is stored without them, and its text still shows whom it mentions.
+  Nothing shows it where Envoy's word stands in place of a text that was too large, so such a copy can say `maybe` to a session that it mentions.
+  Where the log was restored between two wakes, a number that the former reader has in the new log replaces that of the old one, and an open copy from the old log then says `no` again; without such a number the old one stays.
+  A copy in `given_again` always says `no`, also one of the session's own mailbox that comes late.
   `maybe` is no proof: the former reader can still have an event below that number open, or may never have got it.
   `no` is none either, since a message that the former reader had handled counts only once the service has its receipt.
-  Apart from copies that name the session, at most 16 such messages reach both agents without a word.
+  Apart from the copies above that say `no`, at most 16 such messages reach both agents without a word.
   Of those that the former reader had in its own mailbox as well it can be more, above all while the service answers none of its receipts.
   What the former reader handles in another mailbox after that sign-in does not count: from then on two sessions run that follow one topic.
   `former_handled` goes out once the session's own place has reached it.
