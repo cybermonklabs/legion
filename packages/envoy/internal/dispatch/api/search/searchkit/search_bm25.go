@@ -943,7 +943,6 @@ const searchEngineReadingSQL = `select case when not q.operators then regexp_rep
 type searchEngine struct {
 	ranked, conditions  string
 	phrase, or, exclude bool
-	unmet               bool
 	nodes               int
 }
 
@@ -955,7 +954,7 @@ func (e searchEngine) broadened() (broadened searchEngine, ok bool) {
 	if e.conditions == "" || e.ranked == "" {
 		return e, false
 	}
-	e.conditions, e.unmet = "", true
+	e.conditions = ""
 	return e, true
 }
 

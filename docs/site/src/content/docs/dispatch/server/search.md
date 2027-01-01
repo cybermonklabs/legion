@@ -186,7 +186,8 @@ The search keeps the fewest of its rarest words for which three things hold:
 - one of the words kept stands in at least 300 rows, so the list is as long as without the setting.
 
 Where no such choice exists, as for a search of common words alone, the search is read as with `read`.
-So is a search that names kinds, one with a filter, one with quotes, a minus or `OR`, also where no row meets these and the server reads by the words alone, one over projects of few rows, and one while a project's counts are being filled.
+So is a search that names kinds, one with a filter, one with quotes, a minus or `OR` that some row meets, one over projects of few rows, and one while a project's counts are being filled.
+Where no row meets the quotes, the minus or the `OR`, the server reads again by the words alone, and that reading leaves the common words out as any other.
 The words kept find 501 rows (`searchRareWordsScan`), and each of them is scored by every word of the search, so the order is that of the exact scores.
 Where the last of the 501 has the score of rows before it, those rows go out together, and where fewer than 300 are then left, the scan reads on to the end of that score.
 A row that is best by the words left out can be missing from the list, and then it is most often one of its lower places.

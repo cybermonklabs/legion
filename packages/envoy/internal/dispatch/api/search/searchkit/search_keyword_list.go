@@ -494,7 +494,7 @@ func (p SearchParameters) keywordListWords(ctx context.Context, tx pgx.Tx, engin
 	if p.lists != core.SearchOneKeywordList || engine.parts() != core.SearchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
 		return "", "", nil
 	}
-	if p.skipsCommon && !engine.unmet {
+	if p.skipsCommon {
 		words, err := readSearchWordRows(ctx, tx, p, engine)
 		if err != nil {
 			return "", "", err
