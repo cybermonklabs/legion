@@ -3,12 +3,12 @@
 package logread
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,26 +32,39 @@ func newRepeatRig(t testing.TB, options ...nats.Option) (liveRig, bus.DefiniteDi
 	return rigOn(t, testnats.Connect(t, url)), bus.DialWith(url, append([]nats.Option{nats.CustomInboxPrefix(againInbox)}, options...)...)
 }
 
-type lostAfterTheAnswer struct{}
+type lostAfterTheAnswer struct {
+	mu    sync.Mutex
+	conns []*losingConn
+}
 
-func (d lostAfterTheAnswer) Dial(network, address string) (net.Conn, error) {
+func (d *lostAfterTheAnswer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
 }
 
-func (lostAfterTheAnswer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+func (d *lostAfterTheAnswer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	var dialer net.Dialer
 	conn, err := dialer.DialContext(ctx, network, address)
 	if err != nil {
 		return nil, err
 	}
-	return &losingConn{Conn: conn}, nil
+	losing := &losingConn{Conn: conn}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.conns = append(d.conns, losing)
+	return losing, nil
+}
+
+func (d *lostAfterTheAnswer) lost() bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.ContainsFunc(d.conns, func(conn *losingConn) bool { return conn.lost.Load() })
 }
 
 type losingConn struct {
 	net.Conn
-	seen     []byte
-	answered atomic.Bool
-	lost     atomic.Bool
+	line []byte
+	left int
+	lost atomic.Bool
 }
 
 func (c *losingConn) Read(p []byte) (int, error) {
@@ -59,25 +72,31 @@ func (c *losingConn) Read(p []byte) (int, error) {
 		return 0, io.EOF
 	}
 	n, err := c.Conn.Read(p)
-	if c.lost.Load() {
-		return 0, io.EOF
-	}
-	marker := []byte("MSG " + againInbox + ".")
-	c.seen = append(c.seen, p[:n]...)
-	if bytes.Contains(c.seen, marker) {
-		c.answered.Store(true)
-	}
-	if keep := len(marker) - 1; len(c.seen) > keep {
-		c.seen = append(c.seen[:0], c.seen[len(c.seen)-keep:]...)
+	for i, b := range p[:n] {
+		if c.left > 0 {
+			c.left--
+			if c.left == 0 {
+				c.lost.Store(true)
+				return i + 1, nil
+			}
+			continue
+		}
+		c.line = append(c.line, b)
+		if b != '\n' {
+			continue
+		}
+		fields := strings.Fields(string(c.line))
+		c.line = c.line[:0]
+		if len(fields) < 4 || (fields[0] != "MSG" && fields[0] != "HMSG") || !strings.HasPrefix(fields[1], againInbox+".") {
+			continue
+		}
+		size, convErr := strconv.Atoi(fields[len(fields)-1])
+		if convErr != nil {
+			continue
+		}
+		c.left = size + len("\r\n")
 	}
 	return n, err
-}
-
-func (c *losingConn) Write(p []byte) (int, error) {
-	if c.answered.Load() && bytes.Contains(p, []byte("PING\r\n")) {
-		c.lost.Store(true)
-	}
-	return c.Conn.Write(p)
 }
 
 func fromAgain(req *nats.Msg) bool { return strings.HasPrefix(req.Reply, againInbox+".") }
@@ -602,9 +621,9 @@ func TestLiveAProbeTakesNoMessage(t *testing.T) {
 // answer on the reader's connection, a read of the log's state or of a message or the create of its next
 // consumer, and passes the request's repeat on a connection of its own to the server, which answers that
 // the stream is not found. The read, or the reading, ends with jetstream.ErrStreamNotFound, also where
-// the connection of its own is lost as soon as that answer came in. It catches a reader that drops a
-// JetStream answer that its repeat got, or that reads the answer only while the connection lasts, and
-// asks again for as long as the server gives it.
+// the connection of its own is cut right after that answer, so that nothing after it comes in. It
+// catches a reader that drops a JetStream answer that its repeat got, and asks again for as long as the
+// server gives it.
 func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -618,9 +637,11 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 		for _, lost := range []bool{false, true} {
 			name := strings.Trim(strings.TrimPrefix(c.request, "$JS.API."), ".")
 			var options []nats.Option
+			var losing *lostAfterTheAnswer
 			if lost {
 				name += "/the connection of its own lost after the answer"
-				options = append(options, nats.SetCustomDialer(lostAfterTheAnswer{}))
+				losing = &lostAfterTheAnswer{}
+				options = append(options, nats.SetCustomDialer(losing))
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
@@ -656,6 +677,9 @@ func TestLiveAStreamNotFoundAnswersTheRepeatOfARequest(t *testing.T) {
 				case err := <-ended:
 					if !errors.Is(err, jetstream.ErrStreamNotFound) || repeated.Load() == 0 {
 						t.Fatalf("the request whose repeat the server answered that the stream is not found ended with %v after %d repeats, want %v", err, repeated.Load(), jetstream.ErrStreamNotFound)
+					}
+					if losing != nil && !losing.lost() {
+						t.Fatalf("no connection of its own was cut right after the answer to a repeat; the read ended with %v", err)
 					}
 				case <-time.After(goesOnWithin):
 					t.Fatalf("the reading goes on for %s after the server answered a repeat that the stream is not found", goesOnWithin)
