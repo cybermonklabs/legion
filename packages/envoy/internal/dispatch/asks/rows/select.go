@@ -43,8 +43,8 @@ const (
 	NodeOpen Column = "node_open"
 	Open     Column = "open"
 
-	// State and Answer are the graph's answer, or the row's for an ask with no node. AnswerText is
-	// the words of Answer.
+	// State, Answer and AnswerText are the ask's state, its answer and the words of its answer as the
+	// graph holds them.
 	State      Column = "state"
 	Answer     Column = "answer"
 	AnswerText Column = "answer_text"
@@ -57,6 +57,10 @@ const (
 	RowAnswer     Column = "row_answer"
 	RowResolution Column = "row_resolution"
 	NodeAnswer    Column = "node_answer"
+	// Held is the ask's answer and its resolution in one value (HeldOf), and PastHeld the same for a
+	// statement that takes NodeAnswer and that a read at a past time can reach (PastHeldOf).
+	Held     Column = "held"
+	PastHeld Column = "past_held"
 	// FoundText is the text that Search indexes, with the graph's answer in it, and FoundPieces the
 	// pieces that it is joined from.
 	FoundText   Column = "found_text"
@@ -66,8 +70,7 @@ const (
 	Resolution Column = "resolution"
 	// AnsweredAtText is AnsweredAt as it was written, and FirstAnsweredAtText the same of the first
 	// answer that the ask holds since it last held none: a change of the answer leaves it, and an
-	// ask that opens again and takes another answer starts it again. An ask whose row names no node
-	// writes its row's AnsweredAtText.
+	// ask that opens again and takes another answer starts it again.
 	AnsweredAtText      Column = "answered_at_text"
 	FirstAnsweredAtText Column = "first_answered_at_text"
 	// Named is set for an ask whose row names its node.
@@ -117,21 +120,30 @@ const (
 	RequestDocumentPrimary Column = "request_document_primary"
 )
 
-// Bare are the columns of an ask's own row that asks.Scan reads, in its order.
-var Bare = []Column{
-	ID, IssueKey, ArtifactID, BlockID, BlockArtifactID, Author, Question, Options, Multiple, Urgency,
-	Anchor, RowState, RowAnswer, RowResolution, CreatedAt, EditedAt, Kind, Approval, AskedOf, AskedOfBy, AskedOfAt,
+// Bare are the columns of an ask that asks.Scan reads, in its order.
+var Bare = bare(Held)
+
+// BesideFacts are Bare for a statement that takes NodeAnswer too.
+var BesideFacts = bare(PastHeld)
+
+func bare(held Column) []Column {
+	return []Column{
+		ID, IssueKey, ArtifactID, BlockID, BlockArtifactID, Author, Question, Options, Multiple, Urgency,
+		Anchor, RowState, held, CreatedAt, EditedAt, Kind, Approval, AskedOf, AskedOfBy, AskedOfAt,
+	}
 }
 
-// Placed are Bare and the documents that hold the ask's block, its anchor and its approval request.
-var Placed = append(slices.Clone(Bare),
+var documents = []Column{
 	BlockDocument, BlockDocumentSlug, BlockDocumentPrimary,
 	AnchorDocumentProject, AnchorDocumentSlug, AnchorDocumentName, AnchorDocumentPrimary,
 	RequestDocumentProject, RequestDocumentSlug, RequestDocumentName, RequestDocumentPrimary,
-)
+}
+
+// Placed are Bare and the documents that hold the ask's block, its anchor and its approval request.
+var Placed = slices.Concat(Bare, documents)
 
 // Whole are the columns of an ask with all that asks.ScanShown reads of it, in its order.
-var Whole = append(slices.Clone(Placed),
+var Whole = append(slices.Concat(BesideFacts, documents),
 	LastReplyAuthor, LastReplyAt, Turn, Person, NodeAnswer,
 	IssueTitle, IssueStatus, IssueAssignee, IssuePriority, DocumentProject, DocumentSlug, DocumentName,
 )
@@ -258,7 +270,9 @@ var definitions = map[Column]definition{
 	EditedAt:            {sql: `a.edited_at`},
 	Search:              {sql: `a.search`},
 	State:               {sql: NodeStateOf(`a`)},
-	Answer:              {sql: NodeAnswerJSONOf(`a`)},
+	Answer:              {sql: AnswerOf(`a`)},
+	Held:                {sql: HeldOf(`a`)},
+	PastHeld:            {sql: PastHeldOf(`a`)},
 	AnswerText:          {sql: nodeAnswerTextOf(`a`)},
 	Resolution:          {sql: NodeResolutionOf(`a`)},
 	RowState:            {sql: `a.state`},

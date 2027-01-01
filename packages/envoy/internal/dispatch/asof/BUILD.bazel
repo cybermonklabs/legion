@@ -39,6 +39,7 @@ go_library(
 go_test(
     name = "asof_test",
     srcs = [
+        "answer_shadow_test.go",
         "bind_bench_test.go",
         "bind_test.go",
         "bounded_read_test.go",

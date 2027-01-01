@@ -65,7 +65,7 @@ func TestAnswerActIsThatOfTheNewestAnswer(t *testing.T) {
 	}
 }
 
-func TestAnswerActIsReadFromTheNodeAndShownFromTheRow(t *testing.T) {
+func TestAnswerActIsReadAndShownFromTheNode(t *testing.T) {
 	t.Parallel()
 	node, err := readNodeAnswer([]byte(`[
 		{"kind": "answer_state", "to_kind": "value", "to_id": "answered"},
@@ -75,14 +75,15 @@ func TestAnswerActIsReadFromTheNodeAndShownFromTheRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (&model.ActorAct{Session: "ses_node", SessionProven: true}); !IsAnswerKind(graphstore.TupleAnswerAct) || !reflect.DeepEqual(node.Act, want) {
+	want := &model.ActorAct{Session: "ses_node", SessionProven: true}
+	if !IsAnswerKind(graphstore.TupleAnswerAct) || !reflect.DeepEqual(node.Act, want) {
 		t.Errorf("the node's facts read the act %+v (an answer kind %t), want %+v", node.Act, IsAnswerKind(graphstore.TupleAnswerAct), want)
 	}
 	for _, row := range []*model.ActorAct{nil, {Session: "ses_row"}} {
 		ask := Ask{State: StateAnswered, Answer: &model.AskAnswer{User: "alice", At: followLockAt, Act: row}}
 		node.ApplyTo(&ask)
-		if ask.Answer == nil || !reflect.DeepEqual(ask.Answer.Act, row) {
-			t.Errorf("an ask whose row holds the act %+v reads %+v, want the row's act", row, ask.Answer)
+		if ask.Answer == nil || !reflect.DeepEqual(ask.Answer.Act, want) {
+			t.Errorf("an ask whose row holds the act %+v reads %+v, want the act of the node", row, ask.Answer)
 		}
 	}
 	if err := new(NodeAnswer).Read(graphstore.TupleAnswerAct, "ses_node"); !errors.Is(err, ErrNodeAnswerUnreadable) {

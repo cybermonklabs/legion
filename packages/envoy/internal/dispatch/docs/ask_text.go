@@ -376,7 +376,7 @@ func plannedAskNodeAnswer(ask asks.Ask) askNodeAnswer {
 		held.AnsweredBy = asks.AnswererOf(*answer)
 		held.AnsweredAt = &at
 		held.Selected = append([]string{}, answer.Selected...)
-		held.Answer = answer.Text
+		held.Answer, held.Act = answer.Text, answer.Act
 	}
 	return held
 }

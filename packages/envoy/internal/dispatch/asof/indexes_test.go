@@ -44,6 +44,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
+			name:      "the answer of an ask",
+			statement: `select a.id, (select held.answer from ask_answers held where held.ask_id = a.id) from asks a where a.id = md5('ask-7')::uuid`,
+			index:     "events_ask_state",
+		},
+		{
 			name:      "the claim of each issue",
 			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},

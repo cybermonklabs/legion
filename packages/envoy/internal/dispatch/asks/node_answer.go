@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var ErrNodeAnswerUnreadable = errors.New("the node holds an answer that does not parse")
@@ -43,14 +42,8 @@ func readNodeAnswer(encoded []byte) (NodeAnswer, error) {
 	return node, nil
 }
 
-func ReadAnswer(askID, state string, answer, nodeAnswer []byte) (Ask, error) {
+func ReadAnswer(askID, state string, nodeAnswer []byte) (Ask, error) {
 	ask := Ask{ID: askID, State: state}
-	if len(answer) > 0 {
-		ask.Answer = new(model.AskAnswer)
-		if err := json.Unmarshal(answer, ask.Answer); err != nil {
-			return Ask{}, fmt.Errorf("decode the answer of ask %s: %w", askID, err)
-		}
-	}
 	node, err := readNodeAnswer(nodeAnswer)
 	if err != nil {
 		return Ask{}, fmt.Errorf("read ask %s: %w", askID, err)

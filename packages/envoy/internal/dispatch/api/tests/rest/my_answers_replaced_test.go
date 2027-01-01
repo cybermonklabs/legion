@@ -68,14 +68,14 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		)
 		select count(*) over () as total, m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+askrows.ItemRoute+` as ref,
-		       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
+		       a.question, a.kind, a.row_state, a.node_answer, a.edited_at,
 		       i.key, i.title, ar.project_key, ar.slug, ar.name, a.person as waiting_on_person,
 		       i.project_key, `+refs.TopIssueOf("coalesce(a.issue_key, ar.issue_key)")+`,
 		       `+refs.ScopeColumn("ask", "a.id", "$4")+`,
 		       case when m.reply_id is not null then `+refs.ScopeColumn("comment", "m.reply_id", "$4")+` end
 		from mine m
 		join `+askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Question, askrows.Kind, askrows.EditedAt,
-		askrows.RowState, askrows.RowAnswer, askrows.NodeAnswer, askrows.Person)+` a on a.id = m.ask_id::uuid
+		askrows.RowState, askrows.NodeAnswer, askrows.Person)+` a on a.id = m.ask_id::uuid
 		left join issues i on i.key = a.issue_key
 		left join artifacts ar on ar.id = a.artifact_id
 		where true `+where+`
@@ -90,13 +90,13 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 	tokens := map[int]string{}
 	var row displaymodel.MyAnswerRow
 	var total int
-	var answer, act, deletedBy, askAnswer, nodeAnswer []byte
+	var answer, act, deletedBy, nodeAnswer []byte
 	var state string
 	var replyID, body, issueKey, issueTitle, project, slug, name, person, issueProject, root, scope, replyScope *string
 	var replyEditedAt, deletedAt, editedAt *time.Time
 	if _, err := pgx.ForEachRow(rows, []any{
 		&total, &row.At, &row.Kind, &row.AskID, &answer, &replyID, &body, &row.EventID, &replyEditedAt, &deletedAt, &deletedBy, &act,
-		&row.Ref, &row.Question, &row.AskKind, &state, &askAnswer, &nodeAnswer, &editedAt,
+		&row.Ref, &row.Question, &row.AskKind, &state, &nodeAnswer, &editedAt,
 		&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 	}, func() error {
 		listed := displaymodel.MyAnswerRow{MyAnswerItem: row.MyAnswerItem}
@@ -107,7 +107,7 @@ func replacedMyAnswers(t *testing.T, served *api.ServerForTest, login, query str
 		} else {
 			listed.Owner.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
-		ask, err := asks.ReadAnswer(row.AskID, state, askAnswer, nodeAnswer)
+		ask, err := asks.ReadAnswer(row.AskID, state, nodeAnswer)
 		if err != nil {
 			return err
 		}
