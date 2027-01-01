@@ -216,12 +216,11 @@ func (p *Provider) entryPerson(machine string) string {
 }
 
 // PanePerson answers the person the exchange entry of the machine identity machine names now,
-// whom its panes trade for, or "" for the actor pilot and a machine whose entry, if any, is no
-// pane registrar's (paneEntry). The pane-session route asks the hold about this person before a
-// registration (api's registerPaneSession).
+// whom its panes trade for, or "" when the entry does not permit pane registration (paneEntry).
+// The pane-session route checks the person's hold before it registers a pane (api's registerPaneSession).
 func (p *Provider) PanePerson(machine string) string {
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
+	if !paneEntry(listing, listed) {
 		return ""
 	}
 	return listing.Person
