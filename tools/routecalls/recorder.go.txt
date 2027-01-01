@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -19,15 +20,30 @@ import (
 
 var heldV2Answers func(w http.ResponseWriter, r *http.Request, route core.ApiRoute) (http.ResponseWriter, func())
 
-var recording sync.Mutex
+type recordedKey struct{}
 
-func record(r *http.Request) {
+var requests = sync.OnceValue(func() *os.File {
 	folder := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if folder == "" {
-		return
+		return nil
 	}
+	out, err := os.OpenFile(filepath.Join(folder, "requests.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		panic(err)
+	}
+	return out
+})
+
+// record writes down a request once, where it reaches its first route: a route that picks a case asks
+// each case with a copy of the request, and the copies share one body.
+func record(r *http.Request) *http.Request {
+	out := requests()
+	if out == nil || r.Context().Value(recordedKey{}) != nil {
+		return r
+	}
+	r = r.WithContext(context.WithValue(r.Context(), recordedKey{}, true))
 	var body []byte
-	if r.ContentLength > 0 {
+	if r.ContentLength > 0 && r.Header.Get("Expect") == "" {
 		body, _ = io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(body))
 	}
@@ -41,24 +57,16 @@ func record(r *http.Request) {
 		}
 	}
 	line, _ := json.Marshal(map[string]any{"test": test, "method": r.Method, "url": r.URL.String(), "head": r.Header, "body": string(body)})
-	recording.Lock()
-	defer recording.Unlock()
-	out, err := os.OpenFile(filepath.Join(folder, "requests.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		panic(err)
-	}
 	if _, err := out.Write(append(line, '\n')); err != nil {
 		panic(err)
 	}
-	if err := out.Close(); err != nil {
-		panic(err)
-	}
+	return r
 }
 
 func withHeldAnswers(route core.ApiRoute, mounted http.HandlerFunc) http.HandlerFunc {
 	hold := heldV2Answers
 	return func(w http.ResponseWriter, r *http.Request) {
-		record(r)
+		r = record(r)
 		if hold == nil || route.Version != core.ApiV2 {
 			mounted(w, r)
 			return

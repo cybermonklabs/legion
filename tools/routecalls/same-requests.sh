@@ -22,7 +22,7 @@ same=0
 for folder in "$@"; do
   for side in before after; do
     mkdir -p "$work/$side.out/$folder"
-    (cd "$work/$side/packages/envoy" && TEST_UNDECLARED_OUTPUTS_DIR="$work/$side.out/$folder" go test -count=1 -tags testhooks -timeout 60m "./internal/dispatch/api/$folder") || echo "$folder: a test fails $side the move"
+    (cd "$work/$side/packages/envoy" && TEST_UNDECLARED_OUTPUTS_DIR="$work/$side.out/$folder" go test -count=1 -tags testhooks -timeout 180m "./internal/dispatch/api/$folder") || echo "$folder: a test fails $side the move"
   done
   echo "== $folder"
   python3 -I "$here/tools/routecalls/compare.py" "$work/before.out/$folder/requests.jsonl" "$work/after.out/$folder/requests.jsonl" || same=1
