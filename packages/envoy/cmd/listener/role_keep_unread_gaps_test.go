@@ -1091,3 +1091,123 @@ func TestAClaimAsksOnceForWhatNoWalkHasReadBehindItsUnreadRecord(t *testing.T) {
 
 	s.requireLines(t, "with more messages behind the last walk than a drain reads", keptCursorGapLine, 1)
 }
+
+func TestAStandbyThatWalkedUnderAFormerLeaderSaysWhatLiesInAGap(t *testing.T) {
+	t.Parallel()
+	b := newBlockedLanes(t, takesAll)
+	b.keepAroundABlock(t)
+	b.hold(t, blockedFirst, blockedSecond, blockedNone)
+	b.reads.Block(b.block)
+	sweepAgain(t, b.cfg, newKeptRoleSweep())
+	standby := b.cfg
+	standby.roleKeepDrains = newRoleKeepGuards()
+	finishKeptWalk(t, standby)
+	if noted := standby.roleKeepDrains.walks.unreadStretches(); len(noted) != 1 {
+		t.Fatalf("the standby's walk noted %+v, want the one block", noted)
+	}
+	leadAnew(standby, newKeptRoleSweep())
+	b.reads.Heal()
+	startWalksThatOnlyClaimsWake(t, standby)
+	lane := keptLane{role: blockedFirst}
+
+	testwait.Eventually(t, "the standby to say what lies in the gap under the next leader", func() bool {
+		head, err := readKeptLaneHead(testwait.Context(t), standby.client, lane)
+		if err != nil {
+			t.Fatal(err)
+		}
+		look, found := keptLook{cfg: standby, lane: lane, cursor: head.cursor, last: head.last}, 0
+		for after := uint64(0); ; found++ {
+			stored, err := look.next(testwait.Context(t), after)
+			if err != nil {
+				return !look.unread && found == 1
+			}
+			after = stored.Sequence
+		}
+	})
+}
+
+func TestAListenerRemembersWhatItHandedOverOnlyWhileItSweeps(t *testing.T) {
+	t.Parallel()
+	const role = "handed-memory"
+	b := newBlockedLanes(t, takesAll)
+	walks := &b.cfg.roleKeepDrains.walks
+	keepUnended(t, b.direct, "handed-memory-other")
+	b.keep(t, role, "without-the-sweep")
+	b.hold(t, role)
+	b.drain(t, role)
+	if len(walks.known.former) != 0 || len(walks.known.owed) != 0 {
+		t.Errorf("without the sweep the listener remembers %+v and %+v of what it handed over, want nothing", walks.known.former, walks.known.owed)
+	}
+
+	walks.startTerm()
+	b.keep(t, role, "with-the-sweep")
+	handed := streamLastSeq(t, b.direct)
+	b.drain(t, role)
+	b.reads.Damage(bus.KeptRoleSubject(role), handed)
+	keepUnended(t, b.direct, "handed-memory-other")
+	sweep := newKeptRoleSweep()
+	for range 3 {
+		sweepAgain(t, b.cfg, sweep)
+	}
+	b.requireMissing(t, "with a message that only its hand-over read", role)
+}
+
+func TestAFarClaimSearchesNothingBeforeTheSweepsWalk(t *testing.T) {
+	t.Parallel()
+	const role = "far-healthy"
+	b := newBlockedLanes(t, takesAll)
+	keepEnded(t, b.direct, role, 0)
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-before", 10)
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, b.cfg, sweep)
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-swept", 1)
+	sweepAgain(t, b.cfg, sweep)
+	parts := b.cfg.roleKeepDrains.walks.view(keptLane{role: role}, 0).parts
+	if len(parts) != 1 || parts[0].began < 20 {
+		t.Fatalf("the sweep left the walks %+v, want one that began behind the twenty messages before it", parts)
+	}
+	keepEndedOnOtherRoles(t, b.direct, "far-healthy-behind", 5)
+	far := b.keep(t, role, "far")
+	b.hold(t, role)
+	cfg := b.cfg
+	cfg.keptSearchMax = 1
+	var before, behind atomic.Int64
+	b.reads.Before(func(read bustest.StoredRead) {
+		switch {
+		case read.Kind != bustest.NextRead || read.Subject != bus.KeptFilter():
+		case read.Seq < parts[0].began:
+			before.Add(1)
+		default:
+			behind.Add(1)
+		}
+	})
+	startWalksThatOnlyClaimsWake(t, cfg)
+
+	if err := drainKeptRole(testwait.Context(t), cfg, role, cfg.now); err != nil {
+		t.Fatalf("the far claim's drain ended with %v", err)
+	}
+
+	b.requireHanded(t, "far behind the sweep's walk", role, far)
+	if before.Load() != 0 || behind.Load() == 0 {
+		t.Errorf("the far claim took %d searches before the start of the sweep's walk and %d behind it, want none before it", before.Load(), behind.Load())
+	}
+}
+
+func TestOneWarningTellsThatTheStreamGivesNoCount(t *testing.T) {
+	t.Parallel()
+	b := newBlockedLanes(t, takesAll)
+	keepUnended(t, b.direct, "uncounted")
+	sweep := newKeptRoleSweep()
+	warned := func() int {
+		return len(linesIn(b.lane.harness.logs.String(), "listener kept role sweep got no count of the stream's kept messages", map[string]any{"level": "WARN"}))
+	}
+	for i, refused := range []bool{true, true, false, true} {
+		if refused {
+			b.countFails.Store(1)
+		}
+		sweepAgain(t, b.cfg, sweep)
+		if want := []int{1, 1, 1, 2}[i]; warned() != want {
+			t.Errorf("after sweep %d, its count refused: %t, the listener has written %d warnings, want %d", i+1, refused, warned(), want)
+		}
+	}
+}

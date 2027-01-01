@@ -88,21 +88,23 @@ func (w *keptCopyWalk) endStands(ctx context.Context, client *bus.Client) bool {
 }
 
 type keptWalks struct {
-	mu      sync.Mutex
-	asked   chan struct{}
-	wanted  uint64
-	serving uint64
-	walks   []*keptCopyWalk
-	failed  bool
-	news    map[string]chan struct{}
-	unbegun bus.StreamLeader
-	rests   time.Time
-	term    *keptSweepTerm
+	mu          sync.Mutex
+	asked       chan struct{}
+	wanted      uint64
+	wantedWhole uint64
+	serving     uint64
+	walks       []*keptCopyWalk
+	failed      bool
+	news        map[string]chan struct{}
+	unbegun     bus.StreamLeader
+	rests       time.Time
+	term        *keptSweepTerm
 
-	led      keptUnderLeader
-	known    keptOnStream
-	notes    int
-	reopened bool
+	led       keptUnderLeader
+	known     keptOnStream
+	notes     int
+	reopened  bool
+	uncounted bool
 }
 
 type keptSweepTerm struct {
@@ -208,12 +210,16 @@ func (w *keptWalks) ask(awaited *keptWalkAwaited) {
 	if awaited.from == 0 || w.serving != 0 && w.serving <= awaited.from {
 		return
 	}
-	w.wantLocked(awaited.from)
+	w.wantLocked(awaited.from, awaited.whole)
 }
 
-func (w *keptWalks) wantLocked(from uint64) {
-	if w.wanted == 0 || from < w.wanted {
-		w.wanted = from
+func (w *keptWalks) wantLocked(from uint64, whole bool) {
+	wanted := &w.wanted
+	if whole {
+		wanted = &w.wantedWhole
+	}
+	if *wanted == 0 || from < *wanted {
+		*wanted = from
 	}
 	w.wake()
 }
@@ -221,22 +227,29 @@ func (w *keptWalks) wantLocked(from uint64) {
 func (w *keptWalks) askWaits(clk clock.Clock) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return w.wanted != 0 && !clk.Now().Before(w.rests)
+	return (w.wanted != 0 || w.wantedWhole != 0) && !clk.Now().Before(w.rests)
 }
 
-func (w *keptWalks) takeAsk() (from, below uint64) {
+func (w *keptWalks) takeAsk() (from, below uint64, whole bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	from, below, w.wanted = w.wanted, w.serving, 0
+	wanted := &w.wanted
+	if whole = w.wantedWhole != 0; whole {
+		wanted = &w.wantedWhole
+	}
+	from, below, *wanted = *wanted, w.serving, 0
 	if from == 0 || below != 0 && below <= from {
-		return 0, 0
+		return 0, 0, false
 	}
 	select {
 	case <-w.asked:
 	default:
 	}
+	if w.wanted != 0 {
+		w.wake()
+	}
 	w.serving = from
-	return from, below
+	return from, below, whole
 }
 
 func (w *keptWalks) ends(leader bus.StreamLeader) []bus.KeptPosition {
@@ -271,7 +284,7 @@ func (w *keptWalks) begin(from uint64, end bus.KeptPosition, leader bus.StreamLe
 	return walk
 }
 
-func (w *keptWalks) beginForClaims(from, below, first uint64, end bus.KeptPosition, left []bus.KeptPosition, leader bus.StreamLeader) []*keptCopyWalk {
+func (w *keptWalks) beginForClaims(from, below, first uint64, whole bool, end bus.KeptPosition, left []bus.KeptPosition, leader bus.StreamLeader) []*keptCopyWalk {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.walks = slices.DeleteFunc(w.walks, func(walk *keptCopyWalk) bool {
@@ -295,13 +308,19 @@ func (w *keptWalks) beginForClaims(from, below, first uint64, end bus.KeptPositi
 			stretches = append(stretches, &keptCopyWalk{began: from, from: from, through: from - 1, until: until, end: end, leader: leader, running: true})
 		}
 	}
+	starts := func(walk *keptCopyWalk) uint64 {
+		if whole {
+			return walk.began
+		}
+		return walk.from
+	}
 	next := from
-	for _, walk := range slices.SortedStableFunc(slices.Values(w.walks), func(a, b *keptCopyWalk) int { return cmp.Compare(a.began, b.began) }) {
+	for _, walk := range slices.SortedStableFunc(slices.Values(w.walks), func(a, b *keptCopyWalk) int { return cmp.Compare(starts(a), starts(b)) }) {
 		if walk.through < next {
 			continue
 		}
-		if walk.began > next {
-			stretch(next, min(walk.began-1, through))
+		if starts(walk) > next {
+			stretch(next, min(starts(walk)-1, through))
 		}
 		next = walk.through + 1
 	}
@@ -379,14 +398,14 @@ func (w *keptWalks) served(stretches []*keptCopyWalk, below uint64) {
 	w.tellLocked()
 }
 
-func (w *keptWalks) unserved(stretches []*keptCopyWalk, below uint64, again bool) {
+func (w *keptWalks) unserved(stretches []*keptCopyWalk, below uint64, whole, again bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.stopLocked(stretches)
 	from := w.serving
 	w.serving = below
 	if again {
-		w.wantLocked(from)
+		w.wantLocked(from, whole)
 		return
 	}
 	w.failed = true
@@ -485,6 +504,7 @@ func (v keptWalkView) reach(cfg listenerDeliveryHandlerConfig, start uint64) uin
 type keptWalkAwaited struct {
 	news   <-chan struct{}
 	from   uint64
+	whole  bool
 	unread *bus.KeptGap
 }
 
@@ -636,11 +656,22 @@ func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, walk
 	return nil
 }
 
+func (w *keptWalks) goesUncounted(refused bool) (since bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	since, w.uncounted = refused && !w.uncounted, refused
+	return since
+}
+
 func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep *keptRoleSweep) (walk *keptCopyWalk, walked bool) {
 	walks := &cfg.roleKeepDrains.walks
 	pause := keptWalkRestartPause
 	defer func() { walks.rest(cfg.clk(), pause) }()
 	count, countErr := cfg.client.CountKept(ctx)
+	if ctx.Err() == nil && walks.goesUncounted(countErr != nil) {
+		cfg.logger.LogEvent(slog.LevelWarn, "listener kept role sweep got no count of the stream's kept messages, so it tells of no missing one until a later sweep gets it",
+			slog.String("error", countErr.Error()))
+	}
 	end, leader, endErr := keptWalkEnd(ctx, cfg)
 	began := leader
 	if endErr != nil {
@@ -693,11 +724,11 @@ func walkKeptRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sweep
 
 func walkForClaims(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	walks := &cfg.roleKeepDrains.walks
-	from, below := walks.takeAsk()
+	from, below, whole := walks.takeAsk()
 	if from == 0 {
 		return
 	}
-	stretches, leader, err := stretchesForClaims(ctx, cfg, from, below)
+	stretches, leader, err := stretchesForClaims(ctx, cfg, from, below, whole)
 	found := false
 	for _, stretch := range stretches {
 		if err = walkKeptCopies(ctx, cfg, stretch, stretch.from); err != nil {
@@ -722,11 +753,11 @@ func walkForClaims(ctx context.Context, cfg listenerDeliveryHandlerConfig) {
 	if again && found {
 		pause = 0
 	}
-	walks.unserved(stretches, below, again)
+	walks.unserved(stretches, below, whole, again)
 	walks.rest(cfg.clk(), pause)
 }
 
-func stretchesForClaims(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, below uint64) ([]*keptCopyWalk, bus.StreamLeader, error) {
+func stretchesForClaims(ctx context.Context, cfg listenerDeliveryHandlerConfig, from, below uint64, whole bool) ([]*keptCopyWalk, bus.StreamLeader, error) {
 	walks := &cfg.roleKeepDrains.walks
 	end, leader, err := keptWalkEnd(ctx, cfg)
 	if err != nil {
@@ -751,7 +782,7 @@ func stretchesForClaims(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			end = held
 		}
 	}
-	return walks.beginForClaims(from, below, first, end, left, leader), leader, nil
+	return walks.beginForClaims(from, below, first, whole, end, left, leader), leader, nil
 }
 
 func streamLeaderNow(ctx context.Context, cfg listenerDeliveryHandlerConfig) (bus.StreamLeader, error) {

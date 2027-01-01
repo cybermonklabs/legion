@@ -2041,6 +2041,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A cursor names four gaps at most; the lane stops before a fifth part, and one ERROR line and one count for each listener and leader say so.
   A forward behind the gap that got no answer is settled before the gap's messages, since the cursor holds one claim outside its gaps; with no holder that holds back the expiry notices of the gap for an hour at most.
   Dispatch's outbox goes by the cursor's `Kept` alone, so once a gap can be read again a new event can go out ahead of its messages until the lane's next drain.
+  On a listener that has walked nothing, such as a standby, the first event that comes through the role service can go ahead of a gap that can be read again.
   A listener whose write of a gap got no answer writes the ERROR line and the count at its next drain or sweep of the lane that can read the cursor.
   Where it stops first, its log holds only the WARN line of its walk, which names the unread part and the server, but neither the role nor a count.
   The listener knows its own write by the first record after the one that the write expected, since another listener can have written since.
@@ -2065,6 +2066,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While a part is noted, a damaged message that waited when the listener last read it is known by its number, so it is told of by itself, as without a part.
   One that the listener had not read before, as after its restart, counts as one of the part where its lane's newest message lies in or behind the part, and the gap's ERROR line is then the one that tells of it.
   Where the lane's cursor lies behind the part already, no gap is written, so neither the role nor the sender hears of a message that the listener had not read until another server leads or this one gets a new disk; the WARN line on the part says so.
+  A lane that one sweep found short stays noted over a change of the leader: a message of it that the listener then reads for the first time, and that the cursor is done with, is told of by its number, since the drain passed it.
+  One that another listener handed over under the new leader before this one's sweep is told of too.
+  A damaged message that is the last of its lane, and that the same leader can read again, waits for the role's next claim or message, or for a change of the leader.
+  Where the stream gives no count, as above 100,000 subjects, no missing message is told of, and one WARN line for each such change says so.
+  A listener keeps the numbers of what it handed over only while it sweeps, since only a sweep asks for them and only a sweep clears them.
 
 - A per-session form, the subject a publisher stores a copy for one session on (Dispatch's `notifications.dispatch.agent.<project>.<sid>`, the merge-state copy, the broker's wake `notifications.envoy.brokerwake.<sid>` and Envoy's notice `notifications.envoy.notice.<project>.<sid>`), reaches only the session it names, as that session's own subject: its consumer filters on it with no follow, the durable path routes it by its subject, and a successor's hand-over carries it.
   The listener writes two of these forms for others: Dispatch's, for a send that names its event's `project`, and the merge state's, where `ENVOY_GITHUB_MERGE_STATE_FORM` is on.
