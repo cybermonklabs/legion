@@ -161,6 +161,9 @@ func (c *Client) keptKind(ctx context.Context, person string, cause error) (stri
 	default:
 		kept = keptLabel(member.Kind)
 	}
+	if kept == keptUnreadable {
+		cause = fmt.Errorf("%w: %w", ErrKeptUnread, cause)
+	}
 	if kept != keptRestricted && !Unanswered(cause) {
 		return "", cause
 	}
@@ -188,7 +191,7 @@ func keptLabel(kind string) string {
 	switch kind {
 	case MemberFull, MemberRestricted:
 		return kind
-	case MemberNone, "":
+	case MemberNone:
 		return keptNone
 	}
 	return keptUnreadable
@@ -264,7 +267,7 @@ func (c *Client) AwaitKept(ctx context.Context) error {
 }
 
 func (c *Client) storePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) {
-	if err := c.writePerson(ctx, person, answer, write); err != nil && !errors.Is(err, accesscount.ErrMoved) {
+	if err := unstored(c.writePerson(ctx, person, answer, write), answer.counts); err != nil && !errors.Is(err, accesscount.ErrMoved) {
 		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
 	}
 }
@@ -411,7 +414,7 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 		write = ctx
 	}
 	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
-	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts)
+	err := unstored(c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts), counts)
 	cancel()
 	if errors.Is(err, accesscount.ErrMoved) {
 		// The unkept notes are for an answer that still counts and could not be stored.
