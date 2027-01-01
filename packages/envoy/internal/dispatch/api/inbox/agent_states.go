@@ -60,9 +60,6 @@ func agentStatesQuery(viewer, listed string) string {
 		conversation = ` and ` + access.ConversationClauseAmongAsked("root", viewer)
 		reply = ` and ` + inboxsql.ReplyRead("unread", "unread.session_id", viewer)
 	}
-	firstPosts := func(unread string) string {
-		return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(select root_id from ` + unread + `))`
-	}
 	counted := func(unread, firstPost string) string {
 		return `select session_id from ` + unread + ` unread
 		where (root_id in (select id from ` + firstPost + ` root where ` + agentRoot + conversation + `)) is true` + reply
@@ -106,7 +103,7 @@ func agentStatesQuery(viewer, listed string) string {
 				where `+agentRoot+` and root.direct_session_id = any(array(
 					select session_id from written_to where session_id not in (select session_id from marked)))))`) + `
 	),
-	first_post_without_mark as materialized (` + firstPosts("unread_without_mark") + `),` + asked + `
+	first_post_without_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_without_mark`) + `),` + asked + `
 	counted_without_mark as materialized (
 		` + counted("unread_without_mark", "first_post_without_mark") + `
 	),
@@ -133,7 +130,7 @@ func agentStatesQuery(viewer, listed string) string {
 				offset 0) reply
 			where page.written_to and page.at is not null`) + `
 	),
-	first_post_after_mark as materialized (` + firstPosts("unread_after_mark") + `),
+	first_post_after_mark as materialized (` + access.FirstPostsSQL(`select root_id from unread_after_mark`) + `),
 	counted_after_mark as materialized (
 		` + counted("unread_after_mark", "first_post_after_mark") + `
 	)

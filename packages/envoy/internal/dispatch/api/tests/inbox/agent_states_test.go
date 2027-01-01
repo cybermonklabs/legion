@@ -60,9 +60,9 @@ func TestUnreadRepliesAreReadFromThePersonsMarkOn(t *testing.T) {
 }
 
 // TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses: both reads ask once who sees all their agents, and answer what
-// access.ConversationClause and access.PostClause pass one by one. The conversations are with each agent, begun in the person's
-// name by the person, by each agent and by two that nobody wrote to, and answered by each agent. An agent began others under its
-// own name, with each agent acting for it.
+// access.ConversationClause and access.PostClause pass one by one. Only an agent that began a conversation with an agent with a
+// mark is judged by itself. The conversations are with each agent, begun in the person's name by the person, by each agent and by
+// two that nobody wrote to, and answered by each agent. An agent began others under its own name, with each agent acting for it.
 func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
@@ -113,10 +113,10 @@ func TestTheMarksOfMessagesAndAgentsAreThoseThatTheAccessRulePasses(t *testing.T
 			t.Fatalf("%s reads the marks of messages by no statement that asks who sees them", who)
 		}
 		viewer := sent[len(sent)-1].Args[3]
-		judged := passed(viewer, `id::text`, `comments root where reply_to is null and `+access.ConversationClause("root", "$1"))
+		judged := passed(viewer, `id::text`, `comments root where `+access.ConversationClause("root", "$1"))
 		if among := passed(viewer, `id::text`, `(with `+access.AskedSessions(`select unnest('{public,private}'::text[])`, "$1")+`
-				select id from comments root where reply_to is null and `+access.ConversationClauseAmongAsked("root", "$1")+`) among`); !slices.Equal(among, judged) {
-			t.Errorf("for %s, ConversationClauseAmongAsked passes %d first posts, and ConversationClause passes %d", who, len(among), len(judged))
+				select id from comments root where `+access.ConversationClauseAmongAsked("root", "$1")+`) among`); !slices.Equal(among, judged) {
+			t.Errorf("for %s, ConversationClauseAmongAsked passes %d posts, and ConversationClause passes %d", who, len(among), len(judged))
 		}
 		want := passed(viewer, `id::text`, `comments root where reply_to is null and author->>'kind' = 'user' and `+access.ConversationClause("root", "$1"))
 		if !slices.Equal(messages, want) {
