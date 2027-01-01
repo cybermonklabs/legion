@@ -674,12 +674,17 @@ func TestACommandThatReadsNothingHoldsNoCutConnectionOpen(t *testing.T) {
 
 // TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds: a tunnel joins the watch
 // before its dial, and a plain forward before it leaves, so the end of their grant reaches them while
-// the service has not answered: each is answered 407 GRANT_NOT_LIVE, as a new one is, and its dial is
-// given up. The same two of a grant that goes on are carried once their services answer.
+// the service has not answered: each is answered 407 GRANT_NOT_LIVE, as a new one is. The tunnel's dial
+// is given up. net/http completes the dial of a forward that no longer needs it, and nothing is sent on
+// it. The same two of a grant that goes on are carried once their services answer.
 func TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds(t *testing.T) {
 	r, watched, registry := newCarriedRig(t, testRules())
 	r.addGrant(sharedPlaceholder, sharedGrantID, sharedEnrollment, workerName, sharedValue)
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "the plain service answered") }))
+	var forwarded atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		forwarded.Add(1)
+		_, _ = io.WriteString(w, "the plain service answered")
+	}))
 	t.Cleanup(plain.Close)
 	r.addresses[plainHost] = []netip.Addr{netip.MustParseAddr("93.184.216.37")}
 	r.dialTo[net.JoinHostPort(plainHost, "80")] = plain.Listener.Addr().String()
@@ -737,8 +742,8 @@ func TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds(t *
 		if got.err != nil || got.answer.StatusCode != http.StatusProxyAuthRequired || got.answer.Header.Get(codeHeader) != codeGrantNotLive || got.answer.Header.Get("Proxy-Authenticate") == "" {
 			t.Fatalf("the %s of the ended grant was answered %+v (%v); want 407 %s, asking for a credential", what, got.answer, got.err, codeGrantNotLive)
 		}
-		testwait.Receive(t, "the dial of the "+what+" to be given up", givenUp)
 	}
+	testwait.Receive(t, "the dial of the tunnel to be given up", givenUp)
 	awaitCalls(t, registry, len(asks))
 	wantGrants(t, r, registry, sharedGrantID)
 	close(open)
@@ -746,6 +751,9 @@ func TestATunnelAndAForwardThatAreNotAnsweredYetAreRefusedOnceTheirGrantEnds(t *
 		if got := testwait.Receive(t, "the "+what+" of the grant that goes on to be answered", done); got.err != nil || got.answer.StatusCode != http.StatusOK {
 			t.Fatalf("the %s of the grant that goes on was answered %+v (%v); want 200", what, got.answer, got.err)
 		}
+	}
+	if n := forwarded.Load(); n != 1 {
+		t.Fatalf("the plain service got %d requests; want the one of the grant that goes on", n)
 	}
 }
 
