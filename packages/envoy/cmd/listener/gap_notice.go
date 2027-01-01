@@ -126,7 +126,7 @@ func (n *gapNotices) topicGapGoesWith(sessionID string, frame *relayFrame) {
 	if !account.topic {
 		return
 	}
-	account.topic, account.topicFrame = false, frame
+	account.topic, account.topicFrame = false, nil
 	n.setLocked(sessionID, account)
 }
 
