@@ -230,6 +230,9 @@ func TestAStepDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 }
 
 // A search at a past time is answered for a time after a VACUUM began, while the VACUUM still runs.
+// A transaction that wrote an event still holds the search back where its latest statement is a VACUUM
+// that PostgreSQL refused: what counts is that PostgreSQL shows a VACUUM of the session in progress,
+// and not the text of its statement.
 func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -269,9 +272,48 @@ func TestAVacuumDoesNotHoldBackASearchAtAPastTime(t *testing.T) {
 		}
 		return reach, ok && reach.After(start)
 	})
+
+	writer, err := connectForTest(t, ctx, s).Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var event int64
+	var began time.Time
+	if err := writer.QueryRow(ctx, `insert into events (type, actor, payload, notify, seq)
+		values ('session.updated', '{"kind":"session","id":"writer"}', '{}', false, 1) returning id, now()`).Scan(&event, &began); err != nil {
+		t.Fatal(err)
+	}
+	refused, err := writer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := refused.Exec(ctx, `vacuum slow_vacuum`); !ReadSQLState(err).Is(pgerrcode.ActiveSQLTransaction) {
+		t.Fatalf("a VACUUM in a transaction: %v, want %s", err, pgerrcode.ActiveSQLTransaction)
+	}
+	testwait.Eventually(t, "the database's clock to pass the writer's start and the margin", func() bool {
+		return databaseNow(t, s.Pool).After(began.Add(10 * s.TextVersionsReachMargin))
+	})
+	var text string
+	if err := s.Pool.QueryRow(ctx, `select query from pg_stat_activity where pid = $1`, writer.Conn().PgConn().PID()).Scan(&text); err != nil || text != `vacuum slow_vacuum` {
+		t.Fatalf("control: the writer's latest statement reads %q (%v), want the refused VACUUM", text, err)
+	}
+	if reach, ok, err := s.TextVersionsReach(ctx); err != nil || !ok || reach.After(began) {
+		t.Errorf("beside an open writer that began at %s and sent a VACUUM, the reach is %s (%v, %v), want a time no later than that start", began, reach, ok, err)
+	}
+
 	stop()
 	if err := testwait.Receive(t, "the VACUUM to stop", ended); err == nil {
 		t.Error("control: the VACUUM ended by itself, so the reach may have been read after it")
+	}
+	if err := refused.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var written bool
+	if err := s.Pool.QueryRow(ctx, `select exists (select from events where id = $1)`, event).Scan(&written); err != nil || !written {
+		t.Errorf("control: the writer's event stands: %t (%v), want it written after the refused VACUUM", written, err)
 	}
 }
 
