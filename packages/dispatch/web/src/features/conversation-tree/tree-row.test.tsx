@@ -5,6 +5,7 @@ import { type RenderResult, render, waitFor, within } from "@testing-library/rea
 import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
+import type { DisplayTree } from "../../api/types";
 import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { quotableSelection } from "../threads/quote-reply";
@@ -16,6 +17,7 @@ import {
   answered,
   askReadOf,
   IDS,
+  READER,
   sampleAsks,
   sampleNodes,
   treeNode,
@@ -36,7 +38,8 @@ function drawn(
   node: ConversationNode,
   wrap: (node: ReactNode) => ReactNode,
   field: string | ((container: HTMLElement) => string),
-  answering = false
+  answering = false,
+  menuOpen = false
 ): Promise<string> {
   const tree = assembleTree([node]);
   const row = tree.rows.get(rowIdOf("ask", node.id));
@@ -55,7 +58,7 @@ function drawn(
           depth={0}
           here={false}
           menuItems={[]}
-          menuOpen={false}
+          menuOpen={menuOpen}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={answering}
@@ -87,7 +90,8 @@ function drawnRow(
   nodes: ConversationNode[],
   id: string,
   selected = false,
-  mayWrite = false
+  mayWrite = false,
+  menuOpen = false
 ): RenderResult {
   const row = assembleTree(nodes).rows.get(id);
   if (row === undefined) throw new Error(`the tree holds no row ${id}`);
@@ -104,7 +108,7 @@ function drawnRow(
           hands={HANDS}
           here={false}
           menuItems={[]}
-          menuOpen={false}
+          menuOpen={menuOpen}
           issueKey="CORE-1"
           maySettle={false}
           mayWrite={mayWrite}
@@ -136,11 +140,15 @@ function kindWords(nodes: ConversationNode[], id: string): readonly [string, num
   }
 }
 
-function byLine(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Promise<string> {
+const menuHead = (): string => document.querySelector("[data-tree-menu-head]")?.textContent ?? "";
+
+function namedInMenu(author: typeof AGENT, wrap: (node: ReactNode) => ReactNode): Promise<string> {
   return drawn(
     treeNode({ author: [author], id: IDS.q1, kind: "ask", text: "Which order?" }),
     wrap,
-    '[data-tree-field="by"]'
+    menuHead,
+    false,
+    true
   );
 }
 
@@ -193,18 +201,18 @@ test("an option's description stands on its line after its label, and the option
   }
 });
 
-test("an agent is named by its session's title, and an agent with no title is called an agent, never by its id", async () => {
+test("an agent is named in a row's menu by its session's title, and an agent with no title is called an agent, never by its id", async () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
   const states = spyOn(api, "listAgentStates").mockResolvedValue([] as never);
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   try {
     const page = (node: ReactNode) => <NoTooltips>{node}</NoTooltips>;
-    const untitled = await byLine(AGENT, page);
+    const untitled = await namedInMenu(AGENT, page);
     expect(untitled).toContain("An agent");
     expect(untitled).not.toContain("session:");
-    const titled = await byLine({ ...AGENT, origin: { session_title: "Architect" } }, page);
+    const titled = await namedInMenu({ ...AGENT, origin: { session_title: "Architect" } }, page);
     expect(titled).toContain("Architect");
-    const bare = await byLine(AGENT, (node) => node);
+    const bare = await namedInMenu(AGENT, (node) => node);
     expect(bare).toContain("session:");
   } finally {
     agents.mockRestore();
@@ -290,23 +298,123 @@ test("a question whose resolution is null stands open, and a resolution whose pa
   }
 });
 
-test("an answer whose author has the wrong shape shows its time and words and no name", async () => {
+function paragraphTree(text: string): DisplayTree {
+  return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
+}
+
+test("a chosen label and a closing reason are drawn from the trees that the answer brought, a part of a wrong shape beside them too", async () => {
+  const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
+  const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
+  const drawn = async (parts: unknown, id: string, selector: string) => {
+    const view = drawnRow([{ ...question, ...(parts as object) } as ConversationNode], id);
+    try {
+      await waitFor(() =>
+        expect(view.container.querySelector(selector)?.textContent).toContain("the tree")
+      );
+      return view.container.querySelector(selector)?.textContent;
+    } finally {
+      view.unmount();
+    }
+  };
+  const id = rowIdOf("ask", IDS.q2);
+  try {
+    for (const by of [{ id: "alice", kind: "user" }, null]) {
+      const at = "2026-12-20T11:00:00Z";
+      const answer = {
+        at,
+        by,
+        first_at: at,
+        selected: ["one", "two"],
+        selected_trees: [paragraphTree("One of the tree"), paragraphTree("two of the tree")],
+        text: null,
+      };
+      expect(await drawn({ answer }, answerRowId(id), "[data-tree-answer-line]")).toBe(
+        "One of the tree, two of the tree"
+      );
+      const resolution = {
+        at,
+        by,
+        kind: "resolved",
+        reason: "why",
+        reason_tree: paragraphTree("Why, in the tree"),
+      };
+      expect(await drawn({ resolution }, id, "[data-tree-reason]")).toBe("Why, in the tree");
+    }
+  } finally {
+    asks.mockRestore();
+  }
+});
+
+test("an answer whose author has the wrong shape draws its words, and its menu's head its time and no name", async () => {
   const question = treeNode({ id: IDS.q2, kind: "ask", text: "Which order?" });
   const node = {
     ...question,
     answer: { at: "2026-12-20T11:00:00Z", by: null, selected: [], text: "Oldest first." },
   } as unknown as ConversationNode;
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  const view = drawnRow([node], answerRowId(rowIdOf("ask", IDS.q2)));
+  const view = drawnRow([node], answerRowId(rowIdOf("ask", IDS.q2)), false, false, true);
   try {
-    const by = view.container.querySelector('[data-tree-field="by"]');
-    expect(by?.querySelector("time")).not.toBeNull();
-    expect(by?.textContent).not.toContain("·");
-    expect(by?.textContent?.trim()).toBe(by?.querySelector("time")?.textContent?.trim());
+    const head = document.querySelector("[data-tree-menu-head]");
+    const time = head?.querySelector("time")?.textContent ?? "";
+    expect(time).not.toBe("");
+    expect(head?.textContent).toBe(`${TREE_WORDS.kinds.answer} · ${time}`);
+    expect(view.container.querySelector("[data-tree-fields]")?.textContent).toBe("");
     await waitFor(() => expect(view.container.textContent).toContain("Oldest first."));
   } finally {
     view.unmount();
     asks.mockRestore();
+  }
+});
+
+test("no row draws a name or a time under its words, whoever wrote it; its menu's head says who wrote it and when, and who removed it and when", async () => {
+  const bob = { id: "bob", kind: "user" } as const;
+  const own = treeNode({ author: [READER], id: "c-own", kind: "comment", text: "My thought." });
+  const theirs = treeNode({
+    author: [bob],
+    id: "c-theirs",
+    kind: "comment",
+    text: "Their thought.",
+  });
+  const removed = treeNode({
+    author: [bob],
+    deleted_at: "2026-12-20T12:00:00Z",
+    deleted_by: READER,
+    id: "c-removed",
+    kind: "comment",
+    state: "deleted",
+    text: "A thought taken back.",
+  });
+  for (const [node, writer, under] of [
+    [own, READER.id, ""],
+    [theirs, bob.id, ""],
+    [removed, bob.id, TREE_WORDS.states.deleted],
+  ] as const) {
+    const view = drawnRow([node], rowIdOf("comment", node.id), false, true, true);
+    try {
+      expect(view.container.querySelector("[data-tree-fields]")?.textContent, node.id).toBe(under);
+      expect(
+        view.container.querySelectorAll("time"),
+        `${node.id}: no time on the row`
+      ).toHaveLength(0);
+      expect(view.container.textContent, `${node.id}: no name on the row`).not.toContain(writer);
+      const head = document.querySelector("[data-tree-menu-head]");
+      const [written, ending] = [...(head?.querySelectorAll("time") ?? [])].map(
+        (time) => time.textContent ?? ""
+      );
+      expect(written, `${node.id}: the head says when it was written`).not.toBe("");
+      expect(head?.firstChild?.textContent, node.id).toBe(TREE_WORDS.kinds.post);
+      expect(head?.textContent, node.id).toStartWith(
+        `${TREE_WORDS.kinds.post} · ${writer} · ${written}`
+      );
+      const ended = head?.querySelector("[data-tree-menu-ending]")?.textContent;
+      expect(ended, node.id).toBe(
+        node === removed
+          ? `${TREE_WORDS.states.deleted} ${TREE_WORDS.by} ${READER.id} · ${ending}`
+          : undefined
+      );
+    } finally {
+      view.unmount();
+    }
   }
 });
 

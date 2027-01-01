@@ -4,7 +4,7 @@
 # must fail: TestEachReaderAccountReadsItsStoreAccountOnly/mailboxes
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -419,9 +419,7 @@
+@@ -418,9 +418,7 @@
  			if account == JetStreamAccount {
  				reads = append(reads, stepDowns...)
  			}
@@ -13,5 +13,5 @@
 -			}
 +			_ = reads
  		}
- 		for _, service := range in.ContextSourceServices {
- 			b.serviceAs(holder(contextStream), JetStreamAccount, service.Subject, service.alias(), service.Response)
+ 	}
+ 	if b.err != nil {

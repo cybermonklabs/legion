@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	apidisplaymodel "github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -133,14 +134,72 @@ var ScanBM25ReadForTest = scanBM25Read
 
 var ScanKeywordListForTest = scanKeywordList
 
-const SearchEngineReadingForTest = searchEngineReadingSQL
+var KeywordListArgumentsForTest = keywordListArguments
 
-var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead, parameters SearchParameters) core.SearchKeywordLists {
-	return Of(s).searchKeywordLists(ctx, read, parameters)
+const SearchConditionMetShareForTest = searchConditionMetShare
+
+func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	return searchConditionScan, statement, arguments
 }
 
-func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths core.SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.Depths(), core.SearchQueryParts{Words: true, Conditions: true}, true)
+func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }
+
+const SearchEngineReadingForTest = searchEngineReadingSQL
+
+var ServerSearchKeywordListsForTest = func(s *core.Server, ctx apicontext.Context, read apistore.SearchRead) SearchKeywordLists {
+	return Of(s).searchKeywordLists(ctx, read)
+}
+
+type SearchKeywordListsForTest = SearchKeywordLists
+
+const (
+	SearchKindListsForTest          = SearchKindLists
+	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
+	SearchOneKeywordListForTest     = SearchOneKeywordList
+)
+
+type SearchKeywordListDepthsForTest struct {
+	Rows, Scan, KindRows, KindScan int
+	Again                          bool
+}
+
+func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
+	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
+}
+
+var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
+
+var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
+
+const SearchKeywordListLengthsForTest = searchKeywordListLengths
+
+var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
+
+const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
+
+const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
+
+const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
+
+var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
+
+const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
+
+const SearchStepSecondConnForTest = SearchStepSecondConn
+
+const SearchStepWordsReadForTest = SearchStepWordsRead
+
+var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
+
+func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true})
+}
+
+func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
+	read := depths.Depths()
+	read.Looked = searchConditionListed
+	return read
 }
 
 var SearchKeywordListScoreForTest = searchKeywordListScore
@@ -151,13 +210,13 @@ var SearchKeywordListOwnProbesForTest = searchKeywordListOwnProbes
 
 var SearchKeywordListExactForTest = searchKeywordListExact
 
-var SearchKeywordListUnseenForTest = core.SearchKeywordListUnseen(searchBM25ProbeName)
+var SearchKeywordListUnseenForTest = SearchKeywordListUnseen(searchBM25ProbeName)
 
 const (
 	SearchKeywordListScanForTest = searchKeywordListScan
 )
 
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists core.SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
+func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists SearchKeywordLists) (reads, keywordPages, meaningPages []string) {
 	set := SearchParameters{Kinds: kinds, missingIndexes: missing, builtin: builtin, lists: lists}.statements()
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
@@ -470,7 +529,7 @@ func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm2
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
 
-var SearchStatementsByKindsForTest = &searchStatementsByKinds[core.SearchKindLists]
+var SearchStatementsByKindsForTest = &searchStatementsByKinds[SearchKindLists]
 
 type SearchStatementsForTest = searchStatements
 
@@ -495,6 +554,10 @@ func SearchStatementsMeaningSeveralJoinedUntilForTest(v *searchStatements) strin
 var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
+
+const SearchAsOfDocumentWordsForTest = searchAsOfDocumentWords
+
+const SearchAsOfPriceOfWordsForTest = searchAsOfPriceOfWords
 
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
@@ -524,16 +587,24 @@ const SearchStepStatementForTest = searchStepStatement
 
 const SearchTimeoutFallbackBudgetForTest = SearchTimeoutFallbackBudget
 
-const SearchStepAsksAtCutForTest = searchStepAsksAtCut
-
 const SearchStepDisplayForTest = searchStepDisplay
+
+func LeaveOutAsksAtTheCutForTest(ctx context.Context, pool *store.Pool, results []displaymodel.SearchResult, asks []string, trees bool) error {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut || len(asks) == 0 {
+		return nil
+	}
+	batch := &pgx.Batch{}
+	read := queueAsksAtTheCut(batch, asks, cut)
+	if err := pool.SendBatchInOneTrip(ctx, batch).Close(); err != nil {
+		return err
+	}
+	read.LeaveOut(ctx, results, asks, trees)
+	return nil
+}
 
 var ServerRunMeaningSearchWithFallbackForTest = func(s *core.Server, ctx apicontext.Context, parameters SearchParameters, embedding *QueryEmbedding) (SearchPageForTest, error) {
 	return Of(s).runMeaningSearchWithFallback(ctx, parameters, embedding)
-}
-
-var ServerSearchAsksAtTheCutForTest = func(s *core.Server, ctx apicontext.Context, reads apistore.Queryer, results []apidisplaymodel.SearchResult, asks []string, trees bool) error {
-	return Of(s).searchAsksAtTheCut(ctx, reads, results, asks, trees)
 }
 
 var SearchTraceEndStatementForTest = (*SearchTrace).endStatement
@@ -557,7 +628,7 @@ var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 // SearchAsOfHeldWordsForTest is what a page's statement gets of the words that sql ranks: sql is
 // SearchAsOfWordsQueryForTest's text.
 func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
-	var words core.RankedWords
+	var words RankedWords
 	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.Standing, &words.Bounds, &words.Documents, &words.Others)
 	return words.Encoded(), err
 }
@@ -1113,6 +1184,8 @@ type SearchWindowForTest = searchWindow
 
 const SearchStepRerankForTest = searchStepRerank
 
+var SearchEngineAndKeysReadingSQLForTest = searchEngineAndKeysReadingSQL
+
 type SearchPageForTest = searchPage
 
 type SearchPageFieldsForTest struct {
@@ -1129,7 +1202,7 @@ func NewSearchPageForTest(f SearchPageFieldsForTest) *searchPage {
 func SearchPageInputsForTest(v *searchPage) *[]rerank.Input { return &v.inputs }
 
 func SearchRerankingFinishPageForTest(r core.SearchReranking, ctx context.Context, params SearchParameters, page *searchPage) error {
-	return searchReranking(r).finishPage(ctx, params, page)
+	return finishRerankPage(ctx, r, params, page)
 }
 
 var (

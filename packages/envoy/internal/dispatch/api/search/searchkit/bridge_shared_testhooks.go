@@ -43,7 +43,12 @@ func NewRelatedInputForTest(f RelatedInputFieldsForTest) *RelatedInput {
 }
 
 func NewSearchParametersForTest(f SearchParametersFieldsForTest) *SearchParameters {
-	return &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, rerank: f.Rerank, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	parameters := &SearchParameters{Author: f.Author, KeywordsOnly: f.KeywordsOnly, lists: f.Lists, Kinds: f.Kinds, Limit: f.Limit, missingIndexes: f.MissingIndexes, NumberProject: f.NumberProject, Offset: f.Offset, ownKeys: f.OwnKeys, Project: f.Project, Projects: f.Projects, Reading: f.Reading, rerank: f.Rerank, Since: f.Since, Status: f.Status, Text: f.Text, Trees: f.Trees, Until: f.Until, Versions: f.Versions, Viewer: f.Viewer, Who: f.Who, wideRows: f.WideRows}
+	if f.ListDepths != nil {
+		depths := keywordListDepthsForTest(*f.ListDepths)
+		parameters.listDepths = &depths
+	}
+	return parameters
 }
 
 func NewSuggestionSourceForTest(f core.SuggestionSourceFieldsForTest) *SuggestionSource {
@@ -131,6 +136,8 @@ func SearchEngineConditionsForTest(v *searchEngine) string { return v.conditions
 
 func SearchEngineRankedForTest(v *searchEngine) string { return v.ranked }
 
+func SearchEngineLeftOutForTest(v *searchEngine) int { return v.leftOut }
+
 var SearchFusedSQLForTest = searchFusedSQL
 
 const SearchFusionKForTest = searchFusionK
@@ -148,7 +155,7 @@ var SearchKindsCandidateKindsForTest = SearchKinds.candidateKinds
 type SearchKindsForTest = SearchKinds
 
 func SearchKindsStatementsForTest(kinds SearchKinds) *searchStatements {
-	return kinds.statements(core.SearchKindLists)
+	return kinds.statements(SearchKindLists)
 }
 
 var SearchKindsStatementsOfForTest = SearchKinds.statements
@@ -168,7 +175,7 @@ const SearchMeaningSeenParamForTest = searchMeaningSeenParam
 var SearchParametersBm25CountForTest = SearchParameters.bm25Count
 
 func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (read string, names bool) {
-	parts := core.SearchWordsAlone
+	parts := SearchWordsAlone
 	if p.Engine != nil {
 		parts = p.Engine.parts()
 	}
@@ -178,13 +185,14 @@ func SearchParametersBm25ReadForTest(p SearchParameters, path searchBM25Path) (r
 func SearchParametersBuiltinForTest(v *SearchParameters) *bool { return &v.builtin }
 
 func SearchParametersCountScanForTest(parameters SearchParameters) (set, reset []string) {
-	return parameters.countScan("")
+	return parameters.countScan()
 }
 
 type SearchParametersFieldsForTest struct {
 	Author         string
 	KeywordsOnly   bool
-	Lists          core.SearchKeywordLists
+	Lists          SearchKeywordLists
+	ListDepths     *SearchKeywordListDepthsForTest
 	Kinds          SearchKinds
 	Limit          int
 	MissingIndexes store.SearchIndexSet
@@ -208,7 +216,7 @@ type SearchParametersFieldsForTest struct {
 
 type SearchParametersForTest = SearchParameters
 
-func SearchParametersListsForTest(v *SearchParameters) *core.SearchKeywordLists { return &v.lists }
+func SearchParametersListsForTest(v *SearchParameters) *SearchKeywordLists { return &v.lists }
 
 func SearchParametersWideRowsForTest(v *SearchParameters) *int { return &v.wideRows }
 
@@ -266,3 +274,5 @@ var ErrSearchOutOfTimeForTest = errSearchOutOfTime
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+const SearchWordsMemoryForTest = SearchWordsMemory

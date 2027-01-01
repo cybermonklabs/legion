@@ -64,16 +64,22 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var deleted, connectedOnly, anyPrivate bool
 	var heldUntil *time.Time
+	var protected access.ProtectedProjects
 	attempt, err := conversationkit.ScanMessageDelivery(tx.QueryRow(ctx, `
+		with `+access.HiddenProjectsCTE+`
 		select `+conversationkit.MessageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
 		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
 		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`,
-		       `+access.AnyPrivateProjectSQL+`
+		       `+access.AnyPrivateProjectSQL+`, protected.keys, protected.undecided
 		from message_deliveries d
+		cross join lateral (
+			select `+access.ProtectedProjectsSQL("m.project_key", "m.owner", "m.target_project_keys", "m.copied_project_keys")+`
+			from messages m where m.id = d.message_id
+		) protected (keys, undecided)
 		where d.message_id = $1 and d.attempt = $2
-		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate)
+		for update of d
+	`, intent.PostID, intent.Attempt), &m.urgency, &connectedOnly, &deleted, &heldUntil, &anyPrivate, &protected.Keys, &protected.Undecided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{missing: true}, nil
 	}
@@ -91,10 +97,13 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 
 	var renewed time.Time
 	var firstTried *time.Time
+	var lastError, holderAtSend *string
+	var holderEpochAtSend *int64
 	if err := tx.QueryRow(ctx, intentClaimMirrorSQL("message_deliveries", "",
 		`message_id = $1 and attempt = $2 and state = 'pending'
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
-		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed, &firstTried); err != nil {
+		intent.PostID, intent.Attempt, intent.ID,
+	).Scan(&renewed, &firstTried, &lastError, &holderAtSend, &holderEpochAtSend); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			if heldUntil == nil {
 				return relayAttemptState{}, errors.New("held message attempt has no claim time")
@@ -108,8 +117,9 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	}
 
 	state := relayAttemptState{
-		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried,
-		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
+		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
+		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend,
+		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate, protected: protected,
 	}
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
@@ -157,7 +167,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
-	pending.anyPrivate = state.anyPrivate
+	pending.anyPrivate, pending.protected = state.anyPrivate, state.protected
 	m.Message, m.pending = pending.message, pending
 	target := pending.resolved
 	if m.throughRoleService {
@@ -176,7 +186,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
-		anyPrivate: state.anyPrivate,
+		anyPrivate: state.anyPrivate, protected: state.protected,
 	}, nil, nil
 }
 
@@ -196,7 +206,7 @@ func (m *MessageRelay) checkFixFinding(ctx context.Context, target ResolvedMenti
 	}
 	var assigned bool
 	err := m.S.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, *m.Message.IssueKey)
+		workflow, err := workflowstore.ReadTaskWorkflow(m.S.Deps.WorkflowContext(ctx), tx, *m.Message.IssueKey)
 		if err != nil || !workflow.Open {
 			return err
 		}
@@ -415,12 +425,15 @@ func renewMessageIntentClaimTx(
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
 		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
-	).Scan(&claimedAt, &sessionID, nil)
+	).Scan(&claimedAt, &sessionID, nil, nil, nil, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
+	}
+	if sessionID != pending.resolved.attemptSessionID {
+		pending.resolved.holderEpoch = 0
 	}
 	pending.claimedAt, pending.resolved.attemptSessionID = claimedAt, sessionID
 	return true, nil

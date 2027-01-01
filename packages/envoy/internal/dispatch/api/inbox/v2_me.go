@@ -89,11 +89,11 @@ const markWriteText = "issue: each field replaces the stored " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +
-	"an issue mark's actor naming a session other than the one the credential proved, or one that now acts for another person, 403 " +
+	"an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person, 403 " +
 	"ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT."
 
-func v2MarkIDs() *core.IdRoute {
-	return &core.IdRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
+func v2MarkIDs() *routing.IDRoute {
+	return &routing.IDRoute{Reason: "a mark's target by its kind: an issue key, a session, or the id of a document, a thread, a message or an ask"}
 }
 
 type markStaleV2 struct {
@@ -223,8 +223,16 @@ func (s *Server) requireMarkedMessage(w http.ResponseWriter, r *http.Request, id
 }
 
 func (s *Server) requireSeen(w http.ResponseWriter, r *http.Request, id, what, statement string, missing error, viewer []any) bool {
-	defer core.AuthTimeOf(r.Context()).Span()()
-	return conversationkit.Of(s.Server).RequireHeldV2(w, r, id, what, statement, missing, viewer...)
+	stop := core.AuthTimeOf(r.Context()).Span()
+	held, err := conversationkit.HeldV2(r.Context(), s.Database(), id, what, statement, viewer...)
+	stop()
+	if err == nil && !held {
+		err = missing
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return err == nil
 }
 
 func (s *Server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -269,14 +277,14 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 		for _, id := range query.ID {
 			ids = append(ids, markTargetID(kind, id))
 		}
-		page, held, err := s.MarksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
+		page, held, err := s.marksPage(r.Context(), actor, kind, ids, query.Limit-len(marks), max(query.Offset-total, 0))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
 		marks, total = append(marks, page...), total+held
 	}
-	core.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(marks, total, query.PageQuery))
 }
 
 func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -293,7 +301,7 @@ func (s *Server) getMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
@@ -309,7 +317,7 @@ func (s *Server) patchMarkV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, mark)
+	routing.WriteJSON(w, http.StatusOK, mark)
 }
 
 func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
@@ -332,7 +340,7 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	core.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
+	routing.WriteJSON(w, http.StatusOK, markUpdatesV2{Updated: updated})
 }
 
 type markWrite struct {
@@ -641,7 +649,7 @@ var markProjects = `
 		select a.project_key from ` + askrows.Unchecked(askrows.ID, askrows.ProjectKey) + ` a
 		where a.id = any($2::uuid[])
 		union
-		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[])
+		select project_key from user_threads where login = $3 and thread_id = any($4::uuid[]) and ` + store.ProjectThreadPartSQL("user_threads") + `
 	) named
 	where project_key is not null`
 
@@ -951,7 +959,7 @@ var pagedMarksOf = map[string]pagedMarks{
 	},
 	"thread": {
 		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
-		from: `from user_threads where login = $1`,
+		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: func(viewer string) string { return access.ProjectClause("project_key", viewer) },
 	},
 	"ask": {
@@ -986,12 +994,7 @@ func (row totalledRow) Scan(columns ...any) error {
 	return row.CollectableRow.Scan(append([]any{row.total}, columns...)...)
 }
 
-// MarksPage answers the marks of kind that actor holds, in the order of their ids: at most limit of them from
-// offset on, and how many the list holds in all. It holds every mark where ids is nil, else the marks on ids.
-// For a kind of pagedMarksOf the total and the offset pass over ids alone, and the row of a mark is read for the page
-// alone. The access rule is asked once for each mark: asked in the count and again for the page, it would double the
-// cost of a deep page.
-func (s *Server) MarksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
+func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
 		marks, err := s.marksOf(ctx, actor, kind, nil)
@@ -1122,7 +1125,7 @@ func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string)
 	var marks []MarkV2
 	var err error
 	if _, paged := pagedMarksOf[kind]; paged {
-		marks, _, err = s.MarksPage(ctx, actor, kind, []string{id}, 1, 0)
+		marks, _, err = s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
 	} else {
 		marks, err = s.marksOf(ctx, actor, kind, &id)
 	}

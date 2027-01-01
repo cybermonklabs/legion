@@ -11,23 +11,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const windowDeadlockPullRequest = `{"kind":"pr","repo":"acme/widgets","action":"synchronize","number":"7","head_sha":"h2","base_ref":"main","draft":"false"}`
 
-// TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithAPolicyEvent holds a checks
-// event at h1, whose sha misses #7's facts row at h2, at its commit, after it took the
-// repository's event position. A policy event locks that facts row and then waits for
-// the position: the checks event's commit-time lock of the row must not close a cycle.
-func TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithAPolicyEvent(t *testing.T) {
+// TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake holds a checks event
+// at h1, whose sha misses #7's facts row at h2, at its commit, after it took the repository's
+// event position. A ruleset delivery's wake-up (windowRulesetSource) then waits for that
+// position: it locks no facts row, so it waits and records its position after the checks event.
+func TestAChecksEventWhoseShaMissesItsRowDoesNotDeadlockWithARulesetWake(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedApprovedSeven(t, ctx, pool, "h2")
-	policy := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "policy", "repo": "acme/widgets", "action": "edited", "ruleset_id": "1"}}
-	raceWindowEventsWithChecksCommit(t, ctx, pool, nil, policy)
+	wake := windowSource{repo: "acme/widgets", p: map[string]string{"kind": "ruleset"}, wakes: []string{"acme/widgets"}}
+	raceWindowEventsWithChecksCommit(t, ctx, pool, nil, wake)
 }
 
 // TestAChecksEventDoesNotDeadlockOverAFactsRowCreatedAfterItsWrites starts a checks
@@ -106,11 +105,11 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 			}
 		}
 		go func() {
-			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), holder, nil)
+			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, slog.Default(), holder, nil)
 		}()
 		control <- await(ctx, want, holderDone, "the "+holder.p["kind"]+" event")
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, slog.Default(), checks, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -147,9 +146,9 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 }
 
 // TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest holds an open pull request
-// event of #7, which holds #7's facts row, before it owes #7's mergeability repair. A
-// repeated checks event at h1, the old head, writes nothing to its unchanged checks row and
-// owes #7's repair for that head: it must take the facts row before it writes the repair
+// event of #7 whose read is owed, which holds #7's facts row, before it writes #7's repair
+// row. A repeated checks event at h1, the old head, writes nothing to its unchanged checks row
+// and owes #7's repair for that head: it must take the facts row before it writes the repair
 // row, so the two events do not wait on each other.
 func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) {
 	t.Parallel()
@@ -160,6 +159,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		t.Fatal(err)
 	}
 	open := windowDeadlockSource(t, `{"kind":"pr","repo":"acme/widgets","action":"synchronize","number":"7","head_sha":"h2","base_ref":"main","draft":"false","state":"open"}`)
+	open.owes, open.number = windowRepairMarker, 7
 	checks := windowDeadlockSource(t, settlement)
 	gate := storetest.NewStatementGate()
 	openPool, opener := windowChecksConnection(t, pool, gate)
@@ -168,7 +168,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		return strings.Contains(data.SQL, "insert into merge_window_repairs")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			checksDone <- applyWindowSource(ctx, pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+			checksDone <- applyWindowSource(ctx, pool, nil, slog.Default(), checks, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -195,7 +195,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 			}
 		}
 	})
-	err := applyWindowSource(ctx, openPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), open, nil)
+	err := applyWindowSource(ctx, openPool, nil, slog.Default(), open, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -242,7 +242,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 		return strings.Contains(data.SQL, "insert into pull_request_window_facts")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, mergewindow.ApprovalCheck{}, slog.Default(), pull, nil)
+			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, slog.Default(), pull, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -269,7 +269,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 			}
 		}
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, mergewindow.ApprovalCheck{}, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, slog.Default(), checks, nil)
 	select {
 	case control := <-control:
 		if control != nil {

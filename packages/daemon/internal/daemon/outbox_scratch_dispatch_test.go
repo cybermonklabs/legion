@@ -39,6 +39,7 @@ import (
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/dispatchlog"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -237,7 +238,7 @@ func provedNoticeRequests(t *testing.T, session string) *requestLog {
 	}
 	token := sharedScratchBroker().mint(session, "LEGION", true, keyThumbprint(t, key))
 	proof := cipherclient.NewDPoPTransport(key, http.DefaultTransport)
-	return &requestLog{base: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	return &requestLog{base: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		request := r.Clone(r.Context())
 		request.Header.Set("Authorization", "DPoP "+token)
 		return proof.RoundTrip(request)
@@ -1538,7 +1539,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	if d.natsURL != "" {
-		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
+		if _, bounded := t.Deadline(); bounded {
+			settings.GiveUp, _ = testwait.Context(t).Deadline()
+		}
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, settings); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
 		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))

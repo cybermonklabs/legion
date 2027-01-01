@@ -333,3 +333,65 @@ func TestUserThreadsSeedStopsTheMessageWalkWhereTheTriggerDoes(t *testing.T) {
 		t.Fatalf("alice has %d threads, want the seed's and the trigger's to be one", threads)
 	}
 }
+
+func TestAReplyPassesOverARowWithoutAPart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openTestStore(t)
+	if _, err := store.Pool.Exec(ctx, `
+		alter table user_threads alter column read_through drop not null;
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U');
+	`); err != nil {
+		t.Fatalf("seed issue: %v", err)
+	}
+	root := insertReturningID(t, store, `
+		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Ship it?')
+		returning id::text`)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key) values ('bob', $1, 'comment', 'CORE', 'CORE-1')
+	`, root); err != nil {
+		t.Fatalf("plant bob's row without a part: %v", err)
+	}
+	reply := func(author string) string {
+		t.Helper()
+		return insertReturningID(t, store, `
+			insert into comments (issue_key, author, body, reply_to) values ('CORE-1', $2, 'On it.', $1) returning id::text
+		`, root, author)
+	}
+	bobs := func() string {
+		t.Helper()
+		var row string
+		if err := store.Pool.QueryRow(ctx, `select to_jsonb(u)::text from user_threads u where login = 'bob' and thread_id = $1`, root).Scan(&row); err != nil {
+			t.Fatalf("read bob's row: %v", err)
+		}
+		return row
+	}
+
+	planted := bobs()
+	reply(`{"kind":"session","id":"s1"}`)
+	if row := bobs(); row != planted {
+		t.Errorf("after a session's reply, bob's row without a part is %s, want it as it was: %s", row, planted)
+	}
+	if row, _ := readUserThread(t, store, "alice", root); !row.unread {
+		t.Errorf("after a session's reply: alice's row %+v, want it unread", row)
+	}
+
+	own := reply(`{"kind":"user","id":"bob"}`)
+	var readThroughOwn, unread bool
+	if err := store.Pool.QueryRow(ctx, `
+		select u.read_through is not distinct from c.created_at, u.unread
+		from user_threads u join comments c on c.id = $2 where u.login = 'bob' and u.thread_id = $1
+	`, root, own).Scan(&readThroughOwn, &unread); err != nil {
+		t.Fatalf("read bob's row after his own reply: %v", err)
+	}
+	if !readThroughOwn || unread {
+		t.Errorf("after bob's own reply his row is %s, want it read through that reply and not unread", bobs())
+	}
+
+	last := reply(`{"kind":"session","id":"s1"}`)
+	if row, _ := readUserThread(t, store, "bob", root); !row.unread || row.lastReplyID == nil || *row.lastReplyID != last {
+		t.Errorf("after the reply that follows bob's own: %+v, want it unread naming %s", row, last)
+	}
+}

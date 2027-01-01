@@ -172,17 +172,6 @@ tool_harness_test(
     ],
 )
 
-harness_test(
-    name = "leak_guard_image_job_test",
-    size = "small",
-    timeout = "short",
-    src = "e2e/leak-guard-image-job.test.sh",
-    data = [
-        "e2e/leak-guard-image-job.sh",
-        "e2e/leak-guard-image-probe.sh",
-    ],
-)
-
 tool_harness_test(
     name = "dispatch_compose_credential_render_test",
     size = "small",
@@ -600,34 +589,39 @@ tool_harness_test(
     src = "daemon-dispatch-skew.test.sh",
     data = [
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/daemon-dispatch-skew-go-failures.sh",
+        "e2e/daemon-dispatch-skew-live-go.sh",
+        "//bazel/go:test2json",
         "//bazel/sh:test-lib.sh",
         "//bazel/tools:zig-cc.sh",
     ],
-    tools = ["git"],
-)
-
-harness_test(
-    name = "daemon_dispatch_skew_docker_test",
-    size = "small",
-    src = "daemon-dispatch-skew-docker.test.sh",
-    data = [
-        "e2e/daemon-dispatch-skew-docker.sh",
-        "//bazel/sh:test-lib.sh",
+    env = {"SKEW_TEST_TEST2JSON": "$(rlocationpath //bazel/go:test2json)"},
+    tools = [
+        "git",
+        "go_sdk",
+        "jq",
+        "tar",
     ],
 )
 
 exports_files(
     [
-        "e2e/daemon-dispatch-skew-docker.sh",
+        "e2e/daemon-dispatch-skew-build.sh",
         "e2e/daemon-dispatch-skew-event.jq",
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
         "e2e/daemon-dispatch-skew.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
     ],
-    visibility = ["//scripts/skew-live:__pkg__"],
+    visibility = [
+        "//bazel:__pkg__",
+        "//scripts/skew-live:__pkg__",
+    ],
 )
 
 tool_harness_test(
@@ -635,13 +629,17 @@ tool_harness_test(
     size = "small",
     src = "daemon-dispatch-skew-packs.test.sh",
     data = [
+        "e2e/daemon-dispatch-skew-build.sh",
         "e2e/daemon-dispatch-skew-event.jq",
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "e2e/daemon-dispatch-skew-pack-module-files.sh",
+        "e2e/fetch-daemon-dispatch-skew-pack.sh",
         "e2e/import-daemon-dispatch-skew-pack.sh",
         "e2e/make-daemon-dispatch-skew-pack.sh",
+        "e2e/make-daemon-dispatch-skew-repo.sh",
+        "//bazel:change-base-archive.sh",
         "//bazel/go:module-proxy.sh",
         "//bazel/tools:go-module-pinned.sh",
     ],
@@ -650,6 +648,7 @@ tool_harness_test(
         "git",
         "go_sdk",
         "jq",
+        "tar",
     ],
 )
 

@@ -6,7 +6,7 @@ import { whoAmIQuery } from "../../api/queries";
 import { placeInView } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { ENTRY_CONTROLS } from "../shell/roving";
 import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import { type HistoryDay, type HistoryInput, type HistoryTurn, threadOf } from "./history-model";

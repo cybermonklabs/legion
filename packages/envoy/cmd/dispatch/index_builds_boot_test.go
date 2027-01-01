@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -39,7 +38,7 @@ const indexBuildJobOffSetting = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 // An operator's command migrates under the index build budget (openMigratedWithoutBlockSchema): on
 // a clone of the migrated template whose record of graph_tuples_current_in's marked build is
 // deleted, on which an INVALID index of that name stands in place of the built one, as a build
-// cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch backfill-block-ids,
+// cancelled in mid-build leaves one, and no transaction is open, envoy-dispatch rebuild-refs,
 // which opens through openMigrated and writes nothing there, exits 0 with that build's version
 // recorded and no version still to apply (store.CheckVersions), the leftover still standing and not
 // valid, and the leftover's
@@ -74,17 +73,17 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 	}
 	leftover := leaveAnInvalidIndex(t, database, "graph_tuples_current_in", "create index concurrently graph_tuples_current_in on graph_tuples (to_kind, to_id)")
 
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "backfill-block-ids")
-	t.Logf("backfill-block-ids:\n%s", out)
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "rebuild-refs")
+	t.Logf("rebuild-refs:\n%s", out)
 	if code != 0 {
-		t.Fatalf("backfill-block-ids exited %d, want 0", code)
+		t.Fatalf("rebuild-refs exited %d, want 0", code)
 	}
 	check, err := store.CheckVersions(ctx, databaseURL)
 	if err != nil {
 		t.Fatalf("read the versions the database has still to apply after the command: %v", err)
 	}
 	if len(check.Pending) != 0 {
-		t.Errorf("after backfill-block-ids the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesCurrentInVersion)
+		t.Errorf("after rebuild-refs the database has %v still to apply, want %d recorded and none", check.Pending, graphTuplesCurrentInVersion)
 	}
 	var oid uint32
 	var valid bool
@@ -102,7 +101,7 @@ func TestAnOperatorCommandMigratesWithTheIndexBuildBudget(t *testing.T) {
 		}
 	}
 	if want := logLine(owedByALeftoverLine, "index", "public.graph_tuples_current_in", "table", "public.graph_tuples"); len(lines) != 1 || !want.holds(lines[0]) {
-		t.Errorf("backfill-block-ids logged %q; want one line of %s", rawLines(lines), want)
+		t.Errorf("rebuild-refs logged %q; want one line of %s", rawLines(lines), want)
 	}
 }
 
@@ -542,13 +541,9 @@ func startPartialIndexScan(t *testing.T, database *store.Store, index, table str
 
 func runDispatchCommand(t *testing.T, binary, databaseURL string, args ...string) (int, string) {
 	t.Helper()
-	out, err := dispatchCommand(t, binary, map[string]string{"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1"}, args...).CombinedOutput()
-	code := 0
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() >= 0 {
-		code = exit.ExitCode()
-	} else if err != nil {
-		t.Fatalf("run %s %s: %v\n%s", filepath.Base(binary), strings.Join(args, " "), err, out)
-	}
-	return code, strings.TrimRight(string(out), "\n")
+	cmd := dispatchCommand(t, binary, map[string]string{
+		"DATABASE_URL": databaseURL, "DISPATCH_NATS_DISABLED": "1", "DISPATCH_SERVER_URL": "https://dispatch.example.com",
+	}, args...)
+	out, err := cmd.CombinedOutput()
+	return exitCode(t, cmd, err, string(out)), strings.TrimRight(string(out), "\n")
 }

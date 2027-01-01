@@ -203,14 +203,18 @@ const failedRoundTripDeliveries = `
 			state, attempt_count, first_tried_at, settled_at)
 		select 'comment', id, 'session:s-refuses', 1, 's-refuses', 'mention', 'btw', 'round-trip:' || id, 'failed', 1, now(), now()
 		from replies
+	), written as (
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+		select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
+			'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
+				'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
+				'error', 'The session refused it.', 'reply_id', null), false
+		from replies
+		returning id, issue_key, artifact_id
+	), delivered as (
+		insert into event_delivery_state (id, published_at) select id, now() from written
 	)
-	insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at)
-	select issue_key, artifact_id, last_seq + row_number() over (partition by issue_key, artifact_id order by id),
-		'comment.delivery', '{"kind":"user","id":"alice"}', jsonb_build_object('comment_id', id, 'ask_id', ask_id,
-			'target', 'session:s-refuses', 'attempt', 1, 'delivery', 'btw', 'session_id', null, 'state', 'failed',
-			'error', 'The session refused it.', 'reply_id', null), false, now()
-	from replies
-	returning coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id)`
+	select coalesce('issue_key=' || issue_key, 'artifact_id=' || artifact_id) from written`
 
 var lastRoundTripEvent = map[string]string{
 	"issue_key": `
@@ -508,11 +512,8 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	testserver.OpenAskAs(t, seed, plain, "s1", "Question without a route?")
 	requireRefusedLastReadLeavesTheAsks(t, database, noListener, listener.URL, []routedRead{
 		{"/api/v1/asks/" + askID, true},
-		{"/api/v1/issues/" + routed + "/asks?thread=1", true},
 		{"/api/v1/issues/" + routed + "/asks?" + activityForm, true},
-		{"/api/v2/issues/" + routed + "/asks?include=thread", true},
-		{"/api/v1/issues/" + plain + "/asks?thread=1", false},
-		{"/api/v2/issues/" + plain + "/asks?include=thread", false},
+		{"/api/v1/issues/" + plain + "/asks?" + activityForm, false},
 	})
 	comment := apitest.CreateThreadComment(t, unrecorded, routed, map[string]any{
 		"body": "Please see the routed question.", "ask_id": askID, "mentions": []map[string]string{{"target": "session:s1"}},

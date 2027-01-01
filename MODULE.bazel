@@ -422,13 +422,6 @@ postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "po
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
 
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
-
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
 
@@ -526,6 +519,14 @@ change_base(
     paths = [
         "packages/dispatch/web/src/",
         "packages/proof-editor/src/",
+    ],
+)
+
+change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
     ],
 )
 
@@ -667,6 +668,10 @@ dispatch_release_sources.release(
     pin = "PREVIOUS_RELEASE_COMMIT",
 )
 dispatch_release_sources.release(
+    name = "dispatch_recipient_order_previous_source",
+    commit = "5833500d6183c3209b558f925f2b78cc74a2d744",
+)
+dispatch_release_sources.release(
     name = "dispatch_rollback_floor_release_source",
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
@@ -703,6 +708,7 @@ use_repo(
     "dispatch_issue_create_source",
     "dispatch_owner_source",
     "dispatch_previous_release_source",
+    "dispatch_recipient_order_previous_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
@@ -764,7 +770,3 @@ go_release_platforms_repository(
         "//:.github/go-release-targets.json": "envoy",
     },
 )
-
-skew_packs = use_repo_rule("//bazel:skew_packs.bzl", "skew_packs")
-
-skew_packs(name = "daemon_dispatch_skew_packs")

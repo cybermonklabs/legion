@@ -4,9 +4,9 @@
 # must fail: TestALateYesKeepsOnlyThatTheProjectExists/asked_at_the_same_moment
 --- a/packages/envoy/internal/cipher/projectaccess/kept.go
 +++ b/packages/envoy/internal/cipher/projectaccess/kept.go
-@@ -389,10 +389,6 @@
+@@ -408,10 +408,6 @@
  	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
- 	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts)
+ 	err := unstored(c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts), counts)
  	cancel()
 -	if errors.Is(err, accesscount.ErrMoved) {
 -		// The unkept notes are for an answer that still counts and could not be stored.

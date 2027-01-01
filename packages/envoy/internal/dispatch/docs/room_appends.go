@@ -48,8 +48,17 @@ var errSocketProjectAccess = fmt.Errorf("%w: the document socket no longer has p
 
 type parkedEntryKey struct{}
 
+type carriedEntry struct {
+	admission      *schemaAdmission
+	othersMeasured int64
+	credit         *UpdateCredit
+}
+
 func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
-	entry, _ := ctx.Value(parkedEntryKey{}).(parkedBytes)
+	entry, carried := ctx.Value(parkedEntryKey{}).(*carriedEntry)
+	if !carried {
+		return BrowserUpdate{Update: update}
+	}
 	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
 }
 
@@ -75,7 +84,7 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		checked = append(checked, admission)
 		return nil
 	}
-	if parked, ok := ctx.Value(parkedEntryKey{}).(parkedBytes); ok {
+	if parked, ok := ctx.Value(parkedEntryKey{}).(*carriedEntry); ok {
 		return check(parked.admission)
 	}
 	var instance *roomInstance

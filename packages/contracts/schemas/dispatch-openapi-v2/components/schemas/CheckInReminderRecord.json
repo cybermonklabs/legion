@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "due_at": {
+      "description": "The due time the reminder answers: one interval after the start of the interval it ends.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "description": "The ID of the check_in.reminded event as decimal text.",
+      "type": "string"
+    },
+    "message": {
+      "description": "The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged.",
+      "type": "string"
+    },
+    "recorded_at": {
+      "description": "Dispatch's check-in clock at the record; the next interval starts here.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "due_at",
+    "recorded_at",
+    "message"
+  ],
+  "type": "object"
+}
