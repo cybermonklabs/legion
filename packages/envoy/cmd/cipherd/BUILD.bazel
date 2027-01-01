@@ -1204,6 +1204,7 @@ go_test(
     },
     glob_test_srcs = True,
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,
     tags = ["cpu:2"],
     deps = existing_rule("cipherd_test_inner")["deps"] + [
