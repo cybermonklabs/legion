@@ -562,7 +562,7 @@ echo taken`);
   });
 }
 
-const fixtureDispatch = `ci_delivery=1 bun_bin=/bun root=/root kit=/kit broker_state_home=/broker-state
+const fixtureDispatch = `ci_delivery=\${ci_delivery-1} bun_bin=/bun root=/root kit=/kit broker_state_home=/broker-state
 evidence=$work/evidence implement_app_secret=LEGION_IMPLEMENT_APP
 openssl() {
   case $1 in
@@ -573,7 +573,10 @@ openssl() {
 start_process() { local name=$1; shift; printf '%s\\0' "$@" >"$work/$name.argv"; printf '%s' "$XDG_STATE_HOME" >"$work/$name.state"; printf -v "\${name}_pid" %s 1; }
 await_start() { :; }
 report_port() { printf '4242\\n'; }
-start_scratch_dispatch() { printf '%s' "$DISPATCH_GITHUB_API_BASE" >"$work/api-base"; }
+start_scratch_dispatch() {
+  printf '%s' "\${DISPATCH_GITHUB_API_BASE-}" >"$work/api-base"
+  printf '%s\\0' "$@" >"$work/dispatch.argv"
+}
 ${functions("start_fixture_dispatch")}
 start_fixture_dispatch`;
 
@@ -625,3 +628,25 @@ test("the release transport starts the Dispatch adapter in renewable release mod
     join(run.work, "dispatch-app-public.pem"),
   ]);
 });
+
+for (const [scenario, verdict, ci, settings] of [
+  ["two-merges", "two-merges", "1", ["DISPATCH_CREATE_HELD_PLAN_FIELDS=on"]],
+  ["two-merges", "refused", "", []],
+  ["counter-control", "", "", []],
+  ["relay-control", "", "1", []],
+  ["tree-stop", "", "", []],
+] as const) {
+  test(`scratch Dispatch gets the held plan fields setting for ${scenario} ${verdict || "alone"}`, () => {
+    const run = bash(
+      `github_route=proxy scenario=${scenario} expect='${verdict}' ci_delivery='${ci}'
+${fixtureDispatch}`,
+      { SINGLE_NODE_PROXY_TRANSPORT: "release" }
+    );
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(readFileSync(join(run.work, "dispatch.argv"), "utf8").split("\0").slice(0, -1)).toEqual([
+      "/kit/envoy-dispatch",
+      ...settings,
+    ]);
+  });
+}

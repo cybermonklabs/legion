@@ -978,6 +978,8 @@ start_fixture_dispatch() {
   fi
   local pem port pattern='single-node Dispatch GitHub adapter on 127\.0\.0\.1:'
   local -a adapter=("$bun_bin" "$root/scripts/e2e/lib/single-node-dispatch-github.ts" "$repo" "${implement_app_secret}_READ" "$work/dispatch-app-public.pem")
+  local -a dispatch_settings=()
+  [ "${expect:-}" != two-merges ] || dispatch_settings+=(DISPATCH_CREATE_HELD_PLAN_FIELDS=on)
   if github_uses_airlock; then
     adapter=(agent-secrets "$app_proxy_read_profile" --target "$repo" --ttl "$(airlock_ttl)"
       --reason "single-node acceptance's scratch Dispatch reads $repo as the implement App through the airlock proxy" --
@@ -995,7 +997,7 @@ start_fixture_dispatch() {
   DISPATCH_APP_CLIENT_ID=single-node-fixture DISPATCH_APP_PEM_B64="$pem" \
     DISPATCH_DEV_SIGNIN='' DISPATCH_DEV_SIGNIN_SHARED_KEY='' \
     DISPATCH_GITHUB_API_BASE="http://127.0.0.1:$port" \
-    start_scratch_dispatch "$kit/envoy-dispatch"
+    start_scratch_dispatch "$kit/envoy-dispatch" "${dispatch_settings[@]}"
 }
 
 relay_control_applied() {
