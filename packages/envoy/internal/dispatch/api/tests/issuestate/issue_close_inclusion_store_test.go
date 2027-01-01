@@ -363,8 +363,8 @@ func TestAVerifiedCloseOfSixInclusionsWaitsForAHungWorkerOnce(t *testing.T) {
 // asks two readers for ancestry: the inclusion of the task's report in its merge, and the check
 // read, whose after_merge pass stands at a later commit of main that must hold the merge. Past a
 // worker that never answers, the request's one budget ends at the first wait, so the other reader
-// goes to GitHub at once. Head sends main's requests and answers as main does. Main's hold compare
-// is the control: it shows the check read asked a hold in the close.
+// goes to GitHub at once. Head sends main's requests, and both close. Main's hold compare is the
+// control: it shows the check read asked a hold in the close.
 func TestAVerifiedCloseAndItsCheckReadWaitForAHungWorkerOnce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -416,9 +416,8 @@ func TestAVerifiedCloseAndItsCheckReadWaitForAHungWorkerOnce(t *testing.T) {
 	if !slices.Contains(mainCompared, [2]string{finalHead, passed}) || !slices.Contains(mainCompared, [2]string{later, squash}) {
 		t.Fatalf("main's close compared %v, want the inclusion and the check read's hold each compared in the one close", mainCompared)
 	}
-	if onHead.response.Code != onMain.response.Code {
-		t.Errorf("head's close answered %d and main's %d, want main's answer:\n%s", onHead.response.Code, onMain.response.Code, onHead.response.Body)
-	}
+	testserver.WantClosed(t, onMain.response, core.CloseOutcomeClosedForTest)
+	testserver.WantClosed(t, onHead.response, core.CloseOutcomeClosedForTest)
 	if onHead.requests != onMain.requests {
 		t.Errorf("head sent %+v past the hung worker, want main's %+v", onHead.requests, onMain.requests)
 	}
