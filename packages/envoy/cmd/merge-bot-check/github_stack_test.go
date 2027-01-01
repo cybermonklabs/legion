@@ -172,6 +172,8 @@ func TestGithubStackConfiguredReplay(t *testing.T) {
 		{name: "explicitly zero CI App ID", flags: []string{"--ci-app-id=0"}, code: 2, diagnostic: "--ci-app-id"},
 		{name: "explicitly zero window App ID", flags: []string{"--window-app-id=0"}, code: 2, diagnostic: "--window-app-id"},
 		{name: "explicitly empty window check", flags: []string{"--window-check="}, code: 2, diagnostic: "--window-check"},
+		{name: "ci named as the window's check", flags: []string{"--window-check=ci"}, code: 2, diagnostic: "--window-check"},
+		{name: "ci named as the bot's check", flags: []string{"--merge-bot-check=ci"}, code: 2, diagnostic: "--merge-bot-check"},
 		{name: "a target with no CI App", edit: func(r map[string]any) {
 			delete(r["target"].(map[string]any), "ci_app_id")
 		}, code: 3, diagnostic: "--ci-app-id must be a positive GitHub App ID"},
@@ -681,7 +683,7 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 3, []string{"no-merge-method did not test what it names", "no read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
 		{"lower-layer-unchecked whose window's check failed on its lower layer", func(r map[string]any) {
 			stackSet(r, "failure", "negatives", 1, "required_reads", 0, "runs", 1, "conclusion")
-		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "no read of the lower layer #47's head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec by its call at 2026-12-18T03:49:24Z shows merge-window from App 5341305 passed"}},
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "the last read of the lower layer #47's head 7fed8b6ea2479290fb43ad90b8d1e425b39bfdec by its call at 2026-12-18T03:49:24Z does not show merge-window from App 5341305 passed"}},
 		{"moved-head whose read is of its tested head, not its moved head", func(r map[string]any) {
 			const tested = "87d286cd5aed59fbfb922922e1625f04cf186743"
 			stackSet(r, tested, "negatives", 2, "required_reads", 1, "head")
@@ -694,20 +696,48 @@ func TestGithubStackFromChangedPass(t *testing.T) {
 		}, nil, 3, []string{"no-merge-method did not test what it names", "no read of the top layer #38's head 1a0fef4375e5e72acb4845bb799ed6c5853e2605 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
 		{"a negative read whose window's check came from the merge-bot's App", func(r map[string]any) {
 			stackSet(r, map[string]any{"id": 5341240}, "negatives", 0, "required_reads", 0, "runs", 1, "app")
-		}, nil, 3, []string{"no-merge-method did not test what it names", "#37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows merge-window from App 5341305 passed"}},
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z does not show merge-window from App 5341305 passed"}},
 		{"a negative read with a newer failing run of ci", func(r map[string]any) {
 			runs := stackValue(r, "negatives", 0, "required_reads", 0, "runs").([]any)
 			failed := map[string]any{"id": 8100009999, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}}
 			stackSet(r, append(runs, failed), "negatives", 0, "required_reads", 0, "runs")
-		}, nil, 3, []string{"no-merge-method did not test what it names", "#37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z shows ci from App 15368 passed"}},
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z does not show ci from App 15368 passed"}},
 		{"a negative read with an older failing run of ci", func(r map[string]any) {
 			runs := stackValue(r, "negatives", 0, "required_reads", 0, "runs").([]any)
 			failed := map[string]any{"id": 8100000001, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}}
 			stackSet(r, append(runs, failed), "negatives", 0, "required_reads", 0, "runs")
 		}, nil, 0, []string{"no-merge-method: GitHub refused it: " + mergeCommitRefusal}},
-		{"a negative read of ci still running", func(r map[string]any) {
-			stackSetAll(r, map[string]any{"status": "in_progress", "conclusion": ""}, "negatives", 1, "required_reads", 1, "runs", 0)
-		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "no read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z shows ci from App 15368 passed"}},
+		{"a negative read of ci still running, with the conclusion of a finished run", func(r map[string]any) {
+			stackSet(r, "in_progress", "negatives", 1, "required_reads", 1, "runs", 0, "status")
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "the last read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z does not show ci from App 15368 passed"}},
+		{"a negative read of ci with no status", func(r map[string]any) {
+			delete(stackValue(r, "negatives", 1, "required_reads", 1, "runs", 0).(map[string]any), "status")
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "the last read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z does not show ci from App 15368 passed"}},
+		{"a negative read of a ci run with no id", func(r map[string]any) {
+			stackSet(r, 0, "negatives", 1, "required_reads", 1, "runs", 0, "id")
+		}, nil, 3, []string{"lower-layer-unchecked did not test what it names", "the last read of the top layer #48's head 7b1943c28b86fc1880afacebd1ba6191af4312b6 by its call at 2026-12-18T03:49:24Z does not show ci from App 15368 passed"}},
+		{"a negative read of ci neutral", func(r map[string]any) {
+			stackSet(r, "neutral", "negatives", 0, "required_reads", 0, "runs", 0, "conclusion")
+		}, nil, 0, []string{"no-merge-method: GitHub refused it: " + mergeCommitRefusal}},
+		{"a negative read of the window's check skipped", func(r map[string]any) {
+			stackSet(r, "skipped", "negatives", 0, "required_reads", 0, "runs", 1, "conclusion")
+		}, nil, 0, []string{"no-merge-method: GitHub refused it: " + mergeCommitRefusal}},
+		{"a later read before the call that shows ci failed", func(r map[string]any) {
+			reads := stackValue(r, "negatives", 0, "required_reads").([]any)
+			later := map[string]any{"head": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "at": "2026-12-18T03:43:44.800Z", "runs": []any{
+				map[string]any{"id": 8100009998, "name": "ci", "status": "completed", "conclusion": "failure", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 15368}},
+				map[string]any{"id": 8100000134, "name": "merge-window", "status": "completed", "conclusion": "success", "head_sha": "25e034ca814a0f9f84d72d70508ef23b580f3e33", "app": map[string]any{"id": 5341305}},
+			}}
+			stackSet(r, append(reads, later), "negatives", 0, "required_reads")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z does not show ci from App 15368 passed"}},
+		{"ci and the window's check passed in two reads of a head, never in one", func(r map[string]any) {
+			reads := stackValue(r, "negatives", 0, "required_reads").([]any)
+			lower := reads[0].(map[string]any)
+			runs := lower["runs"].([]any)
+			ciOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.400Z", "runs": []any{runs[0]}}
+			windowOnly := map[string]any{"head": lower["head"], "at": "2026-12-18T03:43:44.500Z", "runs": []any{runs[1]}}
+			stackSet(r, append([]any{ciOnly, windowOnly}, reads[1:]...), "negatives", 0, "required_reads")
+		}, nil, 3, []string{"no-merge-method did not test what it names", "the last read of the lower layer #37's head 25e034ca814a0f9f84d72d70508ef23b580f3e33 by its call at 2026-12-18T03:43:44Z does not show ci from App 15368 passed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

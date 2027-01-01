@@ -61,10 +61,12 @@ type stackStandIn struct {
 
 	// requiredLag is the number of reads of a head's check runs that show neither ci nor the
 	// window's check there, as when GitHub's CI and the window post them some time after the
-	// head; with a lag, GitHub refuses to merge a head until a read has shown them. ciMissing
-	// keeps ci off every head, and windowApp names the App whose window's check shows (the
-	// target's window App when 0). wait bounds the run's waits (30 seconds when 0).
+	// head; with a lag, GitHub refuses to merge a head until a read has shown them. lagOnly, when
+	// set, holds the lag to that pull request's head alone. ciMissing keeps ci off every head,
+	// and windowApp names the App whose window's check shows (the target's window App when 0).
+	// wait bounds the run's waits (30 seconds when 0).
 	requiredLag int
+	lagOnly     int
 	ciMissing   bool
 	windowApp   int64
 	wait        time.Duration
@@ -171,6 +173,9 @@ func (s *stackStandIn) appPassed(head string) bool {
 
 // besideShown reports whether GitHub shows ci and the window's check at head yet.
 func (s *stackStandIn) besideShown(head string) bool {
+	if pr, ok := s.prs[s.lagOnly]; s.lagOnly != 0 && (!ok || pr.head != head) {
+		return true
+	}
 	return s.requiredLag == 0 || s.checkReads[head] > s.requiredLag
 }
 
@@ -898,7 +903,7 @@ func TestGithubStackStandIn(t *testing.T) {
 			t.Fatalf("live exit %d, replay exit %d, writes %v: %s", code, replay, writes, out)
 		}
 	})
-	t.Run("ci and the window's check that GitHub shows late: the run reads each head until both pass, before its merge call", func(t *testing.T) {
+	t.Run("ci and the window's check that GitHub shows late: the run reads each head until both pass, before its posts and its merge call", func(t *testing.T) {
 		s := newStackStandIn(t)
 		s.requiredLag = 2
 		code, out, replay := runStackAgainst(t, s)
@@ -919,9 +924,61 @@ func TestGithubStackStandIn(t *testing.T) {
 				}
 			}
 		}
+		// The plain post, and the first layer post after the plain merge, come after the same
+		// reads: the run posts merge-bot only once ci and merge-window have passed.
+		plainPost := slices.Index(s.requests, "POST /repos/acme/spike/check-runs")
+		plainMerge := slices.Index(s.requests, "PUT /repos/acme/spike/pulls/1/merge")
+		layerPost := -1
+		if plainMerge >= 0 {
+			if i := slices.Index(s.requests[plainMerge:], "POST /repos/acme/spike/check-runs"); i >= 0 {
+				layerPost = plainMerge + i
+			}
+		}
+		for _, post := range []struct {
+			what  string
+			at    int
+			pulls []int
+		}{{"the plain post", plainPost, []int{1}}, {"the first layer post", layerPost, []int{2, 3, 4}}} {
+			for _, n := range post.pulls {
+				read := s.nthRequest("GET /repos/acme/spike/commits/"+s.prs[n].head+"/check-runs", s.requiredLag+1)
+				if post.at < 0 || read < 0 || read > post.at {
+					t.Errorf("%s at request %d, and the read of #%d's head %s that shows ci and merge-window at request %d", post.what, post.at, n, s.prs[n].head, read)
+				}
+			}
+		}
 		for n := 5; n <= 10; n++ {
 			if head := s.prs[n].head; s.checkReads[head] <= s.requiredLag {
 				t.Errorf("negative case #%d's head %s read %d times, so its call came before ci and merge-window showed", n, head, s.checkReads[head])
+			}
+		}
+		b, err := os.ReadFile(s.record)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r githubStackRecord
+		if err := json.Unmarshal(b, &r); err != nil {
+			t.Fatal(err)
+		}
+		for n := 1; n <= 4; n++ {
+			if r.Group == nil || !slices.ContainsFunc(r.Group.RequiredReads, func(read requiredRead) bool { return read.Head == s.prs[n].head && len(read.Runs) == 2 }) {
+				t.Errorf("the record's group holds no read of #%d's head %s that shows ci and merge-window", n, s.prs[n].head)
+			}
+		}
+	})
+	t.Run("a lower layer whose checks showed before the top layer's: the run reads every head again in one pass before its call", func(t *testing.T) {
+		s := newStackStandIn(t)
+		s.requiredLag, s.lagOnly = 2, 4
+		code, out, replay := runStackAgainst(t, s)
+		if code != 0 || replay != 0 || len(s.merged()) != 4 {
+			t.Fatalf("live exit %d, replay exit %d, merged %v: %s", code, replay, s.merged(), out)
+		}
+		call := slices.Index(s.requests, "PUT /repos/acme/spike/pulls/4/merge-async")
+		lastMiss := s.nthRequest("GET /repos/acme/spike/commits/"+s.prs[4].head+"/check-runs", s.requiredLag)
+		for _, n := range []int{2, 3} {
+			head := s.prs[n].head
+			last := s.nthRequest("GET /repos/acme/spike/commits/"+head+"/check-runs", s.checkReads[head])
+			if call < 0 || lastMiss < 0 || last < lastMiss || last > call {
+				t.Errorf("#%d's head %s last read at request %d, #4's last read without the checks at request %d, the group's call at request %d", n, head, last, lastMiss, call)
 			}
 		}
 	})
@@ -932,7 +989,7 @@ func TestGithubStackStandIn(t *testing.T) {
 		{"a window's check that the bot's App posts, not the window's App,", "#1: merge-window from App 5341305 has not passed at head ", func(s *stackStandIn) { s.windowApp = s.target.AppID }},
 		{"a head where ci never shows", "#1: ci from App 15368 has not passed at head ", func(s *stackStandIn) { s.ciMissing = true }},
 	} {
-		t.Run(tc.name+" stops the run before its first merge call, and leaves merge-bot failure on the plain head", func(t *testing.T) {
+		t.Run(tc.name+" stops the run before its first post and merge call", func(t *testing.T) {
 			s := newStackStandIn(t)
 			s.wait = 200 * time.Millisecond
 			tc.knob(s)
@@ -944,7 +1001,7 @@ func TestGithubStackStandIn(t *testing.T) {
 				return !strings.HasSuffix(r, "/merge") && !strings.HasSuffix(r, "/merge-async")
 			})
 			checks := s.checks[s.prs[1].head]
-			if code != 3 || len(calls) != 0 || len(checks) < 2 || checks[len(checks)-1].conclusion != "failure" || !strings.Contains(out, tc.want+s.prs[1].head) {
+			if code != 3 || len(calls) != 0 || len(checks) != 0 || !strings.Contains(out, tc.want+s.prs[1].head) {
 				t.Fatalf("live exit %d, merge calls %v, checks on #1's head %v: %s", code, calls, checks, out)
 			}
 		})
