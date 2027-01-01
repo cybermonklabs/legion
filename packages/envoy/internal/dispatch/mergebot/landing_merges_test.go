@@ -245,6 +245,8 @@ func TestMergeBotKeepsUnresolvedDirectAttemptAcrossJournalRows(t *testing.T) {
 			g.commits[sha] = squash
 		}
 	}
+	later := time.Now().Add(time.Minute)
+	r.b.Now = func() time.Time { return later }
 	r.step(t)
 	rows, err = r.s.Merges(t.Context(), stagingRepo, id)
 	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || rows[1].RefusedKind != mergebot.RefusedMergedOutside ||

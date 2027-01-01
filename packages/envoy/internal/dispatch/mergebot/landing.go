@@ -157,6 +157,11 @@ func (l *landing) step(ctx context.Context) error {
 		if profileErr != nil {
 			return profileErr
 		}
+		if id, until, waits := directCallMayStillLand(merges, unit, l.b.now()); waits {
+			l.b.log().InfoContext(ctx, "dispatch: merge bot: waiting until a merge call with no answer can no longer land",
+				"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "until", until)
+			return nil
+		}
 		rest := members[slices.IndexFunc(members, func(m Member) bool { return m.Number == unit[0].Number }):]
 		landedNow, commit, err := l.mergeUnit(ctx, seen, unit, pulls, workflows, rest, mainAt, i == 0)
 		if errors.Is(err, errMembersLeft) {
@@ -1163,6 +1168,22 @@ func heldInDoubt(merges []MergeAction, except uuid.UUID) map[int]int64 {
 		}
 	}
 	return held
+}
+
+func directCallMayStillLand(merges []MergeAction, unit []Member, now time.Time) (int64, time.Time, bool) {
+	for _, a := range merges {
+		if a.Action != MergeFailurePosted || !a.directPending() || a.PostedAt.IsZero() {
+			continue
+		}
+		layer := a.Layers[0]
+		if !slices.ContainsFunc(unit, func(m Member) bool { return m.Number == layer.Number && m.Head == layer.Head }) {
+			continue
+		}
+		if until := a.PostedAt.Add(landUnitBudget + mergewindow.GitHubClockSkew); now.Before(until) {
+			return a.ID, until, true
+		}
+	}
+	return 0, time.Time{}, false
 }
 
 func topMoved(ctx context.Context, store LandStore, reads LandReads, repo string, a MergeAction) (bool, error) {
