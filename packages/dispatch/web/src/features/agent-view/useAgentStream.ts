@@ -539,6 +539,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   const automatic = disabled
     ? undefined
     : history.gaps.find((gap) => gap.kind === "gap" && !gap.error);
+  const pressed =
+    history.run?.pressed === true &&
+    automatic?.kind === "gap" &&
+    history.run.next === automatic.before;
   useEffect(() => {
     const current = active.current;
     if (automatic?.kind !== "gap" || current?.scope !== scope || current.request !== undefined) {
@@ -548,12 +552,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled || current.revision !== revision) return;
-      void readingAs(backgroundRead(), () => loadGap(automatic));
+      if (pressed) void loadGap(automatic);
+      else void readingAs(backgroundRead(), () => loadGap(automatic));
     });
     return () => {
       cancelled = true;
     };
-  }, [automatic, loadGap, scope]);
+  }, [automatic, loadGap, pressed, scope]);
 
   useEffect(() => {
     const current = active.current;

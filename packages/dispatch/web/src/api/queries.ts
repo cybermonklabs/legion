@@ -158,11 +158,15 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
     pendingInboxReads.set(client, batch);
     queueMicrotask(() => {
       pendingInboxReads.delete(client);
-      const context = sharedRead(batch.callers.map((caller) => caller.context));
+      const anyWho = batch.callers.find(({ waitingOn }) => waitingOn !== undefined)?.waitingOn;
+      const whoOf = (caller: { readonly waitingOn: string | undefined }) =>
+        caller.waitingOn ?? anyWho ?? INBOX_WAITING_ON_ME;
       const reads = new Map<string, Promise<MyInboxRead>>();
-      const readOf = (who: string): Promise<MyInboxRead> => {
+      const readOf = (who: string, instead?: ReadContext): Promise<MyInboxRead> => {
         const started = reads.get(who);
         if (started !== undefined) return started;
+        const asking = batch.callers.filter((caller) => whoOf(caller) === who);
+        const context = instead ?? sharedRead(asking.map((caller) => caller.context));
         const countKey = myInboxCountQuery().queryKey;
         const sentAt = Date.now();
         const sent = readingAs(context, () =>
@@ -176,16 +180,13 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
         const read = readsOnePerson(who)
           ? sent.catch((error: unknown) => {
               if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
-              return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
+              return readOf(INBOX_WAITING_ON_ME, context).then(withoutAsks);
             })
           : sent;
         reads.set(who, read);
         return read;
       };
-      const anyWho = batch.callers.find(({ waitingOn: who }) => who !== undefined)?.waitingOn;
-      for (const { settle, waitingOn: who } of batch.callers) {
-        settle(readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME));
-      }
+      for (const caller of batch.callers) caller.settle(readOf(whoOf(caller)));
     });
     pending = batch;
   }

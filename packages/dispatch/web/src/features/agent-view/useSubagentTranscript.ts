@@ -142,6 +142,7 @@ export function useSubagentTranscript(
   const [earlierLoad, setEarlierLoad] = useState<"error" | "idle" | "loading">("idle");
   const reading = useRef<AbortController | null>(null);
   const earlierRequest = useRef<AbortController | null>(null);
+  const followed = useRef(false);
   const heldNow = useRef(held);
   const hold = useCallback((change: (previous: HeldRows) => HeldRows) => {
     const next = change(heldNow.current);
@@ -151,10 +152,14 @@ export function useSubagentTranscript(
 
   const wanted = `${attempt}\n${entry}`;
   useEffect(() => {
-    if (!front || reading.current !== null || readFor === wanted) return;
+    if (!front) followed.current = false;
+    if (!front || reading.current !== null) return;
+    const opened = !followed.current;
+    followed.current = true;
+    if (readFor === wanted) return;
     const request = new AbortController();
     reading.current = request;
-    const automatic = readFor?.startsWith(`${attempt}\n`) === true;
+    const automatic = !opened && readFor?.startsWith(`${attempt}\n`) === true;
     const context = automatic ? backgroundRead() : readContext();
     const pageAt = async (at: string) =>
       readHistoryPage(

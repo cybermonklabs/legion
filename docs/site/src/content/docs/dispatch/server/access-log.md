@@ -59,6 +59,8 @@ A request of the web app also has these fields:
 The live socket and the sockets of documents give these values, without `web_read`, in their query, because a browser sets no header on a websocket.
 A `web_browser` or `web_tab` that is longer than 64 characters, or that has a character other than an ASCII letter, a digit or a hyphen, and a `web_read` that is none of the four words, are not in the line.
 Every caller can send any of these values, so they give no access and prove nothing about who sent the request.
+Pictures and files that the browser itself loads, and the requests of the service worker, carry none of these fields.
+`web_browser` stands in the same line as the name of the signed-in person, so it is a pseudonym and does not make the line anonymous.
 
 To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
 
