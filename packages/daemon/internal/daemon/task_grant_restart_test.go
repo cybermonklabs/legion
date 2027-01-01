@@ -3,9 +3,11 @@ package daemon
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	goruntime "runtime"
 	"slices"
 	"strings"
@@ -56,7 +58,11 @@ func testLostGrantAcrossRestart(t *testing.T, refused bool) {
 	}
 	var restarted, committed atomic.Bool
 	lost := make(chan struct{}, 1)
+	var asked []string
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
+		mu.Lock()
+		asked = append(asked, time.Now().UTC().Format("15:04:05.000")+" "+req.Method+" "+req.URL.RequestURI())
+		mu.Unlock()
 		for _, key := range []string{first, next} {
 			if cutoverSnapshot(req, key) {
 				writeGrantRaceSnapshot(t, r, w, key)
@@ -127,20 +133,43 @@ func testLostGrantAcrossRestart(t *testing.T, refused bool) {
 	})
 	r.boot()
 
-	todo := func(key, rank string) {
+	skipped := os.Getenv("GRANTPROBE_SKIP_PUBLISH") == "1"
+	todo := func(key, rank string) uint64 {
 		r.board.show(key, "todo")
 		r.board.sequence(key, rank, 2)
 		changed := r.issueUpdated(key, "todo", 2)
 		changed.Payload["rank"] = rank
 		r.store(changed)
-		r.publish(changed)
+		if skipped && key == first {
+			return 0
+		}
+		return r.publish(changed)
 	}
-	todo(first, "A1")
+	moved := time.Now()
+	published := todo(first, "A1")
 	select {
 	case <-lost:
+		t.Logf("GRANTPROBE refused=%t first grant request %s after the publish of stream message %d", refused, time.Since(moved), published)
 	case <-time.After(taskCutoverObservation):
-		probeLostGrant(t, r, first)
-		t.Fatal("the first issue's grant request did not come")
+		t.Logf("GRANTPROBE refused=%t no grant request %s after the publish of stream message %d at %s", refused, time.Since(moved), published, moved.UTC().Format("15:04:05.000"))
+		requests := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			return slices.Clone(asked)
+		}
+		probeLostGrant(t, r, first, requests())
+		long := 90 * time.Second
+		if skipped {
+			long = 5 * time.Second
+		}
+		select {
+		case <-lost:
+			t.Logf("GRANTPROBE refused=%t the grant request came late, %s after the publish", refused, time.Since(moved))
+		case <-time.After(long):
+			t.Logf("GRANTPROBE refused=%t the grant request never came, %s after the publish", refused, time.Since(moved))
+		}
+		probeLostGrant(t, r, first, requests())
+		t.Fatal("the first issue's grant request did not come in time")
 	}
 	todo(next, "A0")
 	testwait.Eventually(t, "the daemon to record "+next, func() bool {
@@ -225,12 +254,18 @@ func writeGrantRaceSnapshot(t *testing.T, r *busRig, w http.ResponseWriter, key 
 	}
 }
 
-func probeLostGrant(t *testing.T, r *busRig, issue string) {
+func probeLostGrant(t *testing.T, r *busRig, issue string, requests []string) {
 	t.Helper()
+	t.Logf("PROBE bus: %s", probeBus(t, r))
+	for _, one := range requests {
+		t.Logf("PROBE board request: %s", one)
+	}
 	for name, query := range map[string]string{
 		"the issue's row":  `select coalesce(jsonb_agg(to_jsonb(i)), '[]')::text from issues i where i.key = $1`,
 		"processed events": `select coalesce(jsonb_agg(to_jsonb(p)), '[]')::text from processed_events p where $1 <> ''`,
-		"reservations":     `select coalesce(jsonb_agg(to_jsonb(a)), '[]')::text from admission_slot_reservations a where $1 <> ''`,
+		"intake failures": `select coalesce(jsonb_agg(to_jsonb(f) - 'payload' - 'headers' || jsonb_build_object('subject', convert_from(f.subject, 'UTF8'))), '[]')::text
+			from intake_failures f where $1 <> ''`,
+		"reservations": `select coalesce(jsonb_agg(to_jsonb(a)), '[]')::text from admission_slot_reservations a where $1 <> ''`,
 		"database work": `select coalesce(jsonb_agg(jsonb_build_object('pid', pid, 'state', state, 'wait', wait_event_type || ':' || wait_event,
 			'blocked_by', pg_blocking_pids(pid), 'since', now() - state_change, 'query', left(query, 300))), '[]')::text
 			from pg_stat_activity where datname = current_database() and $1 <> ''`,
@@ -246,4 +281,20 @@ func probeLostGrant(t *testing.T, r *busRig, issue string) {
 			t.Logf("PROBE goroutine: %s", one)
 		}
 	}
+}
+
+func probeBus(t *testing.T, r *busRig) string {
+	t.Helper()
+	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		return fmt.Sprintf("open the stream: %v", err)
+	}
+	consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-dispatch")
+	if err != nil {
+		return fmt.Sprintf("read the consumer: %v", err)
+	}
+	info := consumer.CachedInfo()
+	return fmt.Sprintf("consumer %s: delivered %d (stream %d), acknowledgement floor %d (stream %d), ack pending %d, pending %d, redelivered %d, waiting %d; the stream's last message %d",
+		info.Name, info.Delivered.Consumer, info.Delivered.Stream, info.AckFloor.Consumer, info.AckFloor.Stream,
+		info.NumAckPending, info.NumPending, info.NumRedelivered, info.NumWaiting, stream.CachedInfo().State.LastSeq)
 }
