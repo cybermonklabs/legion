@@ -131,6 +131,7 @@ func TestJudge(t *testing.T) {
 		{"right-message-at-another-time", Log, published, Shown{Standing: onLog(native.HeaderNatsMsgID, "m1", 2*hour)}, Wrong},
 		{"another-message-when-old", Log, old, Shown{Standing: onLog(native.HeaderNatsMsgID, "m2", hour)}, Wrong},
 		{"right-list-entry", Log, listed, Shown{Standing: onLog(listWriteHeader, writeID, hour)}, Right},
+		{"right-list-entry-at-another-time", Log, listed, Shown{Standing: onLog(listWriteHeader, writeID, hour-time.Minute)}, Right},
 		{"another-list-entry", Log, listed, Shown{Standing: onLog(listWriteHeader, strings.Repeat("b", 32), hour)}, Wrong},
 		{"message-instead-of-a-list-entry", Log, listed, Shown{Standing: onLog(native.HeaderNatsMsgID, "m1", hour)}, Wrong},
 		{"copy-by-publication-digest", Mailboxes, published, Shown{Standing: copied(native.SessionMailCopyKindMessage, otherSum, copyBody)}, Right},
