@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -37,6 +38,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if _, err := envoyJSON(t, map[string]string{"NATS_URLS": ""}); err == nil || !strings.Contains(err.Error(), "NATS_URLS") {
 			t.Errorf("set but empty: err = %v, want a refusal naming NATS_URLS", err)
+		}
+	},
+	config.NativeNATSURLsVariable: func(t *testing.T) {
+		boot, err := resolveBootConfig(bootEnvironment(map[string]string{config.NativeNATSURLsVariable: "nats://one:4222, nats://two:4222"}))
+		if err != nil || !slices.Equal(boot.NativeNATSURLs, []string{"nats://one:4222", "nats://two:4222"}) {
+			t.Errorf("set: %v, %v; want both servers", boot.NativeNATSURLs, err)
+		}
+		if boot, err := resolveBootConfig(bootEnvironment(nil)); err != nil || boot.NativeNATSURLs != nil {
+			t.Errorf("unset: %v, %v; want no second set", boot.NativeNATSURLs, err)
 		}
 	},
 	"ENVOY_ALLOW_REMOTE_NATS": func(t *testing.T) {

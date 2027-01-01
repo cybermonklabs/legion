@@ -218,6 +218,26 @@ func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
 	}
 }
 
+func TestDispatchGetsTheSecondSetOfNATSServersOnlyWithItsInput(t *testing.T) {
+	t.Parallel()
+	env := func(urls ...string) map[string]string {
+		m := newDispatchMocks(t, "oracle/dispatch.values.json")
+		args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+		args.NativeNatsUrls = urls
+		require.NoError(t, runDispatchNamed(t, "dispatch", m, args, true))
+		return renderedContainerOf(t, componentChildrenNamed(t, "dispatch", m), "dispatch-task", "dispatch").env()
+	}
+	require.NotContains(t, env(), "DISPATCH_NATIVE_NATS_URLS")
+	require.Equal(t, "nats://one.example:4222,nats://two.example:4222",
+		env("nats://one.example:4222", "nats://two.example:4222")["DISPATCH_NATIVE_NATS_URLS"])
+
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	args.NativeNatsUrls = []string{"nats://localhost:4222"}
+	err := envoyaws.ResolveDispatch("dispatch", args)
+	requireInputError(t, err, "nativeNatsUrls")
+	require.ErrorContains(t, err, "nativeNatsUrls[0] names a local NATS server")
+}
+
 func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing.T) {
 	t.Parallel()
 	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
