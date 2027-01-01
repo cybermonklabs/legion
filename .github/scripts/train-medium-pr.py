@@ -435,7 +435,7 @@ def examine(record, work, reverse_dependents=False):
     git('worktree', 'add', '--quiet', '--detach', str(checkout), record['squash_commit'])
     try:
         output = work / 'squash'
-        flags = ('--reverse-dependents',) if reverse_dependents else ()
+        flags = ()  # control: the flag is ignored
         run = BazelRun(runner, base, '--record', output, flags, cwd=checkout)
         labels = record['selected_labels'] = read_labels(output / 'labels')
         record['unsupported_labels'] = (output / 'skipped').read_text().splitlines()
