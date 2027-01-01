@@ -258,7 +258,14 @@ func TestARepositoryThatTookTheOldNameDoesNotAnswerForTheRenamedOne(t *testing.T
 			}
 			checks := []string{"k5", "k6"}
 			for _, check := range checks {
-				testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", tc.commit)
+				result := testserver.RecordAfterMerge(t, rig.Handler, rig.Issue, check, "tester", "pass", tc.commit)
+				if tc.stands {
+					// The pass was recorded in the renamed repository. A record through the old name
+					// after another repository took it stores that repository's id, and its pass is not
+					// the issue's in a read that crosses names.
+					apitest.SeedExec(t, rig.Database, "the pass was recorded in the renamed repository",
+						`update check_results set commit_repository_id = $2 where id = $1::uuid`, result, apitest.TestRepositoryIDOf(apitest.CloseRepo))
+				}
 			}
 			read := apitest.ReadResults(t, rig.Handler, rig.Issue)
 			want := model.PassStandsNo

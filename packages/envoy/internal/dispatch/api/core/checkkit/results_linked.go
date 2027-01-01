@@ -51,9 +51,10 @@ type commitRepository struct {
 	linked string
 	named  string
 	read   delivery.RepositoryRead
-	// untold is whether the row's repository could not be told: the issue's read crossed names, and
-	// GitHub did not answer for the name the row holds (branchCommitRepositoryOf).
-	untold bool
+	// other is whether the row names another repository than the issue's own that no read takes: the
+	// issue's read crossed names, and the row would name the issue's own repository but does not carry
+	// its GitHub id (branchCommitRepositoryOf).
+	other bool
 }
 
 // a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit).
@@ -90,36 +91,36 @@ func (c *ComparisonReader) rowRepository(ctx context.Context, issueKey string, c
 
 // branchCommitRepositoryOf is commitRepositoryOf for a check read on a branch (after_merge,
 // default_branch), whose bases are the merges of the issue's own repository as at, the issue's read
-// of them, took them (mergeTargetOf). Where that read crossed names, GitHub's id tells the row's
-// repository, and its name does not: the row names the issue's own repository where GitHub answers
-// for the name the row holds with at's id, as GitHub answers an old name of a renamed repository, and
-// another repository where GitHub answers with another id; where GitHub does not answer, the row's
-// repository is untold. A row without a repository names the issue's own, as on main. Where the read
-// did not cross names, the row is told as main tells it (commitRepositoryOf).
-func (c *ComparisonReader) branchCommitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string, at mergeRepository) commitRepository {
-	if !at.crossed || commitRepo == nil {
+// of them, took them (mergeTargetOf). recordedID is GitHub's id of the repository the result's write
+// decided, as GitHub answered for its name at the write (displaymodel.CheckResult.CommitRepoID), 0
+// where the write did not learn it. Where the read crossed names, a name does not tell the issue's own
+// repository from one that later took its old name, so the recorded id tells it: the row names the
+// issue's own repository only where it carries at's id. A row that would name the issue's own
+// repository by its name and does not carry at's id names another repository, which no read takes
+// (other), and a row that names a linked repository is told as main tells it. Where the read did not
+// cross names, the row is told as main tells it (commitRepositoryOf).
+func (c *ComparisonReader) branchCommitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string, recordedID int64, at mergeRepository) commitRepository {
+	if !at.crossed {
 		return c.commitRepositoryOf(ctx, issueKey, commitRepo)
 	}
-	named := *commitRepo
-	_, read := c.defaultBranchIn(ctx, named)
-	if read != delivery.RepositoryReadable {
-		return commitRepository{linked: c.spelledOnce(named), named: named, read: read, untold: true}
-	}
-	if c.server.Branches.RepositoryFacts(c.branchCarry(), named).ID == at.id {
+	if recordedID > 0 && recordedID == at.id {
 		return commitRepository{}
 	}
-	return commitRepository{linked: c.spelledOnce(named), named: named, read: read}
+	owner := c.commitRepositoryOf(ctx, issueKey, commitRepo)
+	owner.other = owner.linked == ""
+	return owner
 }
 
-// branchRowRepository is rowRepository for a check read on a branch, with at as in
+// branchRowRepository is rowRepository for a check read on a branch, with recordedID and at as in
 // branchCommitRepositoryOf: the repository the row names, "" for the issue's own, where told is
-// true. Where the read did not cross names, it is rowRepository's name, as main reads it.
-func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey string, commitRepo *string, at mergeRepository) (named string, told bool) {
+// true, and told false where the row names a repository no read takes. Where the read did not cross
+// names, it is rowRepository's name, as main reads it.
+func (c *ComparisonReader) branchRowRepository(ctx context.Context, issueKey string, commitRepo *string, recordedID int64, at mergeRepository) (named string, told bool) {
 	if !at.crossed {
 		return c.rowRepository(ctx, issueKey, commitRepo), true
 	}
-	owner := c.branchCommitRepositoryOf(ctx, issueKey, commitRepo, at)
-	return owner.named, !owner.untold
+	owner := c.branchCommitRepositoryOf(ctx, issueKey, commitRepo, recordedID, at)
+	return owner.named, !owner.other
 }
 
 func ParentReadThroughOwn(heads []delivery.AttributedHead, own, repo string) bool {

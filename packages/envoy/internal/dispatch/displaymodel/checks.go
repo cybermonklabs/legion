@@ -63,7 +63,9 @@ type CheckPassStands struct {
 // Dispatch numbered it under that request and check when it recorded it
 // (`<request id>/<check issue>/<check block id>/<n>`); each is absent where the request named
 // none. Ran is false for an attempt that did not run, whose verdict is fail, and absent where
-// the request did not say.
+// the request did not say. CommitRepoID is GitHub's id of the repository whose name the write of an
+// after_merge or default_branch result decided (CommitRepo, or the check's repository where that is
+// empty), as GitHub answered for that name at the write, and 0 where the write did not learn it.
 type CheckResult struct {
 	ID              string                      `json:"id"`
 	IssueKey        string                      `json:"issue_key"`
@@ -95,6 +97,7 @@ type CheckResult struct {
 	Ran             *bool                       `json:"ran,omitempty"`
 	NotCounted      string                      `json:"not_counted,omitempty"`
 	CommitRepo      *string                     `json:"-"`
+	CommitRepoID    int64                       `json:"-"`
 	CheckSubject    string                      `json:"-"`
 	CheckProgram    string                      `json:"-"`
 	ObservedTree    DisplayTree                 `json:"observed_tree,omitempty"`

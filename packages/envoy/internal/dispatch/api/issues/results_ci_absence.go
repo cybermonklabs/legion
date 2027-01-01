@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 
@@ -24,6 +25,9 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	}
 	if !ci {
 		resolution.commitRepo, err = s.refuseUnknownCommit(ctx, s.Deps.Store.Pool, check.IssueKey, checkRepo, sha)
+		if err == nil {
+			resolution.commitRepositoryID = s.resultRepositoryID(ctx, check, core.Deref(resolution.commitRepo), checkRepo)
+		}
 		return resolution, err
 	}
 	tested, err := s.ResultCISubject(ctx, s.Deps.Store.Pool, check, sha)
@@ -38,7 +42,32 @@ func (s *Server) resolveResultCommit(ctx context.Context, check ResolvedCheck, c
 	}
 	resolution.commitRepo = &tested.Repo
 	resolution.ciAbsent = true
+	resolution.commitRepositoryID = s.resultRepositoryID(ctx, check, tested.Repo, checkRepo)
 	return resolution, nil
+}
+
+// resultRepositoryID is GitHub's id of the repository the write of a result of check decided: the
+// repository named commitRepo, or checkRepo, the check's repository, where commitRepo is "". It is
+// learned for an after_merge or default_branch check only, whose read can cross a rename of the
+// issue's repository (checkkit's branchCommitRepositoryOf): a name does not tell a renamed repository
+// from one that later took its old name, and the id does. GitHub is asked now whatever the metadata
+// cache holds, since a cached answer can be one from before a rename. It is 0 where GitHub did not
+// answer; the write is never refused for it.
+func (s *Server) resultRepositoryID(ctx context.Context, check ResolvedCheck, commitRepo string, checkRepo *string) int64 {
+	if check.Attributes.When != checkkit.CheckWhenAfterMerge && check.Attributes.When != checkkit.CheckWhenDefaultBranch {
+		return 0
+	}
+	name := cmp.Or(commitRepo, core.Deref(checkRepo))
+	client := s.Deps.ResultsGitHubForAPI()
+	if name == "" || client == nil {
+		return 0
+	}
+	results := checkkit.Of(s.Server)
+	_, read, facts := s.Branches.FreshRepositoryFacts(ctx, client, results.BranchWrite(), nil, name, results.ResultsNow())
+	if read != delivery.RepositoryReadable {
+		return 0
+	}
+	return facts.ID
 }
 
 func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check ResolvedCheck, sha string) (checkkit.CheckStateSubject, error) {

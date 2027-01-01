@@ -83,8 +83,8 @@ func sourcesOfLanding(at mergeRepository, visits map[int]landingVisit, winner de
 
 // placeAfterMergeResults places each result that is not at its check's basis on a recorded base of
 // the after_merge selection of the repository it names. A result names the issue's own repository as
-// a read on a branch tells it (branchCommitRepositoryOf): by GitHub's id where the issue's read crossed
-// names.
+// a read on a branch tells it (branchCommitRepositoryOf): by the GitHub id its write recorded where
+// the issue's read crossed names.
 func (c *ComparisonReader) placeAfterMergeResults(ctx context.Context, check *displaymodel.CheckBlock) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid || check.Repo == "" {
@@ -96,8 +96,8 @@ func (c *ComparisonReader) placeAfterMergeResults(ctx context.Context, check *di
 		if result.CommitStands.Answer == model.CommitAtBasis {
 			continue
 		}
-		owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, own.at)
-		if owner.untold {
+		owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, result.CommitRepoID, own.at)
+		if owner.other {
 			continue
 		}
 		repo := check.Repo

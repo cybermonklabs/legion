@@ -16,6 +16,19 @@ import (
 // that repository to crossedRenamed.
 var renameGuardTaker = apitest.TestRepositoryIDOf("acme/gizmos")
 
+// recordedInTheRenamedRepository stores with each of passes the GitHub id of acme/widgets as the id
+// of the repository its record decided, as a record in the renamed repository stores it. A record
+// through acme/widgets after another repository took that name stores that repository's id, and its
+// pass is not the issue's in a read that crosses names
+// (TestACrossedReadTakesAResultAsTheIssuesOwnOnlyWhereItWasRecordedInTheRepository).
+func recordedInTheRenamedRepository(t *testing.T, rig *testserver.AfterMergeRig, passes map[string]string) {
+	t.Helper()
+	for _, pass := range passes {
+		apitest.SeedExec(t, rig.Database, "the pass was recorded in the renamed repository",
+			`update check_results set commit_repository_id = $2 where id = $1::uuid`, pass, apitest.TestRepositoryIDOf("acme/widgets"))
+	}
+}
+
 // storeMergeUnderTheNewName stores number, already stored under acme/widgets, under crossedRenamed
 // with the ids it holds, as a write after GitHub renamed the repository stores it.
 func storeMergeUnderTheNewName(t *testing.T, rig *testserver.AfterMergeRig, number int) {

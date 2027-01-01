@@ -591,6 +591,9 @@ func TestALandingIsTakenInTheIssuesOwnRepositoryByItsGitHubID(t *testing.T) {
 				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
 				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
 			}
+			if tc.oldNameTaken {
+				recordedInTheRenamedRepository(t, rig, passes)
+			}
 			read := rig.Read(t, issue)
 			if tc.replaced {
 				if k5 := read["k5"]; k5.ComparedNothing != "not_merged" || len(k5.ComparedWith) != 0 || k5.PassStands.Answer != "no" {
@@ -770,6 +773,7 @@ func TestAMergeUnderTheNewNameMakesTheWholeReadCrossNames(t *testing.T) {
 				"k5": rig.Record(t, issue, "k5", "tester", "pass", onMain),
 				"k6": rig.Record(t, issue, "k6", "tester", "pass", onMain),
 			}
+			recordedInTheRenamedRepository(t, rig, passes)
 			read := rig.Read(t, issue)
 			if !tc.carriesID {
 				if k5 := read["k5"]; k5.ComparedNothing != "not_merged" || len(k5.ComparedWith) != 0 || k5.PassStands.Answer != "no" {

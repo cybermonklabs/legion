@@ -877,9 +877,9 @@ func (c *ComparisonReader) onNamedBranch(
 		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
 	}
 	walked, named, rowNamed := compared.at.asked(*repo), "", false
-	owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, compared.at)
-	if owner.untold {
-		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(owner.read), Repo: owner.named}
+	owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, result.CommitRepoID, compared.at)
+	if owner.other {
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
 	}
 	if owner.linked != "" {
 		namesRepository := func(basis model.CheckBasis) bool {
@@ -1281,7 +1281,7 @@ func (c *ComparisonReader) supersessionBranchCommits(ctx context.Context, check 
 		if result.Supersession == nil || result.Retracted != nil {
 			continue
 		}
-		named, told := c.branchRowRepository(ctx, check.IssueKey, result.CommitRepo, at)
+		named, told := c.branchRowRepository(ctx, check.IssueKey, result.CommitRepo, result.CommitRepoID, at)
 		if !told {
 			continue
 		}
