@@ -451,6 +451,9 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
 		return err
 	}
+	if snapshotPersonTodo(snapshot) != nil {
+		return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
+	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
 	}

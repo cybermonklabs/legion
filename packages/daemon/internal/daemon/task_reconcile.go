@@ -1351,7 +1351,7 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
 	if closed, ok := fact.(intake.DispatchIssue); ok && snapshot.Issue == closed.Key {
 		if closed.VerifiedCloseAt != nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-			closed.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, closed.Parent == "" && snapshot.Parent == nil)
+			closed.TaskCloseWorkers = heldTaskCloseWorkers(snapshot, snapshot.Parent == nil)
 		}
 		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
@@ -1493,14 +1493,14 @@ func (q *taskIssueQueue) rootNeedsHistory(ctx context.Context, snapshot dispatch
 }
 
 func (q *taskIssueQueue) checkTaskRootAdmission(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" {
+	if !snapshot.Open || !snapshot.Labeled || snapshot.Status != "todo" || snapshot.Parent != nil {
 		return errTaskRootAdmissionMoved
 	}
 	current, err := q.work.taskRootIssueAt(ctx, snapshot.Issue, snapshot.Project, snapshot.Status, snapshot.Revision)
 	if err != nil {
 		return err
 	}
-	if current.Parent != nil || !current.HandedOver {
+	if !current.HandedOver || current.Parent != nil && intake.TaskReadmissionFact(snapshot) == nil {
 		return errTaskRootAdmissionMoved
 	}
 	return nil
@@ -4479,7 +4479,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 		return false, nil
 	}
 	root, err := w.recordOf(ctx, snapshot.Issue)
-	if err != nil || root == nil || root.Parent != nil || !claim.IsTreeRoot(root.Key, root.Tree) {
+	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) {
 		return false, err
 	}
 	if snapshot.People != nil && snapshot.People.Status.Value == snapshot.Status &&
@@ -4540,6 +4540,12 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 }
 
 func (w *workflowRuntime) readAutomaticCloseWait(ctx context.Context, issue dispatch.Issue) (held, recheck bool, err error) {
+	if issue.Parent != nil {
+		local, err := w.recordOf(ctx, issue.Key)
+		if err != nil || local == nil || !claim.IsTreeRoot(local.Key, local.Tree) {
+			return false, false, err
+		}
+	}
 	snapshot, err := w.taskIssues.workflowSnapshot(ctx, issue.Key)
 	if err != nil {
 		return false, false, fmt.Errorf("read the workflow of %s before its queued close: %w", issue.Key, err)

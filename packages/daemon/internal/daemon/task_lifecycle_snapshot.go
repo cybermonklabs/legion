@@ -44,6 +44,20 @@ func snapshotRecoversTaskLifecycle(snapshot dispatch.WorkflowSnapshot, local rec
 	return snapshot.Parent == nil && (fact == nil || fact.ParentChangeSeq <= local.LastDispatchSeq)
 }
 
+func snapshotPersonTodo(snapshot dispatch.WorkflowSnapshot) *report.TaskLifecycleEvent {
+	lifecycle := snapshot.Lifecycle
+	if lifecycle == nil || lifecycle.Last == nil || snapshot.Parent != nil || !snapshot.Open || !snapshot.Labeled ||
+		(snapshot.Status != "todo" && snapshot.Status != "in_progress") {
+		return nil
+	}
+	todo := lifecycle.Resumed
+	if todo == nil || todo.Seq <= max(lifecycle.Last.Seq, lifecycle.CloseSeq) || todo.Status != "todo" ||
+		!todo.Labeled || todo.Actor.Kind != "user" || todo.Actor.ID == "" {
+		return nil
+	}
+	return todo
+}
+
 func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, local *record.Issue, scan *missedStopScan) error {
 	lifecycle := snapshot.Lifecycle
 	events := []*report.TaskLifecycleEvent{lifecycle.Last, lifecycle.Holding, lifecycle.Resumed}
@@ -212,9 +226,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			return false, nil
 		}
 		fact.TaskRootHistory = &intake.TaskRootHistoryRead{After: local.LastDispatchSeq, Through: event.Seq}
-		if event == snapshot.Lifecycle.Resumed && event.Seq > snapshot.Lifecycle.Last.Seq &&
-			snapshot.Open && snapshot.Labeled && snapshot.Status == "todo" && fact.PersonActor != "" &&
-			claim.IsTreeRoot(local.Key, local.Tree) && !local.VerifiedClosedRoot() {
+		if event == snapshotPersonTodo(snapshot) && claim.IsTreeRoot(local.Key, local.Tree) && !local.VerifiedClosedRoot() {
 			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
 		}
 	}

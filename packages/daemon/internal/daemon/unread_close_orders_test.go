@@ -80,6 +80,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 		{"verified after listing and admission", "after listing and admission", "verified"},
 		{"verified after restart", "after restart", "verified"},
 		{"late without a close", "late", ""},
+		{"listing without a close", "listing only", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -159,6 +160,8 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			}
 			hints = append(hints, edit, progress)
 			switch tc.order {
+			case "listing only":
+				hints = nil
 			case "newest first":
 				slices.Reverse(hints)
 			case "after listing":
@@ -203,6 +206,9 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			}
 			if tc.disposition != "" && got.StoppedBy != xpRoot {
 				t.Errorf("the root lost the person's park at %d: %+v", park.Revision, got)
+			}
+			if tc.disposition == "" && (got.StoppedBy != "" || got.Generation != 2 || got.ReadmittedSeq != todo.Revision) {
+				t.Errorf("the root did not readmit on the person's Todo at revision %d: %+v", todo.Revision, got)
 			}
 			if tc.disposition == "verified" && (got.Status != record.DoneStatus || got.ClosedOnChecksAt == nil ||
 				got.Generation != 1 || got.LastDispatchSeq != 4) {

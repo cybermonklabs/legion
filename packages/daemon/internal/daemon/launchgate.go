@@ -133,7 +133,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if readmission == nil {
 		return nil
 	}
-	if issue.Parent != nil || !claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return fmt.Errorf("readmission no longer holds for root %s: %w", c.Issue, supervise.ErrLaunchWaits)
 	}
 	root, err := w.dispatch.IssueRow(ctx, c.Issue)
@@ -143,7 +143,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if err != nil {
 		return fmt.Errorf("confirm the open Legion root %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 	}
-	if root.Key != c.Issue || root.Project != w.dispatchProject || root.Parent != nil || root.LastSeq < readmission.Seq ||
+	if root.Key != c.Issue || root.Project != w.dispatchProject || root.LastSeq < readmission.Seq ||
 		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
@@ -154,11 +154,14 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		}
 		if fact := intake.TaskReadmissionFact(snapshot); fact != nil {
 			if snapshot.Issue != c.Issue || snapshot.Project != root.Project || snapshot.Revision != root.LastSeq ||
-				fact.RootStartFenceSeq > readmission.Seq {
+				snapshot.Parent != nil || fact.RootStartFenceSeq > readmission.Seq {
 				return fmt.Errorf("readmission was superseded for root %s at revision %d: %w", c.Issue, snapshot.Revision, supervise.ErrLaunchWaits)
 			}
 			return nil
 		}
+	}
+	if root.Parent != nil || issue.Parent != nil {
+		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
 	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
 	if err != nil {
