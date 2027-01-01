@@ -1,8 +1,10 @@
 import {
   Icon,
   type IconName,
+  ListboxHead,
+  ListboxNote,
+  ListboxSearch,
   type ListboxSearchProps,
-  PaletteEnd,
   PickerTrigger,
   type PickerTriggerLook,
   type PickerTriggerProps,
@@ -29,14 +31,7 @@ import { appKeymap } from "../features/shell/keymap";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
-import {
-  ChoiceRows,
-  FieldChoice,
-  FieldClear,
-  FieldFailure,
-  FieldSearch,
-  useKeptFoot,
-} from "./field-list";
+import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
@@ -246,6 +241,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
+  const searchId = `${id}-search`;
   const shownId = `${id}-shown`;
   const optionId = (value: string) => `${id}-option-${encodeURIComponent(value)}`;
   const ownTriggerRef = useRef<HTMLButtonElement>(null);
@@ -554,6 +550,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
 
   const searchBox: ListboxSearchProps = {
+    id: searchId,
     "aria-activedescendant": activeRow === undefined ? undefined : optionId(activeRow),
     "aria-controls": listboxId,
     "aria-describedby": error === null ? undefined : errorId,
@@ -693,65 +690,69 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
           staysPut={staysPut}
         >
-          <PaletteEnd>
-            <FieldSearch headRef={setHead} input={searchBox} />
-            <ChoiceRows
-              active={activeRow}
-              detailOf={optionDetail}
-              disabled={disabled}
-              held={
-                visibleDisabledOption === undefined
-                  ? undefined
-                  : {
-                      selected: isPicked(visibleDisabledOption.value),
-                      words: visibleDisabledOption.label,
-                    }
-              }
-              labelOf={labelOf}
-              list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
-              mark={single ? "check" : "box"}
-              note={note}
-              onChoose={(option, event) => choose(option, event.detail > 0)}
-              onChooseCapture={(option, event) => noteFocusedRow(event, option)}
-              optionId={optionId}
-              picked={isPicked}
-              shortcutOf={optionShortcut}
-              spokenDetailOf={optionDetailLabel}
-              values={visibleOptions}
-              whole={wholeWords}
-            >
-              {createValue === undefined ? null : (
-                <FieldChoice
-                  active={activeRow === createValue}
-                  disabled={disabled}
-                  id={optionId(createValue)}
-                  mark="plus"
-                  onClick={() => create(createValue)}
-                  onClickCapture={focusSearchFirst}
-                  onMouseDown={(event) => event.preventDefault()}
-                  selected={false}
-                  whole={wholeWords}
-                  words={createLabel(createValue)}
-                />
-              )}
-            </ChoiceRows>
-            {props.afterOptions}
-            {error === null ? null : <FieldFailure id={errorId} message={error} />}
-            {props.mode === "single" || !drawsFoot ? null : (
-              <FieldClear
+          <ListboxHead htmlFor={searchId} ref={setHead}>
+            <ListboxSearch {...searchBox} />
+          </ListboxHead>
+          <ChoiceRows
+            active={activeRow}
+            detailOf={optionDetail}
+            disabled={disabled}
+            held={
+              visibleDisabledOption === undefined
+                ? undefined
+                : {
+                    selected: isPicked(visibleDisabledOption.value),
+                    words: visibleDisabledOption.label,
+                  }
+            }
+            labelOf={labelOf}
+            list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+            mark={single ? "check" : "box"}
+            note={note}
+            onChoose={(option, event) => choose(option, event.detail > 0)}
+            onChooseCapture={(option, event) => noteFocusedRow(event, option)}
+            optionId={optionId}
+            picked={isPicked}
+            shortcutOf={optionShortcut}
+            spokenDetailOf={optionDetailLabel}
+            values={visibleOptions}
+            whole={wholeWords}
+          >
+            {createValue === undefined ? null : (
+              <FieldChoice
+                active={activeRow === createValue}
                 disabled={disabled}
-                footRef={footRef}
-                label={label}
-                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                onPress={() => {
-                  if (activeRow !== undefined) setActiveValue(activeRow);
-                  awaiting.current = { cleared: true };
-                  props.onChange([]);
-                }}
-                picked={selected.length}
+                id={optionId(createValue)}
+                mark="plus"
+                onClick={() => create(createValue)}
+                onClickCapture={focusSearchFirst}
+                onMouseDown={(event) => event.preventDefault()}
+                selected={false}
+                whole={wholeWords}
+                words={createLabel(createValue)}
               />
             )}
-          </PaletteEnd>
+          </ChoiceRows>
+          {props.afterOptions}
+          {error === null ? null : (
+            <ListboxNote failed id={errorId}>
+              {error}
+            </ListboxNote>
+          )}
+          {props.mode === "single" || !drawsFoot ? null : (
+            <FieldClear
+              disabled={disabled}
+              footRef={footRef}
+              label={label}
+              onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
+              onPress={() => {
+                if (activeRow !== undefined) setActiveValue(activeRow);
+                awaiting.current = { cleared: true };
+                props.onChange([]);
+              }}
+              picked={selected.length}
+            />
+          )}
         </PanelPopover>
       ) : null}
     </PagePalette>

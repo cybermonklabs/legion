@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
@@ -48,6 +49,8 @@ func walkWithScratch(t *testing.T, walks func(hooked, served routeInventory, rou
 	served := composed(t, append(module, apptest.WithoutTestHooks())...)
 	withRows := func(routes []core.Route) routeInventory {
 		inventory := tableInventory(t, api.ComposedRoutesForTest(routes, nil))
+		// testserver.DeclaredReads names the made-up read whether or not the composition serves it.
+		inventory.asOf = append(slices.Clone(inventory.asOf), testserver.MadeUpAsOfRow)
 		inventory.document = scratchDocument(t)
 		inventory.composed = func(hooks bool) []app.ComposedRoute {
 			return composeWithScratch(core.Deps{TestHooks: core.TestHooks{Enabled: hooks}}).Routes

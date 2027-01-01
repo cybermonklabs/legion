@@ -265,7 +265,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
 		WriteBody(w, r, apicode.ArtifactDeleted, 0, func(name string) any {
-			return deleted.body(name)
+			return deleted.Body(name)
 		})
 		return
 	}
