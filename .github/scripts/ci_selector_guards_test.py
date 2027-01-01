@@ -260,6 +260,65 @@ class RequiredTest(RequiredFixture):
         result = self.select(head, rows, fails=True, tags=tags, members={family: numbered[1:]})
         self.assertIn(f'Required test is no longer small and nonmanual: {family}', result.stderr)
 
+    def test_the_first_shards_of_a_small_test_preserve_its_required_coverage(self):
+        family = '//pkg:fixture_test'
+        numbered = [f'{family}_shard_{index}' for index in (1, 2)]
+        source = 'source file //pkg:BUILD.bazel'
+        self.write('pkg/old', 'changed')
+        head = self.commit()
+        self.comparison(f'{source}\nsh_test rule {family}', {family: ['go-case-cap']})
+        tags = {family: ['manual'], **{label: ['go-case-cap'] for label in numbered}}
+        self.results(f'{source}\ntest_suite rule {family}', tags, path='present')
+        rows = '\n'.join([source, f'test_suite rule {family}', *(f'sh_test rule {label}' for label in numbered)])
+        result = self.select(head, rows, tags=tags, members={family: numbered})
+        self.assertEqual(numbered, result.stdout.splitlines())
+
+    def test_the_macro_guard_keeps_a_shard_selected_by_a_changed_reader(self):
+        package, name = 'family', 'fixture_test'
+        family = f'//{package}:{name}'
+        numbered = [f'{family}_shard_{index}' for index in (1, 2)]
+        selector = assigned(selector_text(), 'RELATED_TESTS', repr({package: {name, name + '_shard_1', name + '_shard_2'}}))
+        selector = assigned(selector, 'PATH_READERS', "{re.compile(r'^pkg/old$'): {'family': {'fixture_test_shard_1'}}}")
+        self.write('.github/scripts/ci-required.py', selector)
+        self.write(f'{package}/BUILD.bazel')
+        self.write('pkg/macros.bzl')
+        self.base = self.commit()
+        self.write('pkg/macros.bzl', 'changed')
+        guard_only = self.commit()
+        self.write('pkg/old', 'changed')
+        reader_changed = self.commit()
+        sources = ['source file //pkg:BUILD.bazel', f'source file //{package}:BUILD.bazel']
+        self.comparison('\n'.join([*sources, f'sh_test rule {family}', f'sh_test rule {numbered[1]}']))
+        rows = '\n'.join([*sources, f'test_suite rule {family}', *(f'sh_test rule {label}' for label in numbered)])
+        tags = {family: ['manual'], **{label: ['go-case-cap'] for label in numbered}}
+        selected = self.select(reader_changed, rows, tags=tags, members={family: numbered}).stdout.splitlines()
+        self.assertEqual(['//:gazelle_test', numbered[0]], selected)
+        self.git('switch', '-q', '--detach', guard_only)
+        selected = self.select(guard_only, rows, tags=tags, members={family: numbered}).stdout.splitlines()
+        self.assertEqual(['//:gazelle_test'], selected)
+
+    def test_a_related_family_name_selects_all_of_its_numbered_shards(self):
+        grant, package = 'packages/envoy/natsgrant', 'packages/envoy/infra/gcp'
+        family = f'//{package}:gcp_test'
+        numbered = [f'{family}_shard_{index}' for index in (1, 2)]
+        selector = selector_text().replace("'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'",
+                                           "'gcp_test'")
+        self.write('.github/scripts/ci-required.py', selector)
+        self.write(grant + '/BUILD.bazel')
+        self.write(package + '/BUILD.bazel')
+        self.write(grant + '/fixture')
+        self.base = self.commit()
+        self.write(grant + '/fixture', 'changed')
+        head = self.commit()
+        sources = [f'source file //{path}:BUILD.bazel' for path in (grant, package)]
+        workspace = self.comparison('')
+        rows = '\n'.join([*sources, f'test_suite rule {family}', *(f'sh_test rule {label}' for label in numbered)])
+        tags = {family: ['manual'], **{label: ['go-case-cap'] for label in numbered}}
+        self.results(rows, tags, path=workspace / 'results', members={family: numbered})
+        result = self.select(head, rows, tags=tags, members={family: numbered})
+        self.assertEqual([*numbered, '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         result.stdout.splitlines())
+
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         cases = (

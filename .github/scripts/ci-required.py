@@ -653,7 +653,7 @@ def route_tests(commit, definitions):
     return {entry['rule']['name'] for _, entry in rows}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), first_shards=None):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), go_suites=None):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
@@ -711,11 +711,10 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), first_
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     for family, members in suites.items():
         if members <= small_go:
-            first = f'{family}_shard_1'
             if family in related:
-                labels.add(first)
-            if first_shards is not None:
-                first_shards[family] = first
+                labels.update(members)
+            if go_suites is not None:
+                go_suites[family] = members
     for label, tags in sorted(skipped.items()):
         print(f'Not run in train pod: {label} ({tags})', file=sys.stderr)
     return labels
@@ -1194,22 +1193,23 @@ def select(base, head, mode='required'):
     workspace_tests = ()
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = ('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS
-    first_shards = {}
+    go_suites = {}
     labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
                           related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests),
-                          first_shards=first_shards)
+                          go_suites=go_suites)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         refuse_missing_extra_tests(extra_tests - labels)
-        renamed = {label for label, first in first_shards.items()
-                   if first in labels and f'{label}_shard_2' in previous}
+        renamed = {family for family, members in go_suites.items() if members <= labels}
         check_demotions(previous - labels - renamed, new_tree.keys(), triggered.keys())
         unlisted = {label for label in related - DEMOTION_EXCEPTIONS
-                    if first_shards.get(label, label) not in labels}
+                    if not go_suites.get(label, {label}) <= labels}
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(first_shards.get(label, label) for label in guarded)
+        guard_checks = set().union(*(go_suites.get(label, {label}) for label in guarded))
+        needed = set().union(*(go_suites.get(label, {label}) for label in related | reached | extra_tests))
+        labels.difference_update(guard_checks - needed - set(workspace_tests))
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)

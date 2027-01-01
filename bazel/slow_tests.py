@@ -755,7 +755,7 @@ def targetless_rows(graph, rows):
 
 
 def check(graph, base_graph, head=None, base=None):
-    """The problems of the tree against the change base. base_graph None: no base to compare."""
+    """Compare with the change base, using the family label for shard 1's limits."""
     from ratchet_moves import take_shard
     from size_ratchet import NATIVE_REFILL, check_native_refill, native_refill_row_problem
 
@@ -798,8 +798,6 @@ def check(graph, base_graph, head=None, base=None):
     now.pop(NATIVE_REFILL, None)
     deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
-    # The slow-target ledger already names shard 1 by the family label. Compare its
-    # original and numbered labels as the same budget, leaving the other shards distinct.
     for tree, tables in ((graph, (now, deadlines, shards)), (base_graph, (before, old_deadlines, old_shards))):
         for label, (first, *_) in tree.go_shard_suites().items():
             for table in tables:

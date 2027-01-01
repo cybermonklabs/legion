@@ -114,7 +114,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
         except ValueError as error:
             problems.append(str(error))
             continue
-        if found and all(found):
+        if all(found):
             files[owner] = [file for req in found for file in req["Files"]]
             requests.extend(
                 (owner, request)
