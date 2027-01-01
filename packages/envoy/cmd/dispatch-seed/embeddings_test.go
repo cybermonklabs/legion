@@ -104,7 +104,6 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				seedRequire(t, db.Pool.QueryRow(ctx, row.query).Scan(&n))
 				counts[row.kind] = model.SearchCoverageCounts{Items: n}
 			}
-			counts["message_block"] = model.SearchCoverageCounts{}
 
 			activateUpkeep(t, db, upkeepLeases(t, db))
 			if after := seededRows(t, db); !maps.Equal(got, after) {
