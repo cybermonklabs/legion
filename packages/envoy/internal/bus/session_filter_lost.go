@@ -4,7 +4,7 @@ import "slices"
 
 // LostTopics is the topics of held, those that the session's stored interest row followed before a
 // call, that the consumer the call found had stopped following and that follows, the list of the
-// call, puts back. Messages on them can have gone by. A topic that no filter of this build follows is
+// call, holds. Messages on them can have gone by. A topic that no filter of this build follows is
 // no lost one.
 func (step SessionConsumerStep) LostTopics(held, follows []string) []string {
 	if step.Kind != ConsumerFound || len(held) == 0 {

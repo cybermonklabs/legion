@@ -142,9 +142,13 @@ func takeStep(ctx context.Context, step SessionConsumerStep) {
 
 func stepFound(ctx context.Context, info *jetstream.ConsumerInfo) {
 	if info != nil {
-		takeStep(ctx, SessionConsumerStep{Kind: ConsumerFound, Name: info.Name, CreatedAt: info.Created,
-			Filters: filterSubjectsOf(info.Config), StartSeq: info.Config.OptStartSeq, Passed: info.Delivered.Stream >= info.Config.OptStartSeq})
+		takeStep(ctx, foundStep(info))
 	}
+}
+
+func foundStep(info *jetstream.ConsumerInfo) SessionConsumerStep {
+	return SessionConsumerStep{Kind: ConsumerFound, Name: info.Name, CreatedAt: info.Created,
+		Filters: filterSubjectsOf(info.Config), StartSeq: info.Config.OptStartSeq, Passed: info.Delivered.Stream >= info.Config.OptStartSeq}
 }
 
 func (s *SessionConsumers) stepMissing(ctx context.Context, name string) {
