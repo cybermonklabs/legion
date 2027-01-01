@@ -118,7 +118,7 @@ func (a Answer) String() string {
 // Judge judges what one server shows of note, whose store is Log or Mailboxes. Stored times count in whole
 // milliseconds. The note of a stored place is Right only where the time at its start, the time at its number
 // and the sum between them all agree. A mailbox entry counts by its id alone, since the writer of its note
-// knows only its own clock.
+// knows only its own clock, and a list entry by its write id, since its time can come from the session's record.
 func Judge(store Store, note native.FanoutSign, shown Shown) Answer {
 	switch {
 	case note.LookSum != "":
@@ -177,10 +177,10 @@ func isNoted(store Store, note native.FanoutSign, standing Message) bool {
 	switch {
 	case store == Mailboxes:
 		return isNotedCopy(note, standing)
-	case !standing.isStoredAt(note.StoredAt):
-		return false
 	case note.WriteID != "":
 		return only(standing.Header, listWriteHeader) == note.WriteID
+	case !standing.isStoredAt(note.StoredAt):
+		return false
 	case note.PublicationDigest == "":
 		return true
 	}

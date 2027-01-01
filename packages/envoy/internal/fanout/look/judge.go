@@ -55,11 +55,14 @@ type Bounds struct {
 }
 
 // Known is a message of the log: its number, the complete log identity under which the number
-// counts, and when the log stored it, in nanoseconds since 1970, or 0 where nobody knows it.
+// counts, and when the log stored it, in nanoseconds since 1970, or 0 where nobody knows it. Write is the write id of a
+// list entry. Where it is known it says alone whether the same message stands, since the time of a list that comes from
+// a session's record can be its writer's own, from before the log took it.
 type Known struct {
 	LogID    string
 	Seq      uint64
 	StoredAt int64
+	Write    string
 }
 
 // Copy is an entry of the mailboxes as a session's row knows it: its number under the mailboxes'
@@ -97,6 +100,10 @@ func (j Judge) Number(known Known, standing *Known, log Bounds) Verdict {
 	switch {
 	case known.LogID != log.ID:
 		return Uncounted
+	case known.Write != "" && standing != nil && standing.Write == known.Write:
+		return NoLoss
+	case known.Write != "" && standing != nil:
+		return Sign
 	case known.StoredAt == 0 && verdict != Above:
 		return NoLoss
 	case standing != nil && sameTime(standing.StoredAt, known.StoredAt):

@@ -20,16 +20,12 @@ type readMessage struct {
 	look.Known
 	m      *route.Message
 	digest string
-	write  string
 	gapAt  int64
 }
 
 func (r readMessage) sign() *native.FanoutSign {
 	known := r.Known
 	known.StoredAt = cmp.Or(known.StoredAt, r.gapAt)
-	if r.write != "" {
-		return signOfList(known, r.write)
-	}
 	return signAt(known, cmp.Or(r.digest, digestOf(known, r.m)))
 }
 
@@ -48,7 +44,7 @@ func newReads(from uint64, compared []readMessage) *reads {
 }
 
 func (r *reads) add(m readMessage) {
-	if m.Seq < r.from || m.Seq == 0 || m.StoredAt == 0 {
+	if m.Seq < r.from || m.Seq == 0 || m.StoredAt == 0 && m.Write == "" {
 		return
 	}
 	if known, stands := r.of[m.Known]; !stands || known.m == nil && known.digest == "" {
