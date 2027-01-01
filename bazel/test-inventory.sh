@@ -148,10 +148,11 @@ except QueryFailed as error:
           "whether the Go test name lists hold:", file=sys.stderr)
     print(error.stderr or error.reason, file=sys.stderr)
     sys.exit(1)
-except (OSError, ValueError) as error:
+except Exception as error:
+    reason = str(error).encode("ascii", "backslashreplace").decode("ascii")
     print(f"::error::the rule graph {sys.argv[2]} is UNKNOWN, so this check cannot say which test files a target holds, "
           f"how the wrappers hold their inner tests, what the Bun tests read, what budgets the tests declare or whether "
-          f"the Go test name lists hold: {error}", file=sys.stderr)
+          f"the Go test name lists hold: {reason}", file=sys.stderr)
     sys.exit(1)
 names_started = time.monotonic()
 with open(scratch / "go-name-problems", "w") as names_out, open(scratch / "go-name-errors", "w") as names_err:
@@ -354,8 +355,7 @@ try:
         base_graph = None
     problems.extend(f"slow tests: {problem}" for problem in
                     slow_tests.check(graph, base_graph, slow_tests.Tree(), slow_tests.Tree(base) if base else None))
-except (QueryFailed, AttributeError, KeyError, OSError, TypeError, ValueError,
-        subprocess.CalledProcessError) as error:
+except Exception as error:
     problems.append(f"slow tests: comparison UNKNOWN: {error}")
 # A row whose test target is gone shows in the tree alone, with or without a change base. A file that
 # cannot be read or parsed already gave a finding in the block above (slow_tests.check's refusal, or

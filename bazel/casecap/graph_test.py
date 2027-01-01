@@ -9,14 +9,13 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 from bazel_patterns import RuleGraph
-from casecap.go_census import go_request, launched_binary
+from casecap.go_census import go_request
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
     compare,
     declarations,
     read_rows,
-    route,
     trusted_rows,
 )
 
@@ -63,28 +62,6 @@ def wrapped(*args, gotags=(), env=None):
         },
     })
     return RuleGraph([outer, inner])
-
-
-def timed(*args):
-    """The graph of a timed service test, A, as the go_test macro declares one with services and a deadline
-    (bazel/go/test_pipeline.bzl): deadline.sh runs its service_test_binary //a:test_service with the words after the
-    deadline, the service holds them as well, and its runner //a:test_run runs bazel/go/wrapper.sh."""
-    run_env = [{"key": "SERVICE_TEST_INNER", "value": "$(rlocationpath //bazel/go:wrapper.sh)"}]
-    records = (
-        {"name": A, "ruleClass": "timed_service_test", "attribute": [
-            {"name": "tags", "stringListValue": ["go-case-cap"]},
-            {"name": "args", "stringListValue": ["600", "$(rootpath :test_service)", *args]},
-            {"name": "service", "stringValue": "//a:test_service"}]},
-        {"name": "//a:test_service", "ruleClass": "service_test_binary", "attribute": [
-            {"name": "tags", "stringListValue": ["ci-service-inner"]}, {"name": "args", "stringListValue": list(args)},
-            {"name": "data", "stringListValue": ["//a:test_inner"]}, {"name": "test", "stringValue": "//a:test_run"}]},
-        {"name": "//a:test_run", "ruleClass": "sh_binary", "attribute": [
-            {"name": "srcs", "stringListValue": ["//bazel/go:service-test-run.sh"]},
-            {"name": "data", "stringListValue": ["//a:test_inner", "//bazel/go:wrapper.sh"]},
-            {"name": "env", "stringDictValue": run_env}]},
-    )
-    return RuleGraph([*(json.dumps({"type": "RULE", "rule": record}) for record in records),
-                      wrapped().rules["//a:test_inner"].line])
 
 
 def row(label=A, case=OLD, limit=122, origin="-", runner="go"):
@@ -547,35 +524,8 @@ class CaseGraphTests(unittest.TestCase):
             with self.subTest(operands=operands), self.assertRaisesRegex(ValueError, "which bazel/go/wrapper.sh refuses"):
                 go_request(wrapped(INNER, "--shard", *operands), A, [A, "//a:test_inner"], "amd64")
         for args in (("--shard", "0", "2", "--shard", "1", "2", INNER), ("--shard", "0", "2", INNER, "--shard", "1", "2")):
-            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "--shard 2 ways, and the census reads one"):
+            with self.subTest(args=args), self.assertRaisesRegex(ValueError, "--shard 2 times, and the census reads one"):
                 go_request(wrapped(*args), A, [A, "//a:test_inner"], "amd64")
-
-    def test_go_census_request_reads_the_shard_of_a_timed_service_test_whose_chain_gives_it_twice(self):
-        graph = timed("--shard", "1", "3", INNER, "-test.v")
-        chain = route(graph, A)
-        self.assertEqual(chain, [A, "//a:test_service", "//a:test_run"])
-        self.assertEqual((go_request(graph, A, chain, "amd64")["Shard"], launched_binary(graph, A)), (1, "//a:test_inner"))
-        with self.assertRaisesRegex(ValueError, "--shard 2 ways, and the census reads one"):
-            go_request(timed("--shard", "1", "3", "--shard", "2", "3", INNER), A, chain, "amd64")
-
-    def test_the_launched_binary_is_the_inner_that_the_wrappers_option_loop_reads(self):
-        """bazel/go/wrapper.sh lines 43-63: --tagged takes three operands, --shard two, --check and --native one, and
-        the first other word is the inner. A word that its options take, or one after the inner, launches nothing."""
-        options = ("--tagged", "$(rootpath //tools/tagged-tests)", "smoke", "a", "--shard", "0", "2", "--check",
-                   "$(rootpath //bazel/casecap:check)", "--native", "adapter")
-        for args, launched in (
-            ((INNER,), "//a:test_inner"),
-            ((*options, INNER, "-test.v"), "//a:test_inner"),
-            (("--check", INNER), None),
-            (("--check", INNER, "$(rootpath :other)"), None),
-            (("--shard", "0", INNER), None),
-            (("--tagged", "tagged", "smoke", INNER), None),
-            (("--native", INNER), None),
-            (("-test.v", INNER), None),
-            ((), None),
-        ):
-            with self.subTest(args=args):
-                self.assertEqual(launched_binary(wrapped(*args), A), launched)
 
     def test_go_census_request_reads_only_a_model_whose_run_is_a_string(self):
         model = {"MODELS_GO_TEST_BINARY": '{"run": "^TestA$$"}'}

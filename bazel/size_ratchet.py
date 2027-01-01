@@ -486,7 +486,7 @@ def base_graph(base, scratch):
                     f"--output_base={tree.parent / 'size-base-output'}",
                 ),
             )
-    except (QueryFailed, KeyError, TypeError, ValueError) as error:
+    except Exception as error:
         raise ValueError(
             f"cannot read the rule graph at change base {base}: {error}"
         ) from error
@@ -991,7 +991,7 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
                 try:
                     with base_rules.open() as answer:
                         previous_graph = RuleGraph(line for line in answer if line.strip())
-                except (AttributeError, KeyError, OSError, TypeError, ValueError) as error:
+                except Exception as error:
                     raise ValueError(f"{base_rules}: {error}") from error
             try:
                 earlier = earlier_state(previous_graph, before, caps)

@@ -14,11 +14,13 @@
 # Two or more such target rows may name one test of the change base that the head holds no rule of,
 # under its label or the label of an alias of it at the change base: a split. Each keeps no limit
 # above the source's, one alone keeps a shard_count above 1, and a split's rows count against its
-# source alone. The check reads the aliases of the main repository alone: an alias of another
-# repository that names the source is not seen. The check reads no case: which cases each new target
-# runs is a report in the pull request's body (`python3 bazel/ratchet_moves.py report BASE HEAD`),
-# which the reviewer from another model family reads. A new //pkg:name_shard_<n> of a split row's
-# target uses that row only where it launches that target's Go test binary, with the target's limit.
+# source alone. Each new test of a split above 60 s, a //pkg:name_shard_<n> part of a split row's
+# target among them, needs its own row with the note `moved from <source>`. The check reads the
+# aliases of the main repository alone: an alias of another repository that names the source is not
+# seen. The check reads no case: which cases each new target runs is a report in the pull request's
+# body (`python3 bazel/ratchet_moves.py report BASE HEAD`), which the reviewer from another model
+# family reads; for each family that the report prints as UNKNOWN, the pull request shows the
+# `-test.list` output of the old and the new test binaries.
 # Remove a row once its case runs in 60 s or less, and once its test target is gone:
 # bazel/test-inventory.sh refuses a row whose label is no test target of the tree, except that a row
 # for //pkg:name stays while a target //pkg:name_shard_<n> exists. The note names the repair under

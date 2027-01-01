@@ -2,7 +2,7 @@ import json
 import re
 
 from bazel_patterns import bazel_args, built_gotags, flag_value, named_test_args, path_of, values
-from casecap.graph import GO_WRAPPER, env_of
+from casecap.graph import env_of
 
 
 def reference(owner, word):
@@ -92,83 +92,12 @@ def test_binary(graph, label, chain, rule_args):
     return next(iter(kinds))
 
 
-DEADLINE = "//bazel/sh:deadline.sh"
-WITH_TOOLS = "//bazel/tools:with-tools.sh"
-SERVICE_RUN = "//bazel/go:service-test-run.sh"
-SERVICE_LAUNCHER = "the launcher of a service test"
-WRAPPER_OPTIONS = {"--tagged": 3, "--shard": 2, "--check": 1, "--native": 1}
-
-
-def wrapper_inner(words):
-    """The word that bazel/go/wrapper.sh runs as its inner when it is started with words: the first after its options,
-    as its option loop reads them (--tagged takes three operands, --shard two, --check and --native one). None where
-    the words end first, which the wrapper refuses."""
-    at = 0
-    while at < len(words) and words[at] in WRAPPER_OPTIONS:
-        at += 1 + WRAPPER_OPTIONS[words[at]]
-    return words[at] if at < len(words) else None
-
-
-def program_of(graph, rule):
-    """The program that Bazel starts for rule: deadline.sh for a timed_service_test (bazel/sh/timed_service.bzl), the
-    launcher of a service_test or service_test_binary, which starts its test, and the one src of an sh_test or an
-    sh_binary; None for any other."""
-    kind = graph.rules[rule].kind
-    if kind == "timed_service_test":
-        return DEADLINE
-    if kind in ("service_test", "service_test_binary"):
-        return SERVICE_LAUNCHER
-    sources = graph.values(rule, "srcs")
-    return sources[0] if kind in ("sh_test", "sh_binary") and len(sources) == 1 else None
-
-
-def launched_binary(graph, label):
-    """The Go test binary that bazel/go/wrapper.sh runs for the public test label, as the Go macros start it
-    (bazel/go/test_pipeline.bzl): the go_test or go_test_binary that the inner word of its words names. The words are
-    label's args, and they reach the wrapper through each program that passes them on: deadline.sh, which runs the
-    program that its second word names with the words after it; with-tools.sh, which runs LEGION_WRAPPED_TEST; a
-    service test's launcher, which runs its test; and service-test-run.sh, which runs SERVICE_TEST_INNER (through
-    with-tools.sh where SERVICE_TEST_TOOLS is set, which runs the same). None where the graph shows no such start:
-    another program, words that Bazel cannot tokenize or that end before the inner, or an inner that names no Go test
-    binary of the graph."""
-    if label not in graph.rules:
-        return None
-    try:
-        words = bazel_args(graph.values(label, "args"))
-        rule, program, started = label, program_of(graph, label), set()
-        while program != GO_WRAPPER:
-            if program is None or (rule, program) in started:
-                return None
-            started.add((rule, program))
-            if program == DEADLINE:
-                if len(words) < 2:
-                    return None
-                program, words = reference(label, words[1]), words[2:]
-            elif program == WITH_TOOLS:
-                program = reference(rule, env_of(graph, rule).get("LEGION_WRAPPED_TEST", ""))
-            elif program == SERVICE_RUN:
-                program = reference(rule, env_of(graph, rule).get("SERVICE_TEST_INNER", ""))
-            elif program == SERVICE_LAUNCHER:
-                tests = graph.values(rule, "test")
-                program = tests[0] if len(tests) == 1 else None
-            else:
-                return None
-            if program in graph.rules:
-                rule, program = program, program_of(graph, program)
-    except ValueError:
-        return None
-    inner = reference(label, wrapper_inner(words) or "")
-    return inner if inner in graph.rules and graph.rules[inner].kind in GO_BINARIES else None
-
-
 def go_request(graph, label, chain, architecture):
     """The variant a public target runs. The model manifest selects the tests of a model target,
     which repeats that selection as the `run` of its MODELS_GO_TEST_BINARY. Go reads a flag
     given as --test.run as it reads -test.run. ValueError for a --shard that bazel/go/wrapper.sh
     refuses (its valid_shard, and its shell's whole numbers, which end at SHELL_INTEGER_MAX), and for
-    --shard given more than once with different operands, where the wrapper runs the last one. The
-    chain of a timed_service_test gives the wrapper's words twice, on it and on its
-    service_test_binary, so the same --shard repeated reads as one."""
+    --shard given more than once, where the wrapper runs the last one."""
     rule_args = chain_args(graph, label, chain)
     args = tuple(re.sub(r"^--test\.", "-test.", arg) for rule in chain for arg in rule_args[rule])
     model = next((json.loads(env["MODELS_GO_TEST_BINARY"]) for rule in chain
@@ -185,9 +114,8 @@ def go_request(graph, label, chain, architecture):
             if reference(rule, word) == executable:
                 named.extend(named_test_args(rule_args[rule][:at]))
     shard, shards, tag = 0, 1, ""
-    given = {args[at + 1 : at + 3] for at, word in enumerate(args) if word == "--shard"}
-    if len(given) > 1:
-        raise ValueError(f"{label}: its args give --shard {len(given)} ways, and the census reads one")
+    if args.count("--shard") > 1:
+        raise ValueError(f"{label}: its args give --shard {args.count('--shard')} times, and the census reads one")
     if "--shard" in args:
         offset = args.index("--shard")
         operands = args[offset + 1 : offset + 3]

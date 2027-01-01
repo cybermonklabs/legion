@@ -928,6 +928,26 @@ class SizeRatchetTest(unittest.TestCase):
             ),
         )
 
+    def test_any_error_that_reading_the_change_base_graph_raises_is_an_unread_graph(self):
+        """A query's answer can make RuleGraph.load raise an error that is no ValueError, RecursionError among them.
+        base_graph gives each as the ValueError of a graph it cannot read, and removes its worktree."""
+        with tempfile.TemporaryDirectory(dir=self.work) as directory, contextlib.chdir(directory):
+            Path("f").write_text("")
+            git("init", "-q")
+            git("add", "-A")
+            git("commit", "-q", "-m", "base")
+            base = git("rev-parse", "HEAD")
+            scratch = Path(directory) / "scratch"
+            scratch.mkdir()
+            with (
+                patch.object(RuleGraph, "load", side_effect=RecursionError("maximum recursion depth exceeded")),
+                self.assertRaisesRegex(
+                    ValueError, f"cannot read the rule graph at change base {base}: maximum recursion depth exceeded"
+                ),
+            ):
+                self.read_base_graph(base, scratch)
+            self.assertFalse((scratch / "size-base").exists())
+
     def test_saved_base_graph_sets_the_budget_limit_without_a_query(self):
         base_rules = self.work / "captured-base.jsonl"
         base_rules.write_text("\n".join((rule(deadline=120), BASE_RULES[1])) + "\n")
@@ -949,6 +969,9 @@ class SizeRatchetTest(unittest.TestCase):
             ("missing-rule", '{"type":"RULE"}\n'),
             ("non-object", "null\n"),
             ("no-tests", '{"type":"RULE","rule":{"name":"//pkg:lib","ruleClass":"sh_library"}}\n'),
+            ("nested-past-the-recursion-limit", "[" * 100000 + "]" * 100000 + "\n"),
+            ("no-unicode-text", '{"type":"RULE","rule":{"name":"//pkg:a_test","ruleClass":"sh_test",'
+             '"attribute":[{"name":"srcs","stringListValue":["\\ud800"]}]}}\n'),
         ):
             with (
                 self.subTest(case=case),
@@ -1203,7 +1226,9 @@ class SizeRatchetTest(unittest.TestCase):
         for name, inputs, reason in (
                 ("an empty ruleInput", [], "gives its inputs as '[]', which is no list of labels that names its actual"),
                 ("no ruleInput", None, "gives its inputs as '[]', which is no list of labels that names its actual"),
-                ("a blank label", [""], "names '\"\"' among its inputs, which is no label"),
+                ("a blank label", [""], "names '\"\"' among its inputs, which is no label of the form that the check reads"),
+                ("a label of a space, which Bazel allows", ["//pkg:bad name"],
+                 "names '\"//pkg:bad name\"' among its inputs, which is no label of the form that the check reads"),
                 ("a label of no target", ["//gone:gone_test"], "names //gone:gone_test among its inputs, which is no "
                  "rule of the graph, no file that one makes, and no file that the change base holds")):
             with self.subTest(name=name):

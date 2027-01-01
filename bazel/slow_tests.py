@@ -44,13 +44,14 @@ rows that name one test of the change base that the head holds no rule of, under
 label of an alias of it at the change base. Each such row keeps no limit above the source's. The check
 reads no case: which cases each new target runs is a report in the pull request's body
 (`python3 bazel/ratchet_moves.py report BASE HEAD`), which the reviewer from another model family
-reads. A split's rows count against its source alone: no other removed test frees a limit for them.
-The row of a newly moved target covers its _shard_<n> parts, one for each further slow target that
-the change removes or cuts; a new part of a split row's target only where it launches that target's
-Go test binary (launches_binary_of), with that target's limit. One
-target moved from a source may keep that source's shard_count above 1. An added part of a family with
-a whole-target row at the change base needs its own moved allowance. Case limits always name the
-whole family.
+reads; for each family that the report prints as UNKNOWN, the pull request shows the `-test.list`
+output of the old and the new test binaries. A split's rows count against its source alone: no
+other removed test frees a limit for them. Each new test of a split above 60 s, a _shard_<n> part of
+a split row's target among them, needs its own row, whose note reads `moved from <source>` and which
+the split's rules check. The row of any other newly moved target covers its _shard_<n> parts, one
+for each further slow target that the change removes or cuts. One target moved from a source may
+keep that source's shard_count above 1. An added part of a family with a whole-target row at the
+change base needs its own moved allowance. Case limits always name the whole family.
 The static check also accepts the exact native Envoy refill declaration under its shared
 budget exception. That exception requires no row in this file.
 
@@ -608,16 +609,6 @@ def public_tests(graph):
     return ratchet_public_tests(graph)
 
 
-def launches_binary_of(graph, label, whole):
-    """Whether label and whole launch one Go test binary: the binary that bazel/go/wrapper.sh runs for each, as the
-    Go macros start it (casecap.go_census.launched_binary). Each _shard_<n> part of a go_test of bazel/go/defs.bzl
-    launches the binary of the target. False where the graph shows no binary that one of them launches."""
-    from casecap.go_census import launched_binary
-
-    binary = launched_binary(graph, label)
-    return binary is not None and binary == launched_binary(graph, whole)
-
-
 def budgets(graph, caps, problems):
     """{label: (size, timeout, seconds)} of each public test: seconds is the CI limit of its timeout,
     which Bazel enforces. A deadline: tag counts for nothing here: no check shows a runner enforces it."""
@@ -930,13 +921,6 @@ def check(graph, base_graph, head=None, base=None):
         if not above(now[label]) or label in added:
             continue
         whole = unshard(label)
-        if whole != label and whole in split.rows and launches_binary_of(graph, label, whole):
-            if now.get(whole) != now[label]:
-                size, timeout, limit = now[label]
-                problems.append(f"{label}: a new test above {LIMIT} s ({size}, {timeout}, {limit} s), a _shard_<n> "
-                                f"part of {whole} that launches its Go test binary, whose row names the source of a "
-                                "split: it keeps that target's limit, or needs a row of its own")
-            continue
         if whole in added and whole not in split.rows and now.get(whole) == now[label] and freed > 0:
             freed -= 1
         else:

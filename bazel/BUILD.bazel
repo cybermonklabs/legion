@@ -94,8 +94,6 @@ harness_test(
         "size_ratchet.py",
         "slow_tests.py",
         "slow_tests_test.py",
-        "//bazel/casecap:go_census.py",
-        "//bazel/casecap:graph.py",
     ],
 )
 

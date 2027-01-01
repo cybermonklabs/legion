@@ -4,6 +4,7 @@ and the report's command line."""
 import contextlib
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -180,6 +181,13 @@ class CheckSplitsTest(unittest.TestCase):
         def unreadable(path):
             raise ValueError(f"git ls-tree cannot read the tree of {BASE}: fatal: bad object")
 
+        def formless(each):
+            shown = ratchet_moves.shown_answer(json.dumps(each))
+            return f"the alias //k:k names {shown} among its inputs, which is no label of the form that the check reads"
+
+        def held(path):
+            return True
+
         for name, graph, holds, reason in (
             ("no rule graph", None, None, "no rule graph of the change base"),
             ("inputs that are no list", given(self.SOURCE), None,
@@ -189,16 +197,18 @@ class CheckSplitsTest(unittest.TestCase):
              "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
             ("no ruleInput", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias")]), None,
              "the alias //k:k gives its inputs as '[]', which is no list of labels that names its actual"),
-            ("an input that is no string", given([7]), None,
-             "the alias //k:k names '7' among its inputs, which is no label"),
-            ("a blank input", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [""])]), None,
-             "the alias //k:k names '\"\"' among its inputs, which is no label"),
-            ("a relative label", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", [":old_test"])]), None,
-             "the alias //k:k names '\":old_test\"' among its inputs, which is no label"),
-            ("a label with no name", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//old:"])]), None,
-             "the alias //k:k names '\"//old:\"' among its inputs, which is no label"),
-            ("a label with a .. part", RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//old/..:old_test"])]),
-             None, "the alias //k:k names '\"//old/..:old_test\"' among its inputs, which is no label"),
+            ("an input that is no string", given([7]), None, formless(7)),
+            ("a blank input", given([""]), None, formless("")),
+            ("a relative label", given([":old_test"]), None, formless(":old_test")),
+            ("a label with no name", given(["//old:"]), None, formless("//old:")),
+            ("a label with a .. part", given(["//old/..:old_test"]), None, formless("//old/..:old_test")),
+            ("a backslash, which Bazel refuses, beside a file of that name", given(["//pkg:bad\\name"]), held,
+             formless("//pkg:bad\\name")),
+            ("a tab", given(["//pkg:bad\tname"]), held, formless("//pkg:bad\tname")),
+            ("a space, which Bazel allows", given(["//pkg:bad name"]), held, formless("//pkg:bad name")),
+            ("a percent sign, which Bazel allows", given(["//pkg:bad%2Fname"]), held, formless("//pkg:bad%2Fname")),
+            ("a letter outside ASCII", given(["//pkg:caf\u00e9"]), held, formless("//pkg:caf\u00e9")),
+            ("a space in the repository", given(["@bad repo//:x"]), held, formless("@bad repo//:x")),
             ("a label of no target, and no reader of the change base's tree",
              RuleGraph([rule(self.SOURCE), rule("//k:k", "alias", ["//gone:gone_test"])]), None, nothing),
             ("a label of no target, which the change base's tree does not hold",
@@ -333,31 +343,92 @@ class RuleGraphShapeTest(unittest.TestCase):
             self.assertIn("which is no record of a query's answer: ", str(refused.exception))
             self.assertIn(reason, str(refused.exception))
 
-    def test_the_inventory_prints_unknown_for_a_saved_graph_that_it_cannot_read(self):
-        """bazel/test-inventory.sh run on a saved graph of one record, [], and on one whose tags are 7: no traceback,
-        an UNKNOWN, exit 1. The files are read through the test's own runfiles, so one missing from its data fails."""
+    def test_a_string_that_is_no_unicode_text_or_a_label_that_bazel_refuses_is_refused(self):
+        """Bazel prints no label that holds a backslash or a control character, and no string that UTF-8 cannot write,
+        escaped or not. A letter outside ASCII, a % sign and a pair of surrogate escapes, which it can print, are read."""
+        def record(name="//a:a", inputs=(), srcs=()):
+            return json.dumps({"type": "RULE", "rule": {"name": name, "ruleClass": "sh_test", "ruleInput": list(inputs),
+                                                        "attribute": [{"name": "srcs", "stringListValue": list(srcs)}]}})
+
+        graph = RuleGraph([record("//a:caf\u00e9", ["//a:%7Bid%7D.json"], ["\ud83d\ude00"])])
+        self.assertEqual(graph.values("//a:caf\u00e9", "srcs"), ("\U0001f600",))
+        bad = "it names {}, which holds a character that Bazel refuses in a label"
+        for line, reason in (
+            (record(inputs=["//pkg:bad\\name"]), bad.format(json.dumps("//pkg:bad\\name"))),
+            (record(inputs=["//pkg:bad\x7fname"]), bad.format(json.dumps("//pkg:bad\x7fname"))),
+            (record(name="//a:a\x07"), bad.format(json.dumps("//a:a\x07"))),
+            (json.dumps({"type": "RULE", "rule": {"name": "//a:a", "ruleClass": "genrule", "ruleOutput": ["//a:\nb"]}}),
+             bad.format(json.dumps("//a:\nb"))),
+            (record(srcs=["\ud800"]), "it holds a string that is no Unicode text"),
+            (record(srcs=["\udc80\ud800"]), "it holds a string that is no Unicode text"),
+            ('{"type": "RULE", "rule": {"name": "//a:\udc80", "ruleClass": "sh_test"}}',
+             "it holds a string that is no Unicode text"),
+        ):
+            with self.subTest(line=ascii(line)), self.assertRaises(ValueError) as refused:
+                RuleGraph([rule("//a:a_test"), line])
+            self.assertIn(f"which is no record of a query's answer: {reason}", str(refused.exception))
+
+    INVENTORY_FILES = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
+                       "casecap/bun_timeouts.py", "casecap/go_census.py", "casecap/graph.py", "casecap/stale.py",
+                       "go/go_build_tags.py", "go/go_name_lists.py")
+
+    @classmethod
+    def inventory_tree(cls, top):
+        """A git repository at top that holds bazel/test-inventory.sh and the files that it reads, copied from the test's
+        own runfiles, so one missing from its data fails."""
         here = Path(ratchet_moves.__file__).parent
-        files = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
-                 "casecap/bun_timeouts.py", "casecap/go_census.py", "casecap/graph.py", "casecap/stale.py",
-                 "go/go_build_tags.py", "go/go_name_lists.py")
+        for each in cls.INVENTORY_FILES:
+            (Path(top) / "bazel" / each).parent.mkdir(parents=True, exist_ok=True)
+            (Path(top) / "bazel" / each).write_bytes((here / each).read_bytes())
+        git("-C", top, "init", "-q")
+
+    def test_the_inventory_prints_unknown_for_a_saved_graph_that_it_cannot_read(self):
+        """bazel/test-inventory.sh run on saved graphs that it cannot read: a record that is no object, tags of 7, a srcs
+        label that is no Unicode text, an alias input with a backslash, and JSON nested past Python's recursion limit,
+        which raises no ValueError. Each gives no traceback, an UNKNOWN, exit 1."""
         sevens = json.dumps({"type": "RULE", "rule": {"name": "//a:a_test", "ruleClass": "sh_test", "attribute": [
             {"name": "tags", "stringListValue": 7}]}})
+        surrogate = json.dumps({"type": "RULE", "rule": {"name": "//a:c_test", "ruleClass": "sh_test", "attribute": [
+            {"name": "srcs", "stringListValue": ["\ud800"]}]}})
+        bad_label = "//pkg:bad\\name"
+        answer = "which is no record of a query's answer: "
         for name, text, reason in (
-                ("a record that is no object", "[]", "it is no object"),
-                ("tags of 7", sevens, "its attribute tags gives stringListValue as 7, which is no list of strings")):
+                ("a record that is no object", "[]", answer + "it is no object"),
+                ("tags of 7", sevens, answer + "its attribute tags gives stringListValue as 7, which is no list of strings"),
+                ("a srcs label that is no Unicode text", surrogate, answer + "it holds a string that is no Unicode text"),
+                ("an alias input with a backslash", rule("//pkg:alias", "alias", [bad_label]),
+                 f"{answer}it names {json.dumps(bad_label)}, which holds a character that Bazel refuses in a label"),
+                ("JSON nested past the recursion limit", "[" * 100000 + "]" * 100000, "maximum recursion depth exceeded")):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as top:
-                for each in files:
-                    (Path(top) / "bazel" / each).parent.mkdir(parents=True, exist_ok=True)
-                    (Path(top) / "bazel" / each).write_bytes((here / each).read_bytes())
+                self.inventory_tree(top)
                 rules = Path(top).resolve() / "bad.rules"
                 rules.write_text(f"{rule('//a:b_test')}\n{text}\n")
-                git("-C", top, "init", "-q")
                 shown = subprocess.run(["bash", "bazel/test-inventory.sh", "--rules", str(rules)], cwd=top,
                                        capture_output=True, text=True, check=False, timeout=60)
                 self.assertEqual(shown.returncode, 1, shown.stdout + shown.stderr)
                 self.assertNotIn("Traceback", shown.stdout + shown.stderr)
                 self.assertIn(f"::error::the rule graph {rules} is UNKNOWN", shown.stderr)
-                self.assertIn(f"which is no record of a query's answer: {reason}", shown.stderr)
+                self.assertIn(reason, shown.stderr)
+
+    def test_the_inventory_prints_unknown_for_a_saved_change_base_graph_that_it_cannot_read(self):
+        """bazel/test-inventory.sh run with --base-rules on JSON nested past Python's recursion limit: the slow tests'
+        comparison prints UNKNOWN, and the inventory's own script raises no traceback. The tree holds only the check's
+        files, so bazel/go/go_name_lists.py, which reads files that the tree lacks, fails in a process of its own."""
+        with tempfile.TemporaryDirectory() as top:
+            self.inventory_tree(top)
+            rules, base_rules = Path(top).resolve() / "head.rules", Path(top).resolve() / "base.rules"
+            rules.write_text(f"{rule('//a:b_test')}\n")
+            base_rules.write_text("[" * 100000 + "]" * 100000 + "\n")
+            git("-C", top, "add", "-A")
+            git("-C", top, "commit", "-q", "-m", "base")
+            env = {**os.environ, "LEGION_BASE_SHA": git("-C", top, "rev-parse", "HEAD")}
+            env.pop("GITHUB_ACTIONS", None)
+            command = ["bash", "bazel/test-inventory.sh", "--rules", str(rules), "--base-rules", str(base_rules)]
+            shown = subprocess.run(command, cwd=top, capture_output=True, text=True, check=False, timeout=60, env=env)
+            self.assertNotEqual(shown.returncode, 0, shown.stdout + shown.stderr)
+            self.assertNotIn('File "<string>"', shown.stdout + shown.stderr)
+            self.assertIn("::error::slow tests: comparison UNKNOWN: maximum recursion depth exceeded",
+                          shown.stdout + shown.stderr)
 
 
 class TreeEntryTest(unittest.TestCase):

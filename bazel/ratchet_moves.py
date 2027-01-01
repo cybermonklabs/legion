@@ -3,8 +3,9 @@
 check_splits, which bazel/size_ratchet.py and bazel/slow_tests.py run, lets several new rows of a ledger name one
 test as moved from where the change removes that test and each alias of it. It reads no case. Which cases each new
 target runs is a report for the pull request, which its reviewer reads: `python3 bazel/ratchet_moves.py report
-BASE HEAD` prints it and never fails. repeated_moves, prepare and verify_intermediates trace one budget through a
-chain of moves on the first-parent history."""
+BASE HEAD` prints it and never fails. For each family that it prints as UNKNOWN, the pull request shows the
+`-test.list` output of the old and the new test binaries. repeated_moves, prepare and verify_intermediates trace one
+budget through a chain of moves on the first-parent history."""
 
 import argparse
 import contextlib
@@ -37,7 +38,11 @@ RACE_NAMES = {'auto': '', 'off': ' under race=off', 'on': ' under -race'}
 DIFFERENCES = ('lost', 'doubled', 'added', 'moved')
 REPORT_LIMITS = '''\
 The report never fails: it exits 0, a family that it cannot read prints UNKNOWN and each reason, and a count of
-no case prints UNKNOWN, never 0. A usage error, such as a missing BASE or HEAD, exits 2. Its open limits:
+no case prints UNKNOWN, never 0. A usage error, such as a missing BASE or HEAD, exits 2. For each family that
+prints UNKNOWN, the split pull request shows the `-test.list` output of the old and the new test binaries. Its open
+limits:
+  - A target whose args, with those of each rule that it starts, give --shard more than once is UNKNOWN. A timed
+    service test and its service both give the wrapper's words, so each sharded one is UNKNOWN.
   - A family, and the Go package of a target's cases, are named by Bazel directory, not by Go import path: a change
     that keeps a package's directory and moves its import path reads as the same package.
   - A case is named by its function name alone: tests of one name in two packages are one case, so two families
@@ -140,9 +145,10 @@ def aliases(graph, holds=None):
 
     ValueError where there is no graph, where an alias gives no list of inputs (an alias always names one actual, so
     an empty list, or none, which a graph reads as empty, is one that the check cannot read), and where an input is
-    no label, or a label of the main repository that is no rule of the graph, no file that one makes, and no file that
-    the change base holds, as a deleted or misspelled target is. Without holds, a label of the main repository that
-    names no rule and no file that a rule makes is such a label."""
+    no label of the narrow form that bazel_patterns.label_parts reads, or a label of the main repository that is no
+    rule of the graph, no file that one makes, and no file that the change base holds, as a deleted or misspelled
+    target is. Without holds, a label of the main repository that names no rule and no file that a rule makes is such
+    a label."""
     from bazel_patterns import label_parts, path_of
 
     if graph is None:
@@ -160,7 +166,7 @@ def aliases(graph, holds=None):
             parts = label_parts(each)
             if parts is None:
                 raise ValueError(f'the alias {label} names {shown_answer(json.dumps(each))} among its inputs, which is '
-                                 'no label')
+                                 'no label of the form that the check reads')
             repository, package, name = parts
             named = f'//{package}:{name}'
             if repository or named == DEFAULT_CONDITION:

@@ -89,20 +89,22 @@ def path_of(label):
     return f"{package}/{name}" if package else name
 
 
-LABEL = re.compile(r"(?:@@?([A-Za-z0-9_.~+-]*))?//([^:\s]*):([^:\s]+)")
+# One part of a label's package or name: ASCII letters, digits and _ . + ~ = , @ -, each of which Bazel allows. Bazel
+# allows more (spaces, quotes, brackets, non-ASCII names), and never a backslash, a colon or a control character.
+LABEL_PART = r"[A-Za-z0-9_.+~=,@-]+"
+LABEL = re.compile(rf"(?:@@?([A-Za-z0-9_.~+-]*))?//((?:{LABEL_PART}(?:/{LABEL_PART})*)?):({LABEL_PART}(?:/{LABEL_PART})*)")
 
 
 def label_parts(label):
     """(repository, package, name) of a whole label as a query prints one: //package:name, or with @repository or
-    @@repository before it; "" is the main repository's, which @// and @@// name too. None for anything else: no
-    string, a blank, a relative label, a label with no name, or a package or name with an empty, `.` or `..` part,
-    which Bazel refuses."""
+    @@repository before it; "" is the main repository's, which @// and @@// name too. Only a narrow form is read:
+    each part of the package and the name of the characters LABEL_PART allows. None for anything else: no string, a
+    relative label, a label with no name, any other character, or a part that is `.` or `..`."""
     match = LABEL.fullmatch(label) if isinstance(label, str) else None
     if match is None:
         return None
     repository, package, name = match.groups()
-    if (package and any(part in ("", ".", "..") for part in package.split("/"))) or any(
-            part in ("", ".", "..") for part in name.split("/")):
+    if any(part in (".", "..") for part in [*package.split("/"), *name.split("/")]):
         return None
     return repository or "", package, name
 
@@ -337,11 +339,27 @@ PAYLOADS = {
 }
 
 
+# A backslash, a control character or DEL, which Bazel refuses in each part of every label (LabelValidator).
+BAZEL_REFUSED = re.compile(r"[\\\x00-\x1f\x7f]")
+# The JSON escape of a UTF-16 surrogate. Only such an escape, or a character outside ASCII, gives a line a string that
+# is no Unicode text, such as a lone surrogate, which UTF-8 cannot write.
+SURROGATE_ESCAPE = re.compile(r"\\u[dD][89a-fA-F]")
+
+
+def unicode_text(record):
+    """Whether each string of record is Unicode text, which UTF-8 can write."""
+    try:
+        json.dumps(record, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def record_problem(record):
     """Why record is no record of a query's answer that RuleGraph reads, or None: an object, whose rule, where its type
     is RULE, is an object with a name and a ruleClass that are strings, a list of attributes that each have a name and
     hold each key of PAYLOADS that they have as PAYLOADS says, and lists of labels as its ruleInput and ruleOutput,
-    where it has them."""
+    where it has them. Its name, its inputs and its outputs hold no character that Bazel refuses in a label."""
     if not isinstance(record, dict):
         return "it is no object"
     if record.get("type") != "RULE":
@@ -363,6 +381,9 @@ def record_problem(record):
         held = rule.get(key, [])
         if not strings(held):
             return f"its {key} is no list of labels"
+    for label in (rule["name"], *rule.get("ruleInput", []), *rule.get("ruleOutput", [])):
+        if BAZEL_REFUSED.search(label):
+            return f"it names {json.dumps(label)}, which holds a character that Bazel refuses in a label"
     return None
 
 
@@ -402,13 +423,18 @@ class RuleGraph:
              f"--proto:output_rule_attrs={','.join(ATTRIBUTES)}")
 
     def __init__(self, lines):
-        """ValueError for a line that is no JSON, or no record of the shape record_problem reads."""
+        """ValueError for a line that is no JSON, holds a string that is no Unicode text, or is no record of the shape
+        record_problem reads."""
         self.rules = {}
         self.dependencies = {}
         self.dependents = defaultdict(list)
         for line in lines:
             record = json.loads(line)
-            if problem := record_problem(record):
+            if (not line.isascii() or SURROGATE_ESCAPE.search(line)) and not unicode_text(record):
+                problem = "it holds a string that is no Unicode text"
+            else:
+                problem = record_problem(record)
+            if problem:
                 raise ValueError(f"the rule graph holds {line[:80]!r}, which is no record of a query's answer: {problem}")
             if record.get("type") != "RULE":
                 continue
