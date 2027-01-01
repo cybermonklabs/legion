@@ -49,6 +49,7 @@ type taskwayRuns struct {
 	hold        func(ctx context.Context, issue string) (taskWorkHold, error)
 	authority   taskwayLaunchAuthority
 	shorten     func(claim.Token)
+	readIssues  func(claim.Token)
 	waiting     map[claim.Token]agentStateOfPod
 	unsaved     map[claim.Token]unsavedOfRun
 	tellUnsaved func(claim.Token, shimwire.LauncherUnsaved)
@@ -263,7 +264,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
-		state.WantsTask = child.Agent.WantsTask
+		state.WantsTask, state.Compacting = child.Agent.WantsTask, child.Agent.Compacting
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -307,6 +308,36 @@ func (t *taskwayRuns) told(token claim.Token, podUID string, state taskway.Agent
 		t.keep(token, podUID, state)
 		return
 	}
+	if slices.ContainsFunc(events, func(ev supervise.Event) bool { _, began := ev.(supervise.StreamTurnStart); return began }) {
+		t.readsIssuesOf(token)
+	}
+}
+
+// readsIssuesOf reads the issues of a claim's tasks again, because a turn can have ended a declared wait of one.
+func (t *taskwayRuns) readsIssuesOf(token claim.Token) {
+	t.mu.RLock()
+	read := t.readIssues
+	t.mu.RUnlock()
+	if read != nil {
+		read(token)
+	}
+}
+
+// turnOf is the turn that the agent of a session runs now. It is empty for an agent that rests or is compacted, and for one
+// whose launcher has not said its state to this daemon.
+func (t *taskwayRuns) turnOf(token claim.Token, session string) string {
+	if t == nil {
+		return ""
+	}
+	agents, _, _ := t.held()
+	if agents == nil {
+		return ""
+	}
+	state, _ := agents.State(token)
+	if state.Session != session || state.Compacting {
+		return ""
+	}
+	return state.Turn
 }
 
 func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
@@ -476,6 +507,9 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 			"claim", token, "generation", ended.Generation, "session", ended.Session,
 			"turn", ended.End.Turn, "number", ended.End.Number, "reason", ended.End.Reason)
 	}
+	if saved {
+		t.readsIssuesOf(token)
+	}
 	return t.lastTry(ctx, token, ended)
 }
 
@@ -584,6 +618,11 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
+	p.agentRuns.readIssues = func(token claim.Token) {
+		if c, found := sup.claimView(token); found {
+			go w.wakeTaskClaimSlot(ctx, c)
+		}
+	}
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
@@ -591,6 +630,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
+		w.outbox.agentRuns = p.agentRuns
 	}
 	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)

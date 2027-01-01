@@ -84,7 +84,9 @@ type LauncherToolServer struct {
 	Env     map[string]string `json:"env,omitempty"`
 }
 
-// LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs.
+// LauncherAgent is the open conversation of a run. Turn is the open turn, and is empty when none runs. Compacting
+// says that this turn is a compaction of the conversation, in which the agent does no work. A launcher from
+// before this field leaves it out.
 //
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
@@ -94,6 +96,7 @@ type LauncherAgent struct {
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
 	WantsTask    bool   `json:"wantsTask,omitempty"`
+	Compacting   bool   `json:"compacting,omitempty"`
 
 	Unsaved *LauncherUnsaved `json:"unsaved,omitempty"`
 }
@@ -143,7 +146,8 @@ type LauncherTurnEnded struct {
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
 // LastTry says that a failed turn that saved nothing used up the launcher's new tries after a model
-// error: the launcher does not try again by itself.
+// error: the launcher does not try again by itself. Compaction says that the turn was a compaction of the
+// conversation, in which the agent did no work.
 type LauncherTurnEnd struct {
 	Turn    string                 `json:"turn"`
 	Number  uint64                 `json:"number"`
@@ -156,6 +160,8 @@ type LauncherTurnEnd struct {
 	Error   *LauncherTurnError     `json:"error,omitempty"`
 	NextTry time.Time              `json:"nextTry,omitzero"`
 	LastTry bool                   `json:"lastTry,omitempty"`
+
+	Compaction bool `json:"compaction,omitempty"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
