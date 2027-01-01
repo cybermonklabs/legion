@@ -265,18 +265,21 @@ func TestAStartRowWhoseRetryStartedNothingRetriesAgain(t *testing.T) {
 // keeps the words back while the start it asked for stands (TaskStartWaitOf). Here the roster's pass hands the start
 // back, and the machine's launch is refused for good (the worker's system prompt is too large), so the worker fails.
 // The row's next run asks for no start again (WaitedForTaskStart), but it must still queue its words once. The worker
-// is a reported worker that is queued, or failed, which the row's retry queues again. The control is the failed
-// worker whose start boots: the row queues its words once, after the start. The test fails while the row finishes
-// with its words never queued. The tester and the reviewer of round 5 wrote this as probes, which this test reuses.
+// is a reported worker that is queued, or failed, or exhausted; the row's retry queues a failed or exhausted worker
+// again, and both take the same branch of the row (round-6 review). The control is the failed worker whose start
+// boots: the row queues its words once, after the start. The test fails while the row finishes with its words never
+// queued. The tester and the reviewer of round 5 wrote this as probes, which this test reuses.
 func TestAByCommandStartRowWhoseStartFailsForGoodQueuesItsWordsOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name          string
-		failed, boots bool
+		name  string
+		down  supervise.ClaimState
+		boots bool
 	}{
 		{name: "a queued reported worker"},
-		{name: "a failed reported worker", failed: true},
-		{name: "control: a failed reported worker whose start boots", failed: true, boots: true},
+		{name: "a failed reported worker", down: supervise.StateFailed},
+		{name: "an exhausted reported worker", down: supervise.StateExhausted},
+		{name: "control: a failed reported worker whose start boots", down: supervise.StateFailed, boots: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,18 +295,26 @@ func TestAByCommandStartRowWhoseStartFailsForGoodQueuesItsWordsOnce(t *testing.T
 			asks.restored = func(deps *supervise.Deps) {
 				deps.TaskByCommand = func(c supervise.Claim) bool { return c.Token == token }
 			}
-			if tc.failed {
-				restoreFailedTester(t, rig, asks, supervise.StateFailed)
+			if tc.down != "" {
+				restoreFailedTester(t, rig, asks, tc.down)
 			}
 			rig.rosterPass("a roster pass after the end")
 			byCommand.Store(true)
-			if c := rig.claim(); !rig.machine.TakesTasksByCommand() || c.Locator != nil || (c.State == supervise.StateFailed) != tc.failed {
-				t.Fatalf("the premise: the tester is %s over %+v and takes its tasks by command: %t; want it failed (%t) with no process, by command",
-					c.State, c.Locator, rig.machine.TakesTasksByCommand(), tc.failed)
+			if c := rig.claim(); !rig.machine.TakesTasksByCommand() || c.Locator != nil || (tc.down != "" && c.State != tc.down) ||
+				(tc.down == "" && supervise.IsGone(c.State)) {
+				t.Fatalf("the premise: the tester is %s over %+v and takes its tasks by command: %t; want it %q (queued if empty) with no process, by command",
+					c.State, c.Locator, rig.machine.TakesTasksByCommand(), tc.down)
 			}
+			end := supervise.StateFailed
 			if !tc.boots {
 				fails := fmt.Errorf("sandbox launch %s: %w", rig.token, &runtime.PromptTooLarge{Role: claim.RoleTester, Bytes: 1_100_000, Frame: 1_100_400})
-				for range 8 {
+				if tc.down == supervise.StateExhausted {
+					// Each refused launch is charged, so the retry spends the launch failure budget and the worker is
+					// exhausted again: the row's next run sees an exhausted worker.
+					fails = fmt.Errorf("sandbox launch %s: the pod did not start", rig.token)
+					end = supervise.StateExhausted
+				}
+				for range max(8, 4*rig.sup.deps.Limits.LaunchFailures) {
 					rig.rt.ScriptSpawn(fake.SpawnResult{Err: fails})
 					rig.rt.ScriptResume(fake.SpawnResult{Err: fails})
 				}
@@ -341,9 +352,9 @@ func TestAByCommandStartRowWhoseStartFailsForGoodQueuesItsWordsOnce(t *testing.T
 				t.Fatalf("the premise (control): the tester made %d launch attempts and is %s over %+v; want one start and a process\n%s",
 					rig.starts()-before, c.State, c.Locator, asks.log())
 			}
-			if !tc.boots && (c.State != supervise.StateFailed || rig.starts() == before || c.Locator != nil) {
-				t.Fatalf("the premise: the tester is %s over %+v after %d launch attempts; want it failed for good after an attempt refused with no process\n%s",
-					c.State, c.Locator, rig.starts()-before, asks.log())
+			if !tc.boots && (c.State != end || rig.starts() == before || c.Locator != nil) {
+				t.Fatalf("the premise: the tester is %s over %+v after %d launch attempts; want it %s for good after attempts refused with no process\n%s",
+					c.State, c.Locator, rig.starts()-before, end, asks.log())
 			}
 			if words != 1 {
 				t.Fatalf("the by-command start row %d finished with %d messages of its start words queued (the tester is %s); want exactly one: the row recorded "+
