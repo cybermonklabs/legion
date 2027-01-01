@@ -288,7 +288,7 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 		t.Fatalf("seed the issues that a visible write reaches: %+v, want all four", w.routed)
 	}
 	openSightWindow(tour)
-	w.f, w.judge = f, newSightJudge(t, f)
+	w.f, w.judge = f, newSightJudge(t, f, world)
 	w.admit()
 	w.listSessions()
 	logRowSecurity(t, tour)

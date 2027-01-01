@@ -111,7 +111,7 @@ func parseSightDecided(file string) (decided []sightDecided, problems []string) 
 func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call apitest.SightCall, body string) string {
 	here := map[string][]sightDecided{}
 	for _, one := range j.decided {
-		if one.route == sightRouteName(route) {
+		if one.route == sightRouteName(route) && j.world.lets(one.kind) {
 			here[one.field] = append(here[one.field], one)
 		}
 	}
@@ -207,7 +207,12 @@ func (j *sightJudge) passed(routes map[string]core.ApiRouteForTest, mine map[str
 	}
 }
 
+// unneeded names each decided entry and echo that let nothing through. The world where no project is
+// private borrows both tables from the walk, which alone judges whether an entry is still needed.
 func (j *sightJudge) unneeded(routes map[string]core.ApiRouteForTest, mine map[string]bool) []string {
+	if j.world != sightWhilePrivate {
+		return nil
+	}
 	var unneeded []string
 	asked := func(route, place string) bool {
 		_, mounted := routes[route]

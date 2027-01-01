@@ -4,6 +4,7 @@ package access_test
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -135,6 +136,30 @@ func (world sightWorld) reportReader() string {
 		return apitest.SightOutsider
 	}
 	return apitest.SightRestricted
+}
+
+// limitedKnownRowsFile lists what a reader of the world where no project is private still gets of
+// HIDDEN, one line for each route, field and reader, with the issue that repairs it. A row that
+// shows it and has no line fails, and so does a line whose row is right now.
+const limitedKnownRowsFile = "testdata/limited_known_rows.tsv"
+
+// knownFile is the file that lists what the world's readers still get of HIDDEN, and its cells.
+func (world sightWorld) knownFile() (string, []string) {
+	if world == sightWhilePrivate {
+		return sightKnownLeaksFile, []string{"route", "field", "reader"}
+	}
+	return limitedKnownRowsFile, []string{"route", "field", "reader", "the issue that repairs it"}
+}
+
+// sightLimitedKinds are the kinds of decided entry that pass for a limited member
+// (dispatch://INFRA-7181/comment/aa4daf14-7aa3-4787-910e-1904f0e87f7e). A person's name and a
+// repository's rows are decided for readers who see people and repositories that a limited member
+// never gets.
+var sightLimitedKinds = []string{"agent", "collaborator", sightItemKind, sightCountedKind}
+
+// lets says whether a decided entry of the kind passes for the world's readers.
+func (world sightWorld) lets(kind string) bool {
+	return world == sightWhilePrivate || slices.Contains(sightLimitedKinds, kind)
 }
 
 // admitLimited gives the readers of the world where no project is private: the limited member
