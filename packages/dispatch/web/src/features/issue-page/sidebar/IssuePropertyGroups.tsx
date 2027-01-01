@@ -77,14 +77,15 @@ export function IssuePropertyGroups({
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="issue-property-groups">
       <div className={line}>
-        <PeopleGroup
-          editingRoute={editingField === "route"}
-          fold={folds.fold("people")}
+        <WhereItSitsGroup
+          editingParent={editingField === "parent"}
+          fold={folds.fold("where")}
           isClosed={isClosed}
           issue={issue}
           onCloseEditor={closeEditor}
-          onEditRoute={() => onEditingField("route")}
-          routeControl={routeControl}
+          onEditParent={() => onEditingField("parent")}
+          parentControl={parentControl}
+          reading={reading && folds.isOpen("where")}
           writes={writes}
         />
       </div>
@@ -97,15 +98,14 @@ export function IssuePropertyGroups({
         />
       </div>
       <div className={line}>
-        <WhereItSitsGroup
-          editingParent={editingField === "parent"}
-          fold={folds.fold("where")}
+        <PeopleGroup
+          editingRoute={editingField === "route"}
+          fold={folds.fold("people")}
           isClosed={isClosed}
           issue={issue}
           onCloseEditor={closeEditor}
-          onEditParent={() => onEditingField("parent")}
-          parentControl={parentControl}
-          reading={reading && folds.isOpen("where")}
+          onEditRoute={() => onEditingField("route")}
+          routeControl={routeControl}
           writes={writes}
         />
       </div>
