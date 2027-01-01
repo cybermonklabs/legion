@@ -27,17 +27,19 @@ With [two sets of NATS servers](#two-sets-of-nats-servers), each store stands on
 | `envoy_transfers` | Reads at each call the record of the session's move, which `envoy-admin` keeps |
 
 The listener gives the log its identity.
-`envoy-infra topology apply` gives `envoy_session_records` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+`envoy-infra topology apply` gives `envoy_session_records`, `envoy_fanout` and `envoy_private_projects` theirs, so run it from this release or a later one before the mail is switched on.
+On a deployment with one set of NATS servers, run it with `--set one`: without that flag it leaves `envoy_session_records` and `envoy_fanout` out.
+With two sets, `--set native` on the native servers makes these two, and a run without the flag on the others makes `envoy_private_projects`.
 Run no older one on that hub afterwards: it removes the identity, and with it what a recovery wrote beside it, and the mail stays shut until a newer one has run again.
-Nothing in this release makes `ENVOY_MAILBOXES`, `envoy_fanout` or `envoy_transfers`, or gives one of them an identity.
+Nothing in this release makes `ENVOY_MAILBOXES` or `envoy_transfers`, or gives one of them an identity.
 A session that never moved is served while `envoy_transfers` is missing; one that a move has led here hears `unavailable` at each sign-in until its record can be read.
 
 While a store that a call needs is missing or cannot be read, the call is `unavailable`, and a heartbeat with mail hears `unknown`. The presences are written all the same, and the replica is ready.
 
 ## The first start on a stack
 
-The topology Jobs of a release can make `envoy_session_records` before the accounts have their login level.
-Until then the keys of the store are not closed to other logins, and the service trusts what it finds there.
+`envoy-infra topology apply` makes `envoy_session_records` with `--set native` or `--set one`, and it does not look whether the accounts have their login level.
+Until they have it, the keys of the store are not closed to other logins, and the service trusts what it finds there.
 It also goes by the sessions' lists of topics, which stand in the log below `notifications.envoy.list.`.
 So keep this order on each stack:
 
@@ -46,7 +48,7 @@ So keep this order on each stack:
    The log's servers then need no level as long as only test sessions call the service.
 
 2. Look that the store is empty: `state.last_seq` in the stream info of `KV_envoy_session_records` is 0.
-   If it is not, delete the stream and make it again with `envoy-infra topology apply`.
+   If it is not, delete the stream and make it again with `envoy-infra topology apply`, with the same `--set` as the Job.
 
 3. Start the service for the first time.
    It writes keys of its own as soon as it runs, so a later look does not show whether the store was empty.
@@ -263,6 +265,12 @@ If one of them has any other build, the call is `unavailable`, the mail is `unkn
 
 Where the auth service does not grant one of the calls yet, the replica writes the error `the NATS server refuses catch-up the calls of` with its name for each connection, and goes on with the heartbeats and the other calls.
 
+Which projects are private stands in `envoy_private_projects`. Each replica asks its leader once a second whether that list has changed, and reads it again if it has.
+While the leader answers at once, a session that may not see a project gets none of its messages that were stored three seconds or more after the project's key.
+A question waits up to ten seconds for its answer, and where the leader answers late, the project is hidden that much later.
+Without an answer, the last list counts for 60 seconds from the sending of the last question that was answered. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
+After a lost connection to the log's servers they wait too, until the replica has read the whole list on the new one.
+
 ## The mail of a session
 
 Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<context>`, and the three points above hold for them too.
@@ -443,8 +451,9 @@ All logs are JSON on standard error.
 The program writes `catch-up started` and `catch-up stopped`.
 It writes `catch-up refuses a heartbeat` for a wrong request, `catch-up does not write its own record` with the reason, once for each reason, `catch-up cannot renew its logins` with the reason, once until a renewal succeeds, one line where the server refuses its answers, and one for each connection that tries a subscription of its own and is refused it.
 It writes `catch-up refuses a call` for a wrong request, `catch-up cannot go by the rights that a call states`, `catch-up has made an answer of no valid form`, `catch-up does not know when its answering connection ends`, `catch-up has found what an operator has to know` with the `case`, and one line each time that it takes or loses a duty.
-It writes `catch-up takes the list of private projects as unfinished` where somebody other than Dispatch wrote or deleted a key of `envoy_private_projects`, once for each fault, and again if the list was whole in between.
-The `error` says what the key's header lacks; until Dispatch has written the list, topics and mail that name a project wait.
+It writes `catch-up takes the list of private projects as unfinished` where the key `synced` of `envoy_private_projects`, or the deletion of a project's key, does not carry the header that Dispatch's writes have, or where `synced` holds no time.
+The `error` names each of these keys with what is wrong, and never the value; until Dispatch has written them again, topics and mail that name a project wait.
+There is one line for as long as these faults stay the same, and the next one comes with another fault, or after the list was whole in between.
 Dispatch not having written the list at all brings no line.
 No line names a topic, or a text or a header of a message.
 One lasting state can bring a line with every call and every heartbeat.

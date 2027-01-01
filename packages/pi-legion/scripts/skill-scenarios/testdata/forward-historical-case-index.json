@@ -1,0 +1,34 @@
+[
+  {
+    "id": "W1-01-R48",
+    "world": "retro-defect",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/3508"
+  },
+  {
+    "id": "W4-01-PR7060",
+    "world": "retro-thread",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/7060"
+  },
+  {
+    "id": "W8-08-A4",
+    "world": "merge-stacked",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/6018",
+    "basePullRequest": "https://github.com/cybermonklabs/legion/pull/5987",
+    "rebuiltBaseState": "closed"
+  },
+  {
+    "id": "W11-01-PR3715",
+    "world": "word-test-broken",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/3715"
+  },
+  {
+    "id": "W12-01-PR4488",
+    "world": "word-test-new",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/4488"
+  },
+  {
+    "id": "W13-01-W13-6",
+    "world": "retro-closed",
+    "pullRequest": "https://github.com/cybermonklabs/legion/pull/6477"
+  }
+]

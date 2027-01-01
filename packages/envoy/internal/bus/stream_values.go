@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -154,8 +155,8 @@ func onSubject(asked string, stored StreamValue, err error) (StreamValue, error)
 	if err != nil && !errors.Is(err, ErrBrokenHeader) {
 		return StreamValue{}, err
 	}
-	if crossed := RefuseCrossed(asked, stored.Subject); crossed != nil {
-		return StreamValue{}, crossed
+	if outside := RefuseOutside(asked, stored.Subject); outside != nil {
+		return StreamValue{}, outside
 	}
 	return stored, err
 }
@@ -171,8 +172,8 @@ func NextValue(ctx context.Context, api JetStreamAPI, stream, filter string, seq
 		}{seq, filter})
 		next, err = onSubject(filter, next, err)
 		if next.Seq != 0 {
-			if older := refuseOlder(seq, next.Seq); older != nil {
-				return StreamValue{}, older
+			if before := refuseBefore(seq, next.Seq); before != nil {
+				return StreamValue{}, before
 			}
 		}
 		return next, err
@@ -244,13 +245,64 @@ func subjectsInfo(ctx context.Context, api JetStreamAPI, stream, filter string, 
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	return info, RefuseCrossed(filter, slices.Collect(maps.Keys(info.State.Subjects))...)
+	for subject := range info.State.Subjects {
+		if err := RefuseOutside(filter, subject); err != nil {
+			return leaderAnswer{}, err
+		}
+	}
+	return info, nil
 }
 
 func askTwiceWithin[A any](ctx context.Context, ask func(context.Context) (A, error)) (A, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
 	return AskTwice(func() (A, error) { return ask(ctx) })
+}
+
+// RefuseOutside ends with ErrOtherAnswer where the answer to a question about the subjects asked names a subject
+// outside them. A client can publish on a literal `>` (ConcreteSubject), and the server finds such a subject under
+// `*`, so a `>` in the answered subject is a word as any other.
+func RefuseOutside(asked, answered string) error {
+	words := strings.Split(answered, ".")
+	for i, word := range words {
+		if word == ">" {
+			words[i] = "*"
+		}
+	}
+	if !TokensContain(strings.Split(asked, "."), words) {
+		return fmt.Errorf("%w: the stream's answer names subject %q, outside %q", ErrOtherAnswer, answered, asked)
+	}
+	return nil
+}
+
+// refuseBefore ends with ErrOtherAnswer where the answer to a question for the first message from a number on
+// names an earlier one.
+func refuseBefore(from, answered uint64) error {
+	if answered < from {
+		return fmt.Errorf("%w: the stream's answer is message %d, before %d", ErrOtherAnswer, answered, from)
+	}
+	return nil
+}
+
+// RefuseOtherStream ends with ErrOtherAnswer where the answer to a question about the stream asked names another
+// one.
+func RefuseOtherStream(asked, answered string) error {
+	if answered != asked {
+		return fmt.Errorf("%w: the question for stream %s was answered with stream %q", ErrOtherAnswer, asked, answered)
+	}
+	return nil
+}
+
+// RefuseOtherStreamInfo is RefuseOtherStream for an answer whose error its caller has not looked at yet. An error
+// names no stream, so only the type of such an answer says that it answers a STREAM.INFO.
+func RefuseOtherStreamInfo(asked, answeredType, answered string, failed bool) error {
+	if answeredType != "io.nats.jetstream.api.v1.stream_info_response" {
+		return fmt.Errorf("%w: the question for stream %s was answered with %q", ErrOtherAnswer, asked, answeredType)
+	}
+	if failed {
+		return nil
+	}
+	return RefuseOtherStream(asked, answered)
 }
 
 // HoldsSequence judges a read by number that found nothing, by the rule of StoredMessageAt: it reports

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -74,6 +75,11 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 func TestWhichMessageWakes(t *testing.T) {
 	unknownSight := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
 	hidden, shown := unread("hidden", "ACME", "CORE"), unread("shown", "ACME")
+	entry := func(asked native.LoginEntry) rolelease.Unread {
+		u := unread(string(asked), "ACME")
+		u.Login = asked
+		return u
+	}
 	at := func(f rolelease.Facts, id string) string {
 		return rolelease.NudgeFor(f, []rolelease.Unread{{ID: id, Mentions: rolelease.Mentions{Placed: true}}}, private, secret).ID
 	}
@@ -105,6 +111,13 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"a gap was just noted, and nobody holds the role", facts(onlyGap()), nil, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
+		{"the live holder's login names one of the projects that it asks for", facts(heldBy(), seen(0)), []rolelease.Unread{entry("login:ACME,CORE")}, everyoneSees, rolelease.NudgePush, ""},
+		{"the live holder's login names none of the projects that it asks for", facts(heldBy(), seen(0)), []rolelease.Unread{entry("login:CORE")}, everyoneSees, 0, ""},
+		{"the login of the holder that is gone names none of them, and the second one's project", facts(heldBy()), []rolelease.Unread{entry("login:CORE"), entry("login:ACME")}, everyoneSees, rolelease.NudgeRole, "login:ACME"},
+		{"nobody knows what the live holder's login names", facts(unknownSight, seen(0)), []rolelease.Unread{entry("login:CORE")}, everyoneSees, rolelease.NudgePush, ""},
+		{"one for no login, and nobody knows what the live holder's names", facts(unknownSight, seen(0)), []rolelease.Unread{entry("login:")}, everyoneSees, 0, ""},
+		{"one for no login, and nobody holds the role", facts(leaseless()), []rolelease.Unread{entry("login:")}, everyoneSees, 0, ""},
+		{"behind one for no login", facts(leaseless()), []rolelease.Unread{entry("login:"), shown}, everyoneSees, rolelease.NudgeRole, "shown"},
 	} {
 		var n rolelease.Nudge
 		if got := rolelease.NudgeFor(row.f, row.mail, row.public, secret); got != nil {

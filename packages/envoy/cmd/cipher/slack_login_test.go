@@ -21,11 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws/awstest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type slackCLITransport func(*http.Request) (*http.Response, error)
-
-func (fn slackCLITransport) RoundTrip(r *http.Request) (*http.Response, error) { return fn(r) }
 
 func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	// Not parallel: the AWS client and in-process CLI's stdin and identity are test fixtures set for the process.
@@ -68,7 +65,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	kms.AddSealingKey(keyName)
 	minter := &secrets.SlackLogin{
 		Sealer: kms.Client().Sealer(keyName), AuthTestURL: slack.URL + "/api/auth.test",
-		HTTP: &http.Client{Transport: slackCLITransport(func(r *http.Request) (*http.Response, error) {
+		HTTP: &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 			clone := r.Clone(r.Context())
 			clone.URL.Scheme, clone.URL.Host = endpoint.Scheme, endpoint.Host
 			return slack.Client().Transport.RoundTrip(clone)
