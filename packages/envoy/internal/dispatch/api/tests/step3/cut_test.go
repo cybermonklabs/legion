@@ -178,7 +178,7 @@ func (t *step3Table) flush(ctx context.Context, conn *pgxpool.Conn, least int) e
 	}
 	rows := binary.BigEndian.AppendUint16(t.rows, 0xFFFF)
 	t.rows = t.rows[:0]
-	_, err := conn.Conn().PgConn().CopyFrom(ctx, bytes.NewReader(rows), "copy proof."+t.name+" from stdin (format binary)")
+	_, err := conn.Conn().PgConn().CopyFrom(ctx, bytes.NewReader(rows), "copy drawn."+t.name+" from stdin (format binary)")
 	return err
 }
 
@@ -216,11 +216,11 @@ type step3Cutter struct {
 }
 
 func newStep3Cutter() *step3Cutter {
-	c := &step3Cutter{marks: step3Marks{}, words: &step3Table{name: "words (lexeme, artifact_id, first, last)"}}
+	c := &step3Cutter{marks: step3Marks{}, words: &step3Table{name: "words (lexeme, artifact_id, first, last, written)"}}
 	for _, form := range step3Cuts {
-		c.pieces = append(c.pieces, &step3Table{name: fmt.Sprintf("piece_%d (artifact_id, piece, span, body)", form.cut)})
-		c.lists = append(c.lists, &step3Table{name: fmt.Sprintf("list_%d (artifact_id, number, pieces, starts)", form.cut)})
-		c.placed = append(c.placed, &step3Table{name: fmt.Sprintf("placed_%d (lexeme, artifact_id, first, last, at)", form.cut)})
+		c.pieces = append(c.pieces, &step3Table{name: fmt.Sprintf("piece_%d (artifact_id, piece, span, body, written)", form.cut)})
+		c.lists = append(c.lists, &step3Table{name: fmt.Sprintf("list_%d (artifact_id, number, pieces, starts, written)", form.cut)})
+		c.placed = append(c.placed, &step3Table{name: fmt.Sprintf("placed_%d (lexeme, artifact_id, first, last, at, written)", form.cut)})
 	}
 	return c
 }
@@ -234,23 +234,29 @@ func (c *step3Cutter) flush(ctx context.Context, conn *pgxpool.Conn, least int) 
 	return nil
 }
 
+type step3Span struct {
+	first, last  int
+	began, ended []byte
+}
+
 type step3Known struct {
 	piece, start int
 }
 
-func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byte, cut bool, next func() (number int, raw []byte, err error)) error {
+func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byte, cut bool, next func() (number int, raw, written []byte, err error)) error {
 	held, made := make([]map[[16]byte]int, len(step3Cuts)), make([]int, len(step3Cuts))
-	spans, lists := map[string]*[2]int{}, make([][]step3Known, len(step3Cuts))
-	places := make([]map[string][]int, len(step3Cuts))
+	spans, lists := map[string]*step3Span{}, make([][]step3Known, len(step3Cuts))
+	places, added := make([]map[string][]int, len(step3Cuts)), make([]map[string][]byte, len(step3Cuts))
 	for i := range places {
-		places[i] = map[string][]int{}
+		places[i], added[i] = map[string][]int{}, map[string][]byte{}
 	}
+	newest := 0
 	var last []byte
 	var words []step3Word
 	comes := false
 	c.count.documents++
 	for {
-		number, raw, err := next()
+		number, raw, written, err := next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
@@ -261,6 +267,7 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 		if raw == nil {
 			continue
 		}
+		newest = number
 		if last == nil || !bytes.Equal(raw, last) {
 			if words, err = step3Parse(raw); err != nil {
 				return err
@@ -285,10 +292,11 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 							if !known {
 								made[i]++
 								piece = made[i]
-								c.pieces[i].add(id, step3Int(piece), step3Small(span), body)
+								c.pieces[i].add(id, step3Int(piece), step3Small(span), body, written)
 								for _, place := range part {
 									for _, one := range place.held {
 										places[i][one.lexeme] = append(places[i][one.lexeme], piece<<16|int(one.weight|(place.at-part[0].at+1)))
+										added[i][one.lexeme] = written
 									}
 								}
 								c.count.pieces++
@@ -303,9 +311,9 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 		}
 		for _, word := range words {
 			if span := spans[word.lexeme]; span != nil {
-				span[1] = number
+				span.last, span.ended = number, written
 			} else {
-				spans[word.lexeme] = &[2]int{number, number}
+				spans[word.lexeme] = &step3Span{number, number, written, written}
 			}
 		}
 		switch {
@@ -315,7 +323,7 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 				for at, one := range list {
 					pieces[at], starts[at] = one.piece, one.start
 				}
-				c.lists[i].add(id, step3Int(number), step3Array(pgtypeInt4, 4, pieces), step3Array(pgtypeInt2, 2, starts))
+				c.lists[i].add(id, step3Int(number), step3Array(pgtypeInt4, 4, pieces), step3Array(pgtypeInt2, 2, starts), written)
 				c.count.listed += len(list)
 			}
 		case cut:
@@ -326,11 +334,19 @@ func (c *step3Cutter) document(ctx context.Context, conn *pgxpool.Conn, id []byt
 		}
 	}
 	for lexeme, span := range spans {
-		c.words.add([]byte(lexeme), id, step3Int(span[0]), step3Int(span[1]))
+		stays := span.last == newest
+		written := span.ended
+		if stays {
+			written = span.began
+		}
+		c.words.add([]byte(lexeme), id, step3Int(span.first), step3Int(span.last), written)
 		if cut {
 			for i, held := range places {
 				if at := held[lexeme]; len(at) > 0 {
-					c.placed[i].add([]byte(lexeme), id, step3Int(span[0]), step3Int(span[1]), step3Array(pgtypeInt8, 8, at))
+					if stays {
+						written = added[i][lexeme]
+					}
+					c.placed[i].add([]byte(lexeme), id, step3Int(span.first), step3Int(span.last), step3Array(pgtypeInt8, 8, at), written)
 				}
 			}
 		}
@@ -345,7 +361,7 @@ const (
 	pgtypeInt2 = 21
 )
 
-func step3Rows(in *bufio.Reader, row func(number int, raw []byte) error) error {
+func step3Rows(in *bufio.Reader, row func(number int, raw, written []byte) error) error {
 	head := make([]byte, 19)
 	if _, err := io.ReadFull(in, head); err != nil {
 		return err
@@ -369,7 +385,7 @@ func step3Rows(in *bufio.Reader, row func(number int, raw []byte) error) error {
 				return err
 			}
 		}
-		if err := row(int(binary.BigEndian.Uint32(values[0])), values[1]); err != nil {
+		if err := row(int(binary.BigEndian.Uint32(values[0])), values[1], values[2]); err != nil {
 			return err
 		}
 	}
@@ -448,23 +464,23 @@ func step3Worker(ctx context.Context, pool *pgxpool.Pool, cutter *step3Cutter, w
 
 func step3CutOne(ctx context.Context, read, write *pgxpool.Conn, cutter *step3Cutter, document step3Document, piecesFrom int) error {
 	type version struct {
-		number int
-		raw    []byte
+		number       int
+		raw, written []byte
 	}
 	out, in := io.Pipe()
 	versions, failed := make(chan version, 2), make(chan error, 2)
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	go func() {
-		_, err := read.Conn().PgConn().CopyTo(ctx, in, fmt.Sprintf(`copy (select number, search from public.artifact_versions
+		_, err := read.Conn().PgConn().CopyTo(ctx, in, fmt.Sprintf(`copy (select number, search, created_at from public.artifact_versions
 			where artifact_id = '%s' and number < %d order by number) to stdout (format binary)`, document.id, document.versions))
 		_ = in.CloseWithError(err)
 	}()
 	go func() {
 		defer close(versions)
-		err := step3Rows(bufio.NewReaderSize(out, 1<<20), func(number int, raw []byte) error {
+		err := step3Rows(bufio.NewReaderSize(out, 1<<20), func(number int, raw, written []byte) error {
 			select {
-			case versions <- version{number, raw}:
+			case versions <- version{number, raw, written}:
 				return nil
 			case <-ctx.Done():
 				return ctx.Err()
@@ -476,14 +492,14 @@ func step3CutOne(ctx context.Context, read, write *pgxpool.Conn, cutter *step3Cu
 		_ = out.CloseWithError(err)
 		failed <- err
 	}()
-	return cutter.document(ctx, write, document.raw[:], document.versions > piecesFrom, func() (int, []byte, error) {
+	return cutter.document(ctx, write, document.raw[:], document.versions > piecesFrom, func() (int, []byte, []byte, error) {
 		one, more := <-versions
 		if more {
-			return one.number, one.raw, nil
+			return one.number, one.raw, one.written, nil
 		}
 		if err := <-failed; err != nil {
-			return 0, nil, err
+			return 0, nil, nil, err
 		}
-		return 0, nil, io.EOF
+		return 0, nil, nil, io.EOF
 	})
 }

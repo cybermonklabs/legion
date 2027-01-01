@@ -147,6 +147,11 @@ func (b *step3Bench) build(workers int) {
 	for _, form := range step3Cuts {
 		b.exec("the pieces' tables", strings.ReplaceAll(step3Tables, "@", strconv.Itoa(form.cut)))
 	}
+	b.exec("the rows as they are cut", `drop schema if exists drawn cascade; create schema drawn`)
+	tables := step3List[string](b, "the tables", `select tablename from pg_tables where schemaname = 'proof' order by 1`)
+	for _, table := range tables {
+		b.exec("the rows as they are cut", fmt.Sprintf(`create unlogged table drawn.%[1]s (like proof.%[1]s, written timestamptz not null)`, table))
+	}
 	started := time.Now()
 	count, err := step3Build(b.t.Context(), b.pool, workers, 20, 3)
 	if err != nil {
@@ -155,6 +160,14 @@ func (b *step3Bench) build(workers int) {
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
 	b.t.Logf("cut in %.1f s by %d workers: %+v; this process holds %d MB from the system", time.Since(started).Seconds(), workers, count, memory.Sys>>20)
+	started = time.Now()
+	for _, table := range tables {
+		columns := step3One[string](b, "the columns", `select string_agg(quote_ident(column_name), ', ' order by ordinal_position) from information_schema.columns where table_schema = 'proof' and table_name = $1`, table)
+		first := strings.Join(strings.Split(columns, ", ")[:2], ", ")
+		b.exec("the rows of "+table+" in the order of the saves", fmt.Sprintf(`set work_mem = '1GB'; insert into proof.%[1]s select %[2]s from drawn.%[1]s order by written, %[3]s; drop table drawn.%[1]s; reset work_mem`, table, columns, first))
+	}
+	b.exec("the rows as they are cut", `drop schema drawn`)
+	b.t.Logf("sorted by the time of their saves in %.1f s", time.Since(started).Seconds())
 	started = time.Now()
 	keys := []string{`alter table proof.words add primary key (lexeme, artifact_id)`}
 	for _, form := range step3Cuts {
@@ -185,9 +198,9 @@ func (b *step3Bench) wrong(cut, most int) []string {
 // misplaced counts the places that the word rows and the pieces of some documents don't share.
 func (b *step3Bench) misplaced(cut, documents int) int64 {
 	b.t.Helper()
-	return step3One[int64](b, "compare the word rows' places with the pieces", fmt.Sprintf(`with some as materialized (select artifact_id from (select distinct artifact_id from proof.list_%[1]d) d order by random() limit %[2]d),
-		pieces as (select p.artifact_id, w.lexeme, (p.piece::bigint << 16) | (strpos('DCBA', x.weight) - 1 << 14) | x.at as at from some join proof.piece_%[1]d p using (artifact_id) cross join lateral unnest(p.body) w cross join lateral unnest(w.positions, w.weights) x(at, weight)),
-		placed as (select p.artifact_id, p.lexeme, e.at from some join proof.placed_%[1]d p using (artifact_id) cross join lateral unnest(p.at) e(at))
+	return step3One[int64](b, "compare the word rows' places with the pieces", fmt.Sprintf(`with checked as materialized (select artifact_id from (select distinct artifact_id from proof.list_%[1]d) d order by random() limit %[2]d),
+		pieces as (select p.artifact_id, w.lexeme, (p.piece::bigint << 16) | (strpos('DCBA', x.weight) - 1 << 14) | x.at as at from checked join proof.piece_%[1]d p using (artifact_id) cross join lateral unnest(p.body) w cross join lateral unnest(w.positions, w.weights) x(at, weight)),
+		placed as (select p.artifact_id, p.lexeme, e.at from checked join proof.placed_%[1]d p using (artifact_id) cross join lateral unnest(p.at) e(at))
 		select count(*) from ((select * from pieces except all select * from placed) union all (select * from placed except all select * from pieces)) x`, cut, documents))
 }
 
