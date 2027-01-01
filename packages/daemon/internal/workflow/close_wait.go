@@ -1537,13 +1537,13 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 	if err != nil || issue == nil {
 		return err
 	}
-	writer, held := "", false
+	writer, held, holdsRole := "", false, false
 	if fact.ActorSession != "" {
 		var architect record.SessionArchitect
 		if architect, held, err = e.store.ArchitectIssueOfSession(ctx, tx, issue.Tree, fact.ActorSession); err != nil {
 			return err
 		}
-		writer = architect.Issue
+		writer, holdsRole = architect.Issue, architect.HoldsRole
 	}
 	told, set := issue.Key, fmt.Sprintf("Session %s set %s to %s, and the daemon set it back.", fact.ActorSession, issue.Key, fact.Status)
 	switch {
@@ -1557,8 +1557,10 @@ func (e *Engine) setBackAndJudge(ctx context.Context, tx pgx.Tx, key string, fac
 		closes = linksHold
 	}
 	if fact.Status == record.DoneStatus && record.HeldFor(*issue, record.HoldTaskStopped) && !awaitsMerge(*issue) {
+		// As for the close of a child that waits (owningArchitectsClose): only a session Dispatch proved, whose
+		// architect claim holds its role, speaks as the architect that owns the child.
 		owns := false
-		if held {
+		if held && fact.SessionProven && holdsRole {
 			if owns, err = e.architectOwns(ctx, tx, *issue, writer); err != nil {
 				return err
 			}

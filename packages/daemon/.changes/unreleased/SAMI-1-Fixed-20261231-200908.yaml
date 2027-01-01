@@ -12,7 +12,9 @@ body: |-
   it judges the close, and boot takes an issue's links only after its listing. So for a boot
   listing's done by a proven session on a child whose close waits, the daemon first takes the links
   that the done's own event shows, as intake takes them, and then judges the close. A child held
-  with its task stopped keeps the set-back, where its merge is taken as before. Every other writer
+  with its task stopped keeps the set-back, where its merge is taken as before; the done stands such
+  a child in verifying only under the same proof and role: a done by an unproven session, or by a
+  session whose architect claim is retired or failed, leaves it held. Every other writer
   is set back as before, and so is any done on an issue that does not wait. The message on the
   closed issue names the session, ends no record, and lists each record that stays open with its
   kind; it says that only the person who asked can end a personal request. A close past the checks,
