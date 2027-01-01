@@ -3,11 +3,14 @@
 package inbox_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -113,6 +116,45 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 
 	storetest.LetThreadRowsLackAPart(t, rig.database)
 	require("where a row may have no part", held/2)
+}
+
+var goneThroughForEachRow = regexp.MustCompile(`ANY \([^"]*?= \(SubPlan \d+\)`)
+
+// TestNoReadOfAgentMarksGoesThroughAListForEachAgent gives Postgres little memory to hash a list in, so that it plans 10,000 marks
+// as it plans ten times as many with its own setting.
+func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
+	t.Parallel()
+	recorder := &storetest.StatementArgsRecorder{}
+	served := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: recorder})
+	storetest.SeedWithoutTriggers(t, served.Database, `insert into user_agent_read (login, session_id, read_through)
+		select '`+seenReader+`', 'agent ' || n, now() from generate_series(1, 10000) n`)
+	apitest.VacuumUntilAllVisible(t, served.Database, "user_agent_read")
+	for path := range agentStateRoutes {
+		before := len(recorder.Matching("user_agent_reply_read"))
+		apitest.WantStatus(t, "GET "+path, apitest.DispatchRequest(t, served.Handler, http.MethodGet, path, nil, seenReader), http.StatusOK)
+		statements := recorder.Matching("user_agent_reply_read")[before:]
+		if len(statements) != 1 {
+			t.Fatalf("GET %s reads the marks of agents by %d statements, want 1", path, len(statements))
+		}
+		tx, err := served.Database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(t.Context(), `set local work_mem = '64kB'`); err != nil {
+			t.Fatal(err)
+		}
+		var plan []byte
+		err = tx.QueryRow(t.Context(), "explain (format json) "+statements[0].SQL, statements[0].Args...).Scan(&plan)
+		if err := errors.Join(err, tx.Rollback(t.Context())); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(plan, []byte("hashed SubPlan")) {
+			t.Errorf("GET %s looks nothing up in a list: %s", path, plan)
+		}
+		if each := goneThroughForEachRow.FindAll(plan, -1); len(each) > 0 {
+			t.Errorf("GET %s goes through a whole list for each agent, in %q", path, each)
+		}
+	}
 }
 
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
