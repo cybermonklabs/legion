@@ -61,6 +61,7 @@ type RouteDecl struct {
 	ResultsScope bool
 
 	FullMembersOnly bool
+	OnRequestPool   bool
 	Judge           *routing.JudgeAdmission
 
 	DeploysScope bool
