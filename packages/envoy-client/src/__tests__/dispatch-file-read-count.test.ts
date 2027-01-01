@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { schemaFileFlags } from "./file-flags";
 
@@ -65,9 +66,43 @@ const counted = cases.map((argv) => {
 writeSync(1, JSON.stringify({ start, counted }));
 `;
 
-const THROUGH_ENDLESS_STDIN = `${PARSES}
-for (const argv of cases) {
-  writeSync(1, JSON.stringify(outcome(argv)) + "\\n");
+const RUN_FROM_STDIN = `
+import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
+import { runDispatchCli } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-cli.ts"))};
+import { readFileText } from ${JSON.stringify(join(import.meta.dir, "..", "dispatch-file-text.ts"))};
+const cases = JSON.parse(readFileSync(process.argv[1], "utf8"));
+const requests = [];
+const server = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(request) {
+    requests.push(request.method + " " + new URL(request.url).pathname);
+    return Response.json({ code: "TEST_REFUSED", error: "the recorder takes no writes" }, { status: 400 });
+  },
+});
+const env = { ...process.env, DISPATCH_URL: server.url.href };
+closeSync(0);
+try {
+  for (const { argv, file } of cases) {
+    const stdin = openSync(file, "r");
+    try {
+      if (stdin !== 0) throw new Error("the input did not reopen as standard input");
+      let stdout = "";
+      let stderr = "";
+      const before = requests.length;
+      const code = await runDispatchCli(argv, env, {
+        cwd: env.HOME,
+        readText: readFileText,
+        stdout: (text) => { stdout += text; },
+        stderr: (text) => { stderr += text; },
+      });
+      writeSync(1, JSON.stringify({ argv, code, stdout, stderr, requests: requests.slice(before) }) + "\\n");
+    } finally {
+      closeSync(stdin);
+    }
+  }
+} finally {
+  server.stop(true);
 }
 `;
 
@@ -76,6 +111,14 @@ interface Counted {
   readonly problems?: readonly string[];
   readonly length?: number;
   readonly end?: string;
+}
+
+interface StdinOutcome {
+  readonly argv: readonly string[];
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly requests: readonly string[];
 }
 
 const childEnvironment = { PATH: process.env.PATH ?? "", ...bunCacheOff };
@@ -315,46 +358,76 @@ describe("the bytes the real reader takes from a longer input, counted exactly",
 
   for (const path of STDIN_PATHS) {
     // SLOW(>=2s): the child runs both argv forms for every flag against an endless input.
-    test(`stdin ${path} from /dev/zero refuses every flag in both argv forms`, async () => {
-      const rows = schemaFileFlags().flatMap((row) =>
-        [[row.flag, path], [`${row.flag}=${path}`]].map((given) => ({
-          ...row,
-          argv: [...row.words, ...given],
-        }))
-      );
-      const stdin = openSync("/dev/zero", "r");
-      try {
-        const child = Bun.spawn(
-          [
-            "prlimit",
-            "--data=1073741824",
-            process.execPath,
-            "-e",
-            THROUGH_ENDLESS_STDIN,
-            casesFile(rows.map(({ argv }) => argv)),
-          ],
-          { stdin, stdout: "pipe", stderr: "pipe", env: childEnvironment, timeout: DEADLINE_MS }
-        );
-        const next = lines(child.stdout);
-        const errors = new Response(child.stderr).text();
-        try {
-          for (const { argv, label, flag } of rows) {
-            const row = JSON.parse(await next()) as Counted;
-            const [, text] = boundOf(label);
-            const problem = row.problems?.find((line) =>
-              line.startsWith(`${flag} could not read `)
-            );
-            expect(problem, argv.join(" ")).toContain(text);
-          }
-          const [code, stderr] = await Promise.all([child.exited, errors]);
-          expect(code, stderr).toBe(0);
-          expect(stderr).toBe("");
-        } finally {
-          child.kill();
-          await child.exited;
+    test(`stdin ${path} from /dev/zero refuses every flag in both argv forms before any request`, async () => {
+      const home = makeDirectory();
+      const argv = [
+        "issue",
+        "--project",
+        "DSP",
+        "--title",
+        "Alias probe",
+        `--components-json-file=${path}`,
+      ];
+      const fixture = '{"mode":"none","reason":"alias probe"}';
+      const short = join(home, "short.json");
+      const padded = join(home, "padded.json");
+      writeFileSync(short, fixture);
+      writeFileSync(padded, fixture.padEnd(1_048_593, " "));
+      const rows = [
+        { argv, file: padded, flag: "--components-json-file", bound: "1,048,576" },
+        ...schemaFileFlags().flatMap(({ words, flag, label }) =>
+          [[flag, path], [`${flag}=${path}`]].map((given) => ({
+            argv: [...words, ...given],
+            file: "/dev/zero",
+            flag,
+            bound: boundOf(label)[1],
+          }))
+        ),
+      ];
+      expect(rows).toHaveLength(515);
+      const input = join(home, "cases.json");
+      writeFileSync(input, JSON.stringify([{ argv, file: short }, ...rows]));
+      const child = Bun.spawn(
+        ["prlimit", "--data=1073741824", process.execPath, "-e", RUN_FROM_STDIN, input],
+        {
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+          env: {
+            ...childEnvironment,
+            HOME: home,
+            DISPATCH_TOKEN: fixtureSecret("dfc"),
+            DISPATCH_STATE_DIR: home,
+            DISPATCH_HOST: "omp",
+            DISPATCH_SESSION_ID: "ses-1",
+          },
+          timeout: DEADLINE_MS,
         }
+      );
+      const next = lines(child.stdout);
+      const errors = new Response(child.stderr).text();
+      try {
+        const control = JSON.parse(await next()) as StdinOutcome;
+        expect(control.argv).toEqual(argv);
+        expect(control.requests).toContain("POST /api/v1/issues");
+        for (const { argv, file, flag, bound } of rows) {
+          const outcome = JSON.parse(await next()) as StdinOutcome;
+          const label = `${argv.join(" ")} from ${file === padded ? "padded JSON" : file}`;
+          expect(outcome.argv, label).toEqual(argv);
+          expect(outcome.code, label).toBe(2);
+          const problem = outcome.stdout
+            .split("\n")
+            .find((line) => line.startsWith(`- ${flag} could not read `));
+          expect(problem, label).toContain(bound);
+          expect(outcome.stderr, label).toBe("");
+          expect(outcome.requests, label).toEqual([]);
+        }
+        const [code, stderr] = await Promise.all([child.exited, errors]);
+        expect(code, stderr).toBe(0);
+        expect(stderr).toBe("");
       } finally {
-        closeSync(stdin);
+        child.kill();
+        await child.exited;
       }
     }, 45_000);
   }

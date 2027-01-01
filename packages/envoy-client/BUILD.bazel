@@ -47,6 +47,7 @@ _RUNTIME_READS = {
     ]),
     "README.md": "src/__tests__/native-session-readme.test.ts",
     "scripts/build-dispatch-cli.sh": "src/__tests__/dispatch-cli.test.ts",
+    "src/dispatch-cli.ts": "src/__tests__/dispatch-file-read-count.test.ts",
     "src/__tests__/fixtures/command-surface.json": "src/__tests__/dispatch-command-surface.test.ts",
     "src/process-exit.ts": "src/__tests__/process-exit.test.ts",
     ":ci_report_fixtures": "src/__tests__/ci-report.live.test.ts src/__tests__/ci-report-long-output.live.test.ts",
@@ -283,12 +284,36 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_dispatch", _DISPATCH_TESTS),
         ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
         ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
-        ("bun_test_dispatch_file_read_count", _DISPATCH_FILE_READ_COUNT),
         ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
     ]
 ]
+
+envoy_bun_test_parts(
+    name = "bun_test_dispatch_file_read_count",
+    size = "small",
+    srcs = _DISPATCH_FILE_READ_COUNT,
+    api = True,
+    bun_args = [
+        "--timeout",
+        "45000",
+    ] + ["./" + file for file in _DISPATCH_FILE_READ_COUNT],
+    candidates = _TEST_SUPPORT,
+    data = _TEST_DATA,
+    parts = [
+        (name, "the bytes the real reader takes from a longer input, counted exactly stdin %s from /dev/zero " % path)
+        for name, path in [
+            ("dash", "-"),
+            ("dev_stdin", "/dev/stdin"),
+            ("dev_fd", "/dev/fd/0"),
+            ("proc_fd", "/proc/self/fd/0"),
+        ]
+    ],
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)
 
 envoy_bun_test(
     name = "bun_test_native_roles_hub",
