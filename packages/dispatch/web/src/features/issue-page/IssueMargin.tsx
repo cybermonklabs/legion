@@ -1,3 +1,4 @@
+import { PersonAvatar } from "@legion/design/forms";
 import { type QueryClient, type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -8,7 +9,7 @@ import type { Artifact, IssueDetails, UserState } from "../../api/types";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
 import { ListMoreControl } from "../../components/ShowMore";
-import { pageAvatar, pageFailedText, pageRowHoverBg } from "../../theme/classes";
+import { pageFailedText, pageRowHoverBg } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { useWaitingRequests } from "../dashboard/useWaitingItems";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -358,11 +359,7 @@ export function IssueMarginPanel({
             none
           ) : (
             <span className="inline-flex min-w-0 items-center gap-2" {...authorText}>
-              <span
-                aria-hidden="true"
-                className={`inline-grid size-5 shrink-0 place-items-center rounded-full text-xs font-semibold before:content-[attr(data-initial)] ${pageAvatar}`}
-                data-initial={issue.assignee.charAt(0).toUpperCase()}
-              />
+              <PersonAvatar solid value={{ kind: "person", name: issue.assignee }} />
               <span className="min-w-0 [overflow-wrap:anywhere]">{issue.assignee}</span>
             </span>
           )}
