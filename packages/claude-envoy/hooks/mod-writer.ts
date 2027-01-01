@@ -907,8 +907,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       entering = key
       const { message } = row
-      const goes = (): boolean =>
-        message.kind !== "status" && goesAnew(engine, { ...row, message })
+      const goes = (): boolean => message.kind !== "status" && goesAnew(engine, { ...row, message })
       const result = await writeAttributed(row.name, isOver, write, goes).catch(() => undefined)
       entering = undefined
       if (session !== sessionsEnded) return
