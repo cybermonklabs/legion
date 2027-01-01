@@ -6,3 +6,5 @@ package inbox
 // names has a package of its own.
 
 const MyReplyKindAgentForTest = myReplyKindAgent
+
+type MeInboxPlanForTest = meInboxPlan
