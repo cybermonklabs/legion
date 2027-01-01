@@ -3031,7 +3031,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A run whose own branch names a hidden issue goes too, and so does a run of a pull request that is not stored and that no visible issue links.
   A run without a pull request number goes unless a stored head has its commit or its branch, also where a visible issue links the pull request.
   The words of the last error can name any project's issue, so a reader who misses a project gets a fixed sentence in their place, in the body and in each `freshness` frame.
-  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that holds none of these views read for them.
+  That reader is sent no `freshness` frame where only the words changed, or only the count of what they do not see, and none on a connection that was never answered from one of these views.
   A subscriber whose sight is not known at the moment of a `freshness` frame is treated as such a reader, and gets the whole verdict with its next answer.
 
 - The live view of an agent and each page of its history ask `session_content_visible` before anything goes to the agent (`internal/dispatch/api/access/live_agent.go`, `agent_stream_history.go`).
@@ -3042,8 +3042,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A token sees a private project only where its list names it, so it is refused its own person's agent that worked in another one, which the person's browser opens.
   An open view asks again each time the socket's access epoch closes, which the check above does within five seconds of a change, and waits three seconds for the answer, so it sends nothing more ten seconds after its reader lost the agent.
   The limit of three seconds also covers the wait for another view of the socket that is reading the same reader.
-  While the database answers slowly, the check itself can take five seconds more, so the bound is then 13 seconds, also if the check gets no answer.
-  The check keeps that limit, because a shorter one would never get an answer from a database that needs four seconds, and the view would stay open.
+  Where the check before found something restricted, the check closes the epoch before it asks, so the bound also holds while the database answers slowly or not at all.
+  The check waits five seconds for its answer, because with a shorter limit it would never get one from a database that needs four, and a first restriction would go unseen.
   Only the first restriction has no such bound: if its notice is lost while each check fails, no earlier answer says that anything is restricted, and the view waits for the next check that gets an answer.
   A view that has ended asks nothing more, so however it ends, it first keeps back its frames that still wait for the socket's writer, and the page's next view gives the new answer.
 
