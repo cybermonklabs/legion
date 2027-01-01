@@ -61,7 +61,7 @@ test("a card that waits for the hook when the path moves goes back, and shows on
   expect(run.queuedRuns()).toBe(0)
 })
 
-test("a card that Codex's queue holds when the path moves is not given to Codex again", async () => {
+test("a card that Codex's queue holds when the path moves is taken out of it, and shows once on the relay", async () => {
   const run = open(THREAD, { signsIn: true })
   const journal = run.rollout({ made: 1 })
   await run.start(journal, { native: NATIVE })
@@ -70,11 +70,14 @@ test("a card that Codex's queue holds when the path moves is not given to Codex 
   queued.end()
   await moveToRelay(run)
   expect(await given.word()).toBe("not-now")
+  expect(queued.waits()).toBe(false)
 
   const sent = sendOnRelay(run)
-  writeRow(journal, queued)
+  const shown = await runNext(run, journal)
+  expect(shown.message).toContain(wordsOf(CARD))
+  expect(shown.message).not.toContain(MAY_BE_A_REPEAT)
   await run.until("the relay's answer", () => sent.answers().includes("done"))
-  expect(run.queuedRuns()).toBe(1)
+  expect(run.queuedRuns()).toBe(2)
 })
 
 test("a card that Codex's queue holds at a kill is not given to Codex again by the next start", async () => {
