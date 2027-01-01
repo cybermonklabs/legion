@@ -455,3 +455,31 @@ func TestADefiniteAskTakesAReplySubjectThatAGrantOfRequestRepliesAdmits(t *testi
 		t.Fatalf("the definite ask of the user answered %v, %v, want its answer", got.reply, got.err)
 	}
 }
+
+// TestADefinitePullTakesTheReplySubjectOfAFetch pulls on a connection whose user may subscribe to
+// _INBOX.*.* alone of the inbox, which refuses the reply subscription of a JetStream fetch (an inbox of two
+// tokens). The pull ends with the refusal of its reply subscription. It catches a pull whose reply subject
+// the grant admits where it refuses a fetch's, so that a probe of a fetch that the grant refuses finds no
+// refusal.
+func TestADefinitePullTakesTheReplySubjectOfAFetch(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["_INBOX.*.*", "definite.pull"] } }`})
+	responder, err := natsconn.Connect(url, testnats.SeedOption(t, seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(responder.Close)
+	if _, err := responder.Subscribe("definite.pull", func(msg *nats.Msg) { _ = msg.Respond([]byte("pulled")) }); err != nil {
+		t.Fatal(err)
+	}
+	if err := responder.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	got := definiteWithin(t, connectBudget, DialWith(url, testnats.SeedOption(t, seed)), func(ctx context.Context, nc *nats.Conn) (*nats.Msg, error) {
+		return PullDefinitely(ctx, nc, &nats.Msg{Subject: "definite.pull"})
+	})
+	if !errors.Is(got.err, nats.ErrPermissionViolation) || errors.Is(got.err, ErrNoDefiniteAnswer) || !strings.Contains(got.err.Error(), `Subscription to "_INBOX.`) {
+		t.Fatalf("the definite pull of the user answered %v, %v, want the refusal of its reply subscription", got.reply, got.err)
+	}
+}

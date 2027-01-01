@@ -208,3 +208,10 @@ func SendsSafelyTwice(msg *nats.Msg) bool { return sendsSafelyTwice(msg) }
 func AskDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
 	return askDefinitely(ctx, nc, msg, func(nc *nats.Conn) string { return nc.NewInbox() + "." })
 }
+
+// PullDefinitely is AskDefinitely for msg, a JetStream pull request, with a reply subject of the form a
+// JetStream fetch subscribes (nats.Conn.NewInbox), so a grant faces the pull's reply subscription as it
+// faces a fetch's.
+func PullDefinitely(ctx context.Context, nc *nats.Conn, msg *nats.Msg) (*nats.Msg, error) {
+	return askDefinitely(ctx, nc, msg, nil)
+}

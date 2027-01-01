@@ -289,21 +289,26 @@ func (r *Reader) Close() error {
 }
 
 func (r *Reader) deleteConsumer(ctx context.Context, name string) error {
-	deleted := make(chan error, 1)
-	go func() {
-		wait, cancel := context.WithTimeout(context.Background(), r.js.Options().DefaultTimeout)
-		defer cancel()
-		deleted <- r.js.DeleteConsumer(wait, r.stream, name)
-	}()
-	select {
-	case err := <-deleted:
-		if err != nil && !errors.Is(err, jetstream.ErrConsumerNotFound) {
-			return err
-		}
-		return nil
-	case <-ctx.Done():
-		return nil
+	conn := r.js.Conn()
+	reply := conn.NewInbox() + "." + nuid.Next()
+	replies, err := conn.SubscribeSync(reply)
+	if err != nil {
+		return err
 	}
+	defer func() { _ = replies.Unsubscribe() }()
+	if err := conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+name), reply, nil); err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, r.js.Options().DefaultTimeout)
+	defer cancel()
+	answer, err := replies.NextMsgWithContext(wait)
+	switch {
+	case ctx.Err() != nil:
+		return nil
+	case err != nil:
+		return err
+	}
+	return consumerDeleted(answer)
 }
 
 // Info reads the log's identity, bounds and settings at its leader.
@@ -415,7 +420,7 @@ func (r *Reader) probe(ctx context.Context) error {
 	probeCtx, cancel := r.ownWait(ctx)
 	defer cancel()
 	_, err := bus.DefiniteOn(probeCtx, r.dial, func(ctx context.Context, conn *nats.Conn) (*nats.Msg, error) {
-		return bus.AskDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, r.window+1)})
+		return bus.PullDefinitely(ctx, conn, &nats.Msg{Subject: r.api("CONSUMER.MSG.NEXT." + r.stream + "." + r.consumer), Data: fmt.Appendf(nil, `{"batch":%d,"no_wait":true}`, r.window+1)})
 	})
 	if errors.Is(err, nats.ErrPermissionViolation) && !errors.Is(err, bus.ErrNoDefiniteAnswer) {
 		return err
@@ -505,6 +510,28 @@ func (r *Reader) createConsumer(ctx context.Context) error {
 func (r *Reader) madeAs(made *jetstream.ConsumerInfo, name string) error {
 	if made.Stream != r.stream || made.Name != name {
 		return fmt.Errorf("%w: the making of consumer %s of %s was answered with %s of %s", bus.ErrOtherAnswer, name, r.stream, made.Name, made.Stream)
+	}
+	return nil
+}
+
+func consumerDeleted(reply *nats.Msg) error {
+	if reply.Header.Get("Status") == "503" {
+		return nats.ErrNoResponders
+	}
+	var response struct {
+		Error   *jetstream.APIError `json:"error"`
+		Success bool                `json:"success"`
+	}
+	if err := json.Unmarshal(reply.Data, &response); err != nil {
+		return err
+	}
+	switch {
+	case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeConsumerNotFound:
+		return nil
+	case response.Error != nil:
+		return response.Error
+	case !response.Success:
+		return jetstream.ErrInvalidJetStreamResponse
 	}
 	return nil
 }

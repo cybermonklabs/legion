@@ -3,6 +3,7 @@
 package logread
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -223,6 +224,32 @@ func TestLiveARefusedPullEndsTheReadingWhereAnotherErrorTookTheRefusalsPlace(t *
 	stillOpen(t, "the refused pull", answered)
 	if err := testwait.Receive(t, "the end of the reading", answered); !errors.Is(err, bus.ErrPublishDenied) || restarts.Load() != 0 {
 		t.Fatalf("the reading ended with %v after %d new starts, want the refusal of the probe of its first pull", err, restarts.Load())
+	}
+}
+
+// TestLiveARefusedSubscriptionOfAFetchEndsTheReadingAtItsProbe grants a reader's user the subscriptions
+// of request replies alone (_INBOX.*.*), which admit each request of Open and refuse the reply subscription
+// of a JetStream fetch (an inbox of two tokens). The reading ends at its first pull, with the refusal of the
+// probe that the reader sends on a connection of its own, and starts no new consumer. It catches a probe
+// whose reply subject the grant faces otherwise than a fetch's, which the grant admits, so the reader makes
+// new consumers until its caller ends.
+func TestLiveARefusedSubscriptionOfAFetchEndsTheReadingAtItsProbe(t *testing.T) {
+	t.Parallel()
+	seed, user := testnats.User(t)
+	_, url := testnats.StartNkeyUsers(t, testnats.NkeyUser{Public: user, Permissions: `{ subscribe: { allow: ["_INBOX.*.*"] } }`})
+	rig := rigOn(t, testnats.Connect(t, url, testnats.SeedOption(t, seed)))
+	rig.publish(t, 1)
+	var restarts atomic.Int32
+	r := openReader(t, rig, 1, WithDial(bus.DialWith(url, testnats.SeedOption(t, seed))), WithNotes(func(n unanswered.Note) {
+		if n.Kind == unanswered.Restarted {
+			restarts.Add(1)
+		}
+	}))
+	ctx, cancel := context.WithTimeout(testwait.Context(t), goesOnWithin)
+	defer cancel()
+	_, err := r.Next(ctx)
+	if !errors.Is(err, nats.ErrPermissionViolation) || !strings.Contains(err.Error(), "Subscription to") || restarts.Load() != 0 {
+		t.Fatalf("the reading ended with %v after %d new starts, want the probe's refusal of its reply subscription at its first pull", err, restarts.Load())
 	}
 }
 

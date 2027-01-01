@@ -274,43 +274,43 @@ func TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteWithoutWaiting(t 
 	})
 }
 
-// TestLiveAnOpenWhoseCallerEndsAsItsDeleteGoesOutStillSendsTheDelete loses the answer to a reader's
-// create of its consumer, which the server makes all the same, and ends Open's context as the JetStream
-// client sends the delete, before its publish. The stream soon holds no consumer. It catches an Open
-// whose delete goes out under its caller's context, which the client then drops unsent.
-func TestLiveAnOpenWhoseCallerEndsAsItsDeleteGoesOutStillSendsTheDelete(t *testing.T) {
+// TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteBeforeItReturns has the server make a reader's
+// consumer, loses the create's answer and ends Open's context as it does, and closes the reader's
+// connection as soon as Open returns. The stream soon holds no consumer. It catches an Open that returns
+// before its delete is on the connection, or that sends the delete under its caller's context, which the
+// JetStream client drops unsent.
+func TestLiveAnOpenWhoseCallerEndsDuringItsCreateSendsTheDeleteBeforeItReturns(t *testing.T) {
 	t.Parallel()
 	rig := newOneServerRig(t)
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	var created atomic.Int32
-	conn := rig.conn
+	var deletes atomic.Int32
+	forwarder := rig.conn
 	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
-		if !strings.HasPrefix(target, apiCreate) {
-			return false
-		}
-		created.Add(1)
-		answerNobody(conn, target, req)
-		return true
-	})
-	js, err := jetstream.NewWithAPIPrefix(conn, "standin.API", jetstream.WithDefaultTimeout(clientsLimit), jetstream.WithClientTrace(&jetstream.ClientTrace{
-		RequestSent: func(subject string, _ []byte) {
-			if strings.Contains(subject, ".CONSUMER.DELETE.") {
-				cancel()
+		switch {
+		case strings.HasPrefix(target, apiCreate):
+			if _, err := forwarder.RequestWithContext(testwait.Context(t), target, req.Data); err != nil {
+				t.Error(err)
 			}
-		},
-	}))
+			cancel()
+			return true
+		case strings.HasPrefix(target, apiDelete):
+			deletes.Add(1)
+		}
+		return false
+	})
+	conn := testnats.Connect(t, forwarder.ConnectedUrl())
+	js, err := jetstream.NewWithAPIPrefix(conn, "standin.API", jetstream.WithDefaultTimeout(goesOnWithin))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Open(ctx, js, "LOG", 1); !unanswered.Is(err) {
-		t.Fatalf("Open whose create nobody answered: %v, want a missing answer", err)
-	}
-	if created.Load() == 0 {
-		t.Fatal("the reader sent no create, so the test proves nothing")
+	_, err = Open(ctx, js, "LOG", 1)
+	conn.Close()
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Open whose caller ended during its create: %v, want context.Canceled", err)
 	}
 	testwait.WithinPolling(t, goesOnWithin, 50*time.Millisecond, "the stream to hold no consumer after the delete that Open sent", func() bool {
-		return len(consumersOf(t, rig)) == 0
+		return deletes.Load() > 0 && len(consumersOf(t, rig)) == 0
 	})
 }
 
