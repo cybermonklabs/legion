@@ -41,11 +41,12 @@ const (
 
 type passRig struct {
 	*privateRig
-	pass     *rolePass
-	service  *natsgo.Conn
-	token    string
-	logsRead int
-	sends    *clocktest.Fake
+	pass       *rolePass
+	service    *natsgo.Conn
+	token      string
+	logsRead   int
+	sends      *clocktest.Fake
+	deliveries *dispatchstore.Store
 }
 
 func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
@@ -62,7 +63,7 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	t.Helper()
 	rig := &passRig{privateRig: newPrivateRigWith(t, options)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
-	rig.admitRoutineForwards(t)
+	rig.deliveries = rig.admitRoutineForwards(t)
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.deps.delivery.logger = rig.harness.config.logger
 	rig.pass = newRolePass(rig.deps, newRolePassGauge(rig.met), newListenerRequests(rig.met), rig.harness.config.logger)
@@ -79,15 +80,27 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	return rig
 }
 
-func (r *privateRig) admitRoutineForwards(t *testing.T) {
+func (r *privateRig) admitRoutineForwards(t *testing.T) *dispatchstore.Store {
 	t.Helper()
 	enableRoleFixtureAtomicPublishing(t, r.harness.client)
-	gate := dispatchstore.NewControllerDeliveryGate(migratedDispatchDatabase(t).Pool)
+	database := migratedDispatchDatabase(t)
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
 	if err := gate.Initialize(testwait.Context(t), nil); err != nil {
 		t.Fatalf("initialize the role delivery gate: %v", err)
 	}
 	serveKeptControllerDelivery(t, r.harness.client, gate)
 	r.deps.delivery.controllerDeliveryGate = true
+	return database
+}
+
+func (r *passRig) advanceDeliveryEpoch(t *testing.T, session string) {
+	t.Helper()
+	if _, err := r.deliveries.Pool.Exec(testwait.Context(t), `
+		insert into public.controller_delivery_epochs as epochs (session_id, epoch) values ($1, 2)
+		on conflict (session_id) do update set epoch = epochs.epoch + 1
+	`, session); err != nil {
+		t.Fatalf("advance the controller delivery epoch of %s: %v", session, err)
+	}
 }
 
 func (r *passRig) publishCopy(ctx context.Context, session, subject string, item contracts.Envelope, msgID string) error {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,10 +40,11 @@ func TestAnOldRoutineEventThatDispatchWroteReachesTheAgentOnce(t *testing.T) {
 func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class string) {
 	subject := contracts.LegacyAgentSubject(passHolder)
 	type agent struct {
-		rig      *passRig
-		event    contracts.Envelope
-		storedOn string
-		read     func() *sessionStandIn
+		rig        *passRig
+		event      contracts.Envelope
+		storedOn   string
+		read       func() *sessionStandIn
+		laterEpoch bool
 	}
 	write := func(t *testing.T, a agent) (sequence uint64) {
 		t.Helper()
@@ -55,12 +57,26 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 		if err != nil {
 			t.Fatalf("read the event that Dispatch wrote: %v", err)
 		}
+		if a.laterEpoch {
+			a.rig.advanceDeliveryEpoch(t, passHolder)
+		}
 		return stored.Sequence
 	}
 	handOver := func(t *testing.T, a agent) {
 		t.Helper()
 		a.rig.send(t, passOf(t, passDispatch(), a.event)).require(t, "the event again, with no live holder", http.StatusAccepted)
 		awaitKeptHandoversIdle(t, a.rig.deps.delivery, passRole)
+	}
+	type place struct {
+		name, subject string
+		laterEpoch    bool
+	}
+	places := []place{
+		{"on the agent's subject", subject, false},
+		{"on Dispatch's form for the agent", formSubject(t, formProject, passHolder), false},
+	}
+	if class == contracts.ControllerDeliveryRoutine {
+		places = append(places, place{"on Dispatch's form for the agent, in an earlier delivery epoch", formSubject(t, formProject, passHolder), true})
 	}
 	for _, row := range []struct {
 		name string
@@ -115,13 +131,10 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 			return seen
 		}},
 	} {
-		for _, place := range []struct{ name, subject string }{
-			{"on the agent's subject", subject},
-			{"on Dispatch's form for the agent", formSubject(t, formProject, passHolder)},
-		} {
+		for _, place := range places {
 			t.Run(row.name+", "+place.name, func(t *testing.T) {
 				t.Parallel()
-				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject}
+				a := agent{rig: newPassRig(t), event: passEvent(passRole), storedOn: place.subject, laterEpoch: place.laterEpoch}
 				a.event.IssuedAt, a.event.ControllerDelivery = time.Now().Add(-5*time.Hour).UnixMilli(), class
 				a.read = func() *sessionStandIn { return startSessionStandIn(t, a.rig.url, passHolder, answerDone) }
 				reader := row.run(t, a)
@@ -136,6 +149,75 @@ func testAnOldEventThatDispatchWroteReachesTheAgentOnce(t *testing.T, class stri
 				}
 			})
 		}
+	}
+}
+
+const atomicBatchDuplicateMessageID = 10201
+
+func TestARoutineForwardThatNATSNamesAsStoredWhereTheCopyIsGoneIsParked(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	subject := contracts.LegacyAgentSubject(passHolder)
+	event := passEvent(passRole)
+	event.IssuedAt, event.ControllerDelivery = time.Now().Add(-5*time.Hour).UnixMilli(), contracts.ControllerDeliveryRoutine
+	written := event
+	written.DedupeKey = contracts.RoleForwardDedupeKey(event, passHolder)
+	form := formSubject(t, formProject, passHolder)
+	if err := rig.publishCopy(testwait.Context(t), passHolder, form, written, bus.KeyedMsgID(written, subject)); err != nil {
+		t.Fatalf("write the event to the agent as Dispatch does: %v", err)
+	}
+	stored, err := rig.harness.client.LastStoredMessage(testwait.Context(t), form)
+	if err != nil {
+		t.Fatalf("read the event that Dispatch wrote: %v", err)
+	}
+	if err := rig.harness.client.JS().DeleteMsg(bus.Stream, stored.Sequence, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete the event that Dispatch wrote: %v", err)
+	}
+	reader, token := startSessionStandIn(t, rig.url, passHolder, answerDone), rig.namedToken(passHolder, "INFRA")
+	requireStatus(t, rig.call(t, http.MethodPost, token, "/v1/interests/subscribe", registrationAfter(t, rig, passHolder, stored.Sequence)),
+		http.StatusOK, "the registration of an agent that reads from after the event")
+	requireStatus(t, rig.claimAs(t, token, passHolder, passRole), http.StatusOK, "the agent's claim")
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	rig.goesSilent()
+	rig.send(t, passOf(t, passDispatch(), event)).require(t, "the event again, with no live holder", http.StatusAccepted)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	var refused, elsewhere atomic.Int32
+	delivery := *rig.deps.delivery
+	publish := delivery.publishAutomaticEnvelope
+	delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, session, subject, item, msgID, keep)
+		var apiErr *natsgo.APIError
+		if errors.As(err, &apiErr) && apiErr.ErrorCode == atomicBatchDuplicateMessageID {
+			refused.Add(1)
+		}
+		var other *bus.StoredOnAnotherSubjectError
+		if errors.As(err, &other) {
+			elsewhere.Add(1)
+		}
+		return ack, err
+	}
+	rig.deps.delivery = &delivery
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	if refused.Load() == 0 || elsewhere.Load() != 0 {
+		t.Fatalf("the forward was refused as a duplicate %d times, %d of them naming a copy on another subject; want a refusal that names no copy", refused.Load(), elsewhere.Load())
+	}
+	var parked []string
+	for _, copy := range rig.copies(t, bus.KeptRoleOrdinarySubject(passRole)) {
+		parked = append(parked, copy.EventID)
+	}
+	if !slices.Equal(parked, []string{event.EventID}) {
+		t.Fatalf("the role's lane of parked routine copies holds the events %q, want %s once", parked, event.EventID)
+	}
+	for _, forwarded := range rig.forwards(t, passHolder) {
+		if forwarded.EventID == event.EventID {
+			t.Fatalf("the agent's subject holds a forward of %s, want it parked", event.EventID)
+		}
+	}
+	marker, _ := rig.storeEvent(t, subject)
+	if frame := reader.receive(t, 1)[0]; frame.item.EventID != marker.EventID {
+		t.Fatalf("the agent was given %s before the marker %s, want nothing of the parked event", frame.item.EventID, marker.EventID)
 	}
 }
 
