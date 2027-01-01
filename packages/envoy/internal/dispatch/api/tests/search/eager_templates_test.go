@@ -83,6 +83,7 @@ var (
 		"TestASearchAtACutByTheCopiesAnswersAsByEveryFullVector",
 		"TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail",
 		"TestASearchAtACutReadsTheCopiesOfTheKindsThatTheFillLeft",
+		"TestASearchAtACutReadsTheStoredTextsOfTheMessagesEditedSinceAlone",
 		"TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound",
 		"TestASearchAtACutTellsTheOrderThatTheCopiesCannot",
 		"TestASearchAtACutWalksNoVectorIndex",
