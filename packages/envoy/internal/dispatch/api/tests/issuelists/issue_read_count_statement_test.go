@@ -7,15 +7,22 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -136,6 +143,15 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		{name: "author", login: "alice"},
 		{name: "unrelated person", login: "carol"},
 	}
+	var compared int
+	defer func() {
+		if !t.Failed() {
+			if compared != 304 {
+				t.Fatalf("compared %d issue read pairs, want 304", compared)
+			}
+			t.Logf("literal preparation matched %d HTTP response bodies", compared)
+		}
+	}()
 	read := func(who viewer, target string, trees bool, rewrite refs.CountStatement) string {
 		t.Helper()
 		request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, who.login)
@@ -148,8 +164,14 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 		if rewrite != nil {
 			request = request.WithContext(refs.WithCountStatement(request.Context(), rewrite))
 		}
+		stock := httptest.NewRecorder()
+		handler.ServeHTTP(stock, request.WithContext(issues.WithIssueReadPlanningBaselineProbe(request.Context())))
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
+		if stock.Code != response.Code || stock.Body.String() != response.Body.String() {
+			t.Fatalf("GET %s as %s: stock %d %s differs from retained %d %s", target, who.name, stock.Code, stock.Body.String(), response.Code, response.Body.String())
+		}
+		compared++
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s (trees %v): status=%d body=%s", target, who.name, trees, response.Code, response.Body.String())
 		}
@@ -284,4 +306,153 @@ func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) 
 			}
 		}
 	}
+}
+
+func TestIssueReadKeepsPresentPlansAndReusesARepeatedCut(t *testing.T) {
+	t.Parallel()
+	fixture, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	apitest.CreateReferenceAPIProject(t, fixture, "CHURN")
+	key := apitest.CreateIssue(t, fixture, map[string]any{"project": "CHURN", "title": "Prepared plan churn fixture"}, "alice").Key
+	ctx := t.Context()
+	var now time.Time
+	if err := database.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	var stockHot string
+	for _, baseline := range []bool{true, false} {
+		captured := new(storetest.StatementArgsRecorder)
+		db := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.Tracer = probeArgsTracer{args: captured}
+		})
+		server, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: db})
+		read := func(cut *asof.Cut) string {
+			t.Helper()
+			target := "/api/v1/issues/" + key
+			if cut != nil {
+				target = testserver.WithAsOf(t, target, *cut)
+			}
+			req := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "alice")
+			base := req.Context()
+			if baseline {
+				base = issues.WithIssueReadPlanningBaselineProbe(base)
+			}
+			answer := httptest.NewRecorder()
+			server.ServeHTTP(answer, req.WithContext(context.WithValue(base, apitest.RequestTraceKey{}, new(apitest.RequestTrace))))
+			if answer.Code != http.StatusOK {
+				t.Fatalf("stock=%t GET %s: status %d, body %s", baseline, target, answer.Code, answer.Body.String())
+			}
+			return answer.Body.String()
+		}
+		prepared := func() (int, map[string]string) {
+			t.Helper()
+			rows, err := db.Pool.Query(ctx, `select pg_backend_pid(), name, statement from pg_prepared_statements where (left(name, 10) = 'stmtcache_' or left(name, 22) = 'dispatch_literal_read_') and statement not like '%from pg_prepared_statements%'`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var pid int
+			seen := make(map[string]string)
+			for rows.Next() {
+				var name, sql string
+				if err := rows.Scan(&pid, &name, &sql); err != nil {
+					t.Fatal(err)
+				}
+				seen[name] = sql
+			}
+			if err := rows.Err(); err != nil || pid == 0 || len(seen) == 0 {
+				t.Fatalf("no prepared statement inventory: %d, %v", pid, err)
+			}
+			return pid, seen
+		}
+		body := read(nil)
+		if read(nil) != body {
+			t.Fatal("present warmup changed the response")
+		}
+		pid, warm := prepared()
+		present := make(map[string]bool)
+		seenIssueRow := false
+		for name, sql := range warm {
+			if slices.ContainsFunc(captured.Matching(sql), func(call storetest.RecordedStatement) bool { return call.SQL == sql }) {
+				present[name] = true
+				seenIssueRow = seenIssueRow || strings.Contains(sql, "left join projects repo_default")
+			}
+		}
+		if len(present) < 5 || !seenIssueRow {
+			t.Fatalf("observed %d exact present preparations, issue row=%t", len(present), seenIssueRow)
+		}
+		const distinct = 80
+		cuts := make(map[string]bool)
+		for i := range distinct {
+			cut := asof.CutAt(now.Add(time.Duration(i+1) * time.Microsecond))
+			cuts[cut.Literal()] = true
+			read(&cut)
+		}
+		if len(cuts) != distinct {
+			t.Fatalf("generated %d distinct historical literals, want %d", len(cuts), distinct)
+		}
+		afterPID, after := prepared()
+		if afterPID != pid {
+			t.Fatalf("prepared inventory changed backend %d→%d", pid, afterPID)
+		}
+		var retained, historical int
+		for name, sql := range after {
+			if present[name] {
+				retained++
+			}
+			for literal := range cuts {
+				if strings.Contains(sql, literal) {
+					historical++
+					break
+				}
+			}
+		}
+		if historical != 0 || retained != len(present) {
+			t.Fatalf("stock=%t: %d distinct cuts left %d cut preparations and %d/%d present preparations", baseline, distinct, historical, retained, len(present))
+		}
+		if read(nil) != body {
+			t.Fatal("present response changed after historical churn")
+		}
+		t.Logf("literal cut churn: stock=%t cuts=%d backend=%d present=%d retained=%d history=%d inventory=%d", baseline, distinct, pid, len(present), retained, historical, len(after))
+		hot := asof.CutAt(now.Add(time.Duration(distinct) * time.Microsecond))
+		want := read(&hot)
+		if baseline {
+			stockHot = want
+		} else if want != stockHot {
+			t.Fatal("stock and bounded literal plan answers differ")
+		}
+		for range 8 {
+			if read(&hot) != want {
+				t.Fatal("a repeated literal-cut request changed its response")
+			}
+		}
+		var hotPID, count, generic int
+		if err := db.Pool.QueryRow(ctx, `select pg_backend_pid(), count(*)::int, coalesce(sum(generic_plans), 0)::int
+			from pg_prepared_statements where left(name, 22) = 'dispatch_literal_read_' and strpos(statement, $1) > 0`, hot.Literal()).Scan(&hotPID, &count, &generic); err != nil {
+			t.Fatal(err)
+		}
+		if hotPID != pid || baseline && (count != 0 || generic != 0) || !baseline && (count < 3 || count > 32 || generic == 0) {
+			t.Fatalf("stock=%t repeated cut: backend %d→%d, statements=%d generic uses=%d", baseline, pid, hotPID, count, generic)
+		}
+		t.Logf("bounded literal hot cut: stock=%t backend=%d statements=%d generic=%d", baseline, hotPID, count, generic)
+	}
+}
+
+type probeArgsTracer struct {
+	apitest.RequestTracer
+	args *storetest.StatementArgsRecorder
+}
+
+func (t probeArgsTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, data)
+	}
+	return t.RequestTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (t probeArgsTracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if ctx.Value(apitest.RequestTraceKey{}) != nil {
+		t.args.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: data.SQL, Args: data.Args})
+	}
+	t.RequestTracer.TraceBatchQuery(ctx, conn, data)
 }
