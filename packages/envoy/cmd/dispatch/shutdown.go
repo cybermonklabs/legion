@@ -61,9 +61,7 @@ func closeNATSOnExit(clk clock.Clock, clients ...natsExitClient) {
 	}
 }
 
-const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReserve
-
-const documentShutdownReserve = 5 * time.Second
+const documentShutdownTimeout = docs.ShutdownDrainBudget + docs.ShutdownReserve
 
 const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
 
@@ -273,6 +271,7 @@ func shutdown(plan shutdownPlan, exitDeadline time.Time) {
 	progress.begin(requestsInFlight)
 	progress.reportPast(exitDeadline, plan.pool)
 	steps := slices.Concat(plan.background, []stopStep{{"parked document edits", plan.documents.WaitForParkedEdits}}, plan.intakes.handToShutdown())
+	plan.documents.EndWaitsForSpace()
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
