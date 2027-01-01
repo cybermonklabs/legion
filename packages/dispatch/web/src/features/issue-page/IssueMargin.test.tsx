@@ -16,7 +16,6 @@ import {
   type UserState,
 } from "@legion/contracts";
 import {
-  hashKey,
   type InfiniteData,
   QueryClient,
   QueryClientProvider,
@@ -44,7 +43,7 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh";
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
-import { isLiveQuery, owesRefresh, refreshQueries } from "../../api/query-refresh";
+import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { pageFailedText } from "../../theme/classes";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
