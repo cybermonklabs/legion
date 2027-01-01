@@ -44,6 +44,7 @@ type bootTestSettings struct {
 	DeliveryCommit           string
 	GoingFrozenSearch        *core.GoingFrozenSearch
 	RoomFaults               roombus.FaultSettings
+	ClockOffset              time.Duration
 }
 
 var testSettingRows = []setting{
@@ -232,6 +233,8 @@ var testSettingRows = []setting{
 		Description: "Each `anthropic` test model's ceiling on its share of its deployment's quota, a positive integer, as a model group's `_TOKENS_PER_MINUTE` is, with the floor `DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE` says for the `azure` test models."},
 	{Name: "DISPATCH_TEST_BROKER_IAM_URL", Required: "no",
 		Description: "Origin of a stand-in for Google's IAM Credentials, where a test process mints its purpose account's identity token for the broker in place of `https://iamcredentials.googleapis.com`, for an end-to-end test only and never a real deployment: an absolute http(s) URL with a host and no query or fragment. Read only beside `DISPATCH_BROKER_URL`."},
+	{Name: clockOffsetSetting, Default: "`0s`, the real time", Required: "no",
+		Description: "How far a test process's clock reads from the real time: the server's own now (each date it stamps, each cutoff it judges and the command bar's today) and the command bar agent's now are the real time plus this Go duration, which may be negative, so a run starts at a chosen moment such as a seed's. Waits, leases and time limits keep their length. PostgreSQL's `now()` stays the real time. For the command bar's eval and other tests only, never a real deployment."},
 }
 
 var _ = declareSettingGroup(settingGroup{Order: 130, Settings: testSettingRows})
@@ -318,6 +321,7 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 	problems.invalid("DISPATCH_TEST_ENVOY_CALL_DEADLINE", testHookDeadline(env, "DISPATCH_TEST_ENVOY_CALL_DEADLINE", &boot.EnvoyCallDeadline))
 	problems.invalid("DISPATCH_TEST_OIDC_GIVE_UP", testHookDeadline(env, "DISPATCH_TEST_OIDC_GIVE_UP", &boot.OIDCGiveUp))
 	problems.invalid("DISPATCH_TEST_DELIVERY_COMMIT", testHookDeliveryCommit(env, &boot.DeliveryCommit))
+	problems.invalid(clockOffsetSetting, testHookClockOffset(env, &boot.ClockOffset))
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		problems.invalid("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",
 			strings.TrimSpace(env.get("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT")), searchFillTableLockTimeoutFloor))
@@ -539,6 +543,21 @@ func testHookDeliveryCommit(env settingValues, target *string) error {
 		return fmt.Errorf("%s=%q (expected %s, %s or unset)", name, raw, deliveryCommitHold, deliveryCommitRollback)
 	}
 	*target = raw
+	return nil
+}
+
+// testHookClockOffset reads DISPATCH_TEST_CLOCK_OFFSET into target: any Go duration, negative
+// included, or unset for none.
+func testHookClockOffset(env settingValues, target *time.Duration) error {
+	raw := strings.TrimSpace(env.get(clockOffsetSetting))
+	if raw == "" {
+		return nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("%s=%q (expected a Go duration, such as -1000h or 90m)", clockOffsetSetting, raw)
+	}
+	*target = value
 	return nil
 }
 

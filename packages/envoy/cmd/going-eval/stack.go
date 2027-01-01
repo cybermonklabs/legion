@@ -151,6 +151,7 @@ type serverSettings struct {
 	certificates  string
 	agentToken    string
 	extraEnv      []string
+	clockStart    time.Time
 }
 
 type dispatchServer struct {
@@ -161,6 +162,11 @@ type dispatchServer struct {
 }
 
 const personHeader = "X-Dispatch-User"
+
+// clockOffsetSetting moves the clock of a server built with test hooks, and its command bar
+// agent's, by a duration. Each try's server gets the one that starts it at the seed's now, the
+// moment the seed's records are dated from and the judge reads the answers at.
+const clockOffsetSetting = "DISPATCH_TEST_CLOCK_OFFSET"
 
 // healthTimeout bounds one health read of a starting server, so a server that stops serving
 // before it answers fails its start rather than holding the try.
@@ -217,6 +223,9 @@ func startServer(ctx context.Context, settings serverSettings, dir, databaseURL,
 		command.Env = append(command.Env, "SSL_CERT_FILE="+settings.certificates)
 	}
 	command.Env = append(command.Env, settings.extraEnv...)
+	if !settings.clockStart.IsZero() {
+		command.Env = append(command.Env, clockOffsetSetting+"="+time.Until(settings.clockStart).String())
+	}
 	command.ExtraFiles = []*os.File{socket}
 	command.Stdout, command.Stderr = log, log
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
