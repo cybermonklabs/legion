@@ -176,7 +176,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		switch leaf {
 		case fencedLeaf:
 			if open {
-				if width <= 3 && closesFence(body, indent, end, fenceChar, fenceWidth) {
+				if width <= 3 && ClosesFence(body[indent:end], fenceChar, fenceWidth) {
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
 					leaf = noLeaf
 				}
@@ -317,7 +317,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		case width >= 4 && !continues:
 			leaf, start, last = indentedLeaf, at, next
 		case width <= 3:
-			char, run, ok := fenceOpener(body, indent, end)
+			char, run, ok := OpensFence(body[indent:end])
 			html = line.opensHTML(indent, continues)
 			switch {
 			case ok:
@@ -1065,26 +1065,28 @@ func isBlank(body string, at, end int) bool {
 	return true
 }
 
-func fenceOpener(body string, at, end int) (char byte, width int, ok bool) {
-	char = body[at]
-	if char != '`' && char != '~' {
+// OpensFence reports the fence that line, read from its first character, opens: its marker's character and that marker's width.
+func OpensFence(line string) (char byte, width int, ok bool) {
+	if line == "" || line[0] != '`' && line[0] != '~' {
 		return 0, 0, false
 	}
-	past := at
-	for past < end && body[past] == char {
-		past++
-	}
-	width = past - at
-	if width < 3 || (char == '`' && strings.IndexByte(body[past:end], '`') >= 0) {
+	width = runWidth(line, line[0])
+	if width < 3 || line[0] == '`' && strings.IndexByte(line[width:], '`') >= 0 {
 		return 0, 0, false
 	}
-	return char, width, true
+	return line[0], width, true
 }
 
-func closesFence(body string, at, end int, char byte, width int) bool {
-	past := at
-	for past < end && body[past] == char {
-		past++
+// ClosesFence reports whether line, read from its first character, closes the fence that a marker of width chars opened.
+func ClosesFence(line string, char byte, width int) bool {
+	run := runWidth(line, char)
+	return run >= width && isBlank(line, run, len(line))
+}
+
+func runWidth(line string, char byte) int {
+	width := 0
+	for width < len(line) && line[width] == char {
+		width++
 	}
-	return past-at >= width && isBlank(body, past, end)
+	return width
 }
