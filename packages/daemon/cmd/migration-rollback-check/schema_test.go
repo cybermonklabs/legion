@@ -422,6 +422,10 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		"alter table side.visitor set schema public;\n" +
 		"create index gone_by_token on claims (token);\n" +
 		"drop index gone_by_token;\n" +
+		"create table shelf (id integer);\n" +
+		"create index shelf_by_id_old on shelf (id);\n" +
+		"alter index shelf_by_id_old rename to shelf_by_id;\n" +
+		"drop table shelf;\n" +
 		"create table public.named_public (id integer);\n" +
 		"create table dropped_by_name (id integer);\n" +
 		"drop table public.dropped_by_name;\n"
@@ -494,6 +498,7 @@ func TestAnUnqualifiedCreateOfANameThePreviousReleaseHasRefuses(t *testing.T) {
 		{"control: a table of the name of an index whose table was moved out of public", "create table roamer_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of an index whose table was moved into public", "CREATE", "visitor_by_id", "create table visitor_by_id (id integer);"),
 		{"control: a table of the name of a dropped index", "create table gone_by_token (id integer);", nil, nil},
+		{"control: a table of the name of a renamed index whose table was dropped", "create table shelf_by_id (id integer);", nil, nil},
 		refuses("a table that takes the name of a table created as public.name", "CREATE", "named_public", "create table named_public (id integer);"),
 		{"control: a table of the name of a table dropped as public.name", "create table dropped_by_name (id integer);", nil, nil},
 	} {
