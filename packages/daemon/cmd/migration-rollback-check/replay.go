@@ -230,7 +230,7 @@ func checkReplayIndex(ctx context.Context, tx pg.Tx, index indexCheck, limit int
 	return nil
 }
 
-func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added []string) error {
+func replayMigrations(out io.Writer, previous, release, candidate string, pending int, indexes []indexCheck, added, ifTableNew []string) error {
 	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
 		return errors.New("rollback replay requires an isolated PostgreSQL server in LEGION_TEST_PG_DSN")
 	}
@@ -288,24 +288,34 @@ func replayMigrations(out io.Writer, previous, release, candidate string, pendin
 	}
 
 	// Some previous-release tests observe sessions across the shared PostgreSQL server.
-	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added)
+	return replaySchemas(out, release, tree, base, binary, migrationsDir, pending, added, ifTableNew)
 }
 
 // replaySchemas runs the previous daemon's test binaries in buildDir on the untouched schema, then on
 // the candidate-migrated one, and compares the runs. added holds each column that a CREATE TABLE or an
-// ADD COLUMN of the candidate migrations names, as <table>.<column>; only those that no untouched test
-// template has count, and it refuses as UNKNOWN when it read no template's columns. On the
+// ADD COLUMN of the candidate migrations names, as <table>.<column>, and counts when no untouched test
+// template has it; ifTableNew holds each column of a CREATE TABLE IF NOT EXISTS, and counts when no
+// template has its table. It refuses as UNKNOWN when it read no template's columns. On the
 // candidate-migrated schema it leaves out each subtest that newColumnSubtests names, and says so.
-func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added []string) error {
+func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir string, pending int, added, ifTableNew []string) error {
 	fmt.Fprintln(out, "Run previous daemon database tests on the untouched release schema")
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
 	var catalogErr error
-	if len(added) > 0 && len(baseline.columns) == 0 {
+	if len(added)+len(ifTableNew) > 0 && len(baseline.columns) == 0 {
 		catalogErr = fmt.Errorf("UNKNOWN: the replay read the columns of no test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
+		tables := map[string]bool{}
+		for column := range baseline.columns {
+			table, _, _ := strings.Cut(column, ".")
+			tables[table] = true
+		}
+		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(column string) bool {
+			table, _, _ := strings.Cut(column, ".")
+			return tables[table]
+		})
 		added = slices.DeleteFunc(slices.Clone(added), func(column string) bool { return baseline.columns[column] })
 	}
-	skip := newColumnSubtests(baseline, added)
+	skip := newColumnSubtests(baseline, slices.Concat(added, ifTableNew))
 	names := slices.Sorted(maps.Keys(skip))
 	fmt.Fprintln(out, "Run previous daemon database tests on the candidate-migrated schema")
 	migrated, migratedErr := runReplayTests(out, tree, buildDir, binary, migrationsDir, pending, names)
@@ -381,21 +391,28 @@ func rewriteSubtestName(name string) string {
 }
 
 // addedColumns returns each column that sql adds to a table, as <table>.<column> with no schema: the
-// columns of each CREATE TABLE and of each ADD COLUMN of an ALTER TABLE. An attribute that ALTER TYPE
-// adds is not a table's column. It returns nil for SQL the parser refuses, which the static check
+// columns of each CREATE TABLE and of each ADD COLUMN of an ALTER TABLE, and apart in ifTableNew those
+// of each CREATE TABLE IF NOT EXISTS, which adds none to a table that exists. An attribute that ALTER
+// TYPE adds is not a table's column. It returns nil for SQL the parser refuses, which the static check
 // refuses before any replay.
-func addedColumns(sql string) []string {
+func addedColumns(sql string) (columns, ifTableNew []string) {
 	tree, err := pgquery.Parse(sql)
 	if err != nil {
-		return nil
+		return nil, nil
 	}
-	var columns []string
 	for _, statement := range tree.GetStmts() {
 		stmt := statement.GetStmt()
 		if create := stmt.GetCreateStmt(); create != nil {
 			for _, element := range create.GetTableElts() {
-				if def := element.GetColumnDef(); def != nil {
-					columns = append(columns, create.GetRelation().GetRelname()+"."+def.GetColname())
+				def := element.GetColumnDef()
+				if def == nil {
+					continue
+				}
+				name := create.GetRelation().GetRelname() + "." + def.GetColname()
+				if create.GetIfNotExists() {
+					ifTableNew = append(ifTableNew, name)
+				} else {
+					columns = append(columns, name)
 				}
 			}
 		}
@@ -410,7 +427,7 @@ func addedColumns(sql string) []string {
 			}
 		}
 	}
-	return columns
+	return columns, ifTableNew
 }
 
 // runReplayTests runs each replayed package's test binary and merges the results. It leaves out each
