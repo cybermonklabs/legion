@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -22,11 +23,17 @@ import (
 )
 
 type marksMove struct {
-	name, old          string
-	gone, wrong, holds string
-	each, named        bool
-	target             func() string
-	was, is            func(id string) callerSend
+	name, old                   string
+	gone, wrong, holds          string
+	agent, alices, swept, named bool
+	target                      func() string
+	was, is                     func(id string) callerSend
+}
+
+type marksSent struct {
+	answer     *httptest.ResponseRecorder
+	said, left string
+	changed    bool
 }
 
 type marksDifference struct {
@@ -70,7 +77,7 @@ var marksDifferences = []marksDifference{
 
 func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 	t.Helper()
-	now := apitest.DriveClock(0, time.RFC3339Nano)
+	now := func() string { return testserver.DatabaseNow(t, w.database.Pool).Format(time.RFC3339Nano) }
 	patch := func(body map[string]any) callerSend {
 		return callerSend{method: http.MethodPatch, target: "/api/v2/me/marks", body: body, header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 	}
@@ -89,19 +96,24 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 	get := func(target string) func(string) callerSend {
 		return func(id string) callerSend { return callerSend{method: http.MethodGet, target: target + id} }
 	}
-	set := func(path, through string, kinds string) func(string) callerSend {
-		return func(string) callerSend {
-			return callerSend{method: http.MethodPost, target: path, body: map[string]any{kinds: []string{"agent"}, through: now},
-				header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
-		}
+	post := func(path string, body map[string]any) callerSend {
+		return callerSend{method: http.MethodPost, target: path, body: body, header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}
 	}
-	filter := func(query string, body map[string]any) func(string) callerSend {
+	set := func(path, through, kinds string) func(string) callerSend {
+		return func(string) callerSend { return post(path, map[string]any{kinds: []string{"agent"}, through: now()}) }
+	}
+	filter := func(query, through string, named map[string]any) func(string) callerSend {
 		return func(string) callerSend {
+			body := map[string]any{"set": map[string]any{through: now()}}
+			if named != nil {
+				body["filter"] = named
+			}
 			send := patch(body)
 			send.target += query
 			return send
 		}
 	}
+	agents := map[string]any{"kind": []string{"agent"}}
 	none := func() string { return "" }
 
 	issue := func() string {
@@ -118,17 +130,26 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 		return id
 	}
 	home := issue()
-	thread := func() string { return w.tour.Comment(t, apitest.TourIssue{Key: home}) }
+	thread := func() string {
+		id := w.tour.Comment(t, apitest.TourIssue{Key: home})
+		apitest.SeedExec(t, w.database, "reply as bob", `insert into comments (issue_key, author, body, reply_to) values ($1, '{"kind":"user","id":"bob"}', 'Seen.', $2)`, home, id)
+		return id
+	}
+	version := func(id string) json.RawMessage {
+		return json.RawMessage(w.strings(t, `select coalesce(max(version), 1)::text from user_threads where login = 'alice' and thread_id::text = $1`, id)[0])
+	}
 	asks := map[string]string{"999999999": uuid.NewString()}
 	eventOf := func(ask, kind string) string {
 		event := w.strings(t, `select id::text from events where type = $2 and payload->>'id' = $1`, ask, kind)[0]
 		asks[event] = ask
 		return event
 	}
-	var read []string
-	readable := func() string {
-		read = append(read, document())
-		return read[len(read)-1]
+	read := func() string {
+		id := document()
+		for _, login := range []string{"alice", callerRestricted, callerOutsider} {
+			w.storeMarks(t, login, marksOnProject{document: id})
+		}
+		return id
 	}
 	answered := func() string {
 		return w.answeredByAlice(t, home, "Which way does alice go?")
@@ -139,55 +160,85 @@ func marksMoves(t *testing.T, w *callerWorld, placed string) []marksMove {
 		w.placeSession(t, name, placed)
 		return name
 	}
+	conversation := func() string {
+		name := session()
+		root := w.strings(t, `insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Which way?', 'session:' || $1::text) returning id::text`, name)[0]
+		apitest.SeedExec(t, w.database, "reply as the agent", `insert into messages (author, body, in_reply_to, target)
+			values (jsonb_build_object('kind', 'session', 'id', $1::text), 'Left.', $2, 'session:' || $1::text)`, name, root)
+		return name
+	}
 
 	return []marksMove{
 		{name: "pin an issue", old: "PUT /api/v1/me/issues/{key}/state", gone: placed + "-9999", wrong: document(), target: issue,
 			was: put("/api/v1/me/issues/", "/state", map[string]any{"pinned": true}), is: mark("issue", map[string]any{"pinned": true})},
-		{name: "pin an agent", old: "PUT /api/v1/me/agents/{session_id}/state", gone: "ses_marked_gone", each: true, target: session,
+		{name: "pin an agent", old: "PUT /api/v1/me/agents/{session_id}/state", gone: "ses_marked_gone", agent: true, target: session,
 			was: put("/api/v1/me/agents/", "/state", map[string]any{"pinned": true}), is: mark("agent", map[string]any{"pinned": true})},
-		{name: "read a document", old: "PUT /api/v1/me/documents/{id}/read", gone: uuid.NewString(), wrong: thread(), target: readable,
+		{name: "read a document", old: "PUT /api/v1/me/documents/{id}/read", gone: uuid.NewString(), wrong: thread(), target: document,
 			was: put("/api/v1/me/documents/", "/read", map[string]any{"version": 1}), is: mark("artifact", map[string]any{"read_version": 1})},
-		{name: "read a thread", old: "PUT /api/v1/me/threads/{id}/read", gone: uuid.NewString(), wrong: document(), target: thread,
-			was: put("/api/v1/me/threads/", "/read", map[string]any{"read_through": now}), is: mark("thread", map[string]any{"read_through": now})},
+		{name: "read a thread", old: "PUT /api/v1/me/threads/{id}/read", gone: uuid.NewString(), wrong: document(), alices: true, target: thread,
+			was: func(id string) callerSend {
+				return put("/api/v1/me/threads/", "/read", map[string]any{"read_through": now()})(id)
+			}, is: func(id string) callerSend { return mark("thread", map[string]any{"read_through": now()})(id) }},
+		{name: "put a thread away", old: "POST /api/v1/me/inbox/dismiss", gone: uuid.NewString(), wrong: document(), alices: true, target: thread,
+			was: func(id string) callerSend {
+				return post("/api/v1/me/inbox/dismiss", map[string]any{"threads": []string{"reply:" + id},
+					"seen_replies": map[string]any{"reply:" + id: map[string]any{"version": version(id)}}})
+			}, is: func(id string) callerSend {
+				return mark("thread", map[string]any{"dismissed": true, "version": version(id)})(id)
+			}},
 		{name: "agree with an answer", old: "PUT /api/v1/asks/{id}/agreement", gone: "999999999", wrong: eventOf(answered(), "ask.opened"), target: answer,
 			was: func(event string) callerSend {
 				return callerSend{method: http.MethodPut, target: "/api/v1/asks/" + asks[event] + "/agreement",
 					raw: []byte(`{"answer_event_id":` + event + `,"agreed":true}`), contentType: "application/json"}
 			}, is: mark("answer", map[string]any{"agreed": true})},
-		{name: "mark every agent thread read", old: "POST /api/v1/me/inbox/read", target: none,
-			was: set("/api/v1/me/inbox/read", "read_through", "kind"),
-			is:  filter("", map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": map[string]any{"read_through": now}})},
-		{name: "mark one type read", old: "POST /api/v1/me/inbox/read-by-type", target: none,
-			was: set("/api/v1/me/inbox/read-by-type", "read_through", "type"), is: filter("?type=agent", map[string]any{"set": map[string]any{"read_through": now}})},
-		{name: "put every agent thread away", old: "POST /api/v1/me/inbox/dismiss", target: none,
-			was: set("/api/v1/me/inbox/dismiss", "dismiss_through", "kind"),
-			is:  filter("", map[string]any{"filter": map[string]any{"kind": []string{"agent"}}, "set": map[string]any{"dismissed_through": now}})},
-		{name: "put one type away", old: "POST /api/v1/me/inbox/dismiss-by-type", target: none,
-			was: set("/api/v1/me/inbox/dismiss-by-type", "dismiss_through", "type"), is: filter("?type=agent", map[string]any{"set": map[string]any{"dismissed_through": now}})},
+		{name: "mark every agent thread read", old: "POST /api/v1/me/inbox/read", alices: true, swept: true, target: conversation,
+			was: set("/api/v1/me/inbox/read", "read_through", "kind"), is: filter("", "read_through", agents)},
+		{name: "mark one type read", old: "POST /api/v1/me/inbox/read-by-type", alices: true, swept: true, target: conversation,
+			was: set("/api/v1/me/inbox/read-by-type", "read_through", "type"), is: filter("?type=agent", "read_through", nil)},
+		{name: "put every agent thread away", old: "POST /api/v1/me/inbox/dismiss", alices: true, swept: true, target: conversation,
+			was: set("/api/v1/me/inbox/dismiss", "dismiss_through", "kind"), is: filter("", "dismissed_through", agents)},
+		{name: "put one type away", old: "POST /api/v1/me/inbox/dismiss-by-type", alices: true, swept: true, target: conversation,
+			was: set("/api/v1/me/inbox/dismiss-by-type", "dismiss_through", "type"), is: filter("?type=agent", "dismissed_through", nil)},
 		{name: "list the issue marks", old: "GET /api/v1/me/state", target: none, was: get("/api/v1/me/state"), is: get("/api/v2/me/marks?kind=issue")},
 		{name: "list the agent marks", old: "GET /api/v1/me/agents/state", target: none, was: get("/api/v1/me/agents/state"), is: get("/api/v2/me/marks?kind=agent")},
 		{name: "list the agreements", old: "GET /api/v1/me/agreements", target: none, was: get("/api/v1/me/agreements"), is: get("/api/v2/me/marks?kind=answer")},
-		{name: "ask what was read of a document", old: "GET /api/v1/me/documents/{id}/read", gone: uuid.NewString(), holds: `"version":1`, target: func() string { return read[0] },
+		{name: "ask what was read of a document", old: "GET /api/v1/me/documents/{id}/read", gone: uuid.NewString(), holds: `"version":1`, target: read,
 			was: func(id string) callerSend {
 				return callerSend{method: http.MethodGet, target: "/api/v1/me/documents/" + id + "/read"}
 			}, is: get("/api/v2/me/marks?kind=artifact&ids=")},
 	}
 }
 
-var marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id)": ("[^"]*"|\d+)`)
+var (
+	marksVolatile = regexp.MustCompile(`"\d{4}-\d\d-\d\dT[^"]*"|"(seq|ask_id|answer_event_id|last_reply_id|message_id|reply_id|token_id)": ("[^"]*"|\d+)`)
+	marksTables   = []string{"user_threads", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_agent_state",
+		"user_agent_read", "user_agent_reply_read", "user_agent_pin", "answer_agreements"}
+)
 
-func (w *callerWorld) marksLeft(t *testing.T, id, after string) string {
+func (w *callerWorld) marksStored(t *testing.T, id string) []string {
 	t.Helper()
-	var left []string
-	for _, table := range []string{"user_threads", "user_document_reads", "user_issue_state", "user_agent_state", "user_agent_read", "user_agent_pin", "answer_agreements"} {
-		for _, row := range w.strings(t, `select to_jsonb(m)::text from `+table+` m
-			where exists (select from jsonb_each_text(to_jsonb(m)) field where field.value = $1) order by m.login`, id) {
-			left = append(left, table+" "+row)
-		}
+	tables := make([]string, 0, len(marksTables))
+	for _, table := range marksTables {
+		tables = append(tables, `select '`+table+`' as place, m.login, to_jsonb(m)::text as held from `+table+` m
+			where exists (select from jsonb_each_text(to_jsonb(m)) field where field.value in (select id from named))`)
 	}
-	left = append(left, w.strings(t, `select jsonb_build_array(type, actor, payload, notify, issue_key)::text from events
+	return w.strings(t, `with named as (select $1::text as id union select id::text from messages where target = 'session:' || $1::text)
+		select place || ' ' || held from (`+strings.Join(tables, " union all ")+`) marks order by place, login, held`, id)
+}
+
+func (w *callerWorld) marksWrittenBy(t *testing.T, id string, send func() *httptest.ResponseRecorder) marksSent {
+	t.Helper()
+	after, before := w.strings(t, `select coalesce(max(id), 0)::text from events`)[0], w.marksStored(t, id)
+	sent := marksSent{answer: send(), said: "taken"}
+	if sent.answer.Code >= http.StatusBadRequest {
+		sent.said = fmt.Sprint(sent.answer.Code, " ", apitest.GateRefusalOf(sent.answer).Code)
+	}
+	stored := w.marksStored(t, id)
+	sent.changed = !slices.Equal(stored, before)
+	left := append(stored, w.strings(t, `select jsonb_build_array(type, actor, payload, notify, issue_key)::text from events
 		where id > $2::bigint and (issue_key = $1 or payload::text like '%"' || $1 || '"%') order by id`, id, after)...)
-	return strings.ReplaceAll(marksVolatile.ReplaceAllString(strings.Join(left, "\n"), "$1"), `"`+id+`"`, `"the target"`)
+	sent.left = strings.ReplaceAll(marksVolatile.ReplaceAllString(strings.Join(left, "\n"), "$1"), `"`+id+`"`, `"the target"`)
+	return sent
 }
 
 // TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace sends each kind of caller (capturedCallers) to each old route of a
@@ -196,7 +247,9 @@ func (w *callerWorld) marksLeft(t *testing.T, id, after string) string {
 // and the same events. marksDifferences are the ones that are wanted, and each of them occurs. A caller that is answered 404 at
 // /me/marks, or a list where the old route refused them, is answered the same, byte for byte, about a thing that does not
 // exist, and such a list is empty. The member whom only one project names marks the things of that project at the old routes,
-// and /me/marks refuses them and stores nothing.
+// and /me/marks refuses them and stores nothing. Each write that is taken changes what is stored of its target, which is new
+// for it. A write that is refused changes nothing, and neither does one on a thread of alice by a caller who acts for somebody
+// else, or who does not read the thread.
 func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 	t.Parallel()
 	headed := func(name, header, value string) capturedCaller {
@@ -213,16 +266,11 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 			t.Parallel()
 			logged, logs := apitest.ServerLog()
 			w := newCallerWrites(t, server, service, iap, logs)
-			moves, targets := marksMoves(t, w, w.tour.Project(t)), map[string][2]string{}
+			moves := marksMoves(t, w, w.tour.Project(t))
 			for _, move := range marksMoves(t, w, callerOtherProject) {
 				if slices.Contains([]string{"pin an issue", "read a document", "agree with an answer", "ask what was read of a document"}, move.name) {
 					move.name, move.wrong, move.named = move.name+marksNaming, "", true
 					moves = append(moves, move)
-				}
-			}
-			for _, move := range moves {
-				if !move.each {
-					targets[move.name] = [2]string{move.target(), move.target()}
 				}
 			}
 			w.privatize(t)
@@ -238,24 +286,33 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 						w.handler.ServeHTTP(response, request)
 						return response
 					}
-					said := func(response *httptest.ResponseRecorder) string {
-						if response.Code < http.StatusBadRequest {
-							return "taken"
+					write := func(build func(string) callerSend, id string) marksSent {
+						return w.marksWrittenBy(t, id, func() *httptest.ResponseRecorder {
+							if move.agent {
+								return send(build(id), id)
+							}
+							return send(build(id), "")
+						})
+					}
+					old := write(move.was, olds)
+					if move.swept && old.said == "taken" {
+						next = move.target()
+					}
+					marked := write(move.is, next)
+					was, is, answer := old.said, marked.said, marked.answer
+					if was == "taken" && !strings.Contains(old.answer.Body.String(), move.holds) {
+						t.Errorf("%s as %s is answered %s at %s, want %s in it", move.name, caller.id, old.answer.Body, move.old, move.holds)
+					}
+					writes := !strings.HasPrefix(move.old, http.MethodGet) && !slices.Contains(marksWrong, caller.id) &&
+						!(move.alices && (slices.Contains([]string{"outsider", "restricted"}, caller.id) || projects == "private" && slices.Contains(marksUnseen, caller.id)))
+					for address, sent := range map[string]marksSent{move.old: old, "/me/marks": marked} {
+						if want := writes && sent.said == "taken"; sent.changed != want {
+							t.Errorf("%s as %s is answered %s at %s, and what is stored of its target changed: %t, want %t; it is\n%s", move.name, caller.id, sent.said, address, sent.changed, want, sent.left)
 						}
-						return fmt.Sprint(response.Code, " ", apitest.GateRefusalOf(response).Code)
 					}
-					sessionOf := func(id string) string {
-						if move.each {
-							return id
-						}
-						return ""
+					if was == "taken" && is == "taken" && old.left != marked.left {
+						t.Errorf("%s as %s left\n%s\nthrough %s, and through /me/marks\n%s", move.name, caller.id, old.left, move.old, marked.left)
 					}
-					old := send(move.was(olds), sessionOf(olds))
-					was, answer := said(old), send(move.is(next), sessionOf(next))
-					if was == "taken" && !strings.Contains(old.Body.String(), move.holds) {
-						t.Errorf("%s as %s is answered %s at %s, want %s in it", move.name, caller.id, old.Body, move.old, move.holds)
-					}
-					is := said(answer)
 					listed := is == "taken" && was != "taken"
 					if listed && !strings.HasPrefix(answer.Body.String(), `{"items":[],"total":0,`) {
 						t.Errorf("%s as %s is refused with %s at %s and gets %s at /me/marks, want an empty list", move.name, caller.id, was, move.old, answer.Body)
@@ -271,8 +328,9 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 							t.Errorf("%s as %s is answered %v %s, and of a thing that does not exist %v %s, want the same", move.name, caller.id, answer.Header(), got, missing.Header(), want)
 						}
 					}
+					took = was == "taken" || is == "taken"
 					if was == is {
-						return was == "taken"
+						return took
 					}
 					at := slices.IndexFunc(marksDifferences, func(d marksDifference) bool {
 						return slices.Contains(d.projects, projects) && d.move == move.name && slices.Contains(d.callers, caller.id) && d.was == was && d.is == is
@@ -283,28 +341,18 @@ func TestEveryCallerIsAnsweredAtTheMarksAsAtTheRouteTheyReplace(t *testing.T) {
 						t.Errorf("%s as %s is answered %s at %s and %s at /me/marks: %s", move.name, caller.id, was, move.old, is, apitest.CutBody(answer.Body.String()))
 					}
 					wanted[move.name+" "+caller.id] = true
-					return false
+					return took
 				}
+				var target [2]string
+				spent := true
 				for _, caller := range callers {
 					if caller.only != nil && !slices.Contains(caller.only, move.old) || move.named && caller.id != "restricted" {
 						continue
 					}
-					target := targets[move.name]
-					if move.each {
+					if spent {
 						target = [2]string{move.target(), move.target()}
 					}
-					after := w.strings(t, `select coalesce(max(id), 0)::text from events`)[0]
-					took := hold(caller, target[0], target[1])
-					if !took && !move.named || target[0] == "" || strings.HasPrefix(move.old, http.MethodGet) {
-						continue
-					}
-					was, is := w.marksLeft(t, target[0], after), w.marksLeft(t, target[1], after)
-					if move.named && (was == "" || is != "") {
-						t.Errorf("%s as %s left %q through %s, want a mark, and %q through /me/marks, want none", move.name, caller.id, was, move.old, is)
-					}
-					if took && (was != is || was == "") {
-						t.Errorf("%s as %s left\n%s\nthrough %s, and through /me/marks\n%s", move.name, caller.id, was, move.old, is)
-					}
+					spent = hold(caller, target[0], target[1]) && !strings.HasPrefix(move.old, http.MethodGet)
 				}
 				if move.wrong != "" {
 					hold(capturedCaller{id: "cookie-wrong-kind", present: callerCookie("alice")}, move.wrong, move.wrong)
