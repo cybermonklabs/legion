@@ -158,7 +158,7 @@ So does a search that names kinds without comments in the index over every kind,
 Each of these searches takes 16,000 rows at first (`searchKeywordListFirstBatch`), and one that names both such kinds and a status, an author or a date takes 100,000 (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
 A search that names kinds without comments takes these rows from the own index of a kind too, where comments are not in its way.
 What decides is only what the reader typed, and the setting for it ends with the keyword read.
-So a search with that scan sends no count of its own.
+So a search with the scan over every kind sends no count of its own.
 Its total holds the rows whose `search` column matches, as a capped count does, and a row that the index names twice counts once.
 The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
 It does where the text has 131,072 bytes or more (`SearchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
