@@ -326,17 +326,16 @@ func listenerStateToken(durable string) string {
 var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
-// (ListenerLedgerPrefix, internal/dedupe) and in its last-seen key of LastSeenBucket (LastSeenKey,
-// internal/session): the id itself when plainSessionID holds, so an operator reading the bucket
-// sees whose record it is, else "=" and the first 32 hex of the id's sha256, since an id can hold a
-// character a KV key refuses (a dot splits a token, `:` leaves nats.go's key alphabet) or run past
-// the key bound. A plain id holds no "=", so the two forms never meet.
+// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
+// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
+// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
+// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
+// no "=", so the two forms never meet.
 func SessionKeyToken(sessionID string) string {
 	if plainSessionID.MatchString(sessionID) {
 		return sessionID
 	}
-	sum := sha256.Sum256([]byte(sessionID))
-	return "=" + hex.EncodeToString(sum[:16])
+	return "=" + id.Keyed(sessionID)
 }
 
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
