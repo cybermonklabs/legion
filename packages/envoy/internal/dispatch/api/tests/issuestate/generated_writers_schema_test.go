@@ -90,7 +90,8 @@ func TestAskRepairKeepsItsDebtAndRowsAfterTwoSchemaMoves(t *testing.T) {
 	if after := apitest.AskEventCount(t, fixture.Database, ask, "ask.resolved"); after != resolved {
 		t.Fatalf("the refused repair appended %d resolution events", after-resolved)
 	}
-	closed, _, err := usecases.IssueAsksOwed(t.Context(), fixture.Database)
+	var closed int
+	err = fixture.Database.Pool.QueryRow(t.Context(), `select count(*) from issues i where `+usecases.ClosedIssueHoldingOpenAsk).Scan(&closed)
 	if err != nil || closed != 1 {
 		t.Fatalf("closed issues owing repair=%d error=%v, want one", closed, err)
 	}

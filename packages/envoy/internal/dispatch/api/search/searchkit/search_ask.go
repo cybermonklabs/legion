@@ -39,7 +39,11 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		trees = s.ReadDisplayTrees(ctx, parameters.Trees).ReadingOn(reads)
 	}
 	step := trace.start(searchStepPostMarks)
-	items, err := s.openPageItems(ctx, reads, parameters, results, display, trees)
+	var items *pageItems
+	err := s.Hooks.BeforeSearchAskStatesForAPI(ctx, display)
+	if err == nil {
+		items, err = s.openPageItems(ctx, reads, parameters, results, display, trees)
+	}
 	step.endWith(ctx, SearchFailed(ctx, err))
 	if err != nil {
 		return err
@@ -93,9 +97,6 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 }
 
 func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
-	if err := s.Hooks.BeforeSearchAskStatesForAPI(ctx, display); err != nil {
-		return nil, err
-	}
 	items := pageItemsOf(results)
 	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
 	if !posts && !asked {
