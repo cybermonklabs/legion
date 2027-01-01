@@ -1321,6 +1321,7 @@ export async function postDispatchReply(
   acceptingSessionId?: string,
   client?: DispatchClientOptions,
 ): Promise<void> {
+  for (let turns = 4_000; turns > 0; turns -= 1) await nextTurn()
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
