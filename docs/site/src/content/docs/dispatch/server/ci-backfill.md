@@ -35,8 +35,8 @@ It does read each head that is new since then, once.
 So where a commit cannot wait for a full run that still reads old heads, stop that run, read the commit with [`--head`](#reading-one-commit), and start the full run again.
 
 The command refuses to start, in each form but `--compare`, before the CI lane's first activation, while the lane is suspended, and until the database's clock is more than 10 minutes past the latest activation's time ([CI lane](/legion/dispatch/server/ci-lane/)), so its listing includes the heads pushed within the activation's 5-minute margin.
+It exits 2 then, and names the time after which it starts.
 As long as Dispatch does not answer from its record, `--needed` reads nothing and exits 0 instead.
-It exits 2 and names the time after which it starts.
 
 ## The order, and when a run is complete
 
@@ -128,7 +128,7 @@ It reads each of these commits that no backfill has covered since the activation
 A closed issue's page reads its results from the same record, and a full run leaves out a commit that merged more than 30 days ago.
 Run it once for an activation, before `ci-lane serve` or right after it: it does not wait for `ci-lane serve`.
 
-Both take no other flag.
+`--needed` takes no other flag, and `--needed=all` takes only `--no-event-store`.
 
 ## Starting a run
 
@@ -210,13 +210,18 @@ So a full run, `--needed=all` and `--statuses-only` pause while the event store 
 - It starts, and goes on, once there are under 150 and the oldest is under 15 seconds old.
 
 - It also pauses while the state cannot be read, a missing consumer included, and stops the installation once that has lasted 10 minutes without a break.
+  A reading that takes a second or more counts as one that failed.
+
+- While the stream has not acknowledged a message, no other message goes out, in any installation, and each of up to three repeats needs room too.
+  After the fourth attempt the run stops that installation, and counts the message as waiting until the run ends, because the stream can still store it.
 
 The run knows only the highest age that the oldest message can have: it is the time since the run last read a stream whose last message the event store has acknowledged by now.
 So a run that finds unacknowledged messages when it starts pauses for a moment.
 
 A paused run sends no request to GitHub and publishes nothing, in any installation, and reads the state about once a second.
 It keeps what it has read from GitHub and publishes it when it goes on.
-One message can still come in after the pause has begun: one that the stream did not acknowledge in time.
+The hub delivers a message to the event store again and again until the event store acknowledges it, so one message that it can never store keeps a run paused until somebody stops the run.
+Only a message that the stream has not acknowledged can still come in during a pause, and the run has counted it.
 The run writes one line when it pauses and one when it goes on:
 
 ```

@@ -14,11 +14,15 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -273,29 +277,47 @@ func twoPagesHead(sha string) *fakeHead {
 	return head
 }
 
-// GitHub takes a token for an hour, and a run can wait that long between two pages of one list.
+// GitHub takes a token for an hour, and a run can wait that long between two pages of one list. Another
+// process of the App can record a hold of the installation in that time.
 func TestThePageAfterALongWaitIsAskedForWithANewToken(t *testing.T) {
-	rig := newBackfillRig(t, backfillStart)
-	rig.activatedElevenMinutesAgo()
-	rig.startIntake()
-	acme := rig.github.installation("acme", 7, 15000)
-	acme.tokensExpireSoon = true
-	sha := backfillSHA(1)
-	rig.openPR(1, sha)
-	rig.github.head(sha, twoPagesHead(sha))
-	pages := 0
-	rig.github.onRequest = func(request backfillRequest) {
-		if strings.HasSuffix(request.path, "/check-suites/11/check-runs") {
-			if pages++; pages == 1 {
+	for name, test := range map[string]struct {
+		held        bool
+		code, pages int
+	}{
+		"an installation that may ask": {code: 0, pages: 2},
+		"an installation that is held": {held: true, code: 1, pages: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rig := newBackfillRig(t, backfillStart)
+			rig.activatedElevenMinutesAgo()
+			rig.startIntake()
+			acme := rig.github.installation("acme", 7, 15000)
+			acme.tokensExpireAtOnce = true
+			sha := backfillSHA(1)
+			rig.openPR(1, sha)
+			rig.github.head(sha, twoPagesHead(sha))
+			pages := 0
+			rig.github.onRequest = func(request backfillRequest) {
+				if !strings.HasSuffix(request.path, "/check-suites/11/check-runs") {
+					return
+				}
+				if pages++; pages > 1 {
+					return
+				}
 				rig.github.expireTokens("acme")
+				if test.held {
+					if _, err := ratelimit.New(rig.db.Pool).Record(t.Context(), githubapp.InstallationScope(7), time.Hour, githubrate.CausePrimaryLimit); err != nil {
+						t.Errorf("record a hold of the installation: %v", err)
+					}
+				}
 			}
-		}
-	}
 
-	code, out := rig.run()
+			code, out := rig.run()
 
-	if code != 0 || pages != 2 || !rig.whole(sha) {
-		t.Errorf("the run exited %d after %d pages and left the commit whole %t, want 0, 2 and true:\n%s", code, pages, rig.whole(sha), out)
+			if whole := rig.whole(sha); code != test.code || pages != test.pages || whole == test.held {
+				t.Errorf("the run exited %d after %d pages and left the commit whole %t, want %d, %d and %t:\n%s", code, pages, whole, test.code, test.pages, !test.held, out)
+			}
+		})
 	}
 }
 
@@ -357,7 +379,7 @@ func pausingRun(t *testing.T, state func() (bus.CIConsumerState, error)) (run *c
 	clk.MoveAtEachArm(t)
 	return &ciBackfillRun{pace: &backfillPace{clock: clk}, out: out, err: out, lane: backfillLane{
 		stream: func(context.Context) (bus.NotificationStreamState, error) {
-			return bus.NotificationStreamState{Epoch: 1, LastSeq: 1000}, nil
+			return bus.NotificationStreamState{Epoch: 1, LastSeq: 1000, FromLeader: true}, nil
 		},
 		eventStore: func(context.Context) (bus.CIConsumerState, error) { return state() },
 	}}, out, clk
@@ -398,27 +420,42 @@ func TestTheExactBoundsOfThePause(t *testing.T) {
 
 func TestAStateThatCannotBeReadPausesTheRunAndEndsItAfterTenMinutes(t *testing.T) {
 	for name, test := range map[string]struct {
-		fail func() (bus.CIConsumerState, error)
-		want string
+		state    bus.CIConsumerState
+		err      error
+		took     time.Duration
+		follower bool
+		want     string
 	}{
-		"no answer":   {func() (bus.CIConsumerState, error) { return bus.CIConsumerState{}, errors.New("no answer") }, "cannot be read: no answer"},
-		"no consumer": {func() (bus.CIConsumerState, error) { return bus.CIConsumerState{}, nil }, "--no-event-store"},
+		"no answer":                     {err: errors.New("no answer"), want: "cannot be read: no answer"},
+		"no consumer":                   {want: "--no-event-store"},
+		"an answer after a second":      {state: bus.CIConsumerState{Exists: true}, took: time.Second, want: "the reading took 1s"},
+		"an answer after half a minute": {state: bus.CIConsumerState{Exists: true}, took: 29999 * time.Millisecond, want: "the reading took 29.999s"},
+		"an answer of a follower":       {state: bus.CIConsumerState{Exists: true}, follower: true, want: "does not lead it"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			failures := 3
+			failures, waiting, failing := 3, uint64(200), false
 			run, out, clk := pausingRun(t, func() (bus.CIConsumerState, error) {
-				if failures > 0 {
-					failures--
-					return test.fail()
+				if failing {
+					return test.state, test.err
 				}
-				return bus.CIConsumerState{Exists: true}, nil
+				defer func() { waiting = 0 }()
+				return bus.CIConsumerState{Exists: true, NumPending: waiting}, nil
 			})
+			run.lane.stream = func(context.Context) (bus.NotificationStreamState, error) {
+				if failing = failures > 0; failing {
+					failures--
+					clk.Advance(test.took)
+				}
+				return bus.NotificationStreamState{Epoch: 1, LastSeq: 1000, FromLeader: !failing || !test.follower}, nil
+			}
 			inst := &backfillInstallation{owner: "acme"}
 
 			paused, err := run.streamRoom(t.Context(), inst)
 
-			if lines := strings.Count(out.String(), "\n"); err != nil || !paused || lines != 2 || !strings.Contains(out.String(), test.want) {
-				t.Errorf("after three failures the run paused %t (%v) and wrote %d lines, want true, one line with %q and one at going on:\n%s", paused, err, lines, test.want, out)
+			if lines := strings.Count(out.String(), "\n"); err != nil || !paused || lines != 3 || !strings.Contains(out.String(), test.want) ||
+				!strings.Contains(out.String(), "not acknowledged 200 messages") {
+				t.Errorf("after three failures and a reading of 200 messages the run paused %t (%v) and wrote %d lines, want true, one line with %q, one with the messages and one at going on:\n%s",
+					paused, err, lines, test.want, out)
 			}
 
 			failures = 1 << 20
@@ -427,10 +464,48 @@ func TestAStateThatCannotBeReadPausesTheRunAndEndsItAfterTenMinutes(t *testing.T
 			}
 			before := clk.Now()
 			_, err = run.streamRoom(t.Context(), inst)
-			if waited := clk.Now().Sub(before); err == nil || inst.stopped() == nil || waited != eventStoreUnreadAtMost {
+			waited := clk.Now().Sub(before)
+			if err == nil || inst.stopped() == nil || waited < eventStoreUnreadAtMost || waited > eventStoreUnreadAtMost+eventStoreReadEvery+test.took {
 				t.Errorf("a state that stays unread ended the installation after %s with %v, want after %s:\n%s", waited, err, eventStoreUnreadAtMost, out)
 			}
 		})
+	}
+}
+
+type notedClock struct {
+	clock.Clock
+	read chan struct{}
+}
+
+func (c notedClock) Now() time.Time {
+	now := c.Clock.Now()
+	select {
+	case c.read <- struct{}{}:
+	default:
+	}
+	return now
+}
+
+// The window of --hours can have closed in that time.
+func TestARequestThatWaitedForAnotherInstallationsPauseAsksTheWindowAgain(t *testing.T) {
+	run, _, clk := pausingRun(t, func() (bus.CIConsumerState, error) { return bus.CIConsumerState{Exists: true}, nil })
+	read := make(chan struct{}, 1)
+	run.pace.clock = notedClock{clk, read}
+	run.gate.mu.Lock()
+	var waited bool
+	var err error
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		waited, err = run.streamRoom(t.Context(), &backfillInstallation{owner: "beta"})
+	}()
+	testwait.Receive(t, "the request to ask for room", read)
+	clk.Advance(time.Hour)
+	run.gate.mu.Unlock()
+	testwait.Receive(t, "the request to have room", ended)
+
+	if err != nil || !waited {
+		t.Errorf("a request that waited an hour for the gate has room, and says that it waited %t (%v), want true", waited, err)
 	}
 }
 
@@ -448,10 +523,11 @@ type pausedHub struct {
 	pauses, behind, late int
 }
 
-func startPausedHub(t *testing.T) *pausedHub {
+func startPausedHub(t *testing.T, options ...envoybustest.ConnectOption) *pausedHub {
 	t.Helper()
 	js, url, _ := startBackfillHub(t)
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithName("backfill"), envoybustest.WithLogger(envoybustest.Logger(t)))
+	options = append(options, envoybustest.WithName("backfill"), envoybustest.WithLogger(envoybustest.Logger(t)))
+	client, err := envoybustest.Connect([]string{url}, options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,26 +579,46 @@ func (h *pausedHub) follow(publish func(context.Context)) {
 	}
 }
 
-type backfillRoom = func(context.Context) (func(), error)
+func (h *pausedHub) aroundEachAttempt(around func(subject string, room backfillRoom) backfillRoom) {
+	publish := h.run.lane.publish
+	h.run.lane.publish = func(ctx context.Context, room backfillRoom, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
+		return publish(ctx, around(subject, room), subject, r, f)
+	}
+}
 
-func (h *pausedHub) publish(ctx context.Context, owner string, answers int, around func(backfillRoom) backfillRoom) {
-	repo, sha := owner+"/widgets", backfillSHA(1)
+func (h *pausedHub) limit(change func(*nats.StreamConfig)) {
+	info, err := h.js.StreamInfo(lanerepair.AnswersStream)
+	if err == nil {
+		change(&info.Config)
+		_, err = h.js.UpdateStream(&info.Config)
+	}
+	if err != nil {
+		h.t.Errorf("change the stream's configuration: %v", err)
+	}
+}
+
+func (h *pausedHub) publish(ctx context.Context, inst *backfillInstallation, answers int) error {
+	repo, sha := inst.owner+"/widgets", backfillSHA(1)
 	read := lanerepair.Read{Object: lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: repo, HeadSHA: sha, ID: 11}, Boundary: 1, BoundaryEpoch: 1, ReadAt: backfillStart}
 	for id := int64(1); id <= int64(answers); id++ {
 		body, err := json.Marshal(fakeCheckRun(id, 11, sha, fmt.Sprintf("build-%d", id), "completed", "success"))
 		if err != nil {
-			h.t.Error(err)
-			return
+			return err
 		}
 		read.Answers = append(read.Answers, lanerepair.Answer{Kind: contracts.GithubCheckRun, ID: id, Status: http.StatusOK, Body: body})
 	}
-	room := around(h.run.room(&backfillInstallation{owner: owner}))
-	if _, ids, err := h.run.lane.publish(ctx, room, contracts.GithubCIRepairSubject(owner, "widgets"), read, lanerepair.Fields{Reason: contracts.RepairColdStart}); err != nil || len(ids) != answers {
-		h.t.Errorf("published %d of %s's %d answers: %v", len(ids), owner, answers, err)
+	_, ids, err := h.run.publish(ctx, inst, contracts.GithubCIRepairSubject(inst.owner, "widgets"), read)
+	if err == nil && len(ids) != answers {
+		err = fmt.Errorf("published %d of %d answers", len(ids), answers)
 	}
+	return err
 }
 
-func asIs(room backfillRoom) backfillRoom { return room }
+func (h *pausedHub) publishAll(ctx context.Context, owner string, answers int) {
+	if err := h.publish(ctx, &backfillInstallation{owner: owner}, answers); err != nil {
+		h.t.Errorf("publish %s's answers: %v", owner, err)
+	}
+}
 
 func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
 	for name, lists := range map[string]map[string]int{
@@ -536,7 +632,7 @@ func TestNoAnswerFollowsTheDecisionToPause(t *testing.T) {
 				var publishers sync.WaitGroup
 				for owner, answers := range lists {
 					want += answers
-					publishers.Go(func() { hub.publish(ctx, owner, answers, asIs) })
+					publishers.Go(func() { hub.publishAll(ctx, owner, answers) })
 				}
 				publishers.Wait()
 			})
@@ -562,40 +658,128 @@ func TestAFailedPublishIsRepeatedOnlyOnceThePausedRunGoesOn(t *testing.T) {
 	hub := startPausedHub(t)
 	hub.events.publish(1)
 	hub.events.catchUp()
-	stream, err := hub.js.StreamInfo(lanerepair.AnswersStream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	limit := func(discard nats.DiscardPolicy, messages int64) {
-		config := stream.Config
-		config.Discard, config.MaxMsgs = discard, messages
-		if _, err := hub.js.UpdateStream(&config); err != nil {
-			t.Errorf("limit the stream to %d messages: %v", messages, err)
-		}
-	}
-	limit(nats.DiscardNew, 1)
-	attempts := 0
-	hub.follow(func(ctx context.Context) {
-		hub.publish(ctx, "acme", answers, func(room backfillRoom) backfillRoom {
-			return func(ctx context.Context) (func(), error) {
-				if attempts++; attempts == 2 {
-					limit(stream.Config.Discard, stream.Config.MaxMsgs)
-					hub.events.publish(eventStorePausedAt)
-					hub.clock.Advance(eventStoreReadEvery)
-				}
-				return room(ctx)
-			}
-		})
+	var before nats.StreamConfig
+	hub.limit(func(c *nats.StreamConfig) {
+		before = *c
+		c.Discard, c.MaxMsgs = nats.DiscardNew, 1
 	})
+	attempts := 0
+	hub.aroundEachAttempt(func(_ string, room backfillRoom) backfillRoom {
+		return func(ctx context.Context) (func(error), error) {
+			if attempts++; attempts == 2 {
+				hub.limit(func(c *nats.StreamConfig) { *c = before })
+				hub.events.publish(eventStorePausedAt)
+			}
+			return room(ctx)
+		}
+	})
+	hub.follow(func(ctx context.Context) { hub.publishAll(ctx, "acme", answers) })
 
 	stored := hub.lastSeq()
 	if want := uint64(1 + eventStorePausedAt + answers); attempts != answers+1 || hub.pauses != 1 || hub.late != 0 || stored != want {
 		t.Errorf("after %d attempts and %d pauses the stream holds %d messages, %d of them from a pause, want %d attempts, 1 pause, %d messages and none",
 			attempts, hub.pauses, stored, hub.late, answers+1, want)
 	}
-	hub.follow(func(ctx context.Context) { hub.publish(ctx, "acme", answers, asIs) })
+	hub.follow(func(ctx context.Context) { hub.publishAll(ctx, "acme", answers) })
 	if again := hub.lastSeq(); again != stored {
 		t.Errorf("the same answers published again added %d messages, want none", again-stored)
+	}
+}
+
+// quickAcknowledgements gives the stream a fifth of the time to acknowledge a message.
+type quickAcknowledgements struct{}
+
+func (quickAcknowledgements) WithTimeout(ctx context.Context, bound time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, bound/5)
+}
+
+// The stream stores acme's answer at its first attempt and acknowledges none of the lost ones.
+func TestNoAnswerGoesOutWhileAnotherIsUnacknowledged(t *testing.T) {
+	const betas = 5
+	for name, test := range map[string]struct {
+		lost int
+		ends bool
+	}{
+		"the first acknowledgement is lost": {lost: 1},
+		"every acknowledgement is lost":     {lost: 4, ends: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			hub := startPausedHub(t, envoybustest.WithPublishAcknowledgementClock(quickAcknowledgements{}))
+			hub.limit(func(c *nats.StreamConfig) { c.NoAck = true })
+			acme, sent := &backfillInstallation{owner: "acme"}, make(chan struct{})
+			attempts, stored := 0, uint64(0)
+			var first time.Time
+			var open time.Duration
+			hub.aroundEachAttempt(func(subject string, room backfillRoom) backfillRoom {
+				if subject != contracts.GithubCIRepairSubject("acme", "widgets") {
+					return room
+				}
+				return func(ctx context.Context) (func(error), error) {
+					ended, err := room(ctx)
+					if attempts++; attempts == 1 {
+						first = time.Now()
+						close(sent)
+					}
+					return func(err error) {
+						open, stored = time.Since(first), max(stored, hub.lastSeq())
+						if attempts == test.lost {
+							hub.limit(func(c *nats.StreamConfig) { c.NoAck = false })
+						}
+						ended(err)
+					}, err
+				}
+			})
+			var err error
+			hub.follow(func(ctx context.Context) {
+				var others sync.WaitGroup
+				others.Go(func() {
+					<-sent
+					hub.publishAll(ctx, "beta", betas)
+				})
+				err = hub.publish(ctx, acme, 1)
+				others.Wait()
+			})
+
+			t.Logf("%d attempts, at most %d messages stored before the answer was settled, which took %s", attempts, stored, open.Round(time.Millisecond))
+			if stored != 1 {
+				t.Errorf("the stream held %d messages while acme's answer had no acknowledgement, want that one alone", stored)
+			}
+			if ended := acme.stopped() != nil; ended != test.ends || (err != nil) != test.ends {
+				t.Errorf("after %d lost acknowledgements acme's installation ended %t (%v), want %t", test.lost, ended, err, test.ends)
+			}
+			if want := min(test.lost+1, 4); attempts != want || hub.lastSeq() != 1+betas {
+				t.Errorf("after %d attempts the stream holds %d messages, want %d attempts and each of the %d answers once", attempts, hub.lastSeq(), want, 1+betas)
+			}
+		})
+	}
+}
+
+func TestAnAnswerGivenUpCountsUntilTheRunEnds(t *testing.T) {
+	readings, waiting := 0, uint64(0)
+	run, out, _ := pausingRun(t, func() (bus.CIConsumerState, error) {
+		if readings++; readings == 3 {
+			waiting = 0
+		}
+		return bus.CIConsumerState{Exists: true, NumPending: waiting}, nil
+	})
+	attempt := func(owner string, err error) {
+		t.Helper()
+		turn := &eventStoreTurn{run: run, inst: &backfillInstallation{owner: owner}}
+		ended, roomErr := turn.room(t.Context())
+		if roomErr != nil {
+			t.Fatal(roomErr)
+		}
+		ended(err)
+		turn.end(err)
+	}
+	attempt("acme", errors.New("no acknowledgement"))
+	waiting = eventStorePausedAt - 2
+
+	attempt("beta", nil)
+
+	if readings != 3 || strings.Count(out.String(), ": paused: ") != 1 {
+		t.Errorf("with %d messages and one given up the next answer went out after %d readings, want a pause and the third:\n%s", eventStorePausedAt-2, readings, out)
 	}
 }
 

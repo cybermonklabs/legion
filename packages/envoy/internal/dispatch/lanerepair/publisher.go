@@ -46,9 +46,9 @@ type Publisher struct {
 	GitHub  *githubapp.Client
 	Bus     *bus.Client
 	Readers map[string]Reader
-	// Room, where it is given, is asked before each attempt to publish one message, and its release
-	// is called once that attempt has ended. Its error ends the publishing.
-	Room func(context.Context) (release func(), err error)
+	// Room, where it is given, is asked before each attempt to publish one message, a repeat included,
+	// and ended takes how that attempt ended. Room's own error ends the publishing.
+	Room func(context.Context) (ended func(error), err error)
 }
 
 func (p *Publisher) now() time.Time { return p.aroundNow(time.Now()).UTC() }
@@ -278,14 +278,14 @@ func (p *Publisher) PublishInputs(ctx context.Context, subject string, inputs []
 	for again := 0; ; again++ {
 		var err error
 		for ; next < len(inputs); next++ {
-			release := func() {}
+			ended := func(error) {}
 			if p.Room != nil {
-				if release, err = p.Room(ctx); err != nil {
+				if ended, err = p.Room(ctx); err != nil {
 					return acks[:next], ids[:next], err
 				}
 			}
 			acks[next], err = p.publishOne(ctx, subject, &inputs[next])
-			release()
+			ended(err)
 			if err != nil {
 				break
 			}

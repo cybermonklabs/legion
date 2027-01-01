@@ -54,8 +54,8 @@ type fakeInstallation struct {
 	usedPercent int
 	usedUntil   time.Time
 
-	tokensExpireSoon bool
-	minted, expired  int
+	tokensExpireAtOnce bool
+	minted, expired    int
 }
 
 type fakeHead struct {
@@ -163,8 +163,8 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			if strconv.FormatInt(owned.id, 10) == parts[2] {
 				owned.minted++
 				life := time.Hour
-				if owned.tokensExpireSoon {
-					life = time.Minute
+				if owned.tokensExpireAtOnce {
+					life = 0
 				}
 				w.WriteHeader(http.StatusCreated)
 				fmt.Fprintf(w, `{"token":"ghs_%s%d","expires_at":%q}`, owner, owned.minted, time.Now().Add(life).Format(time.RFC3339))

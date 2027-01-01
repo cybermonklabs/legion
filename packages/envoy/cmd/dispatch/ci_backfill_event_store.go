@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 )
 
@@ -96,6 +98,9 @@ type eventStoreGate struct {
 	running     bool
 	said        bool
 	unreadSince time.Time
+	// unacknowledged counts the messages that were given up without the stream's acknowledgement. The
+	// stream can still store each of them.
+	unacknowledged uint64
 }
 
 // A commit read by hand has somebody who waits for it, and the hourly run reads few.
@@ -104,22 +109,21 @@ func (r *ciBackfillRun) pausesForEventStore() bool {
 }
 
 // awaitRoom returns once the stream that webhooks come in on and the event store have room for more
-// messages, and halts inst where they never will. paused says that the run waited. Its caller holds
-// r.gate.mu.
-func (r *ciBackfillRun) awaitRoom(ctx context.Context, inst *backfillInstallation, more uint64) (paused bool, err error) {
+// messages, and halts inst where they never will. Its caller holds r.gate.mu.
+func (r *ciBackfillRun) awaitRoom(ctx context.Context, inst *backfillInstallation, more uint64) error {
 	for inst.stopped() == nil {
 		wait, err := r.mustPause(ctx, more)
 		if err == nil && wait {
-			paused, err = true, r.pace.clock.Sleep(ctx, eventStoreReadEvery)
+			err = r.pace.clock.Sleep(ctx, eventStoreReadEvery)
 		}
 		switch {
 		case err != nil:
 			inst.halt(fmt.Errorf("ci-backfill: %s: %w", inst.owner, err))
 		case !wait:
-			return paused, nil
+			return nil
 		}
 	}
-	return paused, inst.stopped()
+	return inst.stopped()
 }
 
 func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error) {
@@ -134,6 +138,9 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 	if !r.pausesForEventStore() {
 		return false, err
 	}
+	if err == nil && !stream.FromLeader {
+		err = errors.New("the server that answered for the stream does not lead it")
+	}
 	var reader bus.CIConsumerState
 	if err == nil {
 		reader, err = r.lane.eventStore(ctx)
@@ -145,6 +152,9 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 		return false, ctx.Err()
 	}
 	now := r.pace.clock.Now()
+	if took := now.Sub(asked); err == nil && took >= eventStoreReadEvery {
+		err = fmt.Errorf("the reading took %s, and one of %s or more is too old to go by", took.Truncate(time.Millisecond), eventStoreReadEvery)
+	}
 	if err != nil {
 		if g.unreadSince.IsZero() {
 			g.unreadSince = asked
@@ -156,10 +166,12 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 		g.readings, g.running, g.said = eventStoreReadings{}, false, true
 		return true, nil
 	}
+	wasUnread := !g.unreadSince.IsZero()
 	g.lag, g.readAt, g.sentSince, g.unreadSince = g.readings.add(asked, stream, reader), asked, 0, time.Time{}
+	g.lag.messages += g.unacknowledged
 	g.running = g.lag.allows(g.running, more, now)
 	switch {
-	case !g.running && !g.said:
+	case !g.running && (!g.said || wasUnread):
 		fmt.Fprintf(r.out, "ci-backfill: paused: %s\n", g.lag.at(now))
 	case g.running && g.said:
 		fmt.Fprintf(r.out, "ci-backfill: goes on: %s\n", g.lag.at(now))
@@ -168,25 +180,72 @@ func (r *ciBackfillRun) mustPause(ctx context.Context, more uint64) (bool, error
 	return !g.running, nil
 }
 
-func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) (paused bool, err error) {
+// streamRoom is awaitRoom for a request. waited says that it took a second or longer, also where another
+// installation held the gate, so the caller asks again for what it waited for before.
+func (r *ciBackfillRun) streamRoom(ctx context.Context, inst *backfillInstallation) (waited bool, err error) {
+	began := r.pace.clock.Now()
 	r.gate.mu.Lock()
 	defer r.gate.mu.Unlock()
-	return r.awaitRoom(ctx, inst, 0)
+	err = r.awaitRoom(ctx, inst, 0)
+	return r.pace.clock.Now().Sub(began) >= eventStoreReadEvery, err
 }
 
-// room is what the run's publisher asks before each message, a repeat included. It holds the gate until
-// the message is published.
-func (r *ciBackfillRun) room(inst *backfillInstallation) func(context.Context) (func(), error) {
+// backfillRoom is lanerepair.Publisher's Room.
+type backfillRoom = func(context.Context) (ended func(error), err error)
+
+// eventStoreTurn publishes one installation's answers in order. It holds the gate from a message's first
+// attempt until the stream has acknowledged that message, so at most one message of the run can be stored
+// without the run knowing it.
+type eventStoreTurn struct {
+	run        *ciBackfillRun
+	inst       *backfillInstallation
+	held, open bool
+}
+
+func (t *eventStoreTurn) room(ctx context.Context) (func(error), error) {
+	g := &t.run.gate
+	if !t.held {
+		g.mu.Lock()
+		t.held = true
+	}
+	if err := t.run.awaitRoom(ctx, t.inst, 1); err != nil {
+		return nil, err
+	}
+	g.sentSince++
+	return t.attempted, nil
+}
+
+func (t *eventStoreTurn) attempted(err error) {
+	g := &t.run.gate
+	if t.open = err != nil; t.open {
+		// The next attempt needs a reading of its own.
+		g.readAt = time.Time{}
+		return
+	}
+	t.held = false
+	g.mu.Unlock()
+}
+
+func (t *eventStoreTurn) end(err error) {
+	if !t.held {
+		return
+	}
+	g := &t.run.gate
+	if t.open {
+		g.unacknowledged++
+		t.inst.halt(fmt.Errorf("ci-backfill: %s: an answer that the stream did not acknowledge counts as waiting until the run ends: %w", t.inst.owner, err))
+	}
+	t.held = false
+	g.mu.Unlock()
+}
+
+func (r *ciBackfillRun) publish(ctx context.Context, inst *backfillInstallation, subject string, read lanerepair.Read) (uint64, []string, error) {
+	turn := &eventStoreTurn{run: r, inst: inst}
+	room := turn.room
 	if !r.pausesForEventStore() {
-		return nil
+		room = nil
 	}
-	return func(ctx context.Context) (func(), error) {
-		r.gate.mu.Lock()
-		if _, err := r.awaitRoom(ctx, inst, 1); err != nil {
-			r.gate.mu.Unlock()
-			return nil, err
-		}
-		r.gate.sentSince++
-		return r.gate.mu.Unlock, nil
-	}
+	last, ids, err := r.lane.publish(ctx, room, subject, read, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	turn.end(err)
+	return last, ids, err
 }

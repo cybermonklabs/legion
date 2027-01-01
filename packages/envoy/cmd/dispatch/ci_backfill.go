@@ -186,7 +186,7 @@ func newBackfillLane(client *bus.Client) backfillLane {
 		eventStore: func(ctx context.Context) (bus.CIConsumerState, error) {
 			return client.CIConsumerInfo(ctx, bus.ClickHouseDurable)
 		},
-		publish: func(ctx context.Context, room func(context.Context) (func(), error), subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
+		publish: func(ctx context.Context, room backfillRoom, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error) {
 			acks, ids, err := (&lanerepair.Publisher{Bus: client, Room: room}).PublishIDs(ctx, subject, r, f)
 			var last uint64
 			for _, ack := range acks {

@@ -38,7 +38,7 @@ const backfillPerPage = 100
 
 type backfillLane struct {
 	copyBoundary func(ctx context.Context) (seq uint64, epoch int64, err error)
-	publish      func(ctx context.Context, room func(context.Context) (func(), error), subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
+	publish      func(ctx context.Context, room backfillRoom, subject string, r lanerepair.Read, f lanerepair.Fields) (uint64, []string, error)
 	stream       func(ctx context.Context) (bus.NotificationStreamState, error)
 	eventStore   func(ctx context.Context) (bus.CIConsumerState, error)
 	durable      string
@@ -418,7 +418,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 	subject := contracts.GithubCIRepairSubject(owner, name)
 	publishAnswers := func(object lanerepair.Object, answers []lanerepair.Answer) error {
 		answered := lanerepair.Read{Object: object, Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started, Answers: answers}
-		last, ids, err := r.lane.publish(ctx, r.room(inst), subject, answered, lanerepair.Fields{Reason: contracts.RepairColdStart})
+		last, ids, err := r.publish(ctx, inst, subject, answered)
 		components = append(components, ids...)
 		if err != nil {
 			return err
@@ -434,11 +434,11 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			if err := r.pace.ready(ctx, inst, h); err != nil {
 				return err
 			}
-			paused, err := r.streamRoom(ctx, inst)
+			waited, err := r.streamRoom(ctx, inst)
 			if err != nil {
 				return err
 			}
-			if !paused {
+			if !waited {
 				break
 			}
 		}
@@ -448,6 +448,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			return err
 		}
 		r.wire.register(renewed, inst)
+		r.github.ScopeTokenAs(token, renewed)
 		return nil
 	}
 	if r.scope != backfillStatuses {
@@ -493,7 +494,7 @@ func (r *ciBackfillRun) readHead(ctx context.Context, inst *backfillInstallation
 			return fail("read the contexts the record holds", err)
 		}
 	}
-	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, func() { _ = ready() })
+	statuses, end, listErr := r.github.CommitStatusList(ctx, token, owner, name, h.sha, want, backfillStatusPages, ready)
 	seen := map[string]bool{}
 	for i := range statuses {
 		held := statuses[i].GetContext()
@@ -623,7 +624,7 @@ func (r *ciBackfillRun) publishCover(ctx context.Context, inst *backfillInstalla
 		Boundary: seq, BoundaryEpoch: epoch, ReadAt: r.started,
 		Answers: []lanerepair.Answer{{Kind: contracts.GithubLaneStartCoverKind, Status: 200, Body: body}},
 	}
-	last, ids, err := r.lane.publish(ctx, r.room(inst), subject, cover, lanerepair.Fields{Reason: contracts.RepairColdStart})
+	last, ids, err := r.publish(ctx, inst, subject, cover)
 	if err != nil {
 		return err
 	}
