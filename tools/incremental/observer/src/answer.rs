@@ -1107,13 +1107,21 @@ pub(crate) mod tests {
 
     #[test]
     fn who_writes_to_a_file_is_nobody_only_where_the_kernel_could_answer() {
-        // A process that another test makes has the file open for writing too until its program starts.
+        // A process that another test makes has the file open for writing too until its program starts. One that
+        // starts no program has the lock, and each of the others is over in a moment.
         let _alone = mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let at = std::env::temp_dir().join(format!("observer-lease-{}", std::process::id()));
         std::fs::write(&at, "a").unwrap();
         for (error, is_held) in [(None, false), (Some(EACCES), false), (Some(EINVAL), false), (Some(ENOMEM), true)] {
             NOBODY_TELLS.set(error);
-            assert_eq!(hash(at.as_os_str().as_bytes()).unwrap().1, is_held, "{error:?}");
+            let says = || hash(at.as_os_str().as_bytes()).unwrap().1;
+            let is_so = (0..500).any(|_| {
+                says() == is_held || {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    false
+                }
+            });
+            assert!(is_so, "{error:?}: it never says {is_held}");
         }
         NOBODY_TELLS.set(None);
         std::fs::remove_file(&at).unwrap();

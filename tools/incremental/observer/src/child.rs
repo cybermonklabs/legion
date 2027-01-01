@@ -547,6 +547,7 @@ mod tests {
     /// Where the recorder traces, its tracer can have the child stopped for longer than a look takes.
     #[test]
     fn a_child_that_its_tracer_has_stopped_has_not_ended() {
+        let _alone = crate::mem::STARTS.lock().unwrap_or_else(|held| held.into_inner());
         let (from, to) = std::io::pipe().unwrap();
         let mut from = File::from(OwnedFd::from(from));
         let pid = unsafe { libc::fork() };
