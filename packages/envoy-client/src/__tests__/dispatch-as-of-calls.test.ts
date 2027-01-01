@@ -491,7 +491,7 @@ const TABLE: readonly TableRow[] = [
     ],
   },
   {
-    routes: ["GET /api/v1/artifacts/{id}/blocks"],
+    routes: ["GET /api/v2/artifacts/{id}"],
     kind: "no history",
     calledAtThePresentBy: [
       "read: a block of an issue document",
@@ -522,14 +522,19 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references"], kind: "no history" },
   {
-    routes: ["GET /api/v1/artifacts/{id}/reviews"],
+    routes: ["GET /api/v2/artifacts/{id}/reviews"],
     kind: "no history",
     calledAtThePresentBy: ["doc-read: --version"],
   },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
+  { routes: ["GET /api/v2/issues/{key}/reference-summary"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v1/agents"], kind: "no history" },
-  { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
+  {
+    routes: ["GET /api/v2/credential-requests"],
+    kind: "no history",
+    calledAtThePresentBy: ["inbox: the person's Inbox"],
+  },
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
@@ -859,10 +864,14 @@ function answerFor(
       }
       return NOT_FOUND();
     }
-    case "GET /api/v1/artifacts/{id}/reviews":
-      return DOCUMENTS.has(id) ? Response.json([]) : NOT_FOUND();
-    case "GET /api/v1/artifacts/{id}/blocks":
-      return answer(DOCUMENTS.get(id)?.blocks);
+    case "GET /api/v2/artifacts/{id}/reviews":
+      return DOCUMENTS.has(id)
+        ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
+        : NOT_FOUND();
+    case "GET /api/v2/artifacts/{id}": {
+      const blocks = query.get("include") === "blocks" ? DOCUMENTS.get(id)?.blocks : undefined;
+      return answer(blocks === undefined ? undefined : { id, blocks });
+    }
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
     case "GET /api/v1/search":
@@ -889,8 +898,8 @@ function answerFor(
       return Response.json(coverageBody());
     case "GET /api/v1/agents":
       return Response.json([HOLDER_AGENT]);
-    case "GET /api/v1/credential-requests":
-      return Response.json({ pending: [] });
+    case "GET /api/v2/credential-requests":
+      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
   }
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }
@@ -1025,6 +1034,9 @@ function callProblem(call: Call): string | undefined {
   if (instant(sent) !== instant(CUT)) {
     return `${call.text}: as_of=${sent} is not the cut ${CUT}`;
   }
+  if (call.text.includes("versions=latest")) {
+    return `${call.text}: a read of the past left versions out`;
+  }
   return undefined;
 }
 
@@ -1100,9 +1112,9 @@ test("live block read checks competing selectors before reading the graph", asyn
   expect(control.code, control.output).toBe(0);
   expect(
     control.calls
-      .filter(({ route }) => route === "GET /api/v1/artifacts/{id}/blocks")
+      .filter(({ route }) => route === "GET /api/v2/artifacts/{id}")
       .map(({ text }) => text)
-  ).toEqual([`GET /api/v1/artifacts/${DESIGN}/blocks`]);
+  ).toEqual([`GET /api/v2/artifacts/${DESIGN}?include=blocks`]);
   expect(control.output).toContain("Type: heading");
   expect(control.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(true);
   const result = await run(["read", "--ref", ref, "--artifact", NOTES]);
@@ -1111,8 +1123,6 @@ test("live block read checks competing selectors before reading the graph", asyn
   expect(result.output).toContain(DESIGN);
   expect(result.output).toContain(NOTES);
   expect(result.calls.some(({ route }) => route === "GET /api/v1/references")).toBe(false);
-  expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/blocks")).toBe(
-    false
-  );
+  expect(result.calls.some(({ route }) => route === "GET /api/v2/artifacts/{id}")).toBe(false);
   expect(result.calls.some(({ route }) => route === "GET /api/v1/artifacts/{id}/text")).toBe(false);
 });

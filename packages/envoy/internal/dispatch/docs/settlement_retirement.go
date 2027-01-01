@@ -14,6 +14,7 @@ func (s *Service) retireSettlementRoom(room string) {
 	if s.stopping.Load() {
 		return
 	}
+	defer s.closeOverLimit()
 	state := s.lockExistingState(room)
 	if state == nil {
 		return
@@ -32,36 +33,40 @@ func (s *Service) retireSettlementRoom(room string) {
 	if warmed == nil || !unused {
 		return
 	}
+	ctx := withSettlementLoad(withOwnerVerified(WithoutRecoveryWait(context.Background())))
+	if _, err := s.retireRoom(ctx, room, func(state *roomState, held *crdt.Doc) bool {
+		return state.warmed != nil && state.warmed.doc == held
+	}); err != nil {
+		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
+	}
+}
+
+func (s *Service) retireRoom(ctx context.Context, room string, may func(state *roomState, held *crdt.Doc) bool) (retired bool, err error) {
 	var reserved *roomState
-	ctx, cancel := context.WithTimeout(context.Background(), store.ServerTransactionBound)
+	target := s.srv.LookupRoom(room)
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
 	defer cancel()
-	err := s.withRoomCloseHold(ctx, room, target, func(held *websocket.RoomHold) error {
-		if s.retireEntered != nil {
-			s.retireEntered(room)
-		}
-		_, err := s.srv.retireInstance(ctx, room, target, held, func() bool {
-			if reserved = s.reserveRetirement(ctx, room, target.Doc()); reserved != nil && s.afterRetireReserved != nil {
-				s.afterRetireReserved(room)
-			}
+	err = s.withRoomCloseHold(ctx, room, target, func(held *websocket.RoomHold) error {
+		s.serviceSeams.runRetireEntered(room)
+		var err error
+		retired, err = s.srv.retireInstance(ctx, room, target, held, func() bool {
+			reserved = s.reserveRetirement(ctx, room, target.Doc(), may)
+			s.serviceSeams.runAfterRetireReserved(room, reserved)
 			return reserved != nil
 		})
 		return err
 	})
 	if reserved != nil {
-		if s.afterRetireLeft != nil {
-			s.afterRetireLeft(room)
-		}
+		s.serviceSeams.runAfterRetireLeft(room)
 		s.endRetirement(room, reserved)
 	}
 	if errors.Is(err, websocket.ErrRoomNotFound) {
-		return
+		return false, nil
 	}
-	if err != nil {
-		s.log().Warn("dispatch: retire the room a settlement loaded; it stays until its idle minute runs out", "room", room, "error", err)
-	}
+	return retired, err
 }
 
-func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc) *roomState {
+func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt.Doc, may func(state *roomState, held *crdt.Doc) bool) *roomState {
 	for {
 		state := s.lockExistingState(room)
 		if state == nil {
@@ -74,7 +79,7 @@ func (s *Service) reserveRetirement(ctx context.Context, room string, held *crdt
 			}
 			continue
 		}
-		if state.warmed == nil || state.warmed.doc != held || !s.unusedLocked(state) {
+		if !may(state, held) || !s.unusedLocked(state) {
 			s.unlockState(room, state)
 			return nil
 		}
@@ -93,9 +98,7 @@ func (s *Service) endRetirement(room string, state *roomState) {
 }
 
 func (s *Service) awaitRetirement(ctx context.Context, room string, retiring <-chan struct{}) error {
-	if s.awaitingRetirement != nil {
-		s.awaitingRetirement(room)
-	}
+	s.serviceSeams.runAwaitingRetirement(room)
 	return s.awaitEarlierWork(ctx, "the retirement of the document's room", retiring)
 }
 

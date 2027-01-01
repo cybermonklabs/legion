@@ -312,7 +312,6 @@ func (s *Server) answerQuestionMap(kind, id string, scope refs.ScopeMeta, found 
 }
 
 func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kind, id string) (refs.ScopeMeta, refs.QuestionMapMeta, error) {
-	hooks := s.QuestionMapHooks
 	var (
 		scope   refs.ScopeMeta
 		mapMeta refs.QuestionMapMeta
@@ -339,9 +338,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			scope, mapMeta = mapMeta.HeldTo(viewer, kind, scope)
 			return scope, mapMeta, nil
 		}
-		if hooks != nil && hooks.BeforeCopySnapshot != nil {
-			hooks.BeforeCopySnapshot()
-		}
+		s.QuestionMapHooks.RunBeforeCopySnapshot()
 		refs.QueueQuestionMap(ctx, first, who, scope.Document, s.QuestionBlocksCache, &mapMeta)
 	} else if !refs.QueueScopeOf(first, who, kind, id, &scope) && scope.Document == "" {
 		return scope, refs.QuestionMapMeta{}, nil
@@ -359,18 +356,14 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 		if scope.Document == "" {
 			return scope, refs.QuestionMapMeta{}, nil
 		}
-		if hooks != nil && hooks.AfterScope != nil {
-			hooks.AfterScope()
-		}
+		s.QuestionMapHooks.RunAfterScope()
 		if mapMeta, err = refs.QuestionMap(ctx, snapshot, who, scope.Document, s.QuestionBlocksCache); err != nil {
 			return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 		}
 	}
 	last := &pgx.Batch{}
 	if mapMeta.HasPendingCopies() {
-		if hooks != nil && hooks.BeforeCopy != nil {
-			hooks.BeforeCopy()
-		}
+		s.QuestionMapHooks.RunBeforeCopy()
 		refs.QueueQuestionMapCopies(last, who, &mapMeta)
 	}
 	if err := snapshot.Commit(ctx, last); err != nil {
@@ -381,7 +374,7 @@ func (s *Server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 }
 
 func questionMapTag(kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) *core.QuestionMapTagState {
-	if !mapMeta.Stored || !mapMeta.Visible || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
+	if !mapMeta.Stored || !mapMeta.Visible || mapMeta.ProjectKey == "" || scope.CrossedOwner || mapMeta.NoTagOpeningLineOnly || mapMeta.NoTagUnbackedCopy {
 		return nil
 	}
 	state := &core.QuestionMapTagState{

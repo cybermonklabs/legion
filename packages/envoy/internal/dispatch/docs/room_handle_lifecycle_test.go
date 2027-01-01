@@ -369,3 +369,14 @@ func TestSocketJoiningAResidentOnlyLoadUnderAFenceGetsHTTP503(t *testing.T) {
 		t.Fatalf("the background loader's error does not distinguish a room close from the room cap: %v", loadErr)
 	}
 }
+
+type doneAsked struct {
+	context.Context
+	asked chan struct{}
+	once  sync.Once
+}
+
+func (c *doneAsked) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.asked) })
+	return c.Context.Done()
+}

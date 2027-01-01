@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -175,7 +176,7 @@ func (s *Server) PlanStatusChangeOn(
 func (s *Server) LoadStatusChangeIssue(
 	ctx context.Context, q core.Queryer, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (model.Issue, error) {
-	if writer.CallerProject != "" {
+	if writer.CallerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, key)
 		if err != nil {
 			return model.Issue{}, err
@@ -205,7 +206,7 @@ func VisibleStatusChangeSteps(
 	viewer, _ := core.ViewerFrom(ctx)
 	hides := core.ViewerHidesRows(ctx)
 	var keys []string
-	if callerProject != "" || hides {
+	if callerProject.Tied() || hides {
 		keys = read.Walked()
 	} else {
 		keys = make([]string, 0, len(steps))
@@ -218,10 +219,10 @@ func VisibleStatusChangeSteps(
 		return nil, core.IssueWritePlan{}, err
 	}
 	var leftOut map[string]bool
-	if callerProject != "" || hides {
+	if callerProject.Tied() || hides {
 		leftOut = read.LeftOut(func(key string) bool {
 			row := rows[key]
-			return callerProject != "" && !access.CredentialCovers(credential, row.Project, row.Private) ||
+			return callerProject.Tied() && !access.CredentialCovers(credential, row.Project, row.Private) ||
 				hides && !slices.Contains(viewer.Sees, row.Project)
 		})
 	}
@@ -325,9 +326,7 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 			run.Moved = append(run.Moved, *written.Moved)
 		}
 		run.pointed = run.pointed || claim != nil
-		if s.StatusChangeAfterStep != nil {
-			s.StatusChangeAfterStep(ctx, index)
-		}
+		s.Hooks.RunAfterStatusChangeStep(ctx, index)
 	}
 	return ran, nil
 }
@@ -341,6 +340,7 @@ func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran [
 	if err == nil {
 		err = run.finish(issue)
 	}
+	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
 	if !errors.Is(err, core.ErrRequestKeyTakenOver) {
 		run.sweep()
 	}
@@ -430,7 +430,14 @@ func (run *StatusChangeRun) NamedComment() string {
 }
 
 func (run *StatusChangeRun) finish(issue model.Issue) error {
-	s, ctx := run.Server, run.Outliving
+	_, err := docs.UnderTransactionSchema(run.Outliving, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, run.finishUnderSchema(ctx, issue)
+	})
+	return err
+}
+
+func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.Issue) error {
+	s := run.Server
 	body := run.NamedComment()
 	if body == "" && !run.pointed {
 		return nil

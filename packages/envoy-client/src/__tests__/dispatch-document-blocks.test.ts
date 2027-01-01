@@ -63,7 +63,7 @@ const documents: Record<string, { markdown: string; blocks: ArtifactBlock[] }> =
   "doc-plan-file": { markdown: "A file.\n", blocks: [block("file-1", "paragraph", 0, 7)] },
 };
 
-const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none";
+const ISSUE_READ = "/api/v1/issues/DSP-1?referenced_by_count=none&versions=latest";
 
 function dispatch(
   override: (path: string) => Response | Promise<Response> | undefined = () => undefined
@@ -76,7 +76,7 @@ function dispatch(
     const answer = await override(path);
     if (answer !== undefined) return answer;
     if (path === ISSUE_READ) return json(issue);
-    if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true")
+    if (path === "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest")
       return json(issue.artifacts);
     const document = /^\/api\/v1\/artifacts\/([^/]+)\/(text|blocks)$/.exec(url.pathname);
     const served = document === null ? undefined : documents[document[1] ?? ""];
@@ -152,7 +152,10 @@ describe("readDocumentBlocks", () => {
     expect(await readDocumentBlocks(client, { issue: "DSP-1", artifact: "new.md" }, context)).toBe(
       "not-found"
     );
-    expect(requests).toEqual([ISSUE_READ, "/api/v1/issues/DSP-1/artifacts?include_deleted=true"]);
+    expect(requests).toEqual([
+      ISSUE_READ,
+      "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+    ]);
   });
 
   test("two missing document selectors let the block reader report not-found", async () => {

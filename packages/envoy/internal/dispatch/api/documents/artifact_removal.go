@@ -32,9 +32,6 @@ func (s *Server) deleteArtifact(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) DeleteArtifactRequest(w http.ResponseWriter, r *http.Request, legacyBody bool) {
 	flag, _ := r.Context().Value(DocumentDeleteRequestFlagKey{}).(deleteflag.Flag)
-	bounded, cancel := core.BoundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
 	artifact, err := s.artifactForMarkWrite(r)
 	if !flag.Allows(artifact.Project) {
 		actor, ok := s.ActingPerson(w, r)
@@ -81,11 +78,14 @@ func (s *Server) beginDocumentMarkWrite(w http.ResponseWriter, r *http.Request, 
 }
 
 func (s *Server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
-	ctx := r.Context()
-	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r, found)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, _, ok := s.beginDocumentMarkWrite(w, r.WithContext(marked), found)
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if refusal := MarkedDeleteRefusal(ctx, tx, artifact); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
@@ -121,7 +121,7 @@ func (s *Server) deleteArtifactAs(w http.ResponseWriter, r *http.Request, found 
 		return
 	}
 	removed, err := s.QueueEvent(ledger, model.ArtifactRemoved.New(
-		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
+		core.OwnerForArtifact(artifact).Event(actor), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -147,9 +147,6 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flag := s.DocumentDeleteFlag()
-	bounded, cancel := core.BoundedTransaction(r.Context())
-	defer cancel()
-	r = r.WithContext(bounded)
 	found, err := s.artifactForMarkWrite(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -159,11 +156,14 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, RestoreRefusal(found, false))
 		return
 	}
-	ctx := r.Context()
-	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r, found)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r.WithContext(marked), found)
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if refusal := RestoreRefusal(artifact, true); refusal != nil {
 		s.WriteHandlerError(w, r, refusal)
@@ -200,7 +200,7 @@ func (s *Server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	event, err := s.QueueEvent(ledger, model.ArtifactRestored.New(
-		core.OwnerForArtifact(restored).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: restored},
+		core.OwnerForArtifact(restored).Event(actor), actor, model.ArtifactRemovalEventPayload{Artifact: restored},
 	))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -279,11 +279,14 @@ func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) erro
 }
 
 func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request, found model.Artifact, actor model.Actor) {
-	ctx := r.Context()
-	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r, found)
+	marked, bound := core.WithTransactionBound(r.Context())
+	tx, artifact, open, ok := s.beginDocumentMarkWrite(w, r.WithContext(marked), found)
 	if !ok {
 		return
 	}
+	ctx, cancel := bound.Within(marked)
+	defer cancel()
+	r = r.WithContext(ctx)
 	defer tx.Rollback(ctx)
 	if artifact.DeletedAt != nil {
 		w.WriteHeader(http.StatusNoContent)
@@ -396,12 +399,13 @@ func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request, found mo
 		}
 	}
 	event, err := s.AppendCausingEvent(ctx, tx, model.ArtifactRemoved.New(
-		core.OwnerForArtifact(artifact).Event("", actor, nil), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
+		core.OwnerForArtifact(artifact).Event(actor), actor, model.ArtifactRemovalEventPayload{Artifact: artifact},
 	), goneNode)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	defer store.HoldTurn(tx)()
 	if err := commitUnderBound(ctx, tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

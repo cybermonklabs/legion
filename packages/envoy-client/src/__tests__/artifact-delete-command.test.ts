@@ -57,10 +57,10 @@ describe("a command that names a deleted document", () => {
 
     expect(code).not.toBe(0);
     expect(stdout).toContain(DESIGN_GONE);
-    const inventory = "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true";
+    const inventory = "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest";
     const byId = `GET /api/v1/artifacts/${DESIGN_ID}`;
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
       ...(reference === DESIGN_ID ? [byId, inventory] : [inventory, byId]),
     ]);
   });
@@ -101,7 +101,7 @@ describe("a command that names a deleted document", () => {
         expect(stdout).toContain("is deleted by session ses-other");
         expect(fixture.requests).toEqual([
           inventory,
-          `DELETE /api/v1/artifacts/${RUNBOOK_ID}`,
+          `DELETE /api/v2/artifacts/${RUNBOOK_ID}`,
           "GET /api/v2/projects/DSP/artifacts?issue=none&include_deleted=true&limit=200&offset=0",
         ]);
       } else {
@@ -109,7 +109,7 @@ describe("a command that names a deleted document", () => {
         expect(stdout).toContain("RESTORE_NOT_AVAILABLE");
         expect(fixture.requests).toEqual([
           inventory,
-          `POST /api/v1/artifacts/${RUNBOOK_ID}/restores`,
+          `POST /api/v2/artifacts/${RUNBOOK_ID}/restores`,
         ]);
       }
     }
@@ -199,10 +199,10 @@ describe("a command that names a deleted document", () => {
       by: { kind: "session", id: "ses-other" },
     });
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
     ]);
   });
 });
@@ -222,10 +222,10 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).not.toContain("dispatch artifact-restore");
     expect(fixture.documents.find((document) => document.id === DESIGN_ID)).toBeUndefined();
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      `DELETE /api/v2/artifacts/${DESIGN_ID}`,
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `GET /api/v1/artifacts/${DESIGN_ID}`,
     ]);
 
@@ -267,10 +267,10 @@ describe("dispatch artifact-delete", () => {
       deleted: { at: DELETED_AT, by: { id: "ses-other" } },
     });
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      `DELETE /api/v2/artifacts/${DESIGN_ID}`,
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
     ]);
 
     const restore = requireSuggestedCommand(stdout, "artifact-restore");
@@ -315,7 +315,7 @@ describe("dispatch artifact-delete", () => {
     expect(result.code, result.stdout).toBe(0);
     expect(result.stdout).toContain("# On-call runbook\n\nRotate the duty phone.");
     expect(fixture.stored(RUNBOOK_ID).deleteCount).toBe(1);
-    expect(fixture.requests).toContain(`POST /api/v1/artifacts/${RUNBOOK_ID}/restores`);
+    expect(fixture.requests).toContain(`POST /api/v2/artifacts/${RUNBOOK_ID}/restores`);
     expect(fixture.requests).toContain(`GET /api/v1/artifacts/${RUNBOOK_ID}/text`);
   });
 
@@ -355,7 +355,7 @@ describe("dispatch artifact-delete", () => {
     const restored = await fixture.run(restore);
     expect(restored.code, restored.stdout).toBe(0);
     expect(fixture.stored(DESIGN_ID).deleted).toBeUndefined();
-    expect(fixture.requests).toContain(`POST /api/v1/artifacts/${DESIGN_ID}/restores`);
+    expect(fixture.requests).toContain(`POST /api/v2/artifacts/${DESIGN_ID}/restores`);
   });
 
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
@@ -381,10 +381,10 @@ describe("dispatch artifact-delete", () => {
       deleted: { at: DELETED_AT, by: { kind: "session", id: SESSION } },
     });
     expect(fixture.requests).toEqual([
-      "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
-      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
+      "GET /api/v1/issues/DSP-1?referenced_by_count=none&versions=latest",
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
+      `DELETE /api/v2/artifacts/${DESIGN_ID}`,
+      "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
       `GET /api/v1/artifacts/${DESIGN_ID}`,
     ]);
     expect(deleted.stdout).toContain("could not confirm the document's state");
@@ -421,7 +421,7 @@ describe("dispatch artifact-delete", () => {
     expect(code).not.toBe(0);
     expect(stdout).toContain(`${refusal}: ${message}`);
     expect(fixture.stored(id).deleted).toBeUndefined();
-    expect(fixture.requests.at(-1)).toBe(`DELETE /api/v1/artifacts/${id}`);
+    expect(fixture.requests.at(-1)).toBe(`DELETE /api/v2/artifacts/${id}`);
   });
 
   test("delete reports the mark made by another caller between lookup and DELETE", async () => {
@@ -469,55 +469,34 @@ describe("dispatch artifact-delete", () => {
     expect(fixture.stored(DESIGN_ID).deleteCount).toBe(1);
   });
 
-  test("a delete stopped before its commit prints Dispatch's refusal and is sent once", async () => {
-    const stopped =
-      "the request ran past the 5s bound of one server transaction and was stopped before its commit, so nothing was written, and sending it again is safe";
-    fixture.deleteAnswer = () =>
-      Response.json({ code: "TRANSACTION_TIMEOUT", error: stopped }, { status: 503 });
+  test.each([
+    ["stopped before its commit", "TRANSACTION_TIMEOUT"],
+    ["lost the answer of its commit for", "TRANSACTION_OUTCOME_UNKNOWN"],
+  ])(
+    "a delete that Dispatch %s is sent again under its key and ends deleted",
+    async (_what, code) => {
+      fixture.deleteAnswer = () => {
+        fixture.deleteAnswer = undefined;
+        return Response.json({ code, error: "the 5s bound ended" }, { status: 503 });
+      };
 
-    const { code, stdout } = await fixture.run([
-      "artifact-delete",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "design.md",
-    ]);
+      const deleted = await fixture.run([
+        "artifact-delete",
+        "--issue",
+        "DSP-1",
+        "--artifact",
+        "design.md",
+      ]);
 
-    expect(code).not.toBe(0);
-    expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
-    expect(stdout).not.toContain("may or may not have taken effect");
-    expect(fixture.requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
-    ]);
-  });
-
-  test("a delete whose commit's answer was lost says the outcome is unknown and that sending it again is safe", async () => {
-    fixture.deleteAnswer = () =>
-      Response.json(
-        {
-          code: "TRANSACTION_OUTCOME_UNKNOWN",
-          error: "the 5s bound of one server transaction ended while the request's commit ran",
-        },
-        { status: 503 }
-      );
-
-    const { code, stdout } = await fixture.run([
-      "artifact-delete",
-      "--issue",
-      "DSP-1",
-      "--artifact",
-      "design.md",
-    ]);
-
-    expect(code).not.toBe(0);
-    expect(stdout).toContain("TRANSACTION_OUTCOME_UNKNOWN: ");
-    expect(stdout).toContain("outcome is unknown");
-    expect(stdout).toContain("sending it again is safe");
-    expect(stdout).not.toContain("may or may not have taken effect");
-    expect(fixture.requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      `DELETE /api/v1/artifacts/${DESIGN_ID}`,
-    ]);
-  });
+      expect(deleted.code, deleted.stdout).toBe(0);
+      expect(fixture.documents.map(({ id }) => id)).toEqual([SPEC_ID, RUNBOOK_ID]);
+      expect(fixture.requests.filter((request) => request.startsWith("DELETE "))).toEqual([
+        `DELETE /api/v2/artifacts/${DESIGN_ID}`,
+        `DELETE /api/v2/artifacts/${DESIGN_ID}`,
+      ]);
+      expect(fixture.deleteKeys).toEqual([expect.any(String), fixture.deleteKeys[0] ?? null]);
+    }
+  );
 });
 
 describe("dispatch artifact-restore", () => {
@@ -540,7 +519,7 @@ describe("dispatch artifact-restore", () => {
 
       expect(code).not.toBe(0);
       expect(stdout).toContain(`RESTORE_NOT_AVAILABLE: ${RESTORE_REFUSAL}`);
-      expect(fixture.requests.slice(-1)).toEqual([`POST /api/v1/artifacts/${DESIGN_ID}/restores`]);
+      expect(fixture.requests.slice(-1)).toEqual([`POST /api/v2/artifacts/${DESIGN_ID}/restores`]);
       expect(
         fixture.documents.find((document) => document.id === DESIGN_ID)?.deleted
       ).toBeDefined();

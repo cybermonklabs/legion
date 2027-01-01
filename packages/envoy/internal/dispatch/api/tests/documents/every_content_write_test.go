@@ -264,7 +264,7 @@ func (f contentWriteFixture) evict(t *testing.T, document string) {
 func (f contentWriteFixture) Text(t *testing.T, document string) string {
 	t.Helper()
 	f.evict(t, document)
-	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, "alice")
+	read := apitest.DispatchRequest(t, f.handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read %s's text: %d %s", document, read.Code, read.Body.String())
 	}
@@ -498,47 +498,6 @@ func TestAWriteWhoseDocumentIsDeletedWhileItWaitsIsToldItIsDeleted(t *testing.T)
 	})
 }
 
-func TestAPausedGuardedEditHoldsNoTurnOfItsDocument(t *testing.T) {
-	t.Parallel()
-	handler, _, _, _ := newBrokenTestHookServer(t)
-	issue := apitest.CreateArtifactIssue(t, handler)
-	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
-	token := apitest.DecodeBody[core.ArtifactTextForTest](t, read).Token
-	guarded := func(words string) *http.Request {
-		return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
-			"ops":          []map[string]string{{"op": "insert", "after": "end", "markdown": words}},
-			"precondition": map[string]string{"document": token},
-		}, "alice")
-	}
-	serve := func(request *http.Request) <-chan *httptest.ResponseRecorder {
-		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
-			answered <- response
-		}()
-		return answered
-	}
-	pause := "/api/v1/artifacts/" + document.ID + "/_test/write-pauses/after-read"
-	if armed := apitest.DispatchRequest(t, handler, http.MethodPut, pause, nil, "alice"); armed.Code != http.StatusNoContent {
-		t.Fatalf("arm the write pause: %d %s", armed.Code, armed.Body.String())
-	}
-	first := serve(guarded("The parked edit."))
-	if parked := apitest.DispatchRequest(t, handler, http.MethodGet, pause+"?wait=20s", nil, "alice"); parked.Code != http.StatusOK || !apitest.DecodeBody[documents.WritePauseStateForTest](t, parked).Parked {
-		t.Fatalf("the first guarded edit did not park: %d %s", parked.Code, parked.Body.String())
-	}
-	if second := testwait.Receive(t, "the second guarded edit, beside the parked one", serve(guarded("The edit beside it."))); second.Code != http.StatusOK {
-		t.Fatalf("the second guarded edit answered %d %s, want 200", second.Code, second.Body.String())
-	}
-	if released := apitest.DispatchRequest(t, handler, http.MethodDelete, pause, nil, "alice"); released.Code != http.StatusOK {
-		t.Fatalf("release the write pause: %d %s", released.Code, released.Body.String())
-	}
-	if code, _ := testserver.RefusalOf(t, testwait.Receive(t, "the released guarded edit", first)); code != "PRECONDITION_FAILED" {
-		t.Fatalf("the released guarded edit answered %s, want PRECONDITION_FAILED: its token is the one the second edit changed", code)
-	}
-}
-
 func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
@@ -546,16 +505,16 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 	document := testserver.CreateIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 	markDeletedAndRestored(t, handler, database, document.ID, 1)
 
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
 	token := apitest.DecodeBody[core.ArtifactTextForTest](t, read).Token
-	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	guarded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "notes.md", "content": "Notes, guarded.\n", "precondition": map[string]string{"document": token}, "delete_count": 1,
 	}, "alice")
 	if guarded.Code != http.StatusCreated {
 		t.Fatalf("an upload naming the document's token and its count answered %d %s, want 201", guarded.Code, guarded.Body.String())
 	}
 
-	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	target := "/api/v2/issues/" + issue.Key + "/artifacts"
 	first := apitest.MultipartRequest(t, handler, target, map[string]string{"name": "data.bin"}, "data.bin", "application/octet-stream", []byte{1, 2, 3}, "alice")
 	if first.Code != http.StatusCreated {
 		t.Fatalf("the file's first upload answered %d %s, want 201", first.Code, first.Body.String())
@@ -570,7 +529,7 @@ func TestTheCountRidesBesideThePreconditionAndChangesNoCheckOfIt(t *testing.T) {
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, with the count."}}, "precondition": map[string]any{}, "delete_count": 1},
 		{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "Unguarded, no count."}}, "precondition": map[string]any{}},
 	} {
-		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", body, "alice")
+		edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", body, "alice")
 		if code, _ := testserver.RefusalOf(t, edited); edited.Code != http.StatusBadRequest || code != "INVALID_PRECONDITION" {
 			t.Fatalf("an edit whose precondition names neither token, %v, answered %d %s, want 400 INVALID_PRECONDITION", body, edited.Code, edited.Body.String())
 		}
@@ -590,7 +549,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if broken := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/_test/outside-schema", nil, "alice"); broken.Code != http.StatusNoContent {
 		t.Fatalf("put the document outside the schema: %d %s", broken.Code, broken.Body.String())
 	}
-	apitest.PollUntil(t, 20*time.Second, "the write that put the document outside the schema stored", func() bool {
+	apitest.WaitUntil(t, "the write that put the document outside the schema stored", func() bool {
 		return apitest.ReadPageWriteState(t, database, document.ID).Updates > seeded.Updates
 	})
 
@@ -603,7 +562,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 
 	upload := func(body map[string]any) (int, string) {
 		t.Helper()
-		answered := pageRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", body, apitest.CurrentPageBuild, true)
+		answered := pageRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", body, apitest.CurrentPageBuild, true)
 		code, _ := testserver.RefusalOf(t, answered)
 		return answered.Code, code
 	}
@@ -617,7 +576,7 @@ func TestARepairOfARestoredDocumentOutsideTheSchemaNamesTheCountItsReadAnswers(t
 	if status, code := upload(map[string]any{"name": "notes.md", "content": "Notes, repaired.\n", "delete_count": *refused.DeleteCount}); status != http.StatusCreated {
 		t.Fatalf("the repair naming the count its read answered answered %d %s, want 201", status, code)
 	}
-	repaired := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID+"/text", nil, "alice")
+	repaired := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"?include=text", nil, "alice")
 	if text := apitest.DecodeBody[core.ArtifactTextForTest](t, repaired); repaired.Code != http.StatusOK || text.Markdown != "Notes, repaired.\n" {
 		t.Fatalf("after the repair the text read answered %d %s, want the repaired text", repaired.Code, repaired.Body.String())
 	}
@@ -629,13 +588,13 @@ func TestARewriteOfARestoredDocumentsAskStores(t *testing.T) {
 	id := rig.UploadBlock(apitest.RewriteDocument("Wait."))
 	document, _ := rig.BlockDocument(id)
 	markDeletedAndRestored(t, rig.Handler, rig.Database, document, 1)
-	const route = "POST /api/v1/asks/{id}/rewrites"
+	const route = "POST /api/v2/asks/{id}/rewrites"
 	before := contentWritesUnder(route, document)
 	rig.Rewrite(id)
 	if reason := rig.WaitRewrite(id, model.RewriteRewritten); reason != "" {
 		t.Fatalf("the rewrite of the restored document's ask ended with %q", reason)
 	}
-	apitest.PollUntil(t, 20*time.Second, "a version of the restored document holding the rewrite", func() bool {
+	apitest.WaitUntil(t, "a version of the restored document holding the rewrite", func() bool {
 		return strings.Contains(apitest.NewestVersionMarkdown(t, rig.Database, document), "ship it today or wait for a fix")
 	})
 	if after := contentWritesUnder(route, document); after != before {

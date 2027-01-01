@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"math"
 	"strconv"
 	"testing"
 
@@ -111,16 +110,26 @@ func TestAKeeperFullPassLeavesARebuildsUntakenClaimValid(t *testing.T) {
 	}
 }
 
-func TestARereadWithTheLargestRoomCapKeepsMoreThanTheMinimumQueue(t *testing.T) {
+func TestTheRereadsQueueHoldsEveryDocumentThatTheLimitCanKeepOpen(t *testing.T) {
 	t.Parallel()
-	for _, roomCap := range []int{math.MaxInt - issueWorkPlaces, math.MaxInt - issueWorkPlaces + 1, math.MaxInt} {
-		t.Run(strconv.Itoa(roomCap), func(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		limit  int64
+		places int
+	}{
+		{name: "a limit below the price of one document", limit: roomHeapFixed - 1, places: roomWorkLimit},
+		{name: "a limit of twice as many documents as the least queue", limit: 2 * roomWorkLimit * roomHeapFixed,
+			places: 2*roomWorkLimit + issueWorkPlaces},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			reread := newRoomReread(&Service{store: &store.Store{}, roomCap: roomCap})
-			for index := range roomWorkLimit + 1 {
-				if !reread.work.Put(roomWorkKey{room: strconv.Itoa(index)}, roomWork{}) {
-					t.Fatalf("a room cap of %d refused room %d; its queue must hold more than the minimum", roomCap, index+1)
-				}
+			reread := newRoomReread(&Service{store: &store.Store{}, roomSlots: roomSlots{limit: test.limit}})
+			places := 0
+			for places <= test.places && reread.work.Put(roomWorkKey{room: strconv.Itoa(places)}, roomWork{}) {
+				places++
+			}
+			if places != test.places {
+				t.Errorf("the queue took %d documents and more were left, want places for %d", places, test.places)
 			}
 		})
 	}

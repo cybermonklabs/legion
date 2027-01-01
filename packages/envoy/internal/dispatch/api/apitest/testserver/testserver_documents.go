@@ -13,7 +13,7 @@ import (
 
 func documentsTestInput(t testing.TB, options apitest.DocumentsTestOptions, origins text.Origins, documentService docs.API) api.DocumentsDepsInput {
 	return api.DocumentsDepsInput{
-		SpecForm:           specFormOn(t, options.SpecRoots, origins, documentService),
+		SpecForm:           SpecFormOn(t, options.SpecRoots, origins, documentService),
 		DocumentDeleteFile: options.DocumentDeleteFile,
 	}
 }

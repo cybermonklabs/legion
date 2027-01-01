@@ -28,14 +28,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type lateBody struct {
@@ -99,12 +94,14 @@ func requireAnsweredAsANewRequest(t *testing.T, late, next *httptest.ResponseRec
 // and writes nothing, whichever credential it is, whatever ended it, and wherever in the body the
 // late bytes fall. Each credential ends on another server process, whose end reaches this one's
 // identity cache by its entries' age alone, and the body ends revokedWithin later. The same write
-// under the same credential, as late but not ended, is written.
+// under the same credential, as late but not ended, is written. A refusal of a body whose read failed
+// also closes its connection, since the rest of that body cannot be told from a next request.
 //
 // Controls: a body that asks nothing writes every row's write; one that asks at its end alone
 // writes the uploads, whose last boundary precedes it; one that asks only where a read brought no
-// error or the body's end writes the upload whose last bytes come with another error; and a drain
-// that leaves the answer as the body's reader made it answers 400 INVALID_JSON.
+// error or the body's end writes the upload whose last bytes come with another error; a drain that
+// leaves the answer as the body's reader made it answers 400 INVALID_JSON; and a refusal that still
+// holds the caller names the earlier step of its invocation.
 func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.T) {
 	t.Parallel()
 	pair := testserver.NewCheckPair(t, 0)
@@ -179,6 +176,7 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		fails   error
 		written string
 		code    string
+		step    bool
 	}{
 		{name: "a token's create after a sign-out", as: signIn, path: "/me/agent-tokens", body: mint, tail: 1, written: tokens, code: "NO_IDENTITY"},
 		{name: "a comment whose one byte after the JSON is late", as: signIn, path: "/issues/TEST-1/comments", body: ownComment, trailer: "\n", tail: 1, written: comments, code: "NO_IDENTITY"},
@@ -186,15 +184,22 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 		{name: "a comment after its token's expiry", as: expiredToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_EXPIRED"},
 		{name: "an upload after its token's revoke", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, written: files, code: "TOKEN_REVOKED"},
 		{name: "an upload whose last chunk is malformed", as: revokedToken, path: "/issues/TEST-1/artifacts", body: upload, tail: 600, fails: errors.New("malformed chunked encoding"), written: files, code: "TOKEN_REVOKED"},
+		{name: "a later step of an invocation", as: revokedToken, path: "/issues/TEST-1/comments", body: comment, tail: 1, written: comments, code: "TOKEN_REVOKED", step: true},
 	} {
 		for _, version := range []string{"/api/v1", "/api/v2"} {
 			t.Run(row.name+" on "+version, func(t *testing.T) {
 				contentType, sent := row.body(t)
 				caller := row.as(t)
+				key := "first"
 				write := func() *http.Request {
 					request := httptest.NewRequest(http.MethodPost, version+row.path, io.MultiReader(bytes.NewReader(sent), strings.NewReader(row.trailer)))
 					request.Header = caller.header.Clone()
 					request.Header.Set("Content-Type", contentType)
+					if row.step {
+						request.Header.Set(contracts.DispatchInvocationIDHeader, "late-steps")
+						request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+						request.Header.Set(contracts.IdempotencyKeyHeader, key)
+					}
 					return request
 				}
 				lateWrite := func(meanwhile func()) *http.Request {
@@ -207,6 +212,17 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				if live.Code != http.StatusCreated || apitest.CountRows(t, pair.Database, row.written) != before+1 {
 					t.Fatalf("the write as late, its credential live: %d %s, want 201 and one more row", live.Code, live.Body)
 				}
+				if row.step && version == "/api/v2" {
+					whole := sent
+					key, sent = "cut", whole[:len(whole)-1]
+					cut := httptest.NewRecorder()
+					pair.B.Handler.ServeHTTP(cut, lateWrite(func() { pair.B.Clock.Advance(10 * time.Second) }))
+					if named := stepsNamed(t, cut); cut.Code != http.StatusBadRequest || !maps.Equal(named, map[string]string{"first": "answered 201"}) {
+						t.Errorf("a cut body as late, its credential live: %d naming the steps %v, want 400 naming the first", cut.Code, named)
+					}
+					sent = whole
+				}
+				key = "second"
 
 				late := apitest.ServedBy(pair.B.Handler, lateWrite(func() {
 					caller.end(t)
@@ -214,6 +230,12 @@ func TestAWriteWhoseBodyEndsAfterItsCredentialIsRefusedAsANewRequest(t *testing.
 				}))
 				if rows := apitest.CountRows(t, pair.Database, row.written); rows != before+1 {
 					t.Errorf("the write whose credential ended before its body did wrote %d rows, want none", rows-before-1)
+				}
+				if row.fails != nil {
+					if closing := late.Result().Header.Get("Connection"); closing != "close" {
+						t.Errorf("the write whose body could not be read to its end was answered with Connection %q, want close", closing)
+					}
+					late.Result().Header.Del("Connection")
 				}
 				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, row.code)
 			})
@@ -703,667 +725,4 @@ func TestAnApprovedCommandChangeWhoseGateIsHeldIsWritten(t *testing.T) {
 		t.Fatal("the change sent no statement before it was written, so its gates were not held")
 	}
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Published chart")
-}
-
-// TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing removes the shared
-// pre-transaction credential check as its control: each refused write then stores its row. A personal
-// token's answers name its expiry, so its rows also show that the refusal takes that name off again.
-func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		result  bool
-		token   bool
-		signOut bool
-	}{
-		{name: "a check result after sign-out", result: true, signOut: true},
-		{name: "an issue imported from a pull request after sign-out", signOut: true},
-		{name: "an issue imported after slow GitHub with a live sign-in"},
-		{name: "an issue imported after its token's revoke", token: true, signOut: true},
-		{name: "an issue imported after slow GitHub with a live token", token: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, pair := newGitHubWritePair(t)
-			const repo = "acme/widgets"
-			path := "/repos/" + repo + "/pulls/73"
-			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			method, target := http.MethodPost, "/api/v2/issues"
-			body := map[string]any{
-				"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": "Import after the remote answer",
-				"external": "https://github.com/acme/widgets/pull/73", "force": true,
-			}
-			written := `select count(*) from issues`
-			if row.result {
-				apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue.Key, "verification.md", apitest.TwoChecks)
-				path = "/repos/" + repo + "/commits/" + apitest.HeadCommit
-				rig.Github.Answer(http.MethodGet, path, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
-				})
-				target = "/api/v1/issues/" + rig.Issue.Key + "/results"
-				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""})
-				written = `select count(*) from check_results`
-			}
-			caller, end, code := pair.Cookie, pair.A.SignOut, "NO_IDENTITY"
-			renew := func() { caller = apitest.SeedCheckCookie(t, rig.Database) }
-			if row.token {
-				body["actor"] = map[string]string{"kind": "session", "id": "session-importing-late"}
-				var id string
-				mint := func(name string) {
-					var secret string
-					id, secret = pair.Mint(t, map[string]any{"name": name})
-					caller = apitest.WithBearer(secret)
-				}
-				mint("importing late")
-				end = func(t *testing.T) {
-					t.Helper()
-					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
-						t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
-					}
-				}
-				renew, code = func() { mint("importing again") }, "TOKEN_REVOKED"
-			}
-			asked, release := testserver.HoldPlanGitHubRead(t, rig, path)
-			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, method, target, body, "")
-				request.Header = caller.Clone()
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "held-github-write")
-				return request
-			}
-			before, keys := apitest.CountRows(t, rig.Database, written), apitest.CountRows(t, rig.Database, `select count(*) from request_keys`)
-			answer := apitest.StartResultRequest(pair.B.Handler, write())
-			testwait.Receive(t, "GitHub's held answer after the whole body", asked)
-			if row.signOut {
-				end(t)
-			}
-			pair.B.Clock.Advance(apitest.RevokedWithin)
-			release()
-			response := testwait.Receive(t, "the write after GitHub answers", answer)
-			if !row.signOut {
-				if response.Code != http.StatusCreated || apitest.CountRows(t, rig.Database, written) != before+1 {
-					t.Fatalf("the live credential's write: %d %s, want 201 and one stored row", response.Code, response.Body)
-				}
-				named := response.Result().Header
-				if named.Get("Dispatch-Caller") == "" || (named.Get(core.TokenExpiresHeaderForTest) != "") != row.token {
-					t.Errorf("the live credential's answer has the headers %v, want its caller named, and an expiry for a token alone", named)
-				}
-				return
-			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, code)
-			if after := apitest.CountRows(t, rig.Database, written); after != before {
-				t.Errorf("the ended credential's request stored %d rows, want none", after-before)
-			}
-			if row.result && apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'result.recorded'`) != 0 {
-				t.Error("the refused result appended an event")
-			}
-			if after := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`); after != keys {
-				t.Errorf("the refused write left %d keys, want none", after-keys)
-			}
-			renew()
-			if retry := apitest.ServedBy(pair.B.Handler, write()); retry.Code != http.StatusCreated || apitest.CountRows(t, rig.Database, written) != before+1 {
-				t.Errorf("the same key with a new credential: %d %s, want 201 and one stored row", retry.Code, retry.Body)
-			}
-		})
-	}
-}
-
-func newGitHubWritePair(t *testing.T) (testserver.TaskWorkflowRig, *testserver.CheckPair) {
-	t.Helper()
-	rig := testserver.NewTaskWorkflowRig(t)
-	const repo = "acme/widgets"
-	rig.ServeRepositoryRead(repo)
-	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
-	pair := testserver.NewCheckPairOn(t, rig.Database, rig.Database, 0)
-	api.ServerDepsForTest(pair.B.Served).ResultsGitHub = api.ServerDepsForTest(rig.Served).GitHub
-	api.ServerDepsForTest(pair.B.Served).GitHub = api.ServerDepsForTest(rig.Served).GitHub
-	return rig, pair
-}
-
-// TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing rewords the check while GitHub's
-// first answer is held, so the first transaction rolls back and GitHub is asked again. A check
-// spent by that first transaction stores the result of the sign-in that ended in the second wait.
-func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		signOut bool
-	}{
-		{name: "a live sign-in"},
-		{name: "signed out in the second wait", signOut: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, pair := newGitHubWritePair(t)
-			issue := "/api/v1/issues/" + rig.Issue.Key
-			document := apitest.UploadDocument(t, rig.Handler, issue, "verification.md", apitest.TwoChecks).Artifact.ID
-			commit := "/repos/acme/widgets/commits/" + apitest.HeadCommit
-			rig.Github.Answer(http.MethodGet, commit, func(w http.ResponseWriter, _ *http.Request) {
-				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
-			})
-			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, issue+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), "")
-				request.Header = pair.Cookie.Clone()
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "second-github-wait")
-				return request
-			}
-			askedFirst, releaseFirst := testserver.HoldPlanGitHubRead(t, rig, commit)
-			answer := apitest.StartResultRequest(pair.B.Handler, write())
-			testwait.Receive(t, "GitHub's first question", askedFirst)
-			apitest.UploadDocument(t, rig.Handler, issue, "verification.md",
-				strings.Replace(apitest.TwoChecks, "The server records a result", "The server records one result", 1))
-			apitest.RequireIndexedAt(t, rig.Database, document, 2)
-			askedAgain, releaseAgain := testserver.HoldPlanGitHubRead(t, rig, commit)
-			releaseFirst()
-			testwait.Receive(t, "GitHub's second question, after the first transaction found the check reworded", askedAgain)
-			if row.signOut {
-				pair.A.SignOut(t)
-			}
-			pair.B.Clock.Advance(apitest.RevokedWithin)
-			releaseAgain()
-			response := testwait.Receive(t, "the result's answer", answer)
-			stored := apitest.CountRows(t, rig.Database, `select count(*) from check_results`)
-			if !row.signOut {
-				if response.Code != http.StatusCreated || stored != 1 {
-					t.Errorf("the live sign-in's result: %d %s and %d stored rows, want 201 and one", response.Code, response.Body, stored)
-				}
-				return
-			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
-			if stored != 0 {
-				t.Errorf("the signed-out request stored %d results, want none", stored)
-			}
-		})
-	}
-}
-
-// TestTheLaterOfTwoImportsWhoseSignInEndsWhileGitHubIsAskedAgainStoresNothing imports one pull
-// request two times at once. GitHub does not know the pull request when the other import asks, so
-// that import's issue holds no ids of it. The held import then finds that issue, rolls back and
-// asks GitHub again for the ids, which it stores on the issue.
-//
-// Controls: without the shared check before a storing transaction, and with a check that a
-// transaction spends when it opens, the signed-out import stores the ids.
-func TestTheLaterOfTwoImportsWhoseSignInEndsWhileGitHubIsAskedAgainStoresNothing(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		signOut bool
-	}{
-		{name: "a live sign-in"},
-		{name: "signed out in the second wait", signOut: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, pair := newGitHubWritePair(t)
-			const repo, path, target = "acme/widgets", "/repos/acme/widgets/pulls/73", "/api/v2/issues"
-			body := map[string]any{
-				"project": core.LegionProjectOfForTest(rig.Issue.Key), "title": "One pull request, two imports",
-				"external": "https://github.com/acme/widgets/pull/73", "force": true,
-			}
-			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, target, body, "")
-				request.Header = pair.Cookie.Clone()
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "the-later-import")
-				return request
-			}
-			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			keys := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`)
-			askedFirst, releaseFirst := testserver.HoldPlanGitHubRead(t, rig, path)
-			answer := apitest.StartResultRequest(pair.B.Handler, write())
-			testwait.Receive(t, "GitHub's first question", askedFirst)
-			testserver.ServeOriginalPull(t, rig, http.StatusNotFound, repo)
-			imported := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "the other import",
-				apitest.DispatchRequest(t, rig.Handler, http.MethodPost, target, body, "alice"), http.StatusCreated))
-			testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-			askedAgain, releaseAgain := testserver.HoldPlanGitHubRead(t, rig, path)
-			releaseFirst()
-			testwait.Receive(t, "GitHub's second question, after the first transaction found the other import's issue", askedAgain)
-			if row.signOut {
-				pair.A.SignOut(t)
-			}
-			pair.B.Clock.Advance(apitest.RevokedWithin)
-			releaseAgain()
-			response := testwait.Receive(t, "the later import's answer", answer)
-			stored := apitest.CountRows(t, rig.Database, `select count(*) from events where type = 'issue.updated' and payload->'opening_github_reference' ? 'pull_id'`)
-			if !row.signOut {
-				if response.Code != http.StatusOK || apitest.DecodeBody[model.Issue](t, response).Key != imported.Key || stored != 1 {
-					t.Errorf("the live sign-in's import: %d %s and %d stored ids, want 200 with %s and one", response.Code, response.Body, stored, imported.Key)
-				}
-				return
-			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
-			if stored != 0 {
-				t.Errorf("the signed-out import stored the pull request's ids %d times, want none", stored)
-			}
-			if after := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`); after != keys {
-				t.Errorf("the refused import left %d keys, want none", after-keys)
-			}
-		})
-	}
-}
-
-// TestACloseWhoseSignInEndsWhileItsChecksAreReadClosesNothing ends the sign-in after the close has
-// read its checks and before it stores. The state route reads them only once its first transaction
-// has rolled back. Where a result changes them meanwhile, the close's next transaction rolls back
-// too and the close reads them again: the sign-in then ends in that second read.
-//
-// Controls: without the shared check before a storing transaction, each signed-out close is
-// stored; a check that a transaction spends when it opens stores each of them but the issue patch
-// that reads its checks one time.
-func TestACloseWhoseSignInEndsWhileItsChecksAreReadClosesNothing(t *testing.T) {
-	t.Parallel()
-	patched := func(issue string) string { return "/api/v1/issues/" + issue }
-	for _, row := range []struct {
-		name, method, field string
-		path                func(issue string) string
-		changed, signOut    bool
-	}{
-		{name: "a state write with a live sign-in", method: http.MethodPut, field: "state", path: apitest.IssueStatePath},
-		{name: "a state write after sign-out", method: http.MethodPut, field: "state", path: apitest.IssueStatePath, signOut: true},
-		{name: "an issue patch after sign-out", method: http.MethodPatch, field: "status", path: patched, signOut: true},
-		{name: "a state write whose checks change with a live sign-in", method: http.MethodPut, field: "state", path: apitest.IssueStatePath, changed: true},
-		{name: "a state write whose checks change after sign-out", method: http.MethodPut, field: "state", path: apitest.IssueStatePath, changed: true, signOut: true},
-		{name: "an issue patch whose checks change with a live sign-in", method: http.MethodPatch, field: "status", path: patched, changed: true},
-		{name: "an issue patch whose checks change after sign-out", method: http.MethodPatch, field: "status", path: patched, changed: true, signOut: true},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewCloseRig(t, "LATE")
-			rig.ApproveVerification(t, apitest.CheckStatesBlock("k1", apitest.CiCheckOrdinary, "The command exits successfully."))
-			rig.ProtectedMerge(t, 70)
-			rig.Record(t, "k1", "pass", apitest.HeadCommit)
-			pair := testserver.NewCheckPairOn(t, rig.Database, rig.Database, 0)
-			api.ServerDepsForTest(pair.B.Served).GitHub = api.ServerDepsForTest(rig.Served).GitHub
-			reads, release := make(chan struct{}, 8), make(chan struct{}, 8)
-			defer close(release)
-			(*api.ServerResultsPrefetchedForTest(pair.B.Served)) = func() {
-				reads <- struct{}{}
-				<-release
-			}
-			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, row.method, row.path(rig.Issue), map[string]any{row.field: "done"}, "")
-				request.Header = pair.Cookie.Clone()
-				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(contracts.IdempotencyKeyHeader, "a-late-close")
-				return request
-			}
-			keys := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`)
-			answer := apitest.StartResultRequest(pair.B.Handler, write())
-			testwait.Receive(t, "the close's checks to be read", reads)
-			if row.changed {
-				rig.Record(t, "k1", "pass", apitest.HeadCommit)
-				release <- struct{}{}
-				testwait.Receive(t, "the changed checks to be read again", reads)
-			}
-			if row.signOut {
-				pair.A.SignOut(t)
-			}
-			pair.B.Clock.Advance(apitest.RevokedWithin)
-			release <- struct{}{}
-			response := testwait.Receive(t, "the close after its checks were read", answer)
-			if len(reads) != 0 {
-				t.Errorf("the close read its checks %d more times, want none", len(reads))
-			}
-			status, closed := rig.Status(t), rig.Events(t, "issue.closed")
-			if !row.signOut {
-				if response.Code != http.StatusOK || status != "done" || closed != 1 {
-					t.Errorf("the live sign-in's close: %d %s, status %s and %d issue.closed events, want 200, done and one", response.Code, response.Body, status, closed)
-				}
-				return
-			}
-			requireAnsweredAsANewRequest(t, response, apitest.ServedBy(pair.B.Handler, write()), http.StatusUnauthorized, "NO_IDENTITY")
-			if status == "done" || closed != 0 {
-				t.Errorf("the signed-out close left status %s and %d issue.closed events, want the issue open and none", status, closed)
-			}
-			if after := apitest.CountRows(t, rig.Database, `select count(*) from request_keys`); after != keys {
-				t.Errorf("the refused close left %d keys, want none", after-keys)
-			}
-		})
-	}
-}
-
-type countedWriteIdentity struct {
-	identity.Identity
-	reads atomic.Int64
-}
-
-func (i *countedWriteIdentity) Login(r *http.Request) (string, error) {
-	i.reads.Add(1)
-	return i.Identity.Login(r)
-}
-
-func newCountedWriteServer(pair *testserver.CheckPair) (*api.ServerForTest, *clocktest.Fake, *countedWriteIdentity) {
-	served := testserver.DirectServer((*api.ServerDepsForTest(pair.B.Served)))
-	fake := clocktest.New(time.Now())
-	api.ServerDepsForTest(served).Clock = fake
-	counted := &countedWriteIdentity{Identity: api.ServerDepsForTest(served).Identity}
-	api.ServerDepsForTest(served).Identity = counted
-	return served, fake, counted
-}
-
-// TestTheFirstStoringTransactionUsesTheLastCredentialResolution catches an unconditional
-// pre-write resolve, a request-start timestamp, a resolve while a transaction is open, and a
-// resolve after one has committed.
-func TestTheFirstStoringTransactionUsesTheLastCredentialResolution(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name       string
-		bodyAge    time.Duration
-		beforeOpen time.Duration
-		wantReads  int64
-	}{
-		{name: "fast", wantReads: 1},
-		{name: "exactly one second", beforeOpen: time.Second, wantReads: 1},
-		{name: "stale", beforeOpen: time.Second + time.Nanosecond, wantReads: 2},
-		{name: "fresh late-body answer", bodyAge: 3 * time.Second, beforeOpen: time.Second / 2, wantReads: 2},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			pair := testserver.NewCheckPair(t, 0)
-			pair.CreateSpec(t)
-			served, fake, counted := newCountedWriteServer(pair)
-			request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/TEST-1/comments", strings.NewReader(`{"body":"Store after admission."}`))
-			request.Header = pair.Cookie.Clone()
-			handler := api.ServerTrackWriteCredentialForTest(served, func(w http.ResponseWriter, r *http.Request) {
-				r = api.ServerWithResolvedCallerForTest(served, r)
-				write := api.ServerWithWriteCredentialCheckForTest(served, func(w http.ResponseWriter, r *http.Request) {
-					fake.Advance(row.beforeOpen)
-					var statements atomic.Int64
-					ctx := context.WithValue(poolguard.WithTransactionTracking(r.Context()), apitest.StatementCounterHookKey{}, func(pgx.TraceQueryStartData) {
-						statements.Add(1)
-					})
-					arms := fake.Arms()
-					tx, err := api.ServerBeginForTest(served, ctx)
-					if err != nil {
-						t.Fatalf("begin the first storing transaction: %v", err)
-					}
-					defer tx.Rollback(ctx)
-					fake.Advance(api.SignInCommitAgeForTest - row.beforeOpen)
-					if err := tx.QueryRow(ctx, `select 1`).Scan(new(int)); err != nil {
-						t.Fatalf("use the admitted transaction: %v", err)
-					}
-					if nested, err := api.ServerBeginForTest(served, ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
-						if nested != nil {
-							_ = nested.Rollback(ctx)
-						}
-						t.Errorf("a second transaction inside the open one answered %v, want the pool's refusal", err)
-					}
-					if err := tx.Commit(ctx); err != nil {
-						t.Fatalf("commit the first storing transaction: %v", err)
-					}
-					if row.wantReads == 1 && (statements.Load() != 3 || fake.Arms() != arms) {
-						t.Errorf("the fast write sent %d statements and armed %d timers, want BEGIN, its own read and COMMIT, and no timer", statements.Load(), fake.Arms()-arms)
-					}
-					later, err := api.ServerBeginForTest(served, ctx)
-					if err != nil {
-						t.Fatalf("begin later work admitted by the first write: %v", err)
-					}
-					defer later.Rollback(ctx)
-					core.WriteJSON(w, http.StatusOK, true)
-				})
-				ask := api.ServerLateBodyAskForTest(served, r)
-				fake.Advance(row.bodyAge)
-				if err := ask(); err != nil {
-					t.Fatalf("resolve the late body: %v", err)
-				}
-				write(w, r)
-			})
-			if response := apitest.ServedBy(handler, request); response.Code != http.StatusOK {
-				t.Fatalf("the storing transaction: %d %s", response.Code, response.Body)
-			}
-			if got := counted.reads.Load(); got != row.wantReads {
-				t.Errorf("resolved the credential %d times, want %d", got, row.wantReads)
-			}
-		})
-	}
-}
-
-// TestACapabilityCheckResolvesAnOldCredentialOnce sends a comment beside the check, each through its
-// own route, with the credential's one second spent before its handler runs. A shared write check that
-// also ran before a read-only transaction resolves the capability check's caller a second time.
-func TestACapabilityCheckResolvesAnOldCredentialOnce(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name, route, target string
-		body                map[string]any
-		status              int
-		wantReads           int64
-	}{
-		{name: "a capability check", route: "POST " + apitest.CapabilityChecksPath, target: apitest.CapabilityChecksPath, status: http.StatusOK, wantReads: 1,
-			body: map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": "TEST-1"}, "policy": map[string]any{"title": "Renamed after the wait"}}},
-		{name: "a comment", route: "POST /api/v2/issues/{key}/comments", target: "/api/v2/issues/TEST-1/comments", status: http.StatusCreated, wantReads: 2,
-			body: map[string]any{"body": "Stored after the wait."}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pair := testserver.NewCheckPair(t, 0)
-			pair.CreateSpec(t)
-			served, fake, counted := newCountedWriteServer(pair)
-			routes := api.ServerRoutesForTest(served)
-			at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool { return route.Method+" "+route.Pattern == row.route })
-			if at < 0 {
-				t.Fatalf("the table holds no route %s", row.route)
-			}
-			route := routes[at]
-			own := route.Handler
-			route.Handler = func(w http.ResponseWriter, r *http.Request) {
-				fake.Advance(time.Second + time.Nanosecond)
-				own(w, r)
-			}
-			mux := http.NewServeMux()
-			mux.Handle(row.route, api.ServerRouteHandlerForTest(served, route))
-			request := apitest.NewDispatchRequest(t, http.MethodPost, row.target, row.body, "")
-			request.Header = pair.Cookie.Clone()
-			request.Header.Set("Content-Type", "application/json")
-			if response := apitest.ServedBy(mux, request); response.Code != row.status {
-				t.Fatalf("answered %d %s, want %d", response.Code, response.Body, row.status)
-			}
-			if got := counted.reads.Load(); got != row.wantReads {
-				t.Errorf("resolved the credential %d times, want %d", got, row.wantReads)
-			}
-		})
-	}
-}
-
-// TestAWriteThatStoresNothingLeavesItsCredentialCheckDue catches a check spent by a transaction
-// that rolled back, never opened, or whose commit failed: the credential can end before the retry.
-func TestAWriteThatStoresNothingLeavesItsCredentialCheckDue(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		attempt func(*testing.T, context.Context, *api.ServerForTest)
-	}{
-		{name: "a rollback", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
-			tx, err := api.ServerBeginForTest(served, ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			if err := tx.Rollback(ctx); err != nil {
-				t.Fatalf("roll back: %v", err)
-			}
-		}},
-		{name: "a begin that fails", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
-			ended, cancel := context.WithCancel(ctx)
-			cancel()
-			if tx, err := api.ServerBeginForTest(served, ended); !errors.Is(err, context.Canceled) {
-				if tx != nil {
-					_ = tx.Rollback(ctx)
-				}
-				t.Fatalf("begin under an ended context answered %v, want its cancellation", err)
-			}
-		}},
-		{name: "a commit that fails", attempt: func(t *testing.T, ctx context.Context, served *api.ServerForTest) {
-			tx, err := api.ServerBeginForTest(served, ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			if _, err := tx.Exec(ctx, `select 1 / 0`); err == nil {
-				t.Fatal("the statement that fails the transaction succeeded")
-			}
-			if err := tx.Commit(ctx); !errors.Is(err, pgx.ErrTxCommitRollback) {
-				t.Fatalf("commit the failed transaction answered %v, want %v", err, pgx.ErrTxCommitRollback)
-			}
-		}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			pair := testserver.NewCheckPair(t, 0)
-			served, fake, counted := newCountedWriteServer(pair)
-			request := httptest.NewRequest(http.MethodPost, "/", nil)
-			request.Header = pair.Cookie.Clone()
-			handler := api.ServerTrackWriteCredentialForTest(served, func(w http.ResponseWriter, r *http.Request) {
-				api.ServerWithWriteCredentialCheckForTest(served, func(w http.ResponseWriter, r *http.Request) {
-					row.attempt(t, r.Context(), served)
-					if got := counted.reads.Load(); got != 1 {
-						t.Fatalf("the fresh credential was resolved %d times by the first attempt, want once", got)
-					}
-					fake.Advance(apitest.RevokedWithin)
-					retry, err := api.ServerBeginForTest(served, r.Context())
-					if err != nil {
-						t.Fatalf("begin the retry: %v", err)
-					}
-					defer retry.Rollback(r.Context())
-					core.WriteJSON(w, http.StatusOK, true)
-				})(w, api.ServerWithResolvedCallerForTest(served, r))
-			})
-			if response := apitest.ServedBy(handler, request); response.Code != http.StatusOK {
-				t.Fatalf("the retried write: %d %s", response.Code, response.Body)
-			}
-			if got := counted.reads.Load(); got != 2 {
-				t.Errorf("resolved the credential %d times, want 2: the retry's was %s old", got, apitest.RevokedWithin)
-			}
-		})
-	}
-}
-
-// TestAStoringTransactionWhoseBrokerIsUnavailableIsAnOutage catches treating an
-// unavailable broker as revocation, or starting the transaction before the check.
-//
-// An outage ends no credential, so its late refusal still names the caller, with the cache policy
-// that goes with the name, where the next request resolves nobody to name.
-func TestAStoringTransactionWhoseBrokerIsUnavailableIsAnOutage(t *testing.T) {
-	t.Parallel()
-	const token = "a-token-before-its-write"
-	fake := clocktest.New(time.Now())
-	transport := &lateBroker{clock: fake}
-	claim := apitest.NewHeldStatement(t, "insert into request_keys")
-	claim.When = func(context.Context, *pgx.Conn) bool { return false }
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake, Tracer: claim}, func(options *ciphertoken.Options) {
-		options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
-	})
-	caller := testserver.NewBrokerCaller(t)
-	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
-	issue := testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Before the transaction").Issue
-	write := func() *http.Request {
-		request := caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "Not stored."})
-		request.Header.Set(contracts.IdempotencyKeyHeader, "broker-unavailable-before-write")
-		return request
-	}
-	before := apitest.CountRows(t, rig.Database, `select count(*) from comments`)
-	var reached bool
-	claim.When = func(context.Context, *pgx.Conn) bool {
-		reached = true
-		transport.down = true
-		fake.StepWall(apitest.RevokedWithin)
-		return false
-	}
-	response := rig.Serve(write())
-	if !reached {
-		t.Fatal("the request did not claim its key before its storing transaction")
-	}
-	if after := apitest.CountRows(t, rig.Database, `select count(*) from comments`); after != before {
-		t.Errorf("the unavailable broker's request stored %d comments, want none", after-before)
-	}
-	requireAnsweredAsANewRequest(t, response, rig.Serve(write()), http.StatusServiceUnavailable, "BROKER_UNAVAILABLE")
-	if response.Header().Get("Dispatch-Caller") == "" {
-		t.Error("the outage's refusal names no caller, want the caller whose credential still lives")
-	}
-}
-
-// TestTheSharedWriteCheckAdmitsBothDeliveryWriters catches bypassing either
-// delivery entry point: a refusal must precede every storing statement, or undo the settings' own.
-func TestTheSharedWriteCheckAdmitsBothDeliveryWriters(t *testing.T) {
-	t.Parallel()
-	pair := testserver.NewCheckPair(t, 0)
-	refused := errors.New("refused before storage")
-	ctx := store.WithBeforeWrite(t.Context(), func(context.Context) (func(), error) { return nil, refused })
-	if _, err := delivery.PutSettings(ctx, pair.Database.Pool, delivery.DeliverySettings{}, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
-		t.Errorf("delivery settings answered %v, want the common check's refusal", err)
-	}
-	atCommit := store.WithBeforeWriteCommit(t.Context(), func(context.Context, pgx.Tx) error { return refused })
-	storable := delivery.DeliverySettings{ProductionJobNames: []string{"release"}}
-	if _, err := delivery.PutSettings(atCommit, pair.Database.Pool, storable, model.Actor{Kind: "system", ID: "test"}); !errors.Is(err, refused) {
-		t.Errorf("delivery settings answered %v at their commit, want the common check's refusal", err)
-	}
-	if stored := apitest.CountRows(t, pair.Database, `select count(*) from delivery_settings`); stored != 0 {
-		t.Errorf("the refused delivery settings are stored %d times, want none", stored)
-	}
-	if _, _, err := delivery.RecordDeploy(ctx, pair.Database.Pool, api.ServerDepsForTest(pair.B.Served).Events, model.Deploy{}); !errors.Is(err, refused) {
-		t.Errorf("deploy recording answered %v, want the common check's refusal", err)
-	}
-}
-
-// TestTheSharedWriteCheckLeavesIndependentWorkAlone covers work without a request,
-// an approved command change, detached work, and work after a request has ended.
-func TestTheSharedWriteCheckLeavesIndependentWorkAlone(t *testing.T) {
-	t.Parallel()
-	pair := testserver.NewCheckPair(t, 0)
-	served, fake, counted := newCountedWriteServer(pair)
-	open := func(w http.ResponseWriter, r *http.Request) {
-		t.Helper()
-		tx, err := api.ServerBeginForTest(served, r.Context())
-		if err != nil {
-			t.Fatalf("begin independent work: %v", err)
-		}
-		defer tx.Rollback(r.Context())
-		if err := tx.QueryRow(r.Context(), `select 1`).Scan(new(int)); err != nil {
-			t.Fatalf("use independent work: %v", err)
-		}
-		core.WriteJSON(w, http.StatusOK, true)
-	}
-	request := httptest.NewRequest(http.MethodPost, "/", nil)
-	if response := apitest.ServedBy(api.ServerWithWriteCredentialCheckForTest(served, open), request); response.Code != http.StatusOK {
-		t.Fatalf("work without a request credential: %d %s", response.Code, response.Body)
-	}
-	for _, independent := range []struct {
-		name   string
-		before bool
-		ctx    func(context.Context) context.Context
-	}{
-		{name: "approved command change", before: true, ctx: func(ctx context.Context) context.Context {
-			ctx = store.WithBeforeWrite(ctx, func(context.Context) (func(), error) { return nil, errors.New("the outer request's check") })
-			return context.WithValue(ctx, core.GoingMutationKeyForTest{}, &core.GoingRouteMutationForTest{})
-		}},
-		{name: "detached work", ctx: core.DetachedFromForTest},
-	} {
-		t.Run(independent.name, func(t *testing.T) {
-			handler := api.ServerTrackWriteCredentialForTest(served, func(w http.ResponseWriter, r *http.Request) {
-				fake.Advance(apitest.RevokedWithin)
-				if independent.before {
-					api.ServerWithWriteCredentialCheckForTest(served, open)(w, r.WithContext(independent.ctx(r.Context())))
-					return
-				}
-				api.ServerWithWriteCredentialCheckForTest(served, func(w http.ResponseWriter, r *http.Request) {
-					open(w, r.WithContext(independent.ctx(r.Context())))
-				})(w, r)
-			})
-			if response := apitest.ServedBy(handler, request); response.Code != http.StatusOK {
-				t.Fatalf("independent work: %d %s", response.Code, response.Body)
-			}
-		})
-	}
-	var ended context.Context
-	handler := api.ServerTrackWriteCredentialForTest(served, api.ServerWithWriteCredentialCheckForTest(served, func(w http.ResponseWriter, r *http.Request) {
-		ended = r.Context()
-		core.WriteJSON(w, http.StatusOK, true)
-	}))
-	apitest.ServedBy(handler, request)
-	fake.Advance(apitest.RevokedWithin)
-	open(httptest.NewRecorder(), request.WithContext(ended))
-	if got := counted.reads.Load(); got != 0 {
-		t.Errorf("independent work resolved a request credential %d times, want none", got)
-	}
 }

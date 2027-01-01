@@ -6,7 +6,7 @@ import (
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var ConversationVisibilityForTest = conversationVisibility
+var ConversationViewerForTest = conversationViewer
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 

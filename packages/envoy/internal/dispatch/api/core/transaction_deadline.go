@@ -3,7 +3,10 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -31,8 +34,42 @@ var (
 	CommitPastBoundRefusal      = apicode.Refusal{Condition: apicode.CommitPastBound, Code: apicode.TransactionOutcomeUnknown}
 )
 
+// TransactionBound is ServerTransactionBound for the transaction of one write. A write that waits for
+// its turn opens more than one transaction, and each has the whole bound from its start.
+type TransactionBound struct {
+	ends   time.Time
+	passed bool
+}
+
+type turnBoundKey struct{}
+
+// WithTransactionBound marks ctx as a write's whose transactions have a bound, which BeginInTurn sets.
+func WithTransactionBound(ctx context.Context) (context.Context, *TransactionBound) {
+	bound := &TransactionBound{}
+	return context.WithValue(ctx, turnBoundKey{}, bound), bound
+}
+
+// Within gives ctx the end of the write's last transaction as its deadline.
+func (b *TransactionBound) Within(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithDeadlineCause(ctx, b.ends, ErrTransactionPastBound)
+}
+
+func (b *TransactionBound) start(ctx context.Context, tx pgx.Tx) (context.Context, func(), error) {
+	b.ends = time.Now().Add(ServerTransactionBound)
+	bounded, cancel := b.Within(ctx)
+	release := func() {
+		b.passed = errors.Is(context.Cause(bounded), ErrTransactionPastBound)
+		cancel()
+	}
+	if err := setTransactionLimits(bounded, tx, ServerTransactionBound); err != nil {
+		release()
+		return nil, nil, fmt.Errorf("set the transaction's bound: %w", err)
+	}
+	return bounded, release, nil
+}
+
 func underTransactionBound(ctx context.Context) bool {
-	return ctx.Value(TransactionBoundKey{}) != nil
+	return ctx.Value(TransactionBoundKey{}) != nil || ctx.Value(turnBoundKey{}) != nil
 }
 
 func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
@@ -40,6 +77,12 @@ func limitToTransactionBound(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return store.LimitTransactionToDeadline(ctx, tx)
+}
+
+func setTransactionLimits(ctx context.Context, tx pgx.Tx, left time.Duration) error {
+	limit := strconv.FormatInt(int64((left+time.Millisecond-1)/time.Millisecond), 10) + "ms"
+	_, err := tx.Exec(ctx, store.LimitTransactionToDeadlineQuery, limit)
+	return err
 }
 
 type Committer interface {
@@ -78,7 +121,8 @@ func MarkCommitUnknown(err error) error {
 }
 
 func EndedAtBound(ctx context.Context, err error) bool {
-	return errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), ErrTransactionPastBound)
+	return errors.Is(err, context.DeadlineExceeded) &&
+		(errors.Is(context.Cause(ctx), ErrTransactionPastBound) || errors.Is(err, ErrTransactionPastBound))
 }
 
 func stoppedBeforeCommit(ctx context.Context, err error) bool {

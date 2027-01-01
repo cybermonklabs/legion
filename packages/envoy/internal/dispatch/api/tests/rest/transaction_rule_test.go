@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -147,7 +148,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("hold the issue's owner lock: %v", err)
 			}
 
-			proxy := apitest.NewPostgresProxy(t, deps)
+			proxy := apitest.NewPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			started, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
 				return write.send(t, callHandler, document.ID)
@@ -208,7 +209,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 				t.Fatalf("hold the issue's owner lock: %v", err)
 			}
 
-			proxy := apitest.NewPostgresProxy(t, deps)
+			proxy := apitest.NewPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			proxy.KeepBackend(callPID)
 			_, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
@@ -220,10 +221,9 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			}
 			begun := transactionStart(t, database, callPID)
 			by := begun.Add(limit)
-			late := time.NewTimer(time.Until(begun.Add(lateLockWaitStart)))
-			defer late.Stop()
+			testwait.Span(t, time.Until(begun.Add(lateLockWaitStart)), "the second lock wait starts late in the transaction's bound, which PostgreSQL counts in real time")
 			select {
-			case <-late.C:
+			default:
 			case response := <-answered:
 				t.Fatalf("%s answered while the issue's owner lock was held, before %s of its bound: status=%d body=%s",
 					write.name, lateLockWaitStart, response.Code, response.Body.String())
@@ -256,7 +256,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 			handler, database, deps, issueKey, document := transactionRuleFixture(t, write.markWrite, write.restore, "A write whose commit answer is lost")
 			before := readTransactionRuleRows(t, database, issueKey, document.ID)
 
-			proxy := apitest.NewPostgresProxy(t, deps)
+			proxy := apitest.NewPostgresProxy(t, deps.Store)
 			callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 			proxy.DropNextCommitAnswerOf(callPID)
 			_, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
@@ -329,7 +329,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
 
-	proxy := apitest.NewPostgresProxy(t, deps)
+	proxy := apitest.NewPostgresProxy(t, deps.Store)
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy)
 	proxy.DropAnswersFromStatementOf(callPID, "update request_keys set committed_at")
 	_, answered := startTransactionRuleCall(func() *httptest.ResponseRecorder {
@@ -363,7 +363,7 @@ func TestAKeyedDeleteStoppedInItsCommitStepAnswersTransactionTimeout(t *testing.
 }
 
 // The delete's last statement evicts another from a statement cache of one, so the store closes that
-// one's preparation just before the COMMIT (store.Commit). The proxy drops everything Postgres sends
+// one's preparation just before the COMMIT. The proxy drops everything Postgres sends
 // after that close, so the bound ends the transaction while the close waits, and the COMMIT is never
 // sent: 503 TRANSACTION_TIMEOUT at the bound, and nothing written.
 func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *testing.T) {
@@ -374,7 +374,7 @@ func TestADeleteStoppedInTheCloseBeforeItsCommitAnswersTransactionTimeout(t *tes
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Draft notes")
 	before := readTransactionRuleRows(t, database, issue.Key, document.ID)
 
-	proxy := apitest.NewPostgresProxy(t, deps)
+	proxy := apitest.NewPostgresProxy(t, deps.Store)
 	callHandler, callPID := proxiedConnectionHandler(t, deps, proxy, func(config *pgxpool.Config) {
 		config.ConnConfig.StatementCacheCapacity = 1
 		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, closeBeforeCommit{proxy})
@@ -638,6 +638,81 @@ func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {
 	defer cancel()
 	if err := core.LimitToTransactionBoundForTest(context.WithoutCancel(bounded), nil); err != nil {
 		t.Fatalf("limits under a context with the bound's mark and no deadline: %v, want none set", err)
+	}
+}
+
+func TestATransactionBegunUnderABoundHasPostgresLimits(t *testing.T) {
+	t.Parallel()
+	server := &core.Server{Deps: core.Deps{Store: storetest.Open(t)}}
+	bounded, cancel := core.BoundedTransaction(testwait.Context(t))
+	defer cancel()
+	tx, err := server.Begin(bounded)
+	if err != nil {
+		t.Fatalf("begin under the bound: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	for _, setting := range []string{"transaction_timeout", "statement_timeout", "lock_timeout"} {
+		var limited bool
+		if err := tx.QueryRow(bounded, `select current_setting($1)::interval between interval '1 ms' and $2::bigint * interval '1 ms'`,
+			setting, core.ServerTransactionBoundForTest.Milliseconds()).Scan(&limited); err != nil {
+			t.Fatalf("read %s: %v", setting, err)
+		}
+		if !limited {
+			t.Errorf("the transaction has no %s within its bound of %s", setting, core.ServerTransactionBoundForTest)
+		}
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+func TestTheBoundOfAWriteCountsItsTransactionAndNotItsWait(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	server := &core.Server{Deps: core.Deps{Store: storetest.Open(t)}}
+	lock := func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner("BOUND-1"))
+	}
+	first, err := server.BeginInTurn(ctx, lock)
+	if err != nil {
+		t.Fatalf("open the write that the other one waits for: %v", err)
+	}
+	defer func() { _ = first.Rollback(context.Background()) }()
+	marked, bound := core.WithTransactionBound(ctx)
+	var limits []string
+	type opened struct {
+		tx  pgx.Tx
+		err error
+	}
+	answered := make(chan opened, 1)
+	go func() {
+		tx, err := server.BeginInTurn(marked, func(ctx context.Context, tx pgx.Tx) error {
+			var limit string
+			if err := tx.QueryRow(ctx, `show transaction_timeout`).Scan(&limit); err != nil {
+				return err
+			}
+			limits = append(limits, limit)
+			return lock(ctx, tx)
+		})
+		answered <- opened{tx, err}
+	}()
+	testwait.Eventually(t, "the bounded write to wait with no connection", func() bool {
+		return server.Deps.Store.Pool.WritersInMemoryForTest() == 1
+	})
+	released := time.Now()
+	if err := first.Rollback(ctx); err != nil {
+		t.Fatalf("end the write that the other one waits for: %v", err)
+	}
+	second := testwait.Receive(t, "the bounded write to get its turn", answered)
+	if second.err != nil {
+		t.Fatalf("open the bounded write: %v", second.err)
+	}
+	defer func() { _ = second.tx.Rollback(context.Background()) }()
+	within, cancel := bound.Within(ctx)
+	defer cancel()
+	if ends, _ := within.Deadline(); ends.Before(released.Add(core.ServerTransactionBoundForTest)) {
+		t.Errorf("the bounded write's transaction ends %s after the wait, want the whole bound of %s", ends.Sub(released), core.ServerTransactionBoundForTest)
+	}
+	if want := core.ServerTransactionBoundForTest.String(); len(limits) < 2 || slices.ContainsFunc(limits, func(limit string) bool { return limit != want }) {
+		t.Errorf("the transactions of the bounded write have the transaction_timeout %v, want %s in each of the two or more", limits, want)
 	}
 }
 

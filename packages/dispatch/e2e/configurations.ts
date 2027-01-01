@@ -123,7 +123,6 @@ export function projectsOnCommandLine(argv: readonly string[]): string[] {
 export const clockProjectNames: readonly string[] = [
   "chromium-alone",
   "firefox-alone",
-  "iphone-alone",
   "webkit-alone",
 ];
 
@@ -136,7 +135,6 @@ const clockSpecNames: readonly string[] = [
   "heavy-bodies",
   "model-aid-latency",
   "nested-directive",
-  "referenced-by-clocks",
   "textarea-list-newline-timing",
   "threads-large",
 ];

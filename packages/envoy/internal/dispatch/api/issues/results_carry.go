@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -12,12 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const resultCarryDescription = "Record a pass carried from an earlier commit. Send check, commit, carried_from, reason (one nonblank line of at most 300 characters), and optionally actor and screenshots. Other members and malformed carries are 400 RESULT_INPUT. " +
 	"Both distinct commits must be heads or former heads of the same open or merged pull request of the issue (409 CARRY_SOURCE_NOT_IN_PULL_REQUEST). " +
-	"The earlier commit must have a standing pass at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
+	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
+	"The session whose accepted report delivered the earlier commit to its pull request does not carry its pass (409 CARRY_BY_IMPLEMENTER): an implementer does not authorize reuse for its own merge. " +
 	"Unlike a fresh result, a carry uses only Dispatch's stored pull request and result records, not GitHub, and copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
@@ -61,10 +64,13 @@ func carryResultRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.CarrySourceWithoutStandingPass, Code: apicode.CarrySourceHasNoPass},
 		{Condition: apicode.CarryCommitsNotOnSamePullRequest, Code: apicode.CarrySourceNotInPullRequest},
 		{Condition: apicode.CarryOfLiveCheck, Code: apicode.CheckCannotBeCarried},
+		{Condition: apicode.CarryByItsImplementer, Code: apicode.CarryByImplementer},
 	}...), more...)
 }
 
-func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check ResolvedCheck, input *core.ResultWrite) (*string, error) {
+// PrepareResultCarry checks a carry recorded on issueKey by actor and fills the copied fields of
+// input from the earlier commit's standing pass.
+func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, input *core.ResultWrite) (*string, error) {
 	if docs.CarriesCICheck(check.Attributes) {
 		return nil, core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, input.Commit)
 	}
@@ -110,10 +116,20 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 	if err := words.Annotate(ctx, q, &atSource); err != nil {
 		return nil, err
 	}
-	state := core.SubjectState(atSource, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(atSource), nil)
+	judge := func(at displaymodel.CheckBlock) model.PassStandsSubject {
+		return core.SubjectState(at, model.CheckBasis{Commit: from}, repo, false, core.PassAndFailCommits(at), nil)
+	}
+	state := judge(atSource)
+	if seen := core.SeenResults(ctx, atSource.Results); state.Answer == model.PassStandsYes && len(seen) < len(atSource.Results) {
+		atSource.Results = seen
+		state = judge(atSource)
+	}
 	if state.Answer != model.PassStandsYes {
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
+	}
+	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, from, core.SessionOf(actor)); err != nil {
+		return nil, err
 	}
 	var source *displaymodel.CheckResult
 	if len(state.Results) > 0 {
@@ -137,4 +153,34 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, check R
 		return &repo, nil
 	}
 	return nil, nil
+}
+
+// refuseCarryByItsImplementer refuses a carry from from when the carrying session filed the accepted
+// report that delivered from to a pull request: the report of an attempt of a task that produces
+// the work (an implementer or a joiner) in the task workflow of one of issues, at from, on a pull
+// request (the one the report names, or else the one its launch was placed on). The implementer of
+// the work does not authorize reuse of a pass for its own merge. The session comes from Dispatch's
+// stored launch of that report, never from the call. A checker's report at the same commit
+// delivered nothing, so its session carries.
+func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, from, session string) error {
+	if session == "" {
+		return nil
+	}
+	for _, issue := range slices.Compact(slices.Sorted(slices.Values(issues))) {
+		w, err := workflowstore.ReadTaskWorkflow(ctx, q, issue)
+		if err != nil {
+			return fmt.Errorf("read whether session %s delivered %s on %s: %w", session, from, issue, err)
+		}
+		for i := range w.Attempts {
+			a := &w.Attempts[i]
+			if a.Report == nil || !(workflowstore.PlanTask{Role: a.Definition.Role, Type: a.Definition.Type}).ProducesWork() || a.Report.Session != session ||
+				!strings.EqualFold(a.Report.Commit, from) || workflowstore.ResultPullRequest(a) == nil {
+				continue
+			}
+			return core.Errorf(apicode.CarryByImplementer,
+				"session %s filed the accepted report of attempt %s of task %s that delivered %s to its pull request, so it does not carry a pass from %s to its own merge; the tester decides, or the reviewer where there is no tester, or the merger for its merge of the base",
+				session, a.ID, a.TaskKey, from, from)
+		}
+	}
+	return nil
 }

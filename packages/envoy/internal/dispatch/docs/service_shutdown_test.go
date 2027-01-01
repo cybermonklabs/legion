@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -150,15 +152,4 @@ func TestAFailedRoomsEvictionAfterTheStopStillRunsAndReleasesItsReaders(t *testi
 	if service.roomFailed("failed") {
 		t.Fatal("the failed room's eviction ended and left the room failed")
 	}
-}
-
-type doneAsked struct {
-	context.Context
-	asked chan struct{}
-	once  sync.Once
-}
-
-func (c *doneAsked) Done() <-chan struct{} {
-	c.once.Do(func() { close(c.asked) })
-	return c.Context.Done()
 }

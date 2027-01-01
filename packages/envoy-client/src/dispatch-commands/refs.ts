@@ -88,6 +88,12 @@ function itemBlockOf(value: string): ItemBlockRef | undefined {
     ? undefined
     : { ...ref, item: ref.item, block: ref.block };
 }
+
+export function commentRefOf(value: string): ParsedDispatchRef | undefined {
+  const ref = parseDispatchRef(value);
+  return ref !== null && (ref.item?.kind ?? ref.kind) === "comment" ? ref : undefined;
+}
+
 export function refTarget(ref: ParsedDispatchRef, kind: "ask" | "comment", id: string): string {
   const ownerRef =
     ref.owner.kind === "issue"
@@ -133,6 +139,17 @@ export function replyBlockProblem(
     return `${field} ${value} names revision ${ref.pin} of the block, but a reply answers the block whatever its text becomes: drop @v${ref.pin}`;
   }
   return undefined;
+}
+
+export function replyToProblem(value: string): string | undefined {
+  if (/^dispatch:\/\/[^#]*#b-/.test(value)) return replyBlockProblem("reply_to", "comment", value);
+  if (!value.startsWith("dispatch://") || commentRefOf(value) !== undefined) return undefined;
+  return (
+    itemRefProblem(value) ??
+    "reply_to must be a comment id (a whole uuid, or a unique start of at least 8 hex characters), " +
+      "a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id> reference, " +
+      "or a block of one (#b-<block id>); reply_to_ask replies under an ask"
+  );
 }
 
 export function refOwnerName(ref: ParsedDispatchRef): string {
@@ -197,9 +214,18 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
 ): Promise<string> {
   const fullID = normalizeUUID(id);
   if (fullID !== undefined) return fullID;
-  if (!isIdPrefix(id)) {
+  const digits = id.replaceAll("-", "");
+  if (!isIdPrefix(id) || digits.length < 8) {
     throw new ToolInputError(tool, [
       `${kind} id ${id} must be a full uuid or a prefix of at least 8 hex characters`,
+    ]);
+  }
+  const hyphenated = digits
+    .replace(/^(.{8})(.{0,4})(.{0,4})(.{0,4})/, "$1-$2-$3-$4-")
+    .replace(/-+$/, "");
+  if (!`${hyphenated}-`.startsWith(id)) {
+    throw new ToolInputError(tool, [
+      `${kind} id ${id} must have the hyphens of a uuid in their places: write ${hyphenated}`,
     ]);
   }
   const prefix = id.toLowerCase();
@@ -237,12 +263,13 @@ export function itemReplyTo(
 ): (ReplyTarget & { readonly ref?: ParsedDispatchRef }) | undefined {
   const replyTo = optionalString(args, field);
   if (replyTo === undefined) return undefined;
-  const ref = parseDispatchRef(replyTo);
-  if (ref?.item !== undefined && ref.block !== undefined) {
+  const ref =
+    field === "reply_to" ? commentRefOf(replyTo) : (parseDispatchRef(replyTo) ?? undefined);
+  if (ref === undefined) return { id: replyTo };
+  if (ref.item !== undefined && ref.block !== undefined) {
     return { id: ref.item.id, block: ref.block, ref };
   }
-  if (ref !== null) return { id: ref.id, ref };
-  return { id: replyTo };
+  return { id: ref.id, ref };
 }
 export function innerRefProblem(
   tool: string,

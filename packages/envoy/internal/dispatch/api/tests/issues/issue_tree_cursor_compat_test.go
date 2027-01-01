@@ -53,7 +53,7 @@ func requirePrecursorCursorShape(t *testing.T, token *string) map[string]any {
 	fields := precursorCursorFields(t, *token)
 	for _, name := range []string{"BranchDigest", "SourceArtifact"} {
 		if value, present := fields[name]; present {
-			t.Errorf("reader-only encoder minted %s=%v", name, value)
+			t.Errorf("a cursor within the bound carries the compact field %s=%v", name, value)
 		}
 	}
 	for _, name := range []string{"Issue", "Branch", "Kind", "Reader", "Source", "Before"} {
@@ -62,6 +62,30 @@ func requirePrecursorCursorShape(t *testing.T, token *string) map[string]any {
 		}
 	}
 	return fields
+}
+
+func requireDocumentCursor(t *testing.T, token *string, ref string) map[string]any {
+	t.Helper()
+	if token == nil {
+		t.Fatal("the page has no continuation cursor")
+	}
+	fields := precursorCursorFields(t, *token)
+	whole := maps.Clone(fields)
+	whole["Branch"] = ref
+	delete(whole, "BranchDigest")
+	if len(precursorCursorToken(t, whole)) <= 4096 {
+		requirePrecursorCursorShape(t, token)
+		if fields["Branch"] != ref {
+			t.Fatalf("document cursor branch=%v, want its whole reference", fields["Branch"])
+		}
+		return whole
+	}
+	digest := sha256.Sum256([]byte(ref))
+	if fields["Branch"] != "" || fields["BranchDigest"] != hex.EncodeToString(digest[:]) || len(*token) > 4096 {
+		t.Fatalf("document cursor of %d bytes has branch=%v digest=%v, want at most 4096 bytes and its reference's digest alone",
+			len(*token), fields["Branch"], fields["BranchDigest"])
+	}
+	return whole
 }
 
 func precursorTreeRequest(t *testing.T, handler http.Handler, target, login string, trees bool) *httptest.ResponseRecorder {
@@ -361,9 +385,9 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 				t.Run(fmt.Sprintf("trees=%t", trees), func(t *testing.T) {
 					params := url.Values{"branch": {ref}}
 					first := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
-					fields := requirePrecursorCursorShape(t, first.Cursor)
-					if fields["Branch"] != ref || first.Remaining == nil || *first.Remaining != 1 {
-						t.Fatalf("document checkpoint branch=%v remaining=%v, want its complete reference and one remaining lens", fields["Branch"], first.Remaining)
+					fields := requireDocumentCursor(t, first.Cursor, ref)
+					if first.Remaining == nil || *first.Remaining != 1 {
+						t.Fatalf("document checkpoint remaining=%v, want one remaining lens", first.Remaining)
 					}
 					var got []string
 					for _, node := range first.Nodes {
@@ -384,15 +408,17 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 						t.Fatalf("independent compact document token has %d bytes, want at most 4096", len(token))
 					}
 					t.Run("branch-digest-progress", func(t *testing.T) {
-						params := url.Values{"branch": {ref}, "cursor": {token}}
-						last := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
-						if len(last.Nodes) != 1 || last.Nodes[0].ID != want[50] || last.Nodes[0].Kind != "lens" ||
-							last.Nodes[0].Parent == nil || last.Nodes[0].Parent.ID != ref || last.Cursor != nil || last.Remaining != nil {
-							t.Fatalf("compact document checkpoint did not return its last lens exactly once: %+v", last)
-						}
-						all := append(slices.Clone(got), last.Nodes[0].ID)
-						if !slices.Equal(all, want) {
-							t.Fatalf("document continuation IDs=%v, want %v", all, want)
+						for _, cursor := range []string{*first.Cursor, token} {
+							params := url.Values{"branch": {ref}, "cursor": {cursor}}
+							last := apitest.DecodeBody[displaymodel.IssueTreeRead](t, apitest.TreesRequest(t, handler, root+"?"+params.Encode(), trees))
+							if len(last.Nodes) != 1 || last.Nodes[0].ID != want[50] || last.Nodes[0].Kind != "lens" ||
+								last.Nodes[0].Parent == nil || last.Nodes[0].Parent.ID != ref || last.Cursor != nil || last.Remaining != nil {
+								t.Fatalf("document checkpoint %s did not return its last lens exactly once: %+v", cursor, last)
+							}
+							all := append(slices.Clone(got), last.Nodes[0].ID)
+							if !slices.Equal(all, want) {
+								t.Fatalf("document continuation IDs=%v, want %v", all, want)
+							}
 						}
 					})
 					t.Run("bindings", func(t *testing.T) {
@@ -417,6 +443,59 @@ func TestTreePrecursorReadsCompactDocumentBranch(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestTreeCheckpointAnswersAHiddenDocumentAsAnAbsentOne(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	apitest.CreateTestProject(t, handler, "TRCH")
+	issue := apitest.CreateAtCutIssue(t, handler, "TRCH", "Checkpoints and hidden documents", nil)
+	ids := map[string]string{"absent": "ffffffff-ffff-4fff-8fff-ffffffffffff"}
+	for _, name := range []string{"reserved", "retired", "deleted"} {
+		ids[name] = testserver.CreateIssueDocument(t, handler, issue, name+".md", "The "+name+" document.\n").ID
+	}
+	invoked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+		map[string]any{"on": "dispatch://" + issue, "kind": "trade-off"}, "alice")
+	apitest.RequireTaken(t, "invoke a lens on the issue", invoked, http.StatusCreated)
+	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, invoked).ID
+	apitest.SeedExec(t, database, "fill the first page with comments", `
+		insert into comments (issue_key,author,body)
+		select $1,'{"kind":"user","id":"alice"}','Comment '||n from generate_series(1,60) n`, issue)
+	apitest.ReserveForItsAuthor(t, database, "artifact", apitest.QmArtifactRefKey(t, database, ids["reserved"]))
+	apitest.RetireTestDocument(t, database, ids["retired"])
+	apitest.MarkDeleted(t, database, ids["deleted"], 1)
+
+	root := "/api/v2/issues/" + issue + "/tree"
+	for _, trees := range []bool{false, true} {
+		continued := func(login, document string) *httptest.ResponseRecorder {
+			t.Helper()
+			first := apitest.DecodeBody[displaymodel.IssueTreeRead](t, precursorTreeRequest(t, handler, root, login, trees))
+			fields := requirePrecursorCursorShape(t, first.Cursor)
+			fields["Source"], fields["SourceArtifact"] = "", ids[document]
+			params := url.Values{"cursor": {precursorCursorToken(t, fields)}}
+			return precursorTreeRequest(t, handler, root+"?"+params.Encode(), login, trees)
+		}
+		hidden, absent := continued("bob", "reserved"), continued("bob", "absent")
+		requirePrecursorRefusal(t, "a checkpoint at an absent document", absent)
+		if hidden.Code != absent.Code || hidden.Body.String() != absent.Body.String() {
+			t.Errorf("trees=%t: a checkpoint at a document reserved for its author answers %d %s, want an absent document's %d %s",
+				trees, hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+		}
+		for _, kept := range []struct{ login, document string }{{"alice", "reserved"}, {"bob", "retired"}, {"bob", "deleted"}} {
+			response := continued(kept.login, kept.document)
+			if response.Code != http.StatusOK {
+				t.Errorf("trees=%t: %s continues from the %s document with %d %s, want 200", trees, kept.login, kept.document, response.Code, response.Body.String())
+				continue
+			}
+			page := apitest.DecodeBody[displaymodel.IssueTreeRead](t, response)
+			if got := precursorRootChildIDs(page, issue); !slices.Contains(got, lens) || slices.ContainsFunc(page.Nodes, func(node displaymodel.IssueTreeNode) bool {
+				return node.Kind == "comment"
+			}) {
+				t.Errorf("trees=%t: %s continues from the %s document with %v, want the lens %s after it and no comment before it",
+					trees, kept.login, kept.document, got, lens)
+			}
+		}
 	}
 }
 

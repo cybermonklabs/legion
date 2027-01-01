@@ -4,21 +4,24 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 	apiMoveHttp "net/http"
+	"time"
 
 	"github.com/swaggest/openapi-go/openapi31"
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ApplyRefusalFormsForTest = applyRefusalForms
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
@@ -45,11 +48,13 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
+const ContextEndLineForTest = contextEndLine
+
+const DocumentOwnerNoneForTest = core.DocumentOwnerNone
 
 const GitHubRequestsMetricForTest = gitHubRequestsMetric
 
-const IncludedPageMaxForTest = includedPageMax
+const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -93,7 +98,7 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
+type ReadWritesForTest = core.ReadWrites
 
 var RenderV2OpenAPIDocumentForTest = renderV2OpenAPIDocument
 
@@ -103,7 +108,7 @@ var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
 
-type RouteIndexPositionForTest = routeIndexPosition
+type RouteIndexPositionForTest = core.RouteIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 
@@ -126,7 +131,7 @@ var ServeAtCutForTest = serveAtCut
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
 
 func ServerAfterControllerAdmittedForTest(v *server) *func(ctx context.Context) {
-	return &v.AfterControllerAdmitted
+	return &v.Hooks.AfterControllerAdmitted
 }
 
 var ServerClaimRequestKeyForTest = (*server).claimRequestKey
@@ -157,17 +162,43 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
+
 var ServerReadEventsForTest = (*server).ReadEvents
+
+var ServerReadPressTimeForTest = func(apiMoveServer *server, arg0 context.Context, arg1 time.Time) (*conversations.PressTime, bool) {
+	return (&conversations.Server{Server: apiMoveServer.Server}).ReadPressTime(arg0, arg1)
+}
 
 var ServerReadV2BodyForTest = (*server).readV2Body
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
 
-func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
+var ServerRenewRequestKeyLeaseForTest = (*server).renewRequestKeyLease
+
+var ServerReportsContextEndForTest = (*server).reportsContextEnd
+
+func ServerRouteStatusBeforeSummariesForTest(v *server) *func() {
+	return &v.Hooks.RouteStatusBeforeSummaries
+}
+
+var ServerRunSubscriptionForTest = func(apiMoveServer *server, arg0 context.Context, arg1 *duty.Work, arg2 func(ctx context.Context)) *apiaccess.RunningSubscription {
+	return (&apiaccess.Server{Server: apiMoveServer.Server}).RunSubscription(arg0, arg1, arg2)
+}
+
+var ServerServeLiveSocketForTest = func(apiMoveServer *server, arg0 apiMoveHttp.ResponseWriter, arg1 *apiMoveHttp.Request) {
+	(&apiaccess.Server{Server: apiMoveServer.Server}).ServeLiveSocket(arg0, arg1)
+}
 
 var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 
+var ServerStartBoundedCheckForTest = (*server).startBoundedCheck
+
 var ServerThroughLayersForTest = (*server).throughLayers
+
+var ServerTimeGitHubSnippetWaitForTest = func(apiMoveServer *server, arg0 string) func() {
+	return (&github.Server{Server: apiMoveServer.Server}).TimeGitHubSnippetWait(arg0)
+}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -187,7 +218,11 @@ var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
 
+var StartTestHookFanoutForTest = startTestHookFanout
+
 var SweepRequestInvocationsForTest = sweepRequestInvocations
+
+var TagAnswersForTest = tagAnswers
 
 var TakeFilePickerUploadForTest = takeFilePickerUpload
 
@@ -200,3 +235,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

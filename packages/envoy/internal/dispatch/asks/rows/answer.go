@@ -19,7 +19,7 @@ const (
 func AnswerValueKinds() []string {
 	return []string{
 		graphstore.TupleAnswerState, graphstore.TupleAnswer, graphstore.TupleSelected,
-		graphstore.TupleAnsweredAt, graphstore.TupleResolution,
+		graphstore.TupleAnsweredAt, graphstore.TupleAnswerAct, graphstore.TupleResolution,
 	}
 }
 

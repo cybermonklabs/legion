@@ -14,10 +14,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
+		Judge: &core.JudgeAdmission{Queries: []string{"", "exclude=artifacts"}},
 		Description: "Read one issue: its own fields, and artifacts, its documents, files and images in " +
 			"creation order as GET /api/v2/issues/{key}/artifacts lists them. exclude=artifacts leaves artifacts " +
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
-			"statement on the issue's documents. It carries " + core.IssuePriorityFields +
+			"statement on the issue's documents unless include= names approval_gate. It carries " + core.IssuePriorityFields +
 			". include= adds, each as a member of its " +
 			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
@@ -28,8 +29,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"then task, [] when none. blocked_by holds issue links alone: a plan need is in neither blocked_by nor " +
 			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
-			"artifact=, 0 when it holds none; progress, its spec's task-list items and its direct " +
-			"children, each null when it has none; open_asks, its open asks, oldest first, each as GET " +
+			"artifact=, 0 when it holds none; progress, {tasks, children}: its spec's task-list items (`- [ ]` and " +
+			"`- [x]`, nested lists included) and its direct children, each as {done, total} and null when it has none; " +
+			"open_asks, its open asks, oldest first, each as GET " +
 			"/api/v2/asks answers it; children, its direct children, each with a rollup of its subtree and with " +
 			"plan_needs, the child's stored qualified plan needs as plan_needs names them, left out when it holds none " +
 			"the caller can see; design_gates, the " +
@@ -39,11 +41,24 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"referenced_by_count, how many references to it stand; and legion, " +
+			"a route whose holder the caller may not see reads no_holder, and where they may not see the session that " +
+			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
+			"now, and else holder_state is unknown; " +
+			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
+			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
+			"merged last, else the closed one with the highest number, left out when it has none (GET " +
+			"/api/v2/issues/{key}/pull-requests lists each of them); approval_gate, the approval of each document that " +
+			"its design gate waits for, as {step, artifact_id, approval}: a line for each step its project gates, in the " +
+			"project's order, or one line for its primary document, with no step, where the project gates none or the " +
+			"issue is a child in its project, with artifact_id and approval null where that document does not exist, and " +
+			"approval in the shape a row of artifacts carries; conversation_nodes, whether its conversation tree (GET " +
+			"/api/v2/issues/{key}/tree?view=conversation) holds a requirement or a check in any state, except one that its own writer withdrew: " +
+			"posts and asks do not count, and a node the caller cannot see is not counted; and legion, " +
 			"its Legion state from what the Legion intake recorded of the daemon of its project, the body a " +
 			"/ws/live legion_issue view of it carries. In legion, configured is whether that project names a Legion " +
 			"daemon, state is null where the daemon does not record the issue, waiting_on in the shape GET " +
-			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon " +
+			"/api/v1/issues/{key}/legion answers it, read is the newest read of the daemon, " +
+			"for a caller who does not see every project the newest one about projects they see, " +
 			"or null where none was recorded, and runs_revision counts the tuples of its runs, 0 with no " +
 			"run, and grows with each write of a run that stores something new. A project that names no daemon is not " +
 			"refused: its issue answers configured false, state null and read null. 404 ISSUE_NOT_FOUND for an issue " +
@@ -73,9 +88,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"before any issue lookup. A server that predates exclude names that key in the refusal.",
 		Handler:  (&server{Server: s}).getIssueV2,
 		Resource: "issues", Kind: core.KindItemForAPI, Key: "{key}",
-		Query:       apiissues.IssueReadV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		Query:    apiissues.IssueReadV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: apiissues.IssueReadV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal},
 	}
 })

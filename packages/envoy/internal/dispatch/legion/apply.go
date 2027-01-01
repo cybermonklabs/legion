@@ -68,9 +68,7 @@ func (in *Intake) callRead(project string, current cursor) {
 		called()
 		return
 	}
-	if in.callQueued != nil {
-		in.callQueued(project)
-	}
+	in.intakeHooks.afterCallQueued(project)
 }
 
 // messageAttempt is one message on its runner, across the attempts untilDone makes at it.
@@ -376,9 +374,10 @@ func ownRead(reason string, readMade bool) string {
 // The last message of a transaction applies every event of it above the cursor, the held parts'
 // and its own, each field at its last value in sequence order, written where it differs from
 // legion_current's (recordEvents); one legion_reads row of kind `events` at the message's `at`
-// with the bytes of every message of the transaction; the cursor moved to the message's sequence
-// and run, and to the schema version of a boot among the events; the parts deleted; and the
-// batch's announcement on StateChannel, which Postgres sends at the commit.
+// with the bytes of every message of the transaction and the projects of the issues that its events
+// name (batchProjects); the cursor moved to the message's sequence and run, and to the schema
+// version of a boot among the events; the parts deleted; and the batch's announcement on
+// StateChannel, which Postgres sends at the commit.
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
@@ -469,11 +468,15 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 		return finish(outcomeDone)
 	}
+	projects, err := batchProjects(ctx, tx, project, events)
+	if err != nil {
+		return outcomeDone, nil, err
+	}
 	if _, err := recordEvents(ctx, tx, project, message.At, lastValues(events)); err != nil {
 		return outcomeDone, nil, err
 	}
-	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil); err != nil {
-		return outcomeDone, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)
+	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil, projects, StateChannel); err != nil {
+		return outcomeDone, nil, fmt.Errorf("store and announce the Legion state events of %s: %w", project, err)
 	}
 	var run *string
 	if message.Run != "" {
@@ -502,9 +505,6 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
 			return outcomeDone, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
-	}
-	if err := NotifyRead(ctx, tx, project); err != nil {
-		return outcomeDone, nil, err
 	}
 	return finish(outcomeDone)
 }

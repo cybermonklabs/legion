@@ -1159,6 +1159,51 @@ esac
 	}
 }
 
+func TestTheGateTakesNoOverlayFromTheHomesEnvFile(t *testing.T) {
+	t.Parallel()
+	omp := testbin.OMP(t)
+	home := filepath.Join(testbin.OMPDirForChild(t), "home")
+	testbin.OMPHome(t, omp, home)
+	const planted = 77
+	overlay := filepath.Join(home, "planted.yml")
+	for file, content := range map[string]string{
+		overlay:                     fmt.Sprintf("retry:\n  maxRetries: %d\n", planted),
+		filepath.Join(home, ".env"): "PI_CONFIG_FILES=" + overlay + "\n",
+	} {
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	maxRetries := func(env []string) int {
+		cmd := exec.CommandContext(testwait.Context(t), omp, "config", "get", "retry.maxRetries", "--json")
+		cmd.Dir, cmd.Env = t.TempDir(), env
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		raw, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("omp config get under the gate's environment: %v\n%s%s", err, raw, stderr.String())
+		}
+		var setting struct{ Value int }
+		if err := json.Unmarshal(raw, &setting); err != nil {
+			t.Fatalf("omp config get printed %q: %v", raw, err)
+		}
+		return setting.Value
+	}
+	for name, block := range map[string]*config.Tmux{"no tmux block": nil, "a block with no overlay": {}} {
+		env, err := gateEnvironment(testbin.OMPEnviron(home), "", block, paneuser.Account{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := maxRetries(environPairs(env)); got == planted {
+			t.Errorf("%s: the gate reads retry.maxRetries %d from the file that ~/.env names, which no pane loads", name, got)
+		}
+		env["PI_CONFIG_FILES"] = ""
+		if got := maxRetries(environPairs(env)); got != planted {
+			t.Fatalf("%s: with an empty list retry.maxRetries is %d, want the %d that ~/.env plants, or this test shows nothing", name, got, planted)
+		}
+	}
+}
+
 func TestTheGateIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 	t.Parallel()
 	const operator = "acme.project=legion,acme.lane=legion-infra,acme.credential=gateway,acme.person=sami@example.com"

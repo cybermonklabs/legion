@@ -186,7 +186,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 			plantEntries(t, database, "an agent placed later", "SEEDB")
 			plantEntries(t, database, "an agent of no project", "")
 
-			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatal(err)
 			}
 			require("after the fill", "an agent placed later", stamp.after)
@@ -240,7 +240,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 			require("before the fill", placed, stamp.before)
 			require("before the fill", alone, stamp.beforeAlone)
 
-			if err := database.FillKeys(t.Context(), discardLog); err != nil {
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatal(err)
 			}
 			require("after the fill", placed, stamp.after)

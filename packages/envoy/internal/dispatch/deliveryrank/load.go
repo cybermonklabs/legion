@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -29,18 +30,13 @@ const (
 	cycleReason        = "the delivery rank dependency closure contains a cycle"
 )
 
-type Unread struct {
-	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
-	Reason string `json:"reason"`
-}
-
 type Loaded struct {
-	Unread *Unread
+	Unread *issues.RankUnread
 
 	ranked       map[string]Ranked
 	standing     map[string]Standing
-	readSet      ReadSet
-	revisions    ReadSet
+	readSet      issues.RankReadSet
+	revisions    issues.RankReadSet
 	explanation  *rankExplanation
 	stackLending []StackLending
 }
@@ -118,7 +114,7 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 	if err := data.explanation.readDone(ctx, tx, readable); err != nil {
 		return Loaded{}, err
 	}
-	var refusal *Unread
+	var refusal *issues.RankUnread
 	if data.stackLending, refusal, err = readStackLending(ctx, tx, keys, readable, closureLimit); err != nil {
 		return Loaded{}, err
 	}
@@ -130,7 +126,7 @@ func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable
 
 type Each struct {
 	Ranked map[string]Ranked
-	Unread map[string]Unread
+	Unread map[string]issues.RankUnread
 }
 
 type IssueProject struct {
@@ -177,13 +173,13 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	if err != nil {
 		return Each{}, err
 	}
-	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]Unread{}}
+	each := Each{Ranked: make(map[string]Ranked, len(keys)), Unread: map[string]issues.RankUnread{}}
 	found := make([]string, 0, len(keys))
 	for _, key := range keys {
 		if project, held := projects[key]; held && covers(project.Key, project.Private, visible) {
 			found = append(found, key)
 		} else {
-			each.Unread[key] = Unread{Code: RankInputMissing, Reason: "the issue was not found"}
+			each.Unread[key] = issues.RankUnread{Code: RankInputMissing, Reason: "the issue was not found"}
 		}
 	}
 	if len(found) == 0 {
@@ -218,20 +214,20 @@ func (each Each) add(keys []string, ranked map[string]Ranked) {
 		if r, ok := ranked[key]; ok {
 			each.Ranked[key] = r
 		} else {
-			each.Unread[key] = Unread{Code: RankBound, Reason: cycleReason}
+			each.Unread[key] = issues.RankUnread{Code: RankBound, Reason: cycleReason}
 		}
 	}
 }
 
 func newLoaded() Loaded {
 	return Loaded{
-		readSet:   ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
-		revisions: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+		readSet:   issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+		revisions: issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
 	}
 }
 
 func unread(code, reason string) Loaded {
-	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
+	return Loaded{Unread: &issues.RankUnread{Code: code, Reason: reason}}
 }
 
 func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
@@ -254,7 +250,7 @@ func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable 
 	return data, nil
 }
 
-func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *Unread, error) {
+func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (map[string]Ranked, *issues.RankUnread, error) {
 	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
 	if err != nil || refusal != nil {
 		return nil, refusal, err
@@ -278,7 +274,7 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	return ranked, nil, nil
 }
 
-func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
+func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *issues.RankUnread, error) {
 	var closure []string
 	if err := tx.QueryRow(ctx, `
 		with recursive `+readableProjects+`, unfinished_links as not materialized (
@@ -301,7 +297,7 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable R
 		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 	}
 	if len(closure) > limit {
-		return nil, &Unread{Code: RankBound, Reason: closureBoundReason}, nil
+		return nil, &issues.RankUnread{Code: RankBound, Reason: closureBoundReason}, nil
 	}
 	return closure, nil, nil
 }
@@ -417,7 +413,9 @@ const readableProjects = `readable_projects as (
 	)`
 
 func readFailure(ctx context.Context, operation string, cause error) error {
-	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
+	if !store.EndedByClient(ctx, cause) {
+		slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}

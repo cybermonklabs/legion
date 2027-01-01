@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -49,6 +48,19 @@ func (s *Service) readBackgroundRoomHeadAndDeletes(ctx context.Context, room str
 	return stored, deletes, nil
 }
 
+func (s *Service) backgroundRoomShare(ctx context.Context, room string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, store.ServerTransactionBound)
+	defer cancel()
+	live, err := s.residentRoomWithHead(ctx, room, s.readBackgroundRoomHeadAndDeletes)
+	if err != nil || live == nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.unstoredShare(room, live)
+}
+
 func (s *Service) roomHoldsHead(live *crdt.Doc, stored historyHead) bool {
 	cursor := s.cursorOf(live)
 	return cursor == nil || (cursor.historyGeneration() >= stored.generation && cursor.heldThrough() >= stored.head)
@@ -83,7 +95,7 @@ func (s *Service) recordPublishedLoss(write *liveWrite, written *crdt.Doc) {
 	write.lost, write.lostVerdict = lost, true
 }
 
-func (s *Service) lostAtStoredHead(ctx context.Context, rooms *pgxpool.Pool, write *liveWrite, written *crdt.Doc) ([]int, error) {
+func (s *Service) lostAtStoredHead(ctx context.Context, rooms store.SeparatePool, write *liveWrite, written *crdt.Doc) ([]int, error) {
 	room := write.artifactID
 	if live := s.residentRoomForWrite(write); live != nil {
 		roomCtx, cancel := s.clock.WithTimeout(ctx, publishedLossRoomTimeout)

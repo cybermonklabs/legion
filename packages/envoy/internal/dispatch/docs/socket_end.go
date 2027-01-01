@@ -14,20 +14,19 @@ import (
 )
 
 type socketEnd struct {
-	own, request    context.Context
-	mu              sync.Mutex
-	ended           bool
-	upgraded        bool
-	header          []byte
-	left            int64
-	passing         bool
-	frames          int
-	framesBeforeEnd int
-	parts           [][]byte
-	closing         bool
-	finished        chan struct{}
-	finishOnce      sync.Once
-	receipts        *socketReceipts
+	frameCount
+	own, request context.Context
+	mu           sync.Mutex
+	ended        bool
+	upgraded     bool
+	header       []byte
+	left         int64
+	passing      bool
+	parts        [][]byte
+	closing      bool
+	finished     chan struct{}
+	finishOnce   sync.Once
+	receipts     *socketReceipts
 }
 
 const storedUpdateReceiptPrefix = "dispatch-stored-update:"
@@ -118,15 +117,8 @@ func (e *socketEnd) finish() {
 func (e *socketEnd) noteEnd() {
 	if !e.ended && (e.own.Err() != nil || e.request.Err() != nil) {
 		e.ended = true
-		e.framesBeforeEnd = e.frames
+		e.frameCount.keepAtEnd()
 	}
-}
-
-func (e *socketEnd) framesWrittenBeforeEnd() (int, bool) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.noteEnd()
-	return e.framesBeforeEnd, e.ended
 }
 
 func (e *socketEnd) refusesMessage() bool {
@@ -151,7 +143,9 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 		var status bool
 		status, reserved = r.offered(p)
 		if status && len(r.pending) != 0 {
-			e.frames += len(r.pending)
+			for range r.pending {
+				e.frameCount.admit()
+			}
 			e.parts = append(e.parts, r.take())
 			whole = false
 		}
@@ -185,7 +179,7 @@ func (e *socketEnd) decide(p []byte) (parts [][]byte, whole, closes bool) {
 		if !e.passing {
 			whole = false
 		} else {
-			e.frames++
+			e.frameCount.admit()
 			if headerAt >= 0 {
 				e.parts = append(e.parts, p[headerAt:i])
 			} else {

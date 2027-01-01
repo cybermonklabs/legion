@@ -878,7 +878,7 @@ class BazelBudget(unittest.TestCase):
                  for phases, stopped, expected in (
                      (('build', 'test'), 'build', 'with no tests judged'),
                      (self.PULL_REQUEST, 'test-build', 'with no tests judged'),
-                     (self.PULL_REQUEST, 'test', None),
+                     (self.PULL_REQUEST, 'test', 'while the tests ran'),
                      (self.PULL_REQUEST, 'build', 'after the tests had ended'))
                  for behavior in (('term', 124, 5), ('kill', 137, 10))]
         with ThreadPoolExecutor(len(stops)) as pool:
@@ -895,7 +895,7 @@ class BazelBudget(unittest.TestCase):
     def test_an_unrelated_kill_keeps_interrupted_even_with_bazel_output_about_signals(self):
         for stopped in self.PULL_REQUEST:
             with self.subTest(stopped=stopped):
-                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated')
+                run, result = self.run_phases(self.PULL_REQUEST, stopped, 'unrelated', seconds=30)
                 self.assert_stopped(stopped, run, result, 'interrupted', 137)
                 self.assertIn('timeout: sending signal KILL to command', run.stderr)
                 self.assertNotIn('budget expired', run.stderr)

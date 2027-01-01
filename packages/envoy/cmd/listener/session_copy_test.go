@@ -59,7 +59,20 @@ func newDispatchSendRig(t *testing.T, grant natsgrant.Permissions) *senderLimitR
 	rig := newSenderLimitRigOn(t, owner, server.AdminURL)
 	useDispatchPrincipal(rig.deps, testDispatchPrincipal)
 	rig.deps.client = granted
+	rig.deps.consumers.relay = &originRelay{origins: &sessionRelays{
+		ctx: t.Context(), cfg: listenerDeliveryHandlerConfig{client: granted}, logger: rig.harness.config.logger,
+	}}
 	return rig
+}
+
+// originRelay runs no relay, and writes a direct Send's origin with the listener's own code.
+type originRelay struct {
+	recordingRelay
+	origins *sessionRelays
+}
+
+func (r *originRelay) recordDirectSendOrigin(attempt bus.DirectSendAttempt, publication bus.DirectSendPublication) <-chan struct{} {
+	return r.origins.recordDirectSendOrigin(attempt, publication)
 }
 
 func (rig *senderLimitRig) sendAs(t *testing.T, principal, target string, fields map[string]any) limitedAnswer {

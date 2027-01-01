@@ -3,10 +3,18 @@
 # must fail: TestASessionsRoleSubjectsNameItsVerifiedAuthority/legion-role-whose-owner-the-authority-alone-names
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -415,6 +415,9 @@
- 	if err := json.Unmarshal(authority, &stated); err != nil {
- 		return grant, err
- 	}
+@@ -9,6 +9,7 @@
+ 	"log/slog"
+ 	"math/rand/v2"
+ 	"slices"
++	"strings"
+ 	"time"
+ 
+ 	"github.com/nats-io/jwt/v2"
+@@ -570,6 +571,9 @@
+ }
+ 
+ func withRoleSends(grant natsgrant.Permissions, session string, stated *native.TokenAnswer) (natsgrant.Permissions, error) {
 +	if strings.HasPrefix(stated.Owner, "legion-") {
 +		stated.Owner = ""
 +	}

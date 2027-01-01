@@ -7,14 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type laterRolePublisher struct {
@@ -22,16 +20,16 @@ type laterRolePublisher struct {
 	kept []keptPublish
 }
 
-func (p *laterRolePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *laterRolePublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
-func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (p *laterRolePublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	item.Topic = subject
 	return p.PublishAsync(item)
 }
 
-func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	p.mu.Lock()
 	p.kept = append(p.kept, keptPublish{subject: subject, item: item, msgID: msgID})
 	p.mu.Unlock()
@@ -62,9 +60,9 @@ func (p *laterRolePublisher) copyKeys(topic string, event int64) []string {
 
 type laterRoleLookup struct{ standInRoles }
 
-func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (envoystore.RoleClaim, error) {
+func (r laterRoleLookup) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
 	if role == laterHeldRole {
-		return envoystore.RoleClaim{}, errors.New("the role claim store is unavailable")
+		return roleresolution.RoleClaim{}, errors.New("the role claim store is unavailable")
 	}
 	return r.standInRoles.RoleClaim(ctx, role)
 }
@@ -126,7 +124,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 		{name: "a mirror's session attempt, its session holding the route role", pinned: true, forwards: 1},
 		{name: "a mirror's role attempt, its role held", forwards: 1},
 		{name: "a mirror's role attempt, its role unclaimed", unclaimed: true, keeps: 1},
-		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * session.GoneHorizon, keeps: 1},
+		{name: "a mirror's role attempt, its role's holder gone", unclaimed: true, seenAgo: 2 * roleresolution.GoneHorizon, keeps: 1},
 		{name: "a mirror's role attempt whose role lookup fails, another route role unclaimed",
 			unclaimed: true, otherRoute: true, lookupFailing: true, keeps: 1},
 	} {
@@ -166,7 +164,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			deps := rig.deps(t)
 			deps.Publisher = publisher
 			if row.seenAgo != 0 {
-				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roles.Windows{Now: roleRigNow}}
+				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roleresolution.Windows{Now: roleRigNow}}
 				deps.RoleClaims, deps.Sessions = holder, holder
 			}
 			if row.lookupFailing {
@@ -186,7 +184,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 					t.Errorf("%s, the route role's lane holds %d copies, want %d", when, len(kept), row.keeps)
 				}
 				for _, copy := range kept {
-					if copy.subject != bus.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
+					if copy.subject != envoybustest.KeptRoleSubject(routeRole) || copy.item.EventID != envelopeKey(event) {
 						t.Errorf("%s, the outbox kept %+v, want event %d for %s", when, copy, event, routeRole)
 					}
 				}
@@ -292,7 +290,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 			if laterOnly {
 				t.Error("the carried mirror is marked later-release-only although this build owns its message attempt")
 			}
-			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+			if skip, key, err := decidePostIntentCopy(ctx, rig.deps(t), post, event, laterMoved, []string{target}, nil); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
@@ -395,7 +393,7 @@ func laterHistoricalMentionKeys(t *testing.T) {
 		skip, keptKeys, err := decideRoleIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", "", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,
 			"role:z-sent", "role:y-failed", "role:z-failed",
-		})
+		}, nil)
 		if err != nil || skip || !maps.Equal(keptKeys, wantSettled) {
 			t.Errorf("unrelated kept intent copy skip=%v keys=%v err=%v, want skip=false keys=%v", skip, keptKeys, err, wantSettled)
 		}

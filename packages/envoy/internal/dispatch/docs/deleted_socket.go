@@ -148,8 +148,8 @@ func (a *schemaAdmission) skipDeleteCount() bool {
 }
 
 func allowOpenFlagAppend(ctx context.Context, updates []BrowserUpdate) bool {
-	if parked, ok := ctx.Value(parkedWriteAdmissionKey{}).(*schemaAdmission); ok {
-		return parked.skipDeleteCount()
+	if parked, ok := ctx.Value(parkedEntryKey{}).(parkedBytes); ok {
+		return parked.admission.skipDeleteCount()
 	}
 	for _, update := range updates {
 		if !update.admission.skipDeleteCount() {

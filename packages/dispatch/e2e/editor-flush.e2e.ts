@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { SAVE_BOUND_MS } from "../web/src/features/shell/save-before-reload";
 import { baseUrl, createIssue, createIssueArtifact, createProject, dashboardOrigin } from "./api";
 import { documentEditor, documentTransport, placeCaretAtEnd } from "./editor";
+import { serveNextBuild } from "./foot-floats";
 import { untilRoutesSeeRequests } from "./held-press";
 import {
   answerOf,
@@ -443,12 +444,6 @@ test("safe delete: flush: refused save: input IndexedDB refuses meets a 4410 clo
     await alice.close();
   }
 });
-
-async function serveNextBuild(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", (route) =>
-    route.fulfill({ json: { live: ["/assets/index-next.js"], serving: "/assets/index-next.js" } })
-  );
-}
 
 async function offerReload(page: Page): Promise<void> {
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));

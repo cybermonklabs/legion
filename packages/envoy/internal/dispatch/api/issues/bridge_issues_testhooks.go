@@ -5,8 +5,6 @@ package issues
 import (
 	"net/http"
 
-	pgx "github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -20,6 +18,8 @@ const DefaultIssueStreamBlockCapForTest = defaultIssueStreamBlockCap
 const DefaultIssueStreamBlockSizeForTest = defaultIssueStreamBlockSize
 
 const DefaultIssueStreamRunForTest = defaultIssueStreamRun
+
+type DecisionReadingForTest = decisionReading
 
 func EntryJSONErrForTest(v *entryJSON) error { return v.err }
 
@@ -67,9 +67,11 @@ const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
 
-type IssueListReadFieldsForTest struct {
-	Tx pgx.Tx
-}
+var IssueListReadBeginForTest = (*issueListRead).begin
+
+var IssueListReadReleaseForTest = (*issueListRead).release
+
+var IssueListReadSendForTest = (*issueListRead).send
 
 const IssueListRowColumnsForTest = issueListRowColumns
 
@@ -80,6 +82,8 @@ type IssueMapCardFieldsForTest struct {
 }
 
 type IssueMapCardForTest = issueMapCard
+
+type IssueMapHeadForTest = issueMapHead
 
 type IssueMapLaneForTest = issueMapLane
 
@@ -138,6 +142,12 @@ func IssueStreamReaderForTest(v *IssueStream) *IssueBlock { return v.Reader }
 
 var IssueSummaryJoinsForTest = issueSummaryJoins
 
+type IssueTreeTextSourceFieldsForTest struct{ Trees bool }
+
+func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTreeTextSource {
+	return &IssueTreeTextSource{Trees: f.Trees}
+}
+
 type IssueTreeQueryForTest = IssueTreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap
@@ -191,10 +201,6 @@ func NewEntryJSONForTest(f EntryJSONFieldsForTest) *entryJSON {
 }
 
 var NewIssueBlockForTest = newIssueBlock
-
-func NewIssueListReadForTest(f IssueListReadFieldsForTest) *issueListRead {
-	return &issueListRead{tx: f.Tx}
-}
 
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}
@@ -293,6 +299,8 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 }
 
 var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+
+var ServerTakeIssueListReadForTest = (*Server).takeIssueListRead
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

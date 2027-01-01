@@ -72,7 +72,12 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 }
 
 func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+	return CredentialArgumentIn(r.Context())
+}
+
+// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
+func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return nil, ErrNoAdmittedCaller
 	}
@@ -124,7 +129,7 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
 	if listed := lazy.listed.Load(); listed != nil {
-		HoldListed(next, read, *listed)
+		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
 }
@@ -182,6 +187,12 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
+}
+
+// ViewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *Server) ViewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 func (s *Server) RequestReader(r *http.Request) model.Actor {

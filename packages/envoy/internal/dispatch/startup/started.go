@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Subject is where Dispatch publishes its fleet's build, from the shared contract.
@@ -95,8 +96,6 @@ const defaultPublishTimeout = 10 * time.Second
 
 const publishPassTimeout = 30 * time.Second
 
-const announceLock int64 = 0x44414E4E4F554E43
-
 // Publisher is what an Announcer publishes through: the bus client.
 type Publisher interface {
 	// Connected reports whether the client has a live connection. A pass whose publisher has none
@@ -142,17 +141,17 @@ type Deps struct {
 	// which fields each build added; a build of the release before this one inserts neither list,
 	// and its announcement lists none, which is true of it.
 	Lists BuildLists
-	// Agreed, when set, runs in the announcing transaction of every pass that holds announceLock
-	// and finds every live process serving one stamped commit that is Commit (announce), before
-	// the announcement such a pass inserts, and whether or not it inserts one: at the moment the
-	// fleet first agrees on this build, and again at each later pass while it still does. What it
-	// writes in tx commits with the agreement the pass read, or not at all: an error rolls the
-	// whole transaction back, the announcement with it, and the next pass tries again, except one
-	// that wraps ErrAgreedUndone. It answers what to run once the transaction has committed (nil for
-	// nothing), such as handing the events it appended to the broker. cmd/dispatch sets it to the
-	// requeue of the search items a build before named with a '/' in a word
-	// (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover (issues.DeliveryRankCutover),
-	// so this package imports no part of the API server.
+	// Agreed, when set, runs in the announcing transaction of every pass that holds
+	// advisorystore.BuildAnnounce and finds every live process serving one stamped commit that is
+	// Commit (announce), before the announcement such a pass inserts, and whether or not it inserts
+	// one: at the moment the fleet first agrees on this build, and again at each later pass while
+	// it still does. What it writes in tx commits with the agreement the pass read, or not at all:
+	// an error rolls the whole transaction back, the announcement with it, and the next pass tries
+	// again, except one that wraps ErrAgreedUndone. It answers what to run once the transaction has
+	// committed (nil for nothing), such as handing the events it appended to the broker.
+	// cmd/dispatch sets it to the requeue of the search items a build before named with a '/' in a
+	// word (store.RequeueSlashNamedSearchItems), then the delivery-rank cutover
+	// (issues.DeliveryRankCutover), so this package imports no part of the API server.
 	Agreed func(ctx context.Context, tx pgx.Tx) (committed func(), err error)
 }
 
@@ -315,7 +314,7 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	// A no-op once the transaction has committed.
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	var read announced
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, announceLock).Scan(&read.decided); err != nil {
+	if read.decided, err = advisorystore.TryBuildAnnounce().Try(ctx, tx); err != nil {
 		return announced{}, err
 	}
 	var latest *string
@@ -400,18 +399,19 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	var locked bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1)`, announceLock).Scan(&locked); err != nil {
-		closeCtx, cancelClose := duty.LeaseCall()
-		defer cancelClose()
-		return false, errors.Join(err, conn.Hijack().Close(closeCtx))
+	publisher := advisorystore.TryBuildAnnounceSession()
+	locked, err := publisher.Try(ctx, conn)
+	if err != nil {
+		err = duty.CloseSession(conn.Conn(), err)
+		conn.Release()
+		return false, err
 	}
 	if !locked {
-		conn.Release()
+		store.ReleaseAsNew(ctx, conn)
 		return false, nil
 	}
 	defer func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1)`, announceLock); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
+		if err := store.FreeUnlockAsNew(ctx, conn, publisher.Unlock()); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 			slog.Warn("dispatch: release the announcement publisher's lock", "error", err)
 		}
 	}()

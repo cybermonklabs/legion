@@ -12,14 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts/dispatch-api-constants";
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import {
-  createIssue,
-  createIssueArtifact,
-  createProject,
-  getArtifactText,
-  patchIssue,
-  quiesceDocuments,
-} from "./api";
+import { createIssueArtifact, getArtifactText, patchIssue, quiesceDocuments } from "./api";
 import { updateClocks } from "./document-frames";
 import { connectedDot, documentEditor, documentTransport } from "./editor";
 import { untilRoutesSeeRequests } from "./held-press";
@@ -56,13 +49,16 @@ import {
   rowsOnALostHistory,
   rowsStay,
   type SavedEditDocument,
+  SHOWS,
   type StoredEditRow,
+  savedEditDocument,
   seedRows,
   storedDocument,
   storedEditSample,
   storedRows,
   typedOffline,
   typeRows,
+  unparked,
 } from "./kept-edits";
 import { sql } from "./psql";
 import {
@@ -88,8 +84,6 @@ import {
 import { treeOf } from "./witness/shadow";
 import { holdDocumentLock, roomAppendsWaiting, type StoreGate } from "./witness/store-gate";
 
-const SHOWS = "Written before the edits.";
-
 const stack: DocumentApi = { process: "a" };
 
 const WATCH_MS = 3000;
@@ -105,35 +99,6 @@ test.afterEach(async () => {
     await setDocumentDeleteFlag(stack.process, "off");
   }
 });
-
-async function savedEditDocument(name: string): Promise<SavedEditDocument & IssueDocument> {
-  await createProject({ key: "KEPT", name: "Kept edits" });
-  const issue = await createIssue({ project: "KEPT", title: "Kept edits" });
-  const { artifact } = await createIssueArtifact(issue.key, {
-    content: `# ${name}\n\n${SHOWS}\n`,
-    name,
-  });
-  return {
-    artifact,
-    id: artifact.id,
-    key: issue.key,
-    path: `/issues/${issue.key}/artifacts/${artifact.slug}`,
-    shows: SHOWS,
-  };
-}
-
-async function unparked(
-  page: Page,
-  id: string,
-  rows: readonly StoredEditRow[]
-): Promise<{ missing: string[]; notParked: string[] }> {
-  const held = await storedRows(page, id);
-  const names = new Set(rows.map(rowName));
-  return {
-    missing: rows.filter((row) => !hasSavedEdit(held, row)).map(rowName),
-    notParked: held.filter((row) => names.has(rowName(row)) && row.parked !== true).map(rowName),
-  };
-}
 
 async function storedTextStays(id: string, text: string, why: string): Promise<void> {
   for (const deadline = Date.now() + WATCH_MS; Date.now() < deadline; ) {

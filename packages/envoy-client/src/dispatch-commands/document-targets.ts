@@ -32,7 +32,7 @@ import {
 } from "./context";
 import { DocumentNotFoundError, dispatchAnswered } from "./failures";
 import { itemReplyTo, normalizeUUID } from "./refs";
-import { newestVersion } from "./uploaded-file";
+import { newestVersion, versionsOf } from "./uploaded-file";
 
 function documentIdNotFound(reference: string, owner: Owner): DocumentNotFoundError {
   return new DocumentNotFoundError(
@@ -858,7 +858,7 @@ export function approvalLine(
 
 export function retiredLine(resolved: ResolvedArtifact): string {
   const { artifact } = resolved;
-  const latest = newestVersion(artifact.versions ?? [])?.number ?? 0;
+  const latest = newestVersion(versionsOf(artifact) ?? [])?.number ?? 0;
   const saved =
     latest === 0
       ? ""

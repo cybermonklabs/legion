@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/bits"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,17 +14,14 @@ import (
 
 const searchAuthorWordsFunction = "search_author_words"
 
-const searchAuthorCountSavepoint = "search_author_count"
-
-var searchAuthorCountScan = func() []string {
-	scan := []string{"savepoint " + searchAuthorCountSavepoint}
+var searchAuthorCountScan, searchAuthorCountReset = func() (set, reset []string) {
+	reset = []string{searchCountWorkMemReset}
 	for _, setting := range searchBM25PlanSettings {
-		scan = append(scan, "set local "+setting.name+" to default")
+		set = append(set, "set local "+setting.name+" to default")
+		reset = append(reset, "set local "+setting.name+" = "+setting.value)
 	}
-	return append(scan, searchCountWorkMem, "set local plan_cache_mode = force_custom_plan")
+	return append(set, searchCountWorkMem, searchCustomPlans), reset
 }()
-
-const searchAuthorCountReset = "rollback to savepoint " + searchAuthorCountSavepoint
 
 func (p SearchParameters) countsAuthorFirst() bool {
 	return p.Author != "" && !p.missingIndexes.Has(store.SearchAuthorIndex) && !p.missingIndexes.Has(searchBM25CountIndex)
@@ -57,13 +55,17 @@ func countAuthorFirst(ctx context.Context, tx pgx.Tx, parameters SearchParameter
 	if !parameters.countsAuthorFirst() {
 		return nil, nil
 	}
-	return countMatched(ctx, tx, parameters, engine, deadline)
+	return countMatched(ctx, tx, parameters, engine, deadline, "")
 }
 
 func searchBM25AuthorFirst(kind, anyWord, filters, author, must, ordered string, cutoff int) (cte, scan string) {
+	return searchBM25AuthorMatches(kind, anyWord, filters, author, must, cutoff+1), searchBM25MatchesOrScan("author_"+kind, author+" <> ''", "("+ordered+")", cutoff)
+}
+
+func searchBM25AuthorMatches(kind, anyWord, filters, author, must string, limit int) string {
 	words := fmt.Sprintf(`case when %[1]s = '' then %[2]s else %[2]s && %[1]s::tsquery end`, must, searchBM25AnyWord("$1"))
 	authored := fmt.Sprintf(`s.ctid = any(array(select w.item from public.%[1]s(%[2]s, %[3]s, %[4]s) w
                              where %[2]s <> '' and numnode(plainto_tsquery('english', $1)) > 0))`,
 		searchAuthorWordsFunction, author, store.QuoteLiteral(kind), words)
-	return searchBM25MatchesFirst("author_"+kind, author+" <> ''", authored, kind, anyWord, filters, "("+ordered+")", cutoff)
+	return searchBM25Matching("author_"+kind, authored, kind, anyWord, filters, strconv.Itoa(limit))
 }

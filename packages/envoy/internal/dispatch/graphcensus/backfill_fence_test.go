@@ -82,17 +82,14 @@ func startBackfill(t *testing.T, database *store.Store) (uint32, <-chan backfill
 
 func startRun(t *testing.T, database *store.Store, run backfillRun) (uint32, <-chan backfillAnswer) {
 	t.Helper()
-	backfiller := storetest.SingleConnection(t, database)
-	var pid uint32
-	if err := backfiller.Pool.QueryRow(context.Background(), `select pg_backend_pid()`).Scan(&pid); err != nil {
-		t.Fatalf("read the backfill's backend: %v", err)
-	}
+	const application = "backfill-under-test"
+	backfiller := storetest.SingleConnectionNamed(t, database, application)
 	answered := make(chan backfillAnswer, 1)
 	go func() {
 		report, err := run(context.Background(), backfiller)
 		answered <- backfillAnswer{report, err}
 	}()
-	return pid, answered
+	return storetest.LockWaitingBackend(t, database, application, answered), answered
 }
 
 func awaitBackfill(t *testing.T, answered <-chan backfillAnswer) BackfillReport {
