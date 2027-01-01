@@ -1335,34 +1335,43 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 		})
 	}
 
+	wait := func(s *stop, joins *shutdownJoins, end *joinEnd) <-chan struct{} {
+		return begin(func() {
+			*end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: s.pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
+		})
+	}
+
 	for _, row := range []struct {
 		name string
-		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (comeBack func())
+		hold func(t *testing.T, pool *store.Pool, drained chan struct{}) (steps []stopStep, comeBack func())
 	}{
-		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) func() {
+		{"the last connection comes back", func(t *testing.T, pool *store.Pool, drained chan struct{}) ([]stopStep, func()) {
 			close(drained)
-			return takeConnection(t, pool).Release
+			return nil, takeConnection(t, pool).Release
 		}},
-		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) func() {
-			return func() { close(drained) }
+		{"the last request ends and held no connection", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			return nil, func() { close(drained) }
+		}},
+		{"the last step of the joined work ends", func(_ *testing.T, _ *store.Pool, drained chan struct{}) ([]stopStep, func()) {
+			close(drained)
+			held := make(chan struct{})
+			return []stopStep{{"a step that ends late", func() { <-held }}}, func() { close(held) }
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool, relay := relayedPool(t)
 			drained := make(chan struct{})
-			comeBack := row.hold(t, pool, drained)
+			steps, comeBack := row.hold(t, pool, drained)
 			s := freeze(t, pool, relay)
-			joins := startJoins(s.fake, drained, nil)
-			testwait.Receive(t, "the joins of a stop with no step", joins.joined)
+			joins := startJoins(s.fake, drained, steps)
 			var end joinEnd
-			returned := begin(func() {
-				end = waitUntilIdle(s.fake, joins, shutdownPlan{pool: pool, running: noneRunning, probes: s.bounds}, s.began.Add(stopGrace))
-			})
+			returned := wait(s, joins, &end)
 			for failed := 1; failed < silentProbes; failed++ {
 				step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
 				step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
 			}
 			comesBackBetweenLooks(t, s, returned, comeBack)
+			testwait.Receive(t, "every step of the joined work to end", joins.joined)
 			testwait.Eventually(t, "every connection to be back", func() bool { return pool.Use().InUse == 0 })
 			step(t, s, returned, "the next look", s.bounds.pause)
 			requireWentOn(t, s, returned, "waitUntilIdle")
@@ -1379,6 +1388,28 @@ func TestAStopGoesOnWithinAPauseWhileItsHealthProbeHangs(t *testing.T) {
 			requireWentOn(t, s, returned, "closePool")
 		})
 	}
+
+	t.Run("a step of the joined work never ends", func(t *testing.T) {
+		pool, relay := relayedPool(t)
+		drained, held := make(chan struct{}), make(chan struct{})
+		close(drained)
+		t.Cleanup(func() { close(held) })
+		s := freeze(t, pool, relay)
+		joins := startJoins(s.fake, drained, []stopStep{{"a step that never ends", func() { <-held }}})
+		var end joinEnd
+		returned := wait(s, joins, &end)
+		for failed := 1; failed < silentProbes; failed++ {
+			step(t, s, returned, fmt.Sprintf("probe %d's bound", failed), s.bounds.probeTimeout)
+			step(t, s, returned, fmt.Sprintf("the pause after probe %d", failed), s.bounds.pause)
+		}
+		step(t, s, returned, "the last probe's bound", s.bounds.probeTimeout)
+		if !awaitArmedUnlessReturned(t, s.fake, returned, "waitUntilIdle to return, or to wait for one more pause", s.at.Add(s.bounds.pause)) {
+			t.Fatalf("waitUntilIdle waits on %v after the stop began, though %d probes in a row got no answer", s.at.Sub(s.began), silentProbes)
+		}
+		if end != databaseSilent {
+			t.Errorf("waitUntilIdle = %v, want databaseSilent: %d probes in a row got no answer", end, silentProbes)
+		}
+	})
 
 	t.Run("the last connection comes back while the pool closes", func(t *testing.T) {
 		pool, relay := relayedPool(t)
@@ -1581,23 +1612,18 @@ func TestDispatchRefusesAListenFDThatIsNotASocketAndBindsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	home := t.TempDir()
-	cmd := exec.Command(cmdtest.Build(t, "envoy-dispatch", serverTag))
-	cmd.Dir = home
-	cmd.Env = []string{
-		"HOME=" + home,
-		"XDG_CONFIG_HOME=" + home,
-		"DATABASE_URL=postgres://nobody@127.0.0.1:1/never-read",
-		"DISPATCH_AGENT_TOKEN=shutdown-test-token",
-		"DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
-		"DISPATCH_NATS_DISABLED=1",
-		"DISPATCH_LISTEN_HOST=127.0.0.1",
-		"DISPATCH_PORT=" + strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
-		"DISPATCH_LISTEN_FD=3",
-	}
+	cmd := dispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), map[string]string{
+		"DATABASE_URL":                     "postgres://nobody@127.0.0.1:1/never-read",
+		"DISPATCH_AGENT_TOKEN":             "shutdown-test-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_NATS_DISABLED":           "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(occupied.Addr().(*net.TCPAddr).Port),
+		"DISPATCH_LISTEN_FD":               "3",
+	})
 	cmd.ExtraFiles = []*os.File{notASocket}
-	process := &dispatchProcess{Process: cmdtest.Start(t, "Dispatch", cmd)}
+	process := &dispatchProcess{Process: startCommand(t, "Dispatch", cmd)}
 	process.WaitExit(t, "its start")
 	output := process.Output.String()
 	if code := cmd.ProcessState.ExitCode(); code != 1 {
@@ -1699,6 +1725,7 @@ type dispatchOptions struct {
 	Without         []string
 	HeldStderr      *os.File
 	Stderr          *os.File
+	BeforeStart     func(cmd *exec.Cmd, port int)
 	// ListedSettingsOnly drops each DISPATCH_TEST_* setting of the start that the binary's
 	// `settings` does not list, for a launcher whose binary is or may be a production build (this
 	// tree's untagged build, or a release's), which refuses each such setting by name. A binary
@@ -1714,6 +1741,46 @@ func namedApplication(env map[string]string, application string) map[string]stri
 	}
 	named["DISPATCH_TEST_APPLICATION_NAME"] = application
 	return named
+}
+
+func dispatchCommand(t *testing.T, binary string, env map[string]string, args ...string) *exec.Cmd {
+	t.Helper()
+	home := t.TempDir()
+	environment := homeEnvironment(home)
+	maps.Copy(environment, env)
+	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	cmd.Dir, cmd.Env = home, environmentList(environment)
+	return cmd
+}
+
+// startCommand takes the deadline off cmd: it is the moment at which WaitExit gives up and asks the
+// process for its stacks, and a kill at that moment loses them. The end of the test ends the process.
+func startCommand(t *testing.T, name string, cmd *exec.Cmd) *cmdtest.Process {
+	t.Helper()
+	cmd.Cancel = func() error { return os.ErrProcessDone }
+	return cmdtest.Start(t, name, cmd)
+}
+
+func homeEnvironment(home string) map[string]string {
+	return map[string]string{"HOME": home, "XDG_CONFIG_HOME": home, "XDG_DATA_HOME": home}
+}
+
+func environmentList(environment map[string]string) []string {
+	list := make([]string, 0, len(environment))
+	for name, value := range environment {
+		list = append(list, name+"="+value)
+	}
+	slices.Sort(list)
+	return list
+}
+
+var defaultHookSettings = map[string]string{
+	"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
+	"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
+}
+
+func hookSettingNames() []string {
+	return append(slices.Sorted(maps.Keys(defaultHookSettings)), "DISPATCH_TEST_POOL_BUDGET")
 }
 
 func startDispatchProcess(t *testing.T, databaseURL string) *dispatchProcess {
@@ -1767,21 +1834,18 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if cmd.Dir == "" {
 		cmd.Dir = home
 	}
-	environment := map[string]string{
-		"HOME":                              home,
-		"XDG_CONFIG_HOME":                   home,
-		"XDG_DATA_HOME":                     home,
-		"DATABASE_URL":                      databaseURL,
-		"DISPATCH_AGENT_TOKEN":              dispatchTestAgentToken,
-		"DISPATCH_IDENTITY":                 "header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED":  "1",
-		"DISPATCH_LISTEN_HOST":              "127.0.0.1",
-		"DISPATCH_PORT":                     strconv.Itoa(port),
-		"DISPATCH_WEB_DIST":                 webDist,
-		"DISPATCH_TEST_HOOKS":               "1",
-		"DISPATCH_TEST_HORIZON_STALL_AFTER": horizontest.StallWarning.String(),
-		"DISPATCH_TEST_HORIZON_WARN_EVERY":  horizontest.StallWarning.String(),
-	}
+	environment := homeEnvironment(home)
+	maps.Copy(environment, map[string]string{
+		"DATABASE_URL":                     databaseURL,
+		"DISPATCH_AGENT_TOKEN":             dispatchTestAgentToken,
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
+		"DISPATCH_PORT":                    strconv.Itoa(port),
+		"DISPATCH_WEB_DIST":                webDist,
+		"DISPATCH_TEST_HOOKS":              "1",
+	})
+	maps.Copy(environment, defaultHookSettings)
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -1824,10 +1888,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && environment["DISPATCH_TEST_HOOKS"] == "1" && !named && !slices.Contains(options.Without, jobOff) {
 		environment[jobOff] = "1"
 	}
-	cmd.Env = make([]string, 0, len(environment)+1)
-	for name, value := range environment {
-		cmd.Env = append(cmd.Env, name+"="+value)
-	}
+	cmd.Env = environmentList(environment)
 	if options.HeldStderr != nil {
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.HeldStderr)
 	}
@@ -1837,9 +1898,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		cmd.Env = append(cmd.Env, "DISPATCH_LISTEN_FD="+strconv.Itoa(3+len(cmd.ExtraFiles)))
 		cmd.ExtraFiles = append(cmd.ExtraFiles, options.ListenFile)
 	}
-	slices.Sort(cmd.Env)
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	}
+	if options.BeforeStart != nil {
+		options.BeforeStart(cmd, port)
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
@@ -1916,7 +1979,6 @@ func inSlogsForm(line string) bool {
 	if _, err := dispatchlog.TextLine(line); err == nil {
 		return true
 	}
-	// A busy server writes megabytes, so only a line that can be slog's is parsed.
 	if !strings.Contains(line, `"msg":`) {
 		return false
 	}

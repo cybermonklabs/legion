@@ -6,12 +6,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func readWorkflowAsk(ctx context.Context, q core.Queryer, issue, id string) (workflowstore.WorkflowAsk, error) {
-	asks, err := core.WorkflowAsksOf(ctx, q, issue, &id)
+	asks, err := legionkit.WorkflowAsksOf(ctx, q, issue, &id)
 	if err != nil {
 		return workflowstore.WorkflowAsk{}, err
 	}

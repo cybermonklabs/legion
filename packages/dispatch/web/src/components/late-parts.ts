@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { importWhenOnline } from "../features/shell/DeploymentResilience";
 
@@ -30,4 +30,22 @@ export function lateParts<Parts>(ask: () => Promise<Parts>) {
     },
     useParts: (): Parts | undefined => useSyncExternalStore(hearLoaded, () => loaded),
   };
+}
+
+export function useLateLoad(
+  loaded: boolean,
+  ask: () => Promise<void>
+): { readonly onRetry: () => void; readonly retrying: boolean } | null {
+  const [load, setLoad] = useState<"first" | "failed" | "again">("first");
+  useEffect(() => {
+    if (loaded || load === "failed") return;
+    let drawn = true;
+    ask().catch(() => {
+      if (drawn) setLoad("failed");
+    });
+    return () => {
+      drawn = false;
+    };
+  }, [ask, load, loaded]);
+  return load === "first" ? null : { onRetry: () => setLoad("again"), retrying: load === "again" };
 }

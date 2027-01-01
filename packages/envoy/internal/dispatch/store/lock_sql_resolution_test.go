@@ -2,11 +2,10 @@ package store
 
 import (
 	"context"
-	"errors"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -123,8 +122,7 @@ func TestDottedFieldResolutionKeepsThePrepareBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = control.Prepare(ctx, "held_field_control", transactionSQL)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
+	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		_ = control.Close(ctx)
 		t.Fatalf("the held composite must cut an unlifted cold prepare with 57014: %v", err)
 	}

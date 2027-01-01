@@ -2,10 +2,12 @@
 
 package core
 
-import "context"
+import (
+	"context"
+)
 
 type issueMapsTestHooks struct{}
 
-func (*issueMapsTestHooks) beforeDuplicateRead(context.Context) error { return nil }
+func (*issueMapsTestHooks) BeforeDuplicateReadForAPI(context.Context) error { return nil }
 
-func (*issueMapsTestHooks) beforeNearCopyGate() {}
+func (*issueMapsTestHooks) BeforeNearCopyGate() {}
