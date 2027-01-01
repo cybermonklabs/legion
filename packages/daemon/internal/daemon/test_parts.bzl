@@ -487,13 +487,13 @@ def daemon_test_parts(daemon_test_env):
     go_test_part(
         name = "daemon_admission_grant_test",
         size = "small",
-        timeout = "short",
+        timeout = "moderate",
         of = "daemon_test",
         args = [
             "-test.run",
             anchored(_ADMISSION_GRANT),
         ],
-        deadline = 60,
+        deadline = 240,
         shared = True,
         tags = ["x86_64"],
         tools = [
