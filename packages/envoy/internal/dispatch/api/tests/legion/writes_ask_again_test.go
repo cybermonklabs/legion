@@ -131,12 +131,12 @@ func TestASendAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 func TestARemovalOfASubscriberAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testing.T) {
 	t.Parallel()
 	const issue, document = "/api/v2/issues/{key}/subscribers/", "/api/v2/artifacts/{id}/subscribers/"
-	const project, session, person = "the project", "the session", "the person of the session"
+	const project, session, person, oneProject = "the project", "the session", "the person of the session", "the project, with a token for it alone"
 	type removal struct{ owner, change, during string }
 	var removals []removal
 	for _, owner := range []string{issue, document} {
 		removals = append(removals, removal{owner, project, atListener}, removal{owner, project, atBindings},
-			removal{owner, session, atListener}, removal{owner, session, atBindings}, removal{owner, person, atListener})
+			removal{owner, session, atListener}, removal{owner, session, atBindings}, removal{owner, person, atListener}, removal{owner, oneProject, atListener})
 	}
 	for _, asked := range removals {
 		t.Run(asked.owner+", "+asked.change+", "+asked.during, func(t *testing.T) {
@@ -164,6 +164,15 @@ func TestARemovalOfASubscriberAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 				}
 				change = func() {
 					apitest.SeedExec(t, f.Rig.Database, "tie the session to another person", `insert into session_owners (session_id, login) values ($1, 'alice')`, subscriber)
+				}
+			case oneProject:
+				const token = "a token for one project"
+				agent := testserver.NewBrokerCaller(t)
+				answer := apitest.LiveNamedToken(agent.Jkt)
+				answer.Session, answer.Person, answer.Projects = subscriber, apitest.SightOutsider, []string{apitest.SightSeen}
+				f.Rig.Broker.Says(token, answer)
+				remove = func() *httptest.ResponseRecorder {
+					return f.Rig.Serve(agent.Presenting(t, http.MethodDelete, target, token, nil))
 				}
 			}
 			requested := func() (count int) {
@@ -203,31 +212,38 @@ func TestARemovalOfASubscriberAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 	}
 }
 
-func TestACheckInAsksForItsSessionAgainAfterTheAnswerOfTheListener(t *testing.T) {
+func TestACheckInAsksAgainAfterTheAnswerOfTheListener(t *testing.T) {
 	t.Parallel()
 	const unrecorded = "session-without-a-record"
-	f, _, _ := newAgainRig(t, &eventfulPodReader{}, nil)
-	f.HiddenNoLonger(t)
-	listener := listenTo(f)
-	listener.unrecorded = []envoy.Session{{SessionID: unrecorded, State: envoy.StateLive}}
-	target := "/api/v2/issues/" + f.Seen.Issue
-	turnOn := func() *httptest.ResponseRecorder {
-		return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, target,
-			map[string]any{"check_in": map[string]any{"thread_id": f.Seen.Comment, "session_id": unrecorded}}, apitest.SightOutsider)
+	for changed, project := range map[string]string{"the session": apitest.SightHidden, "the issue": apitest.SightSeen} {
+		t.Run(changed, func(t *testing.T) {
+			t.Parallel()
+			f, _, _ := newAgainRig(t, &eventfulPodReader{}, nil)
+			f.HiddenNoLonger(t)
+			listener := listenTo(f)
+			listener.unrecorded = []envoy.Session{{SessionID: unrecorded, State: envoy.StateLive}}
+			target := "/api/v2/issues/" + f.Seen.Issue
+			turnOn := func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPatch, target,
+					map[string]any{"check_in": map[string]any{"thread_id": f.Seen.Comment, "session_id": unrecorded}}, apitest.SightOutsider)
+			}
+			happened := false
+			listener.atList = func() {
+				makePrivate(t, f, project)
+				happened = true
+			}
+			answer := turnOn()
+			if !happened {
+				t.Fatalf("UNKNOWN: PATCH %s did not ask the listener: %d %s", target, answer.Code, answer.Body)
+			}
+			next := turnOn()
+			if next.Code < http.StatusBadRequest || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
+				t.Errorf("PATCH %s answers %d %s after the wait, want the refusal that the next one gets: %d %s", target, answer.Code, answer.Body, next.Code, next.Body)
+			}
+			if project == apitest.SightHidden {
+				f.HiddenNoLonger(t)
+				apitest.WantStatus(t, "the check-in that the change alone refused", turnOn(), http.StatusOK)
+			}
+		})
 	}
-	happened := false
-	listener.atList = func() {
-		makePrivate(t, f, apitest.SightHidden)
-		happened = true
-	}
-	answer := turnOn()
-	if !happened {
-		t.Fatalf("UNKNOWN: PATCH %s did not ask the listener: %d %s", target, answer.Code, answer.Body)
-	}
-	next := turnOn()
-	if next.Code < http.StatusBadRequest || answer.Code != next.Code || answer.Body.String() != next.Body.String() {
-		t.Errorf("PATCH %s answers %d %s after the wait, want the refusal that the next one gets: %d %s", target, answer.Code, answer.Body, next.Code, next.Body)
-	}
-	f.HiddenNoLonger(t)
-	apitest.WantStatus(t, "the check-in that the change alone refused", turnOn(), http.StatusOK)
 }

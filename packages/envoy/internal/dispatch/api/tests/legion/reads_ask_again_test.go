@@ -246,9 +246,9 @@ func (*ownerReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndDa
 
 func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 	t.Parallel()
-	for path, want := range map[string]struct{ always, afterAWait int32 }{
-		"/api/v1/issues/{key}/subscribers": {3, 0}, "/api/v2/issues/{key}/subscribers": {3, 0}, "/api/v1/artifacts/{id}/subscribers": {2, 0},
-		"/api/v2/artifacts/{id}/subscribers": {2, 0}, readsOfConversations[0]: {3, 3}, readsOfConversations[1]: {3, 3},
+	for path, want := range map[string]struct{ always, afterBindings, afterReplay int32 }{
+		"/api/v1/issues/{key}/subscribers": {3, 1, 0}, "/api/v2/issues/{key}/subscribers": {3, 1, 0}, "/api/v1/artifacts/{id}/subscribers": {2, 1, 0},
+		"/api/v2/artifacts/{id}/subscribers": {2, 1, 0}, readsOfConversations[0]: {3, 3, 3}, readsOfConversations[1]: {3, 3, 3},
 	} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
@@ -267,10 +267,10 @@ func TestAReadAsksForItsIssueOrDocumentOnceMoreOnlyAfterAWait(t *testing.T) {
 				got := reads.count.Load() - before
 				asks := want.always
 				if !from.bindingsInMemory {
-					asks += want.afterAWait
+					asks += want.afterBindings
 				}
 				if from.replays {
-					asks += want.afterAWait
+					asks += want.afterReplay
 				}
 				if got != asks {
 					t.Errorf("GET %s, bindings from memory %t and a live view to ask %t, asks for its issue or document %d times, want %d", path, from.bindingsInMemory, from.replays, got, asks)

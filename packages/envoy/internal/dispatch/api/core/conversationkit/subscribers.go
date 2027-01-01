@@ -72,39 +72,37 @@ func topicUnder(topic string, subjects []EventSubject) bool {
 	})
 }
 
-// OwnerSubscribersForAPI lists the subscribers of own. The context that it returns carries the caller as read again after the
-// listener's answers (CallerAfterWait), for the checks that r's caller passed before them.
-func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) (context.Context, []Subscriber, bool) {
+func (s *Server) OwnerSubscribersForAPI(w http.ResponseWriter, r *http.Request, own core.Owner, subjects ...EventSubject) ([]Subscriber, bool) {
 	ctx := r.Context()
 	listed, ok := s.SubscribersOf(w, r, subjects...)
 	if !ok {
-		return ctx, nil, false
+		return nil, false
 	}
 	subscribers, err := s.withUnsubscribeRequests(ctx, own, listed)
 	if err == nil {
 		ctx, err = s.CallerAfterWait(ctx)
 	}
 	if err == nil {
-		ctx, subscribers, err = s.seenSubscribers(ctx, w, subscribers)
+		subscribers, err = s.seenSubscribers(ctx, w, subscribers)
 	}
 	if err != nil {
 		s.WriteEnvoyError(w, r, err)
-		return ctx, nil, false
+		return nil, false
 	}
 	sortSubscribers(subscribers)
-	return ctx, subscribers, true
+	return subscribers, true
 }
 
-func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) (context.Context, []Subscriber, error) {
+func (s *Server) seenSubscribers(ctx context.Context, w http.ResponseWriter, subscribers []Subscriber) ([]Subscriber, error) {
 	ids := make([]string, len(subscribers))
 	for index, row := range subscribers {
 		ids[index] = row.SessionID
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
+	_, visibility, err := s.AgentRosterVisibility(ctx, w, ids, nil)
 	if err != nil {
-		return ctx, nil, err
+		return nil, err
 	}
-	return ctx, slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visibility.Seen[row.SessionID] }), nil
+	return slices.DeleteFunc(subscribers, func(row Subscriber) bool { return !visibility.Seen[row.SessionID] }), nil
 }
 
 func sortSubscribers(subscribers []Subscriber) {
@@ -336,14 +334,12 @@ func (s *Server) recordUnsubscribeRequest(
 	return request, nil
 }
 
-// UnsubscribeSession asks the program of the path's session to end its subscription to own. requireOwner repeats the checks
-// of own after the last wait, and answers the request itself where one of them fails.
+// UnsubscribeSession asks the program of the path's session to end its subscription to own.
 func (s *Server) UnsubscribeSession(
 	w http.ResponseWriter,
 	r *http.Request,
 	remover Remover,
 	own core.Owner,
-	requireOwner func(http.ResponseWriter, *http.Request) bool,
 	subjects ...EventSubject,
 ) {
 	if webcaps.RequestPredatesUnsubscribeRequests(r) {
@@ -360,9 +356,6 @@ func (s *Server) UnsubscribeSession(
 		return
 	}
 	r = r.WithContext(after)
-	if !requireOwner(w, r) {
-		return
-	}
 	if err := s.refuseSubscriber(r.Context(), remover, sessionID, seen[sessionID], refusal); err != nil {
 		s.WriteEnvoyError(w, r, err)
 		return

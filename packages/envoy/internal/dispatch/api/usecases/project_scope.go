@@ -67,7 +67,9 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 			s.WriteHandlerError(w, viewed, err)
 			return
 		}
-		handler(w, viewed)
+		handler(w, viewed.WithContext(core.HoldToRow(viewed.Context(), func(ctx context.Context, _ model.Viewer) error {
+			return s.projectScopeRefusal(ctx, s.Database(), tie, caller.Credential, s.RequestViewer, &mounted, r)
+		})))
 	}
 }
 
