@@ -290,3 +290,181 @@ func TestTheScoreCheckWantsCleanLinesOfEachIndex(t *testing.T) {
 		t.Errorf("the check logs its words:\n%s", &said)
 	}
 }
+
+func TestTryTheRepairsFiles(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	files := map[string]string{
+		"count.sql": `-- Counts the rows of search_items that were updated in place, and the places that lead on to another row, as copy-fills does
+-- before it builds. Both must be 0 for an index that is built with workers. The rollback takes the extension away again.
+begin;
+create extension if not exists pageinspect;
+select count(*) filter (where (i.t_infomask2 & 32768) <> 0) as updated_in_place, count(*) filter (where i.lp_flags = 2) as redirects,
+    count(*) filter (where i.lp_flags = 1) as rows
+from generate_series(0, pg_relation_size('public.search_items') / current_setting('block_size')::bigint - 1) b,
+    lateral (select t_infomask2, lp_flags from heap_page_items(get_raw_page('public.search_items', b))) i;
+rollback;`,
+		"analyze.sql": `analyze (verbose) public.search_items;`,
+		"build-bm25.sql": `-- Builds search_items_bm25 anew beside the one that lost rows, under the name search_items_bm25_repair, with the
+-- settings of copy-fills. swap.sql then puts it in the old one's place.
+set synchronize_seqscans = off;
+set maintenance_work_mem = '8GB';
+set max_parallel_maintenance_workers = 7;
+set max_parallel_workers = 24;
+select replace(pg_get_indexdef('public.search_items_bm25'::regclass), 'INDEX search_items_bm25 ', 'INDEX search_items_bm25_repair ') \gexec`,
+		"build-bm25-document.sql": `-- Builds search_items_bm25_document anew beside the one that lost rows, under the name search_items_bm25_document_repair, with the
+-- settings of copy-fills. swap.sql then puts it in the old one's place.
+set synchronize_seqscans = off;
+set maintenance_work_mem = '8GB';
+set max_parallel_maintenance_workers = 7;
+set max_parallel_workers = 24;
+select replace(pg_get_indexdef('public.search_items_bm25_document'::regclass), 'INDEX search_items_bm25_document ', 'INDEX search_items_bm25_document_repair ') \gexec`,
+		"swap.sql": `-- Puts each index that build-bm25.sql or build-bm25-document.sql made in the place of the one that lost rows.
+set lock_timeout = '60s';
+begin;
+select format('drop index public.%I', name), format('alter index public.%I rename to %I', name || '_repair', name)
+from unnest(array['search_items_bm25', 'search_items_bm25_document']) name
+where to_regclass('public.' || name || '_repair') is not null \gexec
+commit;`,
+		"vacuum-full.sql": `-- Writes search_items anew and builds all its indexes again, one after the other. It locks the table until its end.
+set lock_timeout = '60s';
+-- A keyword index that is built from the middle of its table can lose words.
+set synchronize_seqscans = off;
+set maintenance_work_mem = '8GB';
+set max_parallel_maintenance_workers = 7;
+vacuum (full, verbose) public.search_items;`,
+	}
+	db := openWordCheckFixture(t)
+	fillFixtureExec(t, db, `create function public.loadtest_word_lengths(tsvector) returns bigint[] language sql immutable strict parallel safe
+			as $$ select array(select length(word)::bigint from unnest(tsvector_to_array($1)) word) $$;
+		create index search_items_word_lengths on public.search_items using gin (project_key, kind, public.loadtest_word_lengths(search)) with (fastupdate = off);
+		alter index public.search_items_word_lengths alter column 3 set statistics 0`)
+	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: "fixture"}, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	// Workers also on this small table.
+	fillFixtureExec(t, db, `alter table public.search_items set (parallel_workers = 2)`)
+	at := db.Pool.Config().ConnConfig
+	env := append(os.Environ(), "PGHOST="+at.Host, fmt.Sprintf("PGPORT=%d", at.Port), "PGUSER="+at.User, "PGPASSWORD="+at.Password, "PGDATABASE="+at.Database, "PGOPTIONS=-c statement_timeout=0 -c idle_session_timeout=0")
+	psql := func(name string) (string, error) {
+		began := time.Now()
+		cmd := exec.Command("sh", "-c", `printf "%s\n" "$REPAIR_SQL" | exec psql -X -e -v ON_ERROR_STOP=1`)
+		cmd.Env = append(slices.Clone(env), "REPAIR_SQL="+files[name])
+		out, err := cmd.CombinedOutput()
+		t.Logf("TRY %s: %v after %s\n%s", name, err, time.Since(began).Round(time.Millisecond), out)
+		return string(out), err
+	}
+	must := func(name string) string {
+		t.Helper()
+		out, err := psql(name)
+		if err != nil {
+			t.Fatalf("TRY %s: %v", name, err)
+		}
+		return out
+	}
+	reach := func(when string) {
+		t.Helper()
+		cmd := exec.Command("psql", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-f", "cluster/row-reach.sql")
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		t.Logf("TRY row-reach %s: %v\n%s", when, err, out)
+		if err != nil || strings.Contains(string(out), "LOST") || strings.Contains(string(out), "WRONG") || !strings.Contains(string(out), "right") {
+			t.Errorf("TRY row-reach %s is not right", when)
+		}
+	}
+	indexes := func() map[string]string {
+		t.Helper()
+		rows, err := db.Pool.Query(ctx, `select i.relname::text, pg_get_indexdef(i.oid) || ' ' || x.indisvalid || coalesce((select ' statistics ' || string_agg(attnum || ':' || attstattarget, ',') from pg_attribute where attrelid = i.oid and attstattarget >= 0), ''), i.oid from pg_index x join pg_class i on i.oid = x.indexrelid where x.indrelid = 'public.search_items'::regclass`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held := map[string]string{}
+		var name, definition string
+		var id uint32
+		if _, err := pgx.ForEachRow(rows, []any{&name, &definition, &id}, func() error { held[name] = definition; held["id "+name] = fmt.Sprint(id); return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return held
+	}
+	before := indexes()
+	if !strings.HasSuffix(before["search_items_word_lengths"], "statistics 3:0") {
+		t.Errorf("TRY the fill left %q", before["search_items_word_lengths"])
+	}
+	must("analyze.sql")
+	must("count.sql")
+
+	built := make(chan error, 2)
+	for _, name := range []string{"build-bm25.sql", "build-bm25-document.sql"} {
+		go func() { _, err := psql(name); built <- err }()
+	}
+	for range 2 {
+		if err := <-built; err != nil {
+			t.Fatalf("TRY a build beside the other: %v", err)
+		}
+	}
+	if out, err := psql("build-bm25.sql"); err == nil || !strings.Contains(out, "already exists") {
+		t.Errorf("TRY the same build again: %v", err)
+	}
+
+	read := func(tx pgx.Tx) {
+		t.Helper()
+		var n int
+		if err := tx.QueryRow(ctx, `select count(*) from (select 1 from public.search_items order by (text || '') <@> to_bm25query('fixture', 'public.search_items_bm25') limit 5) s`).Scan(&n); err != nil {
+			t.Fatalf("TRY the reader: %v", err)
+		}
+		t.Logf("TRY the reader got %d rows through the old index", n)
+	}
+	reader, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = reader.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := reader.Exec(ctx, `set local enable_seqscan = off; set local enable_sort = off`); err != nil {
+		t.Fatal(err)
+	}
+	read(reader)
+	if out, err := psql("swap.sql"); err == nil || !strings.Contains(out, "lock timeout") {
+		t.Errorf("TRY the swap beside a reader that does not end: %v", err)
+	}
+	if now := indexes(); now["id search_items_bm25"] != before["id search_items_bm25"] || now["search_items_bm25_repair"] == "" {
+		t.Errorf("TRY the swap that gave up left %v", now)
+	}
+	swapped := make(chan error, 1)
+	go func() { _, err := psql("swap.sql"); swapped <- err }()
+	time.Sleep(3 * time.Second)
+	read(reader)
+	select {
+	case err := <-swapped:
+		t.Errorf("TRY the swap did not wait for the reader: %v", err)
+	default:
+	}
+	if err := reader.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-swapped; err != nil {
+		t.Fatalf("TRY the swap after the reader's end: %v", err)
+	}
+	after := indexes()
+	for name, was := range before {
+		changed := name == "id search_items_bm25" || name == "id search_items_bm25_document"
+		if (after[name] == was) == changed {
+			t.Errorf("TRY %s was %q and is %q after the swap", name, was, after[name])
+		}
+	}
+	if len(after) != len(before) {
+		t.Errorf("TRY %d entries before and %d after the swap: %v", len(before), len(after), after)
+	}
+	reach("after the swap")
+
+	fillFixtureExec(t, db, `update public.search_items set name = name`)
+	must("count.sql")
+	must("vacuum-full.sql")
+	must("count.sql")
+	must("swap.sql")
+	for name, was := range before {
+		if is := indexes()[name]; is != was && !strings.HasPrefix(name, "id ") {
+			t.Errorf("TRY %s was %q and is %q after vacuum full", name, was, is)
+		}
+	}
+	reach("after vacuum full")
+}
