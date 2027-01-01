@@ -56,10 +56,7 @@ func ReadTaskPullHead(ctx context.Context, q store.Queryer, repository string, n
 	var current TaskPullHead
 	err := q.QueryRow(ctx, `
 		select h.repo, h.head_sha, h.head_ref, coalesce(h.issue_key, ''), h.event_at, h.facts_at, `+taskPullRepositoryProof+`,
-		       coalesce(h.pull_request_author, (select d.author from delivery_pull_requests d
-		         where lower(d.repo) = lower(h.repo) and d.number = h.number
-		         order by (d.repo = h.repo) desc, d.repo collate "C" limit 1), ''),
-		       h.state, h.attribution_complete,
+		       coalesce(h.pull_request_author, ''), h.state, h.attribution_complete,
 		       exists (select from pull_request_heads other
 		         where lower(other.repo) = $1 and other.number = $2 and other.repo <> h.repo),
 		       case when `+commitReadMarked("h")+` then 0 else coalesce(h.pull_repository_id, 0) end,

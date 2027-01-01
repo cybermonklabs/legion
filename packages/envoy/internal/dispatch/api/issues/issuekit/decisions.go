@@ -3,6 +3,8 @@ package issuekit
 import (
 	"context"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -11,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // WriteDecisionKeep records the actor's agreement with the decision, as the text it was read at. It appends decision.kept
@@ -18,15 +21,13 @@ import (
 func (s *Server) WriteDecisionKeep(
 	ctx context.Context, actor model.Actor, document model.Artifact, decision displaymodel.Decision, eachAct bool,
 ) (model.DecisionKeep, error) {
-	tx, err := s.Begin(ctx)
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return store.LockOwner(ctx, tx, store.IssueOwner(*document.IssueKey))
+	})
 	if err != nil {
 		return model.DecisionKeep{}, err
 	}
 	defer tx.Rollback(ctx)
-	own := core.IssueOwner(*document.IssueKey)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(actor)); err != nil {
-		return model.DecisionKeep{}, err
-	}
 	document, err = documentkit.LoadLiveArtifactRowByID(ctx, tx, document.ID)
 	if err != nil {
 		return model.DecisionKeep{}, err
@@ -47,7 +48,7 @@ func (s *Server) WriteDecisionKeep(
 	}
 	var appended []model.Event
 	if changed || eachAct {
-		event, err := s.AppendEvent(ctx, tx, model.DecisionKept.New(own.Event(actor), actor, model.DecisionKeptEventPayload{
+		event, err := s.AppendEvent(ctx, tx, model.DecisionKept.New(core.IssueOwner(*document.IssueKey).Event(actor), actor, model.DecisionKeptEventPayload{
 			ArtifactID: document.ID, BlockID: current.BlockID, ChangedVersion: current.ChangedVersion,
 		}))
 		if err != nil {
