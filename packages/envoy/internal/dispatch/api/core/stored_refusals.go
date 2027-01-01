@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,27 +25,23 @@ type RoleAttempt struct {
 const storedRefusalsSQL = `with asked as (
 		select * from unnest($1::text[], $2::text[], $3::bigint[]) as asked(post, target, attempt)
 	)
-	select d.comment_id::text, d.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), c.author,
-		coalesce(c.issue_key, ''), coalesce(a.project_key, '')
+	select d.comment_id::text, d.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), c.author
 	from asked
 	join comment_deliveries d on d.comment_id = asked.post::uuid and d.target = asked.target and d.attempt = asked.attempt
 	join comments c on c.id = d.comment_id
-	left join artifacts a on a.id = c.artifact_id
 	union all
-	select d.message_id::text, m.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), m.author,
-		coalesce(m.issue_key, ''), ''
+	select d.message_id::text, m.target, d.attempt, d.state, coalesce(d.session_id, ''), coalesce(d.error, ''), m.author
 	from asked
 	join message_deliveries d on d.message_id = asked.post::uuid and d.attempt = asked.attempt
 	join messages m on m.id = d.message_id and m.target = asked.target`
 
 // StoredRefusals answers which of attempts every reader of readers reads as stored, where access.ReadsDelivery would give it the
 // form of one that Dispatch keeps for the role. That is an attempt to a Legion role that failed with the listener's no-holder text
-// (listenerwire.NoRoleHolderError) and reached no session, of a post that is not in a project that the role's name gives, whose
-// author's person (access.RecordedViewer) does not read such a project, for readers that are all that person. The writer rule of a
-// Legion role refuses that writer with that text before it asks who holds the role, and a role of a project that nobody made fails
-// with the same text, so the attempt tells its writer nothing of who holds the role, and the two read alike. A reader that is
-// another person, a post in the role's project, an attempt that holds anything else, and every attempt where a read fails keep the
-// kept form.
+// (listenerwire.NoRoleHolderError) and reached no session, whose author's person (access.RecordedViewer) may not read what became
+// of it, for readers that are all that person. An attempt holds that text where Dispatch refused the send before any send, as
+// where the writer rule of a Legion role refuses its writer or the role is no Legion role that Dispatch holds, whether or not the
+// role's issue part names the post's own project: the writer reads its own refused send as failed (the spec's R3). A reader that
+// is another person, an attempt that holds anything else, and every attempt where a read fails keep the kept form.
 func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer, attempts []RoleAttempt) (func(RoleAttempt) bool, error) {
 	kept := func(RoleAttempt) bool { return false }
 	untold := func(target string) func(model.Viewer) bool {
@@ -66,7 +61,6 @@ func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer
 		RoleAttempt
 		state, session, failure string
 		author                  []byte
-		issue, document         string
 	}
 	rows, err := q.Query(ctx, storedRefusalsSQL, posts, targets, numbers)
 	if err != nil {
@@ -74,7 +68,7 @@ func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer
 	}
 	var stored []storedAttempt
 	var row storedAttempt
-	scans := []any{&row.Post, &row.Target, &row.Attempt, &row.state, &row.session, &row.failure, &row.author, &row.issue, &row.document}
+	scans := []any{&row.Post, &row.Target, &row.Attempt, &row.state, &row.session, &row.failure, &row.author}
 	if _, err := pgx.ForEachRow(rows, scans, func() error {
 		held := row
 		held.author = slices.Clone(row.author)
@@ -87,12 +81,7 @@ func StoredRefusals(ctx context.Context, q store.Queryer, readers []model.Viewer
 	shown := map[RoleAttempt]bool{}
 	for _, attempt := range stored {
 		role := strings.TrimPrefix(attempt.Target, "role:")
-		posted := attempt.document
-		if project, ok := contracts.IssueProject(attempt.issue); ok {
-			posted = project
-		}
-		if attempt.state != model.DeliveryStateFailed || attempt.session != "" || attempt.failure != listenerwire.NoRoleHolderError(role) ||
-			slices.Contains(legionclaim.RoleProjects(role), posted) {
+		if attempt.state != model.DeliveryStateFailed || attempt.session != "" || attempt.failure != listenerwire.NoRoleHolderError(role) {
 			continue
 		}
 		writer, read := authors[string(attempt.author)]
