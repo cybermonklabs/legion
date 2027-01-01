@@ -130,7 +130,10 @@ func awaitHealthy(t *testing.T, listener *listenertest.Listener) {
 
 func (s *stand) follow(t *testing.T) {
 	t.Helper()
-	if _, err := s.hub.JS.CreateKeyValue(&nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 64, Storage: nats.MemoryStorage, Replicas: s.copies(t)}); err != nil {
+	if _, err := s.hub.JS.AddStream(&nats.StreamConfig{
+		Name: "KV_" + native.TransfersBucket, Subjects: []string{recordSubject + ">"}, Storage: nats.MemoryStorage, Replicas: s.copies(t),
+		MaxMsgsPerSubject: nats.KeyValueMaxHistory, Metadata: map[string]string{bus.StreamIDMetadataKey: "the-one"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.hub.JS.Subscribe(recordSubject+">", func(m *nats.Msg) {
@@ -269,16 +272,30 @@ func (m *mover) serveSignIn(w http.ResponseWriter, r *http.Request) {
 			m.atFirst()
 		}
 	})
+	m.service.Lock()
 	m.requests++
-	if m.requests != m.cutAt {
+	isCut, after := m.requests == m.cutAt, m.cutAfter
+	m.service.Unlock()
+	if !isCut {
 		m.service.ServeHTTP(w, r)
 		return
 	}
-	if m.cutAfter {
+	if after {
 		m.service.ServeHTTP(httptest.NewRecorder(), r)
 	}
 	m.kill()
 	panic(http.ErrAbortHandler)
+}
+
+func (m *mover) atSignIn(change func()) {
+	m.service.Lock()
+	defer m.service.Unlock()
+	change()
+}
+
+func (m *mover) signedInPath() (path string) {
+	m.atSignIn(func() { path = m.service.Path })
+	return path
 }
 
 func (m *mover) kill() {

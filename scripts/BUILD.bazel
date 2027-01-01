@@ -543,6 +543,9 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "native-running",
+    "native-stopped",
+    "native-private",
 ]
 
 # keep
@@ -552,6 +555,7 @@ bun_build(
         "e2e/dispatch-delivery-intents.ts",
         "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
+        "//scripts/e2e/lib:scoped-sessions.ts",
     ],
     command = [
         "bun",

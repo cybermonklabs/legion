@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -194,6 +195,7 @@ type TestServerOptions struct {
 	IdentityCache          *identity.Cache
 	IdentityCacheOff       bool
 	EnvoyURL               string
+	EnvoyDirectory         func(*envoy.Client) envoy.Directory
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -395,6 +397,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
+		EnvoyDirectory:         options.EnvoyDirectory,
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),

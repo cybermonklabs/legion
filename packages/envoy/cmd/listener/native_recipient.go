@@ -83,10 +83,10 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	if n == nil || !native.ValidNativeSessionID(sessionID) {
 		return nativeRecipient{}
 	}
-	side := n.delivery.lastSide(sessionID, nil)
-	if registered && !entry.ServedElsewhere() && side.Side != sessionpath.NotOld {
+	if registered && !n.movedAway(sessionID, entry) {
 		return nativeRecipient{}
 	}
+	side := n.delivery.lastSide(sessionID, nil)
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
 	if cameBack := side.Moved && side.Side == sessionpath.Old; cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
@@ -115,6 +115,10 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 		}
 	}
 	return found
+}
+
+func (n *nativeRecipients) movedAway(sessionID string, entry session.SessionEntry) bool {
+	return entry.ServedElsewhere() || n != nil && n.delivery.lastSide(sessionID, nil).Side == sessionpath.NotOld
 }
 
 func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away nativeRecipient) nativeRecipient {

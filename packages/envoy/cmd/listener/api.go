@@ -1911,9 +1911,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]listenerwire.InterestRow, 0, len(items))
+	rows, records := make([]listenerwire.InterestRow, 0, len(items)), known.Look()
 	for _, item := range items {
-		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		hidden, err := hold.hidesSessionIn(records, sessions, item.SessionID)
 		if errors.Is(err, errRecordUnread) {
 			continue
 		}
@@ -2028,7 +2028,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
-				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, nil); err != nil {
 					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 					return
 				}
@@ -4233,7 +4233,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
-	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, topics); err != nil {
 		return store.InterestRemoval{}, nil, err
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
@@ -4298,6 +4298,11 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		warnTopicsUnrecorded(logger, body.SessionID, unrecorded)
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)
+			return
+		}
+		if errors.Is(err, errServedElsewhere) {
+			moving := (sessionAsked{}).refusal(body.SessionID, err)
+			writeJSON(w, moving.status, listenerwire.APIError{Error: moving.Error, Code: moving.Reason.String()})
 			return
 		}
 		if err != nil {
