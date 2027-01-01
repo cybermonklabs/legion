@@ -97,7 +97,7 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 	}
 	s.settling, s.tell = false, false
 	if verdict == look.Damaged || newest.damaged {
-		c.tellDamaged(s)
+		c.tellDamaged(s, due{})
 	}
 	if c.short[s] {
 		delete(c.short, s)
@@ -115,10 +115,10 @@ func (c *core) doubtEnds(s *session, newest storedEntry, verdict look.Verdict, e
 	c.send(s)
 }
 
-func (c *core) tellDamaged(s *session) {
+func (c *core) tellDamaged(s *session, holds due) {
 	since := look.NewJudge().RowLostSince(c.now())
 	list, ok := s.listAt(c.applied)
-	if !ok || s.owesRowLost() || s.stood != nil && s.stood.asked.Since <= since {
+	if !ok || s.rowLostGap() != nil || s.stood != nil && s.stood.asked.Since <= since {
 		return
 	}
 	next := route.Message{LogID: c.logID, Seq: c.front.p.LogSeq + 1}
@@ -126,8 +126,11 @@ func (c *core) tellDamaged(s *session) {
 		next = s.open[0].m
 	}
 	gap := native.FanoutGap{Reason: native.FanoutGapRowLost, Since: since}
-	if o := c.ownGap(s, list, gap, next, nil); o != nil {
-		o.byID = true
+	if o := c.ownGap(s, list, gap, next, holds.work); o != nil {
+		o.byID, o.owed = true, holds.owed
+		if o.owed != nil {
+			o.owed.left++
+		}
 		at := 0
 		if s.sent != nil {
 			at = 1
@@ -144,6 +147,10 @@ func (o *openCopy) gap() native.FanoutGap {
 	return gap
 }
 
-func (s *session) owesRowLost() bool {
-	return slices.ContainsFunc(s.open, func(o *openCopy) bool { return o.gap().Reason == native.FanoutGapRowLost })
+func (s *session) rowLostGap() *openCopy {
+	at := slices.IndexFunc(s.open, func(o *openCopy) bool { return o.gap().Reason == native.FanoutGapRowLost })
+	if at < 0 {
+		return nil
+	}
+	return s.open[at]
 }
