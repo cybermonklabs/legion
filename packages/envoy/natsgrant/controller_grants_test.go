@@ -42,8 +42,6 @@ func TestTheControllerGrantEntries(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
 		"envoy.dispatch.controller-delivery.*",
 		"envoy.dispatch.controller-delivery-reply.*",
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 		"envoy.dispatch.marked-expiry.v1",
 		"$JS.API.CONSUMER.INFO.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
 		"$JS.API.CONSUMER.MSG.NEXT.DISPATCH_MARKED_EXPIRIES.dispatch-marked-expiries",
