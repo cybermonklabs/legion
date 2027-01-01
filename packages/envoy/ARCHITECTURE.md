@@ -1751,6 +1751,24 @@ The four share one module, which pins their dependency versions, and one image; 
   While publishes fail, nothing would count otherwise, and `ci_repair_outbox` would grow by a hundred requests' answers in each pass.
   `bus.Client.StoredEnvelopeBytes` gives the size of a message that is not yet published by the same rule as `StoredAck.Bytes`, with the storage id that the client gives it.
 
+- The repair reads the view `ci_repair_needs` by changed commits (`internal/dispatch/cievents/repair_looks.go`), because the whole view takes more than a minute once the record is full.
+  Whatever gives a commit a need raises its `generation` in the same transaction, and time alone only makes a need due, so a commit without a need stays without one until its generation, its repository's id, its place or the rules change.
+  A renamed repository has a generation for each of its names and one for its id, and a message raises that of its own name and that of the id.
+  `ci_evidence_repository_id` therefore looks for the id in the suites too: the first object under a new name can be a suite, and the commit keeps the former name in the scope.
+  The place also decides which needs can stand at a commit, and a pull request that opens or closes moves no generation, so a look keeps the place in two columns.
+  The needs 1 to 8 stand at the heads of pull requests alone (`askable`).
+  Need 9 (an object of a quiet head) also stands at merge queue groups and at pushes to the default branch, and not at a commit that an open pull request has left behind (`quiet`).
+  Need 9 has no other reader at merge queue groups and at pushes to the default branch.
+  They stay in the scope for three days, longer than the 24 hours after which a need that was read gives up.
+  The look reads the generation and the needs in one statement, so a write that comes in between leads to another look.
+  Need 10 can stand at a commit outside the repair's scope and need 12 comes from a gap of the lane, so no commit's generation shows them, and a pass reads both for all commits.
+  The hash of the rules follows the functions by name, because PostgreSQL records what a view calls and not what a function calls.
+  It is read with a fixed `search_path`, because PostgreSQL leaves out the schemas in that path from the text of a view.
+  The comparison is made whole in each pass: a search from the time of the last change would need a margin for transactions that commit late and a second source for commits that come into the scope without a write.
+  A group whose read fails goes behind the others, or it would take the time of each pass.
+  The first two groups are commits that no pass looked at, so that these wait neither for all changed commits nor for each other.
+  A look by older rules counts as none there if nothing else asks for a new one: a change of the rules makes every look old, and by their times the commits that changed last would come last.
+
 - The loss recovery takes each sequence from the stream that it belongs to (`internal/dispatch/cievents/repair_loss.go`).
   The two consumers of the webhook copies have one durable name on two streams, so each has its own row in `ci_event_positions`: one row would mix the sequences of both streams.
   The stream of the copies gives a read its boundary, and the answers go to the notification stream.
