@@ -55,6 +55,7 @@ type mixPlanCounts struct {
 	TopUp              *mixTopUpRecord           `json:"top_up,omitempty"`
 	Search             *searchRecord             `json:"search_text"`
 	MadeUp             []mixPlanMadeUp           `json:"made_up,omitempty"`
+	Differences        *mixDifferences           `json:"differences,omitempty"`
 }
 
 type mixPlanMadeUp struct {
@@ -104,7 +105,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 	out := mixPlanCounts{MixSHA256: s.mixSHA, CopySHA256: s.copySHA, MixHour: s.opt.hour, RateMultiple: s.opt.rate, Share: s.doc.recordedShare(s.opt.share), Tenfold: s.tenfold,
 		SessionMultiple: s.opt.sessions, CorpusMultiple: s.copy.Multiple, Changes: s.changes, OneProject: s.oneProject, Only: s.opt.only,
 		DurationS: duration.Seconds(), Sessions: s.sessions, Registered: s.registered, PollsPerSecond: s.pollsPerSecond,
-		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}}
+		LiveSockets: s.liveSockets, DocSockets: s.docSockets, LeftOut: s.leftOut, Targets: map[string]map[string]int{}, Presented: map[string]int{}, Differences: s.differences()}
 	out.TopUp = s.topUpRecord(s.plannedLoadSeconds(duration))
 	out.MixMode, out.CreateProject, out.CreatesByProject = s.mode(), s.opt.createProject, map[string]int{}
 	ids := s.sessionIDs()

@@ -245,6 +245,12 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		}
 		query += modeled
 	}
+	if form := e.drawForm(r, req.browser); form != "" {
+		if query != "" {
+			query += "&"
+		}
+		query += form
+	}
 	req.search = d.search
 	if req.search != nil && req.search.Missing != "" {
 		return req, false

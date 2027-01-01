@@ -25,6 +25,7 @@ type mixHourDocument struct {
 	Requests        float64         `json:"requests"`
 	Routes          []mixHourRoute  `json:"routes"`
 	Sockets         []mixHourSocket `json:"sockets"`
+	ReadFormsDay    []mixFormsDay   `json:"read_forms_day"`
 }
 
 type mixHourSource struct {
@@ -46,6 +47,7 @@ type mixHourRoute struct {
 	Keys        []mixKeySpread  `json:"keys,omitempty"`
 	AnswerBytes mixBytes        `json:"answer_bytes"`
 	Calls       *mixRouteCalls  `json:"calls,omitempty"`
+	TopCaller   *mixTopCaller   `json:"top_caller,omitempty"`
 	Clients     []mixHourClient `json:"clients"`
 }
 
@@ -59,6 +61,7 @@ type mixHourClient struct {
 	Credentials  map[string]mixCount `json:"credentials"`
 	Forms        map[string]float64  `json:"forms,omitempty"`
 	SearchShapes map[string]float64  `json:"search_shapes,omitempty"`
+	ReadForms    map[string]float64  `json:"read_forms,omitempty"`
 }
 
 type mixHourSocket struct {
@@ -74,7 +77,7 @@ type mixHourSocketClient struct {
 
 func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour time.Time, counter *mixCounter) (mixHourDocument, error) {
 	end := hour.Add(time.Hour)
-	d := mixHourDocument{Schema: mixHourSchema, FamiliesVersion: familiesVersion, Hour: hour, Routes: []mixHourRoute{}, Sockets: []mixHourSocket{},
+	d := mixHourDocument{Schema: mixHourSchema, FamiliesVersion: familiesVersion, Hour: hour, Routes: []mixHourRoute{}, Sockets: []mixHourSocket{}, ReadFormsDay: []mixFormsDay{},
 		Source: mixHourSource{View: view, Filter: requestFilter + " " + timeFilter(hour, end), SocketsTo: end.Add(mixSocketCloses), ReadAt: time.Now().UTC()}}
 	red := newRedactor(false)
 	pages, lines := lr.pages, lr.lines
@@ -86,7 +89,7 @@ func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour ti
 		return nil
 	}
 	all, clients := newMixTallies(mixBasisExact), map[string]*mixTallies{}
-	calls := callTallies{}
+	calls, callers := callTallies{}, mixCallerTallies{}
 	minutes := make([]mixReadMinute, 60)
 	for i := range minutes {
 		minutes[i].start = hour.Add(time.Duration(i) * time.Minute)
@@ -95,6 +98,7 @@ func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour ti
 		minutes[line.At.UTC().Minute()].lines++
 		all.add(line, 1)
 		calls.add(line)
+		callers.add(line)
 		d.Requests++
 		client := parseUserAgent(line.UserAgent).Product
 		if clients[client] == nil {
@@ -107,13 +111,16 @@ func captureMixHour(ctx context.Context, lr *loggingReader, view string, hour ti
 	}
 	for _, r := range all.mixRoutes() {
 		route := mixHourRoute{Method: r.Method, Route: r.Route, Requests: r.RequestsPerDay, Keys: r.Keys, AnswerBytes: r.AnswerBytes,
-			Calls: calls[mixKey{r.Method, r.Route}].calls()}
+			Calls: calls[mixKey{r.Method, r.Route}].calls(), TopCaller: callers.top(mixKey{r.Method, r.Route})}
 		for _, client := range sortedKeys(clients) {
 			if t := clients[client].routes[mixKey{r.Method, r.Route}]; t != nil {
 				route.Clients = append(route.Clients, t.hourClient(mixKey{r.Method, r.Route}, client))
 			}
 		}
 		d.Routes = append(d.Routes, route)
+	}
+	if err == nil {
+		err = d.readFormsOfDay(read)
 	}
 	for _, key := range mixSocketRoutes() {
 		if err != nil {
@@ -177,7 +184,7 @@ func writeMixHour(ctx context.Context, lr *loggingReader, view string, hour time
 func (t *mixRouteTally) hourClient(key mixKey, client string) mixHourClient {
 	r := t.mixRoute(key)
 	out := mixHourClient{Client: client, Requests: t.requests, NotModified: t.notModified, Statuses: r.Statuses, CallerKinds: r.Peers.CallerKinds,
-		UserAgents: r.UserAgents, Credentials: r.Peers.Credentials, SearchShapes: r.SearchShapes}
+		UserAgents: r.UserAgents, Credentials: r.Peers.Credentials, SearchShapes: r.SearchShapes, ReadForms: t.readForms}
 	for name, form := range t.forms {
 		if out.Forms == nil {
 			out.Forms = map[string]float64{}

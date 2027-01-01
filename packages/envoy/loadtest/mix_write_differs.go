@@ -13,6 +13,9 @@ type mixDifferences struct {
 	IssueChanges *mixChangeDifferences `json:"issue_changes,omitempty"`
 	CommentTexts int                   `json:"comment_texts,omitempty"`
 	RefusedReads []mixRefusedRead      `json:"refused_reads,omitempty"`
+	NoReadForms  bool                  `json:"no_read_forms,omitempty"`
+	FormsPlain   []mixFormSentPlain    `json:"forms_sent_plain,omitempty"`
+	TopCallers   []mixRouteTopCaller   `json:"top_callers,omitempty"`
 }
 
 type mixChangeDifferences struct {
@@ -60,7 +63,7 @@ func (c *mixChangeDifferences) count(changed []string, n int64) {
 }
 
 func (s *mixSetup) differences() *mixDifferences {
-	out := &mixDifferences{RefusedReads: s.refusedReads()}
+	out := &mixDifferences{RefusedReads: s.refusedReads(), NoReadForms: !s.holdsReadForms(), FormsPlain: s.formsSentPlain(), TopCallers: s.topCallers()}
 	if w := s.pools.weights; w != nil {
 		out.CommentTexts = w.commentTexts
 		if w.changes != nil {
@@ -69,7 +72,7 @@ func (s *mixSetup) differences() *mixDifferences {
 			out.IssueChanges = &changes
 		}
 	}
-	if out.IssueChanges == nil && out.CommentTexts == 0 && len(out.RefusedReads) == 0 {
+	if out.markdown() == "" {
 		return nil
 	}
 	return out
@@ -133,7 +136,21 @@ func (d *mixDifferences) markdown() string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("The load differs from the day's in these ways:\n\n")
+	if ways := d.ways(); ways != "" {
+		fmt.Fprintf(&b, "The load differs from the day's in these ways:\n\n%s\n", ways)
+	}
+	if len(d.TopCallers) > 0 {
+		b.WriteString("In the mix's hour one caller alone sent more than half of each of these routes' requests, and its requests count all the same:\n\n")
+		for _, top := range d.TopCallers {
+			fmt.Fprintf(&b, "- `%s`: %s sent %.0f requests, %.3g%% of the route's.\n", top.Name, top.words(), top.Requests, 100*top.Share)
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func (d *mixDifferences) ways() string {
+	var b strings.Builder
 	if c := d.IssueChanges; c != nil {
 		share := func(n int64) float64 { return 100 * float64(n) / float64(max(1, c.DayChanges)) }
 		if c.NamedIssues > 0 {
@@ -163,6 +180,12 @@ func (d *mixDifferences) markdown() string {
 		}
 		b.WriteString(".\n")
 	}
-	b.WriteByte('\n')
+	if d.NoReadForms {
+		b.WriteString("- Forms of the reads: the mix holds no forms, so each read of an agent goes in the plain form.\n")
+	}
+	for _, form := range d.FormsPlain {
+		fmt.Fprintf(&b, "- `%s`: the form `%s` has %.3g%% of the agents' %.0f log lines of the %s, and the replay sends it as the plain form, since %s.\n",
+			form.Name, form.Form, 100*form.Share, form.Lines, form.Span, form.Why)
+	}
 	return b.String()
 }
