@@ -609,7 +609,9 @@ func (f *itemFacts) end(asked *model.Ask, ending int) error {
 		by = user(Author)
 		asked.State, asked.Resolution = asks.StateResolved, new(asks.Resolution(model.AskResolutionWithdrawn, "", by, at))
 	}
-	nodes, tuples, err := asks.AnswerFacts(asked.ID, asked.State, asked.Answer, asked.Resolution, by, at, graphstore.NoEvent)
+	change := asks.Recorded(asked.State, asked.Answer, asked.Resolution)
+	change.Who, change.At, change.Event = by, at, graphstore.NoEvent
+	nodes, tuples, err := asks.AnswerFacts(asked.ID, change, nil, nil)
 	if err != nil {
 		return err
 	}

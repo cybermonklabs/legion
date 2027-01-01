@@ -487,7 +487,9 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			return fmt.Errorf("ask %s: %w", ask.ID, err)
 		}
 		if answer != nil {
-			nodes, tuples, err := asks.AnswerFacts(id, ask.State, answer, nil, w.actor(answer.User), answer.At, graphstore.NoEvent)
+			change := asks.Recorded(ask.State, answer, nil)
+			change.Who, change.At, change.Event = w.actor(answer.User), answer.At, graphstore.NoEvent
+			nodes, tuples, err := asks.AnswerFacts(id, change, nil, nil)
 			if err == nil {
 				err = graphstore.Write(ctx, w.tx, restated(nodes), tuples)
 			}
