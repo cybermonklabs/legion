@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -287,10 +288,7 @@ func TestAFilingSentAgainUnderItsKeyPastTheRepeatWindowIsTheSameRun(t *testing.T
 	first := keyed("the first Enter")
 	one := apitest.DecodeBody[struct{ ID string }](t, first).ID
 	w.Reaches(t, apitest.CommandBarRuns+"/"+one, "done")
-	if _, err := w.Db.Pool.Exec(context.Background(),
-		`update going_runs set created_at = created_at - interval '1 minute' where id = $1`, one); err != nil {
-		t.Fatalf("move the first run past the repeat window: %v", err)
-	}
+	facts.Exec(t, w.Db.Pool, `update going_runs set created_at = created_at - interval '1 minute' where id = $1`, one)
 
 	again := keyed("Try again under the same key")
 	if two := apitest.DecodeBody[struct{ ID string }](t, again).ID; two != one || !apitest.Replayed(again) {
