@@ -222,6 +222,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_indexed_versions",
 		"block_grammar_owed",
 		"refs_grammar_owed",
+		"document_scope_questions",
 		"refs_forms_owed",
 		"refs_store_forms_owed",
 		"refs_result_forms_owed",
@@ -1268,13 +1269,11 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 
 func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
 	t.Helper()
-	for _, migration := range slices.Backward(migrations) {
-		if migration.Baseline != nil {
-			return migration
-		}
+	newest, ok := pgmigrate.NewestBaseline(migrations)
+	if !ok {
+		t.Fatal("the set holds no baseline")
 	}
-	t.Fatal("the set holds no baseline")
-	return pgmigrate.Migration{}
+	return newest
 }
 
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,

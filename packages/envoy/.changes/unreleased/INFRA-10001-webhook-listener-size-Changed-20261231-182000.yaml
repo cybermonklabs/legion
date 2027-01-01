@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `aws:WebhookListener` gives its task one processor and 2 GiB of memory by default (`cpu` "1024", `memory` "2048") instead of a quarter of a processor and 512 MiB. The listener's record of a commit keeps every check run, and on half a processor or less its writes for a commit with several thousand runs could pass their time limit.
+
+  - A deployment that sets neither input gets the larger task at its next update, and AWS charges more for it. Set `cpu` to "256" and `memory` to "512" to keep the old size.
+  - A deployment that sets only `memory`, to "512" or "1024", must also set `cpu` to "256", or raise `memory` to "2048" or more: with 1024 CPU units, Fargate takes 2 to 8 GB.
+  - A deployment that sets only `cpu` now gets 2 GiB of memory with it. Set `memory` too where Fargate does not take that pair, as with 2048 CPU units or more.
+time: 2026-12-31T18:20:00Z
+custom:
+  Issue: INFRA-10001
