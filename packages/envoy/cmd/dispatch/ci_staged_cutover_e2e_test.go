@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -303,28 +302,4 @@ func TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires(t *testing.T) {
 	if err := s.database.Pool.QueryRow(ctx, `select count(*) from ci_reconcile_passes`).Scan(&reconciled); err != nil || reconciled != 0 {
 		t.Fatalf("CI reconcile on keyless login: %d passes, %v; want no passes", reconciled, err)
 	}
-}
-
-func recordLegacyActionsRun(ctx context.Context, legacy *cirecordtest.Store, number, head string, started time.Time) error {
-	suite := strconv.FormatInt(bootReadsSuiteU, 10)
-	observed := time.Now().UTC().Format(time.RFC3339Nano)
-	if _, err := legacy.RecordSuiteEvent(ctx, contracts.SuiteEventObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, SuiteID: suite, Event: "pull_request",
-		Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(bootReadsWorkflowU, 10), Attempt: 1,
-		RunStartedAt: started.Add(-time.Second).Format(time.RFC3339),
-	}); err != nil {
-		return err
-	}
-	if _, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		CheckName: bootReadsNameR2, CheckRunID: uint64(bootReadsRunR2), SuiteID: suite, Status: "completed", Conclusion: "success",
-		ObservedAt: observed, StartedAt: started.Format(time.RFC3339), CompletedAt: started.Add(time.Minute).Format(time.RFC3339), RunAttempt: 1,
-	}); err != nil {
-		return err
-	}
-	_, err := legacy.Record(ctx, contracts.CIObservation{
-		Owner: bootReadsOwner, Repo: bootReadsName, Number: number, SHA: head, AppID: contracts.GithubActionsAppID,
-		SuiteID: suite, Status: "completed", Conclusion: "success", ObservedAt: observed, SuiteLatestRuns: 1,
-	})
-	return err
 }
