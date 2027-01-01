@@ -49,7 +49,8 @@ function right(mail: (call: Call) => Answer = () => ({ result: page() })): Servi
 function play(
   rig: Rig,
   service: Service,
-  until = Infinity
+  until = Infinity,
+  word: "handled" | "never" = "handled"
 ): { readonly calls: Call[]; readonly answered: number } {
   const open = new Set(rig.state.attempts.map(({ call }) => call));
   const calls = rig.acts.filter((act): act is Call => act.kind === "call" && open.has(act.call));
@@ -63,8 +64,7 @@ function play(
       if (act?.kind === "call") {
         calls.push(act);
         out.push({ at: rig.now + ANSWER_MS, call: act });
-      } else if (act?.kind === "give")
-        rig.event({ kind: "word", call: act.call, word: "handled" }).run();
+      } else if (act?.kind === "give") rig.event({ kind: "word", call: act.call, word }).run();
       else if (act?.kind === "whole")
         rig.event({ kind: "whole", words: [{ id: "host", topic: T, kind: "follow" }] }).run();
       saveAll(rig);
@@ -166,13 +166,13 @@ describe("calls whose answers settle nothing", () => {
     const rig = idle();
     saveAll(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), 10 * MINUTE);
+    play(rig, otherTopicsLater(), 10 * MINUTE);
     const lines = () =>
       rig.acts.filter((act) => act.kind === "line" && act.what.includes("calls go slower"));
     expect(lines()).toHaveLength(1);
     reconnect(rig);
     takenOff(rig);
-    play(rig, twoAnswers(), rig.now + 10 * MINUTE);
+    play(rig, otherTopicsLater(), rig.now + 10 * MINUTE);
     expect(lines()).toHaveLength(2);
   });
 });
@@ -356,9 +356,30 @@ describe("a right service is never held back", () => {
         result: page(copies, BigInt(from + copies.length), { more: from + copies.length < 256 }),
       };
     });
-    const played = play(rig, pages);
+    const played = play(rig, pages, Infinity, "never");
     expect(played.calls.filter(({ request }) => request.verb === "refuse")).toHaveLength(256);
     expectFree(rig, 0, played);
+  });
+
+  test("256 messages that the host turns away beside lists that go round are refused at once, and the lists stay slow", () => {
+    const rig = idle();
+    saveAll(rig);
+    takenOff(rig);
+    play(rig, otherTopicsLater(), 2 * MINUTE);
+    expect(isHeld(rig)).toBe(true);
+    const from = rig.now;
+    beat(rig, known(256n));
+    const lists = otherTopicsLater();
+    const other = right(onePerPage(256));
+    const { calls } = play(
+      rig,
+      (call) => (call.request.verb === "list" ? lists(call) : other(call)),
+      from + MINUTE,
+      "never"
+    );
+    const count = (verb: string) => calls.filter(({ request }) => request.verb === verb).length;
+    expect(count("refuse")).toBe(256);
+    expect(count("list")).toBeLessThanOrEqual(25);
   });
 
   test("a new connection has the whole row again, for all that is owed after a round without an end", () => {

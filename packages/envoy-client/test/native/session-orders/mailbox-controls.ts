@@ -52,13 +52,7 @@ export const MAILBOX_CONTROLS: readonly Control[] = [
   },
   {
     name: "132 a page that brings nothing ends a standstill",
-    edits: [
-      [
-        "session-answers.ts",
-        'next.kind === "page" && (isFurther || next.copies.some(isUnasked))',
-        'next.kind === "page"',
-      ],
-    ],
+    edits: [["session-answers.ts", 'next.kind === "page" && isProgress', 'next.kind === "page"']],
     expects: /^silence: the reads stand still for two minutes, and the host does not hear of it/,
     isAlone: true,
   },

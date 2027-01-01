@@ -312,6 +312,7 @@ function adopt(state: Follows, list: SessionList, isStored: boolean): Follows {
   return {
     ...rest,
     wordsOut: new Map(),
+    askedLogs: new Set([...state.askedLogs].filter((log) => log !== log_id)),
     refusals: withoutTopics(state.refusals, list.topics),
     base,
     ...(isFirst ? { firstList: base } : firstList === undefined ? {} : { firstList }),
