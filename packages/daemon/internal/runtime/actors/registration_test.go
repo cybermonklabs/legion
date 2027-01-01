@@ -1,0 +1,169 @@
+package actors
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
+)
+
+// v-launcher-registration: the daemon launches issue A's actor and records its UID. A hello with
+// an actor token of that UID, in the project's atespace and for the launcher audience, is admitted
+// for issue A's roles. A hello with no token, with a worker-for-actor token, with issue B's actor
+// token, with issue A's actor token for the model gateway's audience, that names issue B from
+// issue A's actor, or that names a role A's actor was never given, is refused, and the stream gets
+// no access. The controls are planted resolvers: one that checks only the token's signature admits
+// the hello with issue B's token; one that skips the audience admits the model gateway's token.
+func TestALauncherHelloIsAdmittedOnlyWithItsOwnActorsLauncherToken(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	a, b := g.owner(testIssue), g.owner(otherIssue)
+	if a.UID == "" || b.UID == "" || a.UID == b.UID {
+		t.Fatalf("the owner records of A and B hold UIDs %q and %q, want two recorded UIDs", a.UID, b.UID)
+	}
+	audience := g.actors.LauncherAudience()
+	token := func(o Owner, aud string) string {
+		return g.issuer.mint(t, g.issuer.actorClaims(o.Atespace, o.Name, o.UID, aud))
+	}
+	worker := g.issuer.actorClaims(a.Atespace, a.Name, a.UID, audience)
+	worker["sub"] = "worker-for-actor/" + a.Atespace + "/" + a.Name
+	worker["worker-for-actor.ate.dev"] = map[string]string{"atespace": a.Atespace, "actorName": a.Name, "actorUID": a.UID}
+
+	role := func(tok string, at Owner, slot string) shimwire.LauncherHello {
+		return shimwire.LauncherHello{Token: tok, Sandbox: at.Name, PodUID: at.UID, Role: slot, LauncherID: "test-" + slot}
+	}
+	if err := role("", a, "tester").Validate(); err == nil {
+		t.Fatal("a launcher hello with no token is valid, want the stream to refuse it as malformed first")
+	}
+	// opened is every launcher session and link the runtime holds: a refused hello adds none.
+	opened := func() []any {
+		var all []any
+		for _, s := range g.r.Launchers().Sessions() {
+			all = append(all, s)
+		}
+		for _, l := range g.r.links.All() {
+			all = append(all, l)
+		}
+		return all
+	}
+	for _, tc := range []struct {
+		name  string
+		hello shimwire.LauncherHello
+		want  string
+	}{
+		{"no token", role("", a, "tester"), "launcher token is not a valid actor token"},
+		{"a worker-for-actor token", role(g.issuer.mint(t, worker), a, "tester"), "launcher token is not a valid actor token"},
+		{"issue B's token at issue A's actor", role(token(b, audience), a, "tester"), "launcher hello names another actor"},
+		{"issue A's token for the model gateway's audience", role(token(a, config.ModelGatewayAudience), a, "tester"), "launcher token is not a valid actor token"},
+		{"a hello that names issue B from issue A's actor", role(token(a, audience), b, "tester"), "launcher hello names another actor"},
+		{"the controller's role at issue A's actor", role(token(a, audience), a, string(claim.RoleController)), "launcher role is not one of its actor's roles"},
+		{"a role issue A's actor was never given", role(token(a, audience), a, string(claim.RoleRetro)), "launcher role is not one of its actor's roles"},
+		{"a token of another atespace", role(g.issuer.mint(t, g.issuer.actorClaims("legion-other", a.Name, a.UID, audience)), a, "tester"), "launcher actor token is not of this project's atespace"},
+		{"issue A's token for A's tester", role(token(a, audience), a, "tester"), ""},
+		{"issue A's token for A's actor link", shimwire.LauncherHello{Token: token(a, audience), Sandbox: a.Name, PodUID: a.UID, LauncherID: "test-pid1", Actor: true}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := opened()
+			handler, ack, refusal := g.resolve(tc.hello)
+			switch {
+			case tc.want == "" && (refusal != "" || handler == nil):
+				t.Fatalf("the hello was refused (%q), want it admitted", refusal)
+			case tc.want == "" && (!ack.ActorFrames || !ack.KernelKills || ack.AgentKills || ack.MemoryGuard != nil || ack.VolumeTrim != nil):
+				t.Fatalf("the admitted hello's acknowledgement is %+v, want actor frames and kernel kills, and no agent kills, memory guard or volume trim", ack)
+			case tc.want != "" && (refusal != tc.want || handler != nil):
+				t.Fatalf("the hello got handler %v and refusal %q, want no handler and the refusal %q", handler, refusal, tc.want)
+			case tc.want != "" && !slices.Equal(before, opened()):
+				t.Fatalf("the refused hello changed the runtime's launcher sessions and links: %v, then %v", before, opened())
+			}
+		})
+	}
+}
+
+// A hello with an actor token of an actor this daemon holds no live record of is refused, even
+// when the token is for this project's atespace and the launcher audience.
+func TestALauncherHelloFromAnActorWithNoOwnerRecordIsRefused(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	atespace := atespaceOf(testProject)
+	hello := shimwire.LauncherHello{
+		Token:   g.issuer.mint(t, g.issuer.actorClaims(atespace, "legion-208-abcdefgh", "uid-unowned", g.actors.LauncherAudience())),
+		Sandbox: "legion-208-abcdefgh", PodUID: "uid-unowned", Role: "tester", LauncherID: "test-tester",
+	}
+	if handler, _, refusal := g.resolve(hello); handler != nil || refusal != "actor is not one this daemon owns" {
+		t.Fatalf("the hello got handler %v and refusal %q, want the refusal for an actor with no owner record", handler, refusal)
+	}
+}
+
+// Ruling 5: when the owner record is closed between CreateActor and Bind, the spawn deletes the
+// actor CreateActor made, by its UID, and fails. The control is a spawn that leaves the actor.
+func TestASpawnWhoseRecordClosedBeforeBindDeletesTheActorItCreated(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	g.owners.mu.Lock()
+	g.owners.closeAtBind = true
+	g.owners.mu.Unlock()
+	_, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err == nil || !strings.Contains(err.Error(), "its record was closed while it was created") {
+		t.Fatalf("spawn = %v, want the refusal for a record closed before Bind", err)
+	}
+	actors, err := g.client.ListActors(g.ctx, atespaceOf(testProject))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(actors) != 0 {
+		t.Fatalf("Agent Substrate holds %+v after the spawn, want the created actor deleted", actors)
+	}
+}
+
+// Probe and Observe read no actor state from Agent Substrate (plan v348): they read the owner
+// record and the launcher links. The rig's client counts each GetActor and ListActors; the control
+// is the boot's ReconcileOrphans, whose one ListActors the count must show.
+func TestProbeAndObserveReadNoActorState(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := g.reads.Load()
+	observed, err := g.r.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alive := 0
+	for deadline := time.After(time.Second); alive < 5; {
+		select {
+		case obs := <-observed:
+			if obs.Kind == runtime.Alive && obs.Locator.Incarnation == loc.Incarnation {
+				alive++
+			}
+		case <-deadline:
+			t.Fatalf("Observe reported the tester alive %d times in 1s, want 5 at its 50ms interval", alive)
+		}
+	}
+	for range 20 {
+		if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
+			t.Fatalf("probe = %+v, %v, want alive", obs, err)
+		}
+	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("Probe and Observe read actor state %d times, want none", reads)
+	}
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: loc.Claim, Locator: &loc}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if reads := g.reads.Load() - before; reads != 1 {
+		t.Fatalf("control: the boot's ReconcileOrphans read actor state %d times, want its one ListActors", reads)
+	}
+}

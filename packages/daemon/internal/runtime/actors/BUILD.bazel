@@ -1,0 +1,98 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
+
+# gazelle:build_tags actors_runtime_suite
+
+go_library(
+    name = "actors",
+    srcs = [
+        "cleanup.go",
+        "names.go",
+        "optional.go",
+        "owners.go",
+        "policy.go",
+        "resolver.go",
+        "runtime.go",
+        "spawn.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/runtime/actors",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/actortoken",
+        "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/wait",
+        "//packages/daemon/internal/workspace",
+    ],
+)
+
+go_test(
+    name = "actors_test",
+    size = "small",
+    srcs = [
+        "cleanup_test.go",
+        "names_test.go",
+        "owners_fake_test.go",
+        "policy_test.go",
+        "registration_test.go",
+        "rig_test.go",
+        "suite_test.go",
+    ],
+    check = ":actors_cases_check",  # keep
+    embed = [":actors"],
+    deps = [
+        "//packages/atefake",
+        "//packages/daemon/internal/actortoken",
+        "//packages/daemon/internal/alertline",
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/actors/actorstart",
+        "//packages/daemon/internal/runtime/actors/substrate",
+        "//packages/daemon/internal/runtime/rolestart",
+        "//packages/daemon/internal/runtime/runtimetest",
+        "//packages/daemon/internal/shimwire",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/testport",
+        "//packages/daemon/internal/testwait",
+        "//packages/daemon/internal/wait",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_go_jose_go_jose_v4//jwt",
+        "@dev_ate_go_substrate//api/ateapi/v1:ateapi",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials/insecure",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "actors_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    check = ":actors_cases_check",
+    of = "actors_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "actors_runtime_suite",
+    tags = ["x86_64"],
+)
+
+# keep
+required_cases_check(
+    name = "actors_cases_check",
+    cases = "actors-ci-cases.json",
+)
