@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -255,6 +257,20 @@ func TestTheArchitectHearsOnceOfALaunchWhoseFirstConfirmationStaysRefused(t *tes
 			p.nextPacedRead(p.dispatch.asked())
 			p.started(pacedLaunchHead)
 		})
+	}
+}
+
+func TestATaskIsReadAgainUntilItsStartWaitsForNoReportOfTheRunBefore(t *testing.T) {
+	t.Parallel()
+	p := newProducingLaunchRig(t)
+	p.rt.ScriptSpawn(fake.SpawnResult{Err: runtime.ErrReportsWait}, fake.SpawnResult{Err: runtime.ErrReportsWait})
+	if err := p.deliver(); err != nil {
+		t.Fatalf("a start that waits for a report ended as a failed launch: %v", err)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	p.nextPacedRead(p.dispatch.asked())
+	if calls, launch := p.rt.CallsOf("Spawn"), p.launch(); len(calls) != 3 || launch.Launch != 1 || launch.ProcessGeneration == 0 || p.w.taskIssues.owesRetry() {
+		t.Fatalf("after two starts that waited for a report: %d starts and the launch %+v, want a third start that gives launch 1 its process", len(calls), launch)
 	}
 }
 
