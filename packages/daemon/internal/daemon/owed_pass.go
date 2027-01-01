@@ -66,7 +66,7 @@ func (o *owedPassTimer) Passed(report admit.PassReport) {
 	if o.failedOn > 0 && o.paidBy == "" && report.Paid >= o.failedOn {
 		o.paidBy = owedPassPayer(report)
 	}
-	if !report.DeferredMembers && !report.LeftSlot {
+	if !report.DeferredMembers {
 		o.count(report.Began, now.Add(-took), took)
 		if !report.Began.Before(o.pacedBegan) {
 			o.pacedBegan, o.ended = report.Began, now
