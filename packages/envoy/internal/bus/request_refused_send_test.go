@@ -211,6 +211,143 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 	}
 }
 
+type endedUnderTheAnswer struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (c *endedUnderTheAnswer) Err() error {
+	if c.ended.Load() {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
+}
+
+func TestARequestTellsWhetherItsPublishWasTaken(t *testing.T) {
+	t.Parallel()
+	const subject = "unsent.request"
+	is := func(target error) func(error) bool { return func(err error) bool { return errors.Is(err, target) } }
+	tooLarge := func(err error) bool { return errors.As(err, new(*MessageTooLargeError)) }
+	held := func(t *testing.T, client *Client, data []byte) error {
+		_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: subject, Data: data})
+		return err
+	}
+	for _, row := range []struct {
+		name   string
+		unsent bool
+		ends   func(error) bool
+		plays  func(*testing.T, *Client, *testnats.Proxy) error
+	}{
+		{name: "its window ended before it", unsent: true, ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx, cancel := context.WithDeadline(testwait.Context(t), time.Now().Add(-time.Second))
+			defer cancel()
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject})
+			return err
+		}},
+		{name: "its connection is down", unsent: true, ends: is(ErrRequestLostWithConnection), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			proxy.Cut()
+			testwait.Until(t, "the client to see its connection down", func() (bool, bool) {
+				down := !client.Connection().IsConnected()
+				return down, down
+			})
+			return held(t, client, nil)
+		}},
+		{name: "its message is past the server's limit", unsent: true, ends: tooLarge, plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			return held(t, client, make([]byte, client.Connection().MaxPayload()+1))
+		}},
+		{name: "the cutover marker is unread", unsent: true, ends: is(ErrMarkerUnread), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			client.marker.Store(&markerGate{})
+			return held(t, client, nil)
+		}},
+		{name: "nobody serves its subject, and its connection goes with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			conn := client.Connection()
+			life := watchUnowned(conn).life
+			drops := func() {
+				if err := conn.Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				proxy.Cut()
+				testwait.Until(t, "the request's connection to end", func() (bool, bool) {
+					ended := !lifeCurrent(life)
+					return ended, ended
+				})
+			}
+			client.replyWaitBegins.Store(&drops)
+			_, err := client.requestGated(WithLockHeld(testwait.Context(t)), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "nobody serves its subject, and its time ends with that answer", unsent: true, ends: is(nats.ErrNoResponders), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx := &endedUnderTheAnswer{Context: testwait.Context(t)}
+			ends := func() {
+				if err := client.Connection().Flush(); err != nil {
+					t.Errorf("the plant did not take: the answer that nobody serves the subject = %v", err)
+				}
+				ctx.ended.Store(true)
+			}
+			client.replyWaitBegins.Store(&ends)
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: "unsent.nobody"})
+			return err
+		}},
+		{name: "its second try is past the server's limit, after a first that went unanswered", ends: tooLarge, plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			type ownRequest struct{}
+			ctx := context.WithValue(testwait.Context(t), ownRequest{}, true)
+			request := &nats.Msg{Subject: subject, Header: nats.Header{}}
+			sends := 0
+			grows := func(requestCtx context.Context) {
+				if requestCtx.Value(ownRequest{}) == nil {
+					return
+				}
+				if sends++; sends == 2 {
+					request.Header.Set("Envoy-Probe", strings.Repeat("x", int(client.Connection().MaxPayload())))
+				}
+			}
+			client.beforeConfirmedPublish.Store(&grows)
+			_, err := client.request(ctx, request, false, 50*time.Millisecond)
+			return err
+		}},
+		{name: "its window ends with no answer", ends: is(context.DeadlineExceeded), plays: func(t *testing.T, client *Client, _ *testnats.Proxy) error {
+			ctx, cancel := context.WithTimeout(testwait.Context(t), 500*time.Millisecond)
+			defer cancel()
+			_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject})
+			return err
+		}},
+		{name: "its connection drops before the answer", ends: is(ErrRequestLostWithConnection), plays: func(t *testing.T, client *Client, proxy *testnats.Proxy) error {
+			cut := proxy.Cut
+			client.replyWaitBegins.Store(&cut)
+			return held(t, client, nil)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			proxy := testnats.StartProxy(t, uri)
+			client, err := Connect([]string{proxy.URL()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(client.Close)
+			responder, err := nats.Connect(uri)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(responder.Close)
+			if _, err := responder.SubscribeSync(subject); err != nil {
+				t.Fatal(err)
+			}
+			if err := responder.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			err = row.plays(t, client, proxy)
+			if !row.ends(err) {
+				t.Fatalf("the plant did not take: the request = %v", err)
+			}
+			if unsent := neverServed(err); unsent != row.unsent {
+				t.Errorf("the request that ended with %q was never sent: %t, want %t", err, unsent, row.unsent)
+			}
+		})
+	}
+}
+
 func TestAConfirmedRequestTakesItsRefusalAfterAnotherSubjectReplacesTheLastError(t *testing.T) {
 	t.Parallel()
 	const subject = "$JS.API.CONSUMER.LIST.envoy"
