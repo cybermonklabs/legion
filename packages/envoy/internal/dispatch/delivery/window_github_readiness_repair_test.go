@@ -18,6 +18,8 @@ import (
 
 const readinessRepairLogMessage = "dispatch: merge window readiness repair"
 
+const readinessRepairCanary = "readiness-repair-credential-canary"
+
 func invalidateReadinessTest(t *testing.T, r *WindowReconcile, numbers ...int) {
 	t.Helper()
 	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
@@ -51,11 +53,11 @@ func readinessTestPullOf(number int) map[string]any {
 	return p
 }
 
-// TestAReadinessRepairWaitsForTheWindowsFirstRead makes #7's facts due before the window's first
-// complete read has stored the repository's default branch, as at a start. The repair defers until
-// the window stores the branch: it reads nothing from GitHub, fails nothing, asks to run again a
-// minute later, and warns about the repository at most once a minute. Once the window's read has
-// stored the branch, the next run covers #7.
+// TestAReadinessRepairWaitsForTheWindowsFirstRead makes #7's facts due before the window's first read
+// has stored the repository's default branch, as at a start. The repair defers until the window stores
+// the branch: it reads nothing from GitHub, fails nothing, asks to run again a minute later, and warns
+// about the repository at most once a minute. Once the window's read has stored the branch, the next
+// run covers #7.
 func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -80,10 +82,11 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 		}))
 	}
 
-	for run, want := range []int{1, 1, 2} {
-		if run == 2 {
-			clock.Advance(time.Minute)
-		}
+	for run, step := range []struct {
+		after time.Duration
+		want  int
+	}{{0, 1}, {59 * time.Second, 1}, {time.Second, 2}} {
+		clock.Advance(step.after)
 		now := clock.Now()
 		next, err := r.refreshGitHubReadiness(ctx)
 		if err != nil || queries.Load() != 0 {
@@ -93,7 +96,7 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 		if !next.Equal(now.Add(time.Minute)) {
 			t.Errorf("run %d asked to run again at %v, want %v", run+1, next, now.Add(time.Minute))
 		}
-		if got := waits(); got != want {
+		if got, want := waits(), step.want; got != want {
 			t.Errorf("after run %d the repair had warned %d times that acme/widgets waits, want %d: %v",
 				run+1, got, want, recordsAtLevel(&buffer, "WARN"))
 		}
@@ -117,9 +120,10 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 }
 
 // TestAReadinessRepairLogsAnIncompleteReadAtWarn runs the repair loop over reads of #7 and #8. A read
-// that GitHub's batch leaves unanswered leaves the facts owed, and a later run or the sweep reads them
-// again: the loop logs that at WARN. A read that GitHub refuses, or a rules read that fails, is a
-// failure: the loop logs it at ERROR with its cause.
+// whose answer leaves a pull request uncovered, as where the batch left it out or its check rollup
+// answered another commit, is read again by a later run or the sweep: the loop logs that at WARN. A
+// read that GitHub refuses, or a rules, check page or review page request that fails, is a failure:
+// the loop logs it at ERROR and names it, without the text of GitHub's answer.
 func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -130,12 +134,28 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 	}{
 		{"incomplete read", func(fake *windowTestGitHub) { fake.omitDirect = map[int]bool{7: true} }, "WARN",
 			[]string{"readiness sweep incomplete: the batch did not answer #7"}},
+		{"check rollup of another commit", func(fake *windowTestGitHub) {
+			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+		}, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
 		{"refused read beside an incomplete one", func(fake *windowTestGitHub) {
 			fake.omitDirect, fake.nodeRefused = map[int]bool{7: true}, map[int]string{8: "."}
 		}, "ERROR", []string{"readiness sweep incomplete: the batch did not answer #7",
 			"the batch did not answer #8: window GraphQL FORBIDDEN: Resource not accessible by integration"}},
 		{"failed rules read", func(fake *windowTestGitHub) { fake.readinessRulesFail = true }, "ERROR",
-			[]string{"readiness sweep incomplete: evidence of #7", "acme/widgets#7 github_readiness_rules: could not read or verify the readiness rules"}},
+			[]string{"readiness sweep incomplete: evidence of #7",
+				"acme/widgets#7 github_readiness_rules: could not read or verify the readiness rules (GitHub answered 500)"}},
+		{"failed check page request", func(fake *windowTestGitHub) {
+			fake.pulls[0]["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
+				"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "1"}, "nodes": []any{map[string]any{
+					"__typename": "CheckRun", "id": "run-1", "databaseId": 11, "name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
+			fake.readinessPageRefused = true
+		}, "ERROR", []string{"readiness sweep incomplete: evidence of #7",
+			"acme/widgets#7 github_readiness_head_checks: could not read the readiness head checks"}},
+		{"failed review page request", func(fake *windowTestGitHub) {
+			withReviewPage(fake.pulls[0], windowMorePages())
+			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
+			fake.reviewsRefused = true
+		}, "ERROR", []string{"readiness sweep incomplete", "#7: the read of page 2 of its reviews failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -165,6 +185,11 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 			}
 			if errs := recordsAtLevel(&buffer, "ERROR"); tc.level == "WARN" && len(errs) != 0 {
 				t.Errorf("an incomplete read alone logged errors: %v", errs)
+			}
+			for _, record := range loggedRecords(&buffer) {
+				if strings.Contains(fmt.Sprint(record), readinessRepairCanary) {
+					t.Errorf("a log line holds the text of GitHub's answer: %v", record)
+				}
 			}
 		})
 	}

@@ -109,6 +109,7 @@ type windowTestGitHub struct {
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	readinessRulesFail   bool
+	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -404,6 +405,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
+			if state.readinessPageRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
@@ -475,7 +480,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Unlock()
 		if fail {
 			w.WriteHeader(http.StatusInternalServerError)
-			mustEncode(t, w, map[string]any{"message": "Server Error"})
+			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
 			return
 		}
 		if branch != "main" && ruleTime == nil {
