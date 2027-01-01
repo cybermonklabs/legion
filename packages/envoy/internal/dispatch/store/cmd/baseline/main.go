@@ -9,7 +9,7 @@
 // index, and the release to run first. The runner compares versions there and no checksum, because
 // it has no text to compare a recorded one with. Delete such a file once every deployed database
 // records it and owes no index build of it, and name the last release that holds it in
-// releasesWithCoveredFiles (store.go).
+// ReleasesWithCoveredFiles (store.go).
 //
 //	baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]
 //	baseline inventory --recorded <file> [--migrations <dir>] [--label <name>]

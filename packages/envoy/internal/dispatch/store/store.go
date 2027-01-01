@@ -739,7 +739,8 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-const releasesWithCoveredFiles = "legion-envoy-v80.1.0, or a later release before this one,"
+// ReleasesWithCoveredFiles names, inside a sentence, the releases that still hold the files that this build's baseline covers.
+const ReleasesWithCoveredFiles = "legion-envoy-v80.1.0, or a later release before this one,"
 
 func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
 	gone := pgmigrate.CoveredWithoutFile(migrations)
@@ -747,7 +748,7 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 		return nil
 	}
 	refusal := func(what string) error {
-		return fmt.Errorf("migrations refused, none applied: %s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, releasesWithCoveredFiles)
+		return fmt.Errorf("migrations refused, none applied: %s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, then this build", what, ReleasesWithCoveredFiles)
 	}
 	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
 		return refusal(fmt.Sprintf("%s lacks %d versions that this build's baseline covers, the first %d", versionTable, len(missing), missing[0]))

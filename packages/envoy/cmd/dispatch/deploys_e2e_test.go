@@ -220,6 +220,19 @@ func TestDeployPointerRefusesADatabaseWithAMigrationStillToApplyAndAppliesNone(t
 			t.Errorf("deploy-pointer check on a migrated database exited %d and wrote\n%s%s\nwant 0 and the count of pairs that agree", code, &out, &errOut)
 		}
 	})
+	t.Run("check on a database that lacks a migration the baseline covers", func(t *testing.T) {
+		t.Parallel()
+		ctx := testwait.Context(t)
+		database := storetest.Open(t)
+		if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261211125128`); err != nil {
+			t.Fatalf("delete the row of the covered migration: %v", err)
+		}
+		var out, errOut bytes.Buffer
+		code := deployPointerCommand(ctx, []string{"check"}, databaseURLOf(t, database), &out, &errOut)
+		if code != 1 || out.Len() != 0 || !strings.Contains(errOut.String(), "the first 20261211125128") || !strings.Contains(errOut.String(), store.ReleasesWithCoveredFiles) {
+			t.Errorf("deploy-pointer check exited %d and wrote\n%s%s\nwant 1 and a refusal naming version 20261211125128 and %s", code, &out, &errOut, store.ReleasesWithCoveredFiles)
+		}
+	})
 	pending := []string{deployReceiptsMigration + ".up.sql"}
 	for _, args := range [][]string{{"check"}, {"check", "--reconcile"}, {"switch", "--reconcile"}} {
 		mode := strings.Join(args, " ")
