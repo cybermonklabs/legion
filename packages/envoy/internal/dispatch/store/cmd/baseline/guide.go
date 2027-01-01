@@ -301,14 +301,15 @@ func printed(t *template.Template, values map[string]any) string {
 	return text.String()
 }
 
-func failedProof(baseline string) string {
+func failedProof(baseline string, commits []string) string {
 	return fmt.Sprintf(`
 cut: the proof of the new baseline FAILED, and no file of the checkout changed.
 Each line above that holds "FAILED" names a difference:
-  - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in `+choicesPath+`. `+alsoInTheTest+` A line about a right names only a role and an object. Find the statement in the newer files, or in the newest baseline of main.
+  - In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in `+choicesPath+`. `+alsoInTheTest+` A line about a right names only a role and an object. Find the file of the statement with the name of the object, and the lines that follow this list.
   - If the line names the list retired, and a later migration dropped the object, add the whole statement to that list instead.
   - If the line says "does not exist", the baseline repeats a REVOKE on an object that is gone under that name. Do not use the list guards, which repeats it too. Add the REVOKE to the list dumpedBlocks in the same file. `+alsoInTheTest+` Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry. Then read what the later migrations did with the object. If only it, or the type of an argument, got another name, the REVOKE is lost, and for a function no proof shows that. `+repeatsRevoke+`
   - In the upgrade, a migration after the cut gives a new database another result than a deployed one. Correct that migration on main first.
+`+linesThatFind(commits)+`
 `+runAgain+`
 The baseline that failed is %s
 `, baseline)
@@ -663,7 +664,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          - The check compares the list, the count or the text of the migration files. The test must leave out the baselines. A baseline is a migration whose Baseline is not nil. If the check looks for the last text of a definition, leave out none: the line on the order of the run is for that test.
          - The test runs the text of a baseline itself.
          - The loader refuses the test's own set, because the test changed a file that the baseline covers.
-         - The runner refuses to record a baseline, because the database records no row of a version that it covers. The test runs a part of the migrations that its own code chooses, and keeps a baseline that covers a file outside that part. The test must choose the part with storetest.VersionsWithout or storetest.OpenThrough. A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.
+         - The test leaves out a migration that the new baseline covers, and keeps the baseline. If the test takes the file out of its set, a database with rows refuses the run: "lacks versions that this build's baseline covers". An empty database starts from the new baseline, so the work of that file is there. If the test only does not select the version, nothing refuses the run: the database gets the row of the new baseline too, and lacks the version. In each case, the test must choose the migrations with storetest.VersionsWithout or storetest.OpenThrough. A test in the package store cannot import storetest: it must leave out each baseline that pgmigrate.BaselinesCovering names.
          - The test's own code chooses the files, and its database holds no table of Dispatch at all. It starts from the newest baseline alone, and an older baseline stands beside it. The runner does not start from the newest one while the run leaves the older one out. The test must choose the files with pgmigratetest.Through.
          - The test reads the files in the order of their numbers, to find the last text of a definition. A file that merged after the source commit has a lower number than the new baseline, and runs after it. The test must read the files in the order of the run, as inRunOrder in owner_run_functions_test.go does. It then reads the new baseline too and proves nothing about it, so baseline_prove_test must pass at this commit.
          - The test needs a file outside the newest baseline, and the new one covers each such file.

@@ -235,10 +235,12 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	if err := c.refuseLostMigrations(ctx, main); err != nil {
 		return c.refuse(stopped(err))
 	}
-	whole, _, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
+	whole, commits, err := wholeSet(ctx, c.repo, set, filepath.Join(main.dir, "whole"))
 	if err != nil {
 		return c.refuse(stopped(fmt.Errorf("the migrations that the newest baseline of main covers: %w", err)))
 	}
+	commits = append(commits, main.commit)
+	slices.Reverse(commits)
 	chosen, err := chooseSource(ctx, c.repo, main.commit, whole, databases)
 	for _, row := range chosen.refused {
 		c.printf("cut: %s\n", row)
@@ -274,7 +276,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	version := c.version(set)
 	text, err := cutBaseline(ctx, c.stdout, cutInputs{server: c.server, repo: c.repo, from: chosen.commit, release: release, cut: chosen.cut, version: version, lists: shipped})
 	if errors.As(err, new(undecided)) {
-		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide))
+		return c.refuse(fmt.Errorf("%w\n%s", err, howToDecide(commits)))
 	}
 	if err != nil {
 		return c.refuse(stopped(err))
@@ -302,7 +304,7 @@ func (c *nextCut) cut(ctx context.Context, main *trunk, needs []string) int {
 	}
 	if len(findings) > 0 {
 		keep = true
-		c.printf("%s", failedProof(filepath.Join(proving, name)))
+		c.printf("%s", failedProof(filepath.Join(proving, name), commits))
 		return exitFinding
 	}
 	pins, err := pinsText(ctx, c.repo, proved.migrations)

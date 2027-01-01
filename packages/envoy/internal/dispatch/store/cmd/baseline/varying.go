@@ -342,9 +342,13 @@ const (
 	choicesPath   = commandDir + "/varying.go"
 	alsoInTheTest = `Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.`
 	repeatsRevoke = `A new migration on main must repeat the REVOKE for the object as it is now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.`
-	howToDecide   = `
+)
+
+func howToDecide(commits []string) string {
+	return `
 If the line above names a statement of a migration, the command does not know if a baseline carries its work.
 The line gives only the start of each statement. Read the full statement in its file.
+` + linesThatFind(commits) + `
 Ask one question for each statement: does pg_dump of a clean server show what the statement does?
   - If it does, add the kind of the statement to the list carried.
   - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. ` + alsoInTheTest + `
@@ -361,8 +365,7 @@ If the line above says that a block can drop, rename or move an object, an earli
 If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
 A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
 
-If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with a name that the line gives:
-     git grep -l "<name>" -- '` + migrationsPath + `/*.up.sql'
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with the git grep line above: put a name that the line gives in place of <name>.
   - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. ` + alsoInTheTest + `
   - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
 
@@ -371,7 +374,13 @@ The reasons are in the package doc of ` + commandDir + `/main.go.
 Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
 ` + runAgain
-)
+}
+
+func linesThatFind(commits []string) string {
+	return fmt.Sprintf(`These lines also read the files that main no longer holds, from older commits. The first line finds each file that holds a name. Put the name in place of <name>. The answer can hold a baseline too, and no list takes the name of a baseline. The second line shows a file. Put the name of the file, the part after the last slash, in place of <file>:
+     git grep -l "<name>" %[1]s -- '%[2]s/*.up.sql'
+     for commit in %[1]s; do git show "$commit:%[2]s/<file>" 2> /dev/null && break; done`, strings.Join(commits, " "), migrationsPath)
+}
 
 func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
 	for _, g := range declared {

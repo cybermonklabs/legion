@@ -151,8 +151,8 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		case row.Unnamed || row.Identity == pinned.Identity && (row.Applied == "" || row.Applied == pinned.Applied):
 			asNamed++
 		default:
-			line("version %d is recorded as %s applied sha256:%s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so this command cannot tell if the file accepted that text. Do not change the row. baseline cut reads the file from Git history and judges the row",
-				version, row.Identity, row.Applied, newest.Name, pinned.Identity, pinned.Applied)
+			line("version %d is recorded as %s, and baseline %s names %s applied sha256:%s. This set has no file of that version, so this command cannot tell if the file accepted that text. Do not change the row. baseline cut reads the file from Git history and judges the row",
+				version, recordedText(row), newest.Name, pinned.Identity, pinned.Applied)
 		}
 	}
 	if asNamed > 0 {
@@ -169,6 +169,18 @@ func writeInventory(w io.Writer, label string, set []pgmigrate.Migration, record
 		line("NOT ELIGIBLE")
 	}
 	return eligible
+}
+
+func recordedText(row pgmigrate.Recorded) string {
+	text := row.Identity.Name
+	for _, sum := range []struct{ kind, hex string }{{"", row.Identity.Checksum}, {"applied ", row.Applied}} {
+		if sum.hex == "" {
+			text += " with no " + sum.kind + "checksum"
+		} else {
+			text += " " + sum.kind + "sha256:" + sum.hex
+		}
+	}
+	return text
 }
 
 func writeNextRun(line func(string, ...any), set []pgmigrate.Migration, versions map[int]bool, baselines []pgmigrate.Migration) {

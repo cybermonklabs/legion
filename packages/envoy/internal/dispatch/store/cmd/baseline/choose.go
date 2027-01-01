@@ -93,8 +93,8 @@ func remedyOf(set []pgmigrate.Migration, held []int, ran []ranBy, of func(versio
 	if refused {
 		text.WriteString("\nFor each row that a file does not accept, read the table again. If the row is the same, repair it first.")
 	}
-	if len(behind) > 0 {
-		_, _ = fmt.Fprintf(&text, "\nmain no longer holds some files that %s did not run, so no later deploy runs them there. First deploy on %s %s that still holds them.", strings.Join(behind, " and "), strings.Join(behind, " and on "), store.ReleasesWithCoveredFiles)
+	for _, database := range behind {
+		_, _ = fmt.Fprintf(&text, "\nmain no longer holds some files that %s did not run, so no later deploy runs them there: %s.", database, store.CoveredFilesRemedy(database))
 	}
 	if len(waiting) > 0 {
 		_, _ = fmt.Fprintf(&text, "\nWait for a deploy on %s that runs the missing files.", strings.Join(waiting, " and on "))

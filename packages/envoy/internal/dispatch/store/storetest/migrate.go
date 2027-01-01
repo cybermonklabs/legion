@@ -53,9 +53,9 @@ func MigrateWithout(ctx context.Context, database *store.Store, version int) err
 	return err
 }
 
-// VersionsWithout answers the versions of set that a database without the versions lacks can record:
-// each other one but the baselines that cover one of lacks, because the runner records a baseline
-// only beside every version that it covers.
+// VersionsWithout answers the versions of set that a deployed database without the versions lacks can
+// record: each other one but the baselines that cover one of lacks. The runner records such a baseline
+// beside the gap, but a cut covers only versions that every deployed database records.
 func VersionsWithout(set []pgmigrate.Migration, lacks ...int) []int {
 	covering := pgmigrate.BaselinesCovering(set, lacks...)
 	var versions []int

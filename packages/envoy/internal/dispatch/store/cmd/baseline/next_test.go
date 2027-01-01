@@ -274,6 +274,7 @@ func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 		t.Errorf("the cut exited %d; want %d", code, exitFinding)
 	}
 	requireWords(t, stdout+stderr, append(says, "o file of the checkout changed")...)
+	c.findsFile(stdout, "create table next_b", nextB, c.set[nextB])
 	_, kept, _ := strings.Cut(stdout, "The baseline that failed is ")
 	kept = strings.TrimSpace(kept)
 	if _, err := os.Stat(kept); err != nil {
@@ -709,11 +710,13 @@ Test your change with the same server:
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newCutCheckout(t, row.files)
+			c.setMain(c.commit(c.set.without(nextA, nextB)))
 			code, _, stderr := c.run(c.inputs(c.server)...)
 			if code != exitNoAnswer {
 				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 			}
 			requireWords(t, stderr, row.says...)
+			c.findsFile(stderr, "create table next_b", nextB, c.set[nextB])
 			c.requireUnchanged()
 		})
 	}

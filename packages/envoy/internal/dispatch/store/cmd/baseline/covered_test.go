@@ -86,6 +86,17 @@ func TestTheWholeSetHoldsEachFileThatTheNewestBaselineNames(t *testing.T) {
 	}
 }
 
+func TestThePrintedLinesFindAndShowAFileOfMainAndOfEachOlderCommit(t *testing.T) {
+	t.Parallel()
+	repo := newScratchRepo(t)
+	twice, files, from := deletedTwice(repo)
+	printed := linesThatFind([]string{repo.commit(twice), from[1], from[0]})
+	for _, file := range []string{wholeA, wholeB, wholeC, wholeD} {
+		text := files.with(twice)[file]
+		repo.findsFile(printed, strings.TrimSuffix(text, "\n"), file, text)
+	}
+}
+
 // Not parallel: it sets PATH, where the command finds git.
 func TestTheWholeSetStopsAtACallOfGitThatFails(t *testing.T) {
 	repo := newScratchRepo(t)

@@ -180,6 +180,9 @@ func TestTheInventoryJudgesARecordedTable(t *testing.T) {
 			"inventory crafted: the next run applies no file\n",
 			"inventory crafted: eligible\n",
 		}, []string{"REFUSED"}, withoutCovered},
+		{"a checksum that the baseline does not name and no applied one, in a set without the file", strings.Replace(recorded, b.Checksum+"\t"+b.Checksum, foreign+"\t"+copyNull, 1), exitDone, []string{
+			"inventory crafted: version 2 is recorded as 0002_b.up.sql sha256:" + foreign + " with no applied checksum, and baseline 0004_baseline.up.sql names 0002_b.up.sql sha256:" + b.Checksum,
+		}, nil, withoutCovered},
 		{"the text from before an edit of the file", beforeTheEdit, exitDone, []string{"inventory crafted: eligible\n"}, []string{"REFUSED", "is recorded as"}, ""},
 		{"the text from before an edit of the file, in a set without the file", beforeTheEdit, exitDone, []string{
 			"inventory crafted: version 1 is recorded as 0001_a.up.sql sha256:" + first + " applied sha256:" + first + ", and baseline 0004_baseline.up.sql names 0001_a.up.sql sha256:" + first + " applied sha256:" + a.Checksum,
