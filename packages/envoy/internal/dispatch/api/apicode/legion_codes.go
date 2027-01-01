@@ -49,8 +49,8 @@ var (
 	// (storedAnswer).
 	StaleEpoch      = both(contracts.StaleEpochCode, http.StatusConflict, "The Legion daemon's write names an epoch below its project's fence, or names none once the fence is above 0. The refusal holds for that epoch alone, so no Idempotency-Key keeps it.")
 	EpochNotRaised  = both(contracts.EpochNotRaisedCode, http.StatusConflict, "The Legion daemon's write names an epoch above its project's fence: raise the fence to that epoch before the first write that names it.")
-	FenceBusy       = both(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
-	FenceNotChecked = both(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
+	FenceBusy       = v2Only(contracts.FenceBusyCode, http.StatusServiceUnavailable, "A raise of a project's Legion fence waited past its bound for a lock that another transaction holds, such as a write of the project's daemon, another raise or a server process's registration. The fence is not raised.")
+	FenceNotChecked = v2Only(contracts.FenceNotCheckedCode, http.StatusServiceUnavailable, "A server process of a build that does not check the Legion fence may still serve, so the fence is not raised. The error names each such process.")
 
 	RoleHoldersChanged = both(contracts.RoleHoldersChangedCode, http.StatusConflict, "The write's expected_revision is not the revision of the issue's stored role-holder set, also where the write's holders are the stored ones. Nothing is stored.")
 )
@@ -59,8 +59,8 @@ var (
 // client can act on, so the contracts package names none of them.
 var (
 	EpochInput  = both("EPOCH_INPUT", http.StatusBadRequest, "The Legion-Epoch header of a Legion daemon's write does not parse, is sent twice, or names another project than the daemon's own.")
-	FenceInput  = both("FENCE_INPUT", http.StatusBadRequest, "The epoch of a raise of a project's Legion fence is no integer literal from 1 to 9223372036854775807.")
-	FenceWriter = both("FENCE_WRITER", http.StatusForbidden, "The caller is not the project's own Legion daemon, which alone raises its fence: the credential proves no session legion-daemon:{key}, holds no legion-status, or holds person.")
+	FenceInput  = v2Only("FENCE_INPUT", http.StatusBadRequest, "The epoch of a raise of a project's Legion fence is no integer literal from 1 to 9223372036854775807.")
+	FenceWriter = v2Only("FENCE_WRITER", http.StatusForbidden, "The caller is not the project's own Legion daemon, which alone raises its fence: the credential proves no session legion-daemon:{key}, holds no legion-status, or holds person.")
 )
 
 var (
@@ -74,10 +74,10 @@ var (
 
 var (
 	RunReportInput                   = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest, "A workflow request cannot be applied: for example a run report, launch, task take or release, execution observation or prepared-pull check has missing, invalid or contradictory input, its facts do not match the task's role or assigned commit, or Dispatch cannot read the placement repository's default branch or its head from GitHub.")
-	RunReportForbidden               = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden, "The caller lacks the authority this workflow operation needs: for example it is not the launch's proven worker or an authorized proven daemon, a task take lacks an active team, current plan grant, proven architect or repository-and-role capability, a plan or plan-document writer is not authorized by the plan holder's current architect, or a task launch, release, saved-input check or owner-alone experiment assignment comes from a caller its route does not allow.")
+	RunReportForbidden               = renamed("ROLE_HOLDER_FORBIDDEN", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "The caller lacks the authority this workflow operation needs: for example it is not the launch's proven worker or an authorized proven daemon, a task take lacks an active team, current plan grant, proven architect or repository-and-role capability, a plan or plan-document writer is not authorized by the plan holder's current architect, or a task launch, release, saved-input check or owner-alone experiment assignment comes from a caller its route does not allow.")
 	RunReportMissing                 = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound, "The issue or run holds no matching workflow record, for example the task, attempt, launch or report receipt the request names.")
-	RunReportConflict                = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict, "The workflow request conflicts with the recorded state or lacks required evidence: for example the task, attempt, run, launch, plan or dependencies are no longer current, the source still holds its plan or needs approval, a requirements reference is unreadable, a report is held or differs from the submission, a correction or receipt disposition is not permitted, release-stop attestation is missing, a pull request's identity is refused or its head or protected merge is unconfirmed, or a merger's return does not meet the current-work, assigned-pull, head or failed-check rules.")
-	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch cannot confirm the original identity of the report's repository and pull request yet. Keep the report pending and retry the same submission.")
+	RunReportConflict                = renamed("STATE_STALE", http.StatusConflict, "RUN_REPORT_CONFLICT", "The workflow request conflicts with the recorded state or lacks required evidence: for example the task, attempt, run, launch, plan or dependencies are no longer current, the source still holds its plan or needs approval, a requirements reference is unreadable, a report is held or differs from the submission, a correction or receipt disposition is not permitted, release-stop attestation is missing, a pull request's identity is refused or its head or protected merge is unconfirmed, or a merger's return does not meet the current-work, assigned-pull, head or failed-check rules.")
+	RunReportPullIdentityUnavailable = v2Only("RUN_REPORT_PULL_IDENTITY_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch lacks a required pull request observation or evidence establishing the repository. Retry the same request once Dispatch has that evidence. If a rename leaves the launch's repository ID unknown, a new launch can name the current repository.")
 	TaskTextMissing                  = v2Only("TASK_TEXT_NOT_FOUND", http.StatusNotFound, "The launch has no saved task text: its daemon sends the worker the text itself.")
 	WorkflowWaitMissing              = v2Only("WORKFLOW_WAIT_NOT_FOUND", http.StatusNotFound, "The issue has no workflow wait with the id the request names.")
 

@@ -21,7 +21,7 @@ type bazelFailedTargetEvent struct {
 		Result    *configuredBazelTarget `json:"testResult"`
 		Completed *configuredBazelTarget `json:"targetCompleted"`
 	}
-	Summary *runner.BazelTestSummary `json:"testSummary"`
+	Summary *struct{ OverallStatus string } `json:"testSummary"`
 	Result  *struct {
 		ExecutionInfo struct{ ExitCode int32 }
 	} `json:"testResult"`

@@ -9,24 +9,35 @@ import {
   useRef,
 } from "react";
 
-import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import {
+  ApiError,
+  alwaysUnderKey,
+  apiErrorMessage,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
   borderDefault,
   calloutWarningBorder,
   dangerText,
+  pressClearance,
+  pressClearanceAbove,
+  pressClearanceStack,
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
+import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords } from "./conflicts";
+import { conflictWords, isConflict } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  notConfirmedRowAnswer,
   notConfirmedRowNote,
   notSentRowNote,
   SendInterruptedError,
@@ -41,6 +52,7 @@ import {
   useWriteSelection,
   useWrites,
   type Write,
+  type Writes,
   writeDraft,
 } from "./write-store";
 import { DISCARD_LABEL } from "./write-words";
@@ -56,13 +68,22 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function refusedLine(row: Write, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
+function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const change = request !== undefined && !alwaysUnderKey(request.method);
+  const words = retryWords(row);
+  if (refusal instanceof SendInterruptedError) {
+    return notSentRowNote({ ...row, change, words }, refusal);
+  }
   const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+  const conflict = conflictWords(refusal);
+  if (conflict !== undefined) {
+    return endedWithoutVerdict(refusal)
+      ? notConfirmedRowAnswer({ ...row, lastAnswer: why })
+      : `${conflict}: ${row.label}`;
+  }
   if (endedWithoutVerdict(refusal)) {
-    const words = retryWords(row);
     const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+    return notConfirmedRowNote({ ...row, change, lastAnswer, words }, refusal);
   }
   return `Not saved: ${row.label} — ${why}`;
 }
@@ -82,13 +103,15 @@ function DraftToCopy({ text }: { text: string }): ReactNode {
       >
         {text}
       </span>
-      <Button onClick={() => copy(text)} variant="secondary-compact">
-        {status === "copied"
-          ? "Copied"
-          : status === "idle"
-            ? "Copy your text"
-            : "Copy failed - select the text"}
-      </Button>
+      <span className={`block ${pressClearanceAbove}`}>
+        <Button onClick={() => copy(text)} variant="secondary-compact">
+          {status === "copied"
+            ? "Copied"
+            : status === "idle"
+              ? "Copy your text"
+              : "Copy failed - select the text"}
+        </Button>
+      </span>
     </span>
   );
 }
@@ -208,7 +231,90 @@ function usePanelFocusReturn(): RefObject<HTMLElement | null> {
   return panel;
 }
 
+function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode {
+  const press = useItemPress(`write ${row.id}`);
+  const uploaded = uploadedPercent(row);
+  const checking = checkingEdit(row);
+  const notHeld =
+    checking !== undefined &&
+    row.status === "refused" &&
+    row.refusal instanceof KeptEditNotHeldError;
+  const draft = checking?.draft.draft.body ?? writeDraft(row);
+  return (
+    <li
+      className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}
+      data-pending-write={row.id}
+    >
+      {row.status === "refused" ? (
+        <>
+          <span className={`min-w-0 flex-1 ${dangerText}`}>
+            {checking !== undefined
+              ? notHeld
+                ? KEPT_EDIT_WORDS.notHeldInPending
+                : checkFailure(row.refusal)
+              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
+          </span>
+          {draft === undefined ? null : <DraftToCopy text={draft} />}
+          {!isConflict(row.refusal) && !notHeld ? (
+            <Button
+              onClick={() => press.press(() => writes.retry(row.id))}
+              variant="secondary-compact"
+            >
+              {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
+            </Button>
+          ) : null}
+          <Button
+            onClick={() => press.cancel(() => discardWrite(writes, row))}
+            variant="secondary-compact"
+          >
+            {DISCARD_LABEL}
+          </Button>
+        </>
+      ) : checking !== undefined ? (
+        <OutLine
+          onStop={() => press.cancel(() => writes.stop(row.id))}
+          row={row}
+          text={row.status === "late" ? KEPT_EDIT_WORDS.checking : KEPT_EDIT_WORDS.checkingNow}
+        />
+      ) : heldForSignOut(row) ? (
+        <>
+          <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+            {row.label} — Waiting for a sign-out in another tab
+          </span>
+          {waitingToSend(row) ? (
+            <Button
+              onClick={() => press.cancel(() => discardWrite(writes, row))}
+              variant="secondary-compact"
+            >
+              {DISCARD_LABEL}
+            </Button>
+          ) : null}
+        </>
+      ) : waitingToSend(row) ? (
+        <>
+          <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
+            {row.label} — Waiting to send
+          </span>
+          <Button
+            onClick={() => press.cancel(() => discardWrite(writes, row))}
+            variant="secondary-compact"
+          >
+            {DISCARD_LABEL}
+          </Button>
+        </>
+      ) : (
+        <OutLine
+          onStop={() => press.cancel(() => writes.stop(row.id))}
+          row={row}
+          text={uploaded === undefined ? row.label : `${row.label} — Uploading… ${uploaded}%`}
+        />
+      )}
+    </li>
+  );
+}
+
 export function PendingWritesIndicator(): ReactNode {
+  useNotedPresses();
   const writes = useWrites();
   const rows = useWriteSelection("indicator", [EVERY_WRITE], shown);
   const panel = usePanelFocusReturn();
@@ -250,92 +356,12 @@ export function PendingWritesIndicator(): ReactNode {
       {named.length === 0 ? null : (
         <section
           aria-label="Each pending change"
-          className={`max-h-48 overflow-y-auto ${out.length === 0 ? "" : "mt-2"}`}
+          className={`-m-1 max-h-50 overflow-y-auto p-1 xl:any-pointer-coarse:py-2 ${out.length === 0 ? "" : "mt-1"}`}
         >
-          <ul className="space-y-1">
-            {named.map((row) => {
-              const uploaded = uploadedPercent(row);
-              const conflict = row.status === "refused" ? conflictWords(row.refusal) : undefined;
-              const checking = checkingEdit(row);
-              const notHeld =
-                checking !== undefined &&
-                row.status === "refused" &&
-                row.refusal instanceof KeptEditNotHeldError;
-              const draft = checking?.draft.draft.body ?? writeDraft(row);
-              return (
-                <li
-                  className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1"
-                  data-pending-write={row.id}
-                  key={row.id}
-                >
-                  {row.status === "refused" ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${dangerText}`}>
-                        {checking !== undefined
-                          ? notHeld
-                            ? KEPT_EDIT_WORDS.notHeldInPending
-                            : checkFailure(row.refusal)
-                          : conflict === undefined
-                            ? refusedLine(row, row.refusal)
-                            : `${conflict}: ${row.label}`}
-                      </span>
-                      {draft === undefined ? null : <DraftToCopy text={draft} />}
-                      {conflict === undefined && !notHeld ? (
-                        <Button onClick={() => writes.retry(row.id)} variant="secondary-compact">
-                          {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
-                        </Button>
-                      ) : null}
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
-                        {DISCARD_LABEL}
-                      </Button>
-                    </>
-                  ) : checking !== undefined ? (
-                    <OutLine
-                      onStop={() => writes.stop(row.id)}
-                      row={row}
-                      text={
-                        row.status === "late"
-                          ? KEPT_EDIT_WORDS.checking
-                          : KEPT_EDIT_WORDS.checkingNow
-                      }
-                    />
-                  ) : heldForSignOut(row) ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting for a sign-out in another tab
-                      </span>
-                      {waitingToSend(row) ? (
-                        <Button
-                          onClick={() => discardWrite(writes, row)}
-                          variant="secondary-compact"
-                        >
-                          {DISCARD_LABEL}
-                        </Button>
-                      ) : null}
-                    </>
-                  ) : waitingToSend(row) ? (
-                    <>
-                      <span className={`min-w-0 flex-1 ${textSecondaryOnSurface}`}>
-                        {row.label} — Waiting to send
-                      </span>
-                      <Button onClick={() => discardWrite(writes, row)} variant="secondary-compact">
-                        {DISCARD_LABEL}
-                      </Button>
-                    </>
-                  ) : (
-                    <OutLine
-                      onStop={() => writes.stop(row.id)}
-                      row={row}
-                      text={
-                        uploaded === undefined
-                          ? row.label
-                          : `${row.label} — Uploading… ${uploaded}%`
-                      }
-                    />
-                  )}
-                </li>
-              );
-            })}
+          <ul className={`space-y-1 ${pressClearanceStack}`}>
+            {named.map((row) => (
+              <PendingRow key={row.id} row={row} writes={writes} />
+            ))}
           </ul>
         </section>
       )}

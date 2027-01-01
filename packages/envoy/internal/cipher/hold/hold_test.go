@@ -272,7 +272,7 @@ func standingUntil(t *testing.T, st *store.Store, person string) (held bool, ans
 
 func keepHeld(t *testing.T, st *store.Store, person string, asOf time.Time) {
 	t.Helper()
-	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil, 0); err != nil {
+	if err := st.KeepPersonAnswer(context.Background(), person, projectaccess.MemberFull, new(true), asOf, nil); err != nil {
 		t.Fatalf("keep a held answer of %s: %v", person, err)
 	}
 }

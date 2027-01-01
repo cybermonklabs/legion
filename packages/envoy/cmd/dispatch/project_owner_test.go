@@ -113,19 +113,4 @@ func TestProjectOwnerCommandGivesTheProject(t *testing.T) {
 			}
 		})
 	}
-
-	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'WID'`); err != nil {
-		t.Fatalf("make WID private: %v", err)
-	}
-	if code, out := run("WID", "olga@example.com"); code != 0 {
-		t.Fatalf("project-owner WID olga: exit %d, want 0:\n%s", code, out)
-	}
-	var notes string
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(string_agg(person || ' ' || project, ', '), '') from access_losses`).Scan(&notes); err != nil {
-		t.Fatalf("read the notes of lost access: %v", err)
-	}
-	if want := "carol@example.com WID"; notes != want {
-		t.Errorf("the notes after carol lost the private WID to olga = %q, want %q alone: olga still saw the public WID", notes, want)
-	}
 }

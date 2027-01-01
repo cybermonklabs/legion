@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/redact"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 )
 
 func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
@@ -34,7 +35,11 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newRankReadersCommand(stdout),
 		newLegionsCommand(stdout, own),
 		newStatusCommand(stdout, own),
-		clicmd.Group(&cobra.Command{Use: "issue", Short: "the operator's hand on an issue: no command is left under it"}),
+		clicmd.Group(&cobra.Command{
+			Use:   "issue",
+			Short: "change issue status with dispatch issue-update",
+			Long:  "Change issue status with dispatch issue-update. An authorized move to backlog stops the local team and keeps its plan tasks.",
+		}),
 		newRestartCommand(own),
 		newClaimsCommand(stdout, own),
 		newIntakeCommand(stdout, own),
@@ -52,7 +57,7 @@ func newRoot(stdout, stderr io.Writer, ws workspaceProcess) *cobra.Command {
 		newClaudeBridgeCommand(stdout, stderr),
 		newCodexBridgeCommand(stdout, stderr),
 		newModelTokenCommand(stdout, own),
-		newProbeImageCommand(stdout, own),
+		newProbeImageCommand(stdout, own, sandbox.VWSDBinary),
 		newWorkspaceInitCommand(stdout, own, ws),
 		newReviewReadCommand(stdout, ws),
 		newCIHistoryCommand(stdout, own),

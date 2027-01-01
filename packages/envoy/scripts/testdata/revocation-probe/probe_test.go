@@ -933,61 +933,17 @@ func TestTheReportFailsAWarmUpWithARefusalAndRenewalsWithoutADelay(t *testing.T)
 
 func TestEachIntervalSchedulesTheValidationsThatTheReportAsksFor(t *testing.T) {
 	for cycle, inAPhase := range checkScheduled {
-		if warm := scheduledBefore(cycle, cycle, checkPopulation); warm != checkPopulation {
+		if warm := scheduledBefore(cycle, cycle); warm != checkPopulation {
 			t.Errorf("a warm-up of %s schedules %d validations, want each of the %d tokens once", cycle, warm, checkPopulation)
 		}
 		for phase := range tenfoldPhases {
 			begins := cycle + time.Duration(phase)*checkSteady
-			if got := scheduledBefore(begins+checkSteady, cycle, checkPopulation) - scheduledBefore(begins, cycle, checkPopulation); got != inAPhase {
+			if got := scheduledBefore(begins+checkSteady, cycle) - scheduledBefore(begins, cycle); got != inAPhase {
 				t.Errorf("at one validation every %s the %s phase schedules %d, want %d", cycle, tenfoldPhases[phase], got, inAPhase)
 			}
 		}
 	}
-	for tokens, want := range map[int]float64{checkPopulation: 2712.5, 200: 25} {
-		if rate := checkRate(defaultScalarCycle, tokens); rate != want {
-			t.Errorf("a run of %d tokens that names no interval offers %g validations a second, want %g", tokens, rate, want)
-		}
-	}
-}
-
-func TestALossRowPassesOnlyWhenTheTokenEndsInTime(t *testing.T) {
-	t.Parallel()
-	at := time.Now()
-	answers := func(from, until, passesUntil time.Duration, refusal string) []decision {
-		var seen []decision
-		for sent := from; sent <= until; sent += 100 * time.Millisecond {
-			d := decision{started: at.Add(sent), decided: at.Add(sent + time.Millisecond), admitted: sent <= passesUntil}
-			if !d.admitted {
-				d.why = refusal
-			}
-			seen = append(seen, d)
-		}
-		return seen
-	}
-	const before, watched = -time.Second, lossWatched
-	for name, row := range map[string]struct {
-		seen []decision
-		at   time.Time
-		last time.Duration
-		says string
-	}{
-		"in time":                {answers(before, watched, 9*time.Second, "401"), at, 9*time.Second + time.Millisecond, ""},
-		"a request passes late":  {answers(before, watched, 10*time.Second, "401"), at, 10*time.Second + time.Millisecond, "later than"},
-		"the token never ends":   {answers(before, watched, watched, "401"), at, watched + time.Millisecond, "later than"},
-		"another refusal":        {answers(before, watched, 9*time.Second, "503"), at, 9*time.Second + time.Millisecond, "neither 200 nor 401"},
-		"nothing passed before":  {answers(before, watched, before-time.Second, "401"), at, 0, "passed before the loss"},
-		"the requests end early": {answers(before, 9*time.Second, 5*time.Second, "401"), at, 5*time.Second + time.Millisecond, "no request was sent"},
-		"no loss":                {answers(before, watched, watched, "401"), time.Time{}, 0, "never committed"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			last, wrong := lossJudged(row.seen, row.at)
-			if last != row.last {
-				t.Errorf("the last request passed %s after the loss, want %s", last, row.last)
-			}
-			if said := strings.Join(wrong, "; "); (row.says == "") != (said == "") || !strings.Contains(said, row.says) {
-				t.Errorf("the row fails with %q, want words with %q", said, row.says)
-			}
-		})
+	if checkRate(defaultScalarCycle) != 2712.5 {
+		t.Errorf("a run that names no interval offers %g validations a second, want 2712.5", checkRate(defaultScalarCycle))
 	}
 }

@@ -25,8 +25,11 @@ func Connect(t testing.TB, uri string) *natsgo.Conn {
 	return Fixture(testnats.Connect(t, uri))
 }
 
+// Fixture marks conn as a fixture's, on which the bus creates the operator-managed buckets. It
+// creates none there in a build without the tag testhooks: a test that runs in that build too and
+// needs one calls ProvisionOn.
 func Fixture(conn *natsgo.Conn) *natsgo.Conn {
-	bus.CreateCopiedBucketsOn(conn)
+	markFixture(conn)
 	return conn
 }
 
@@ -94,15 +97,6 @@ func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
-	config, ok := bus.CopiedBucketConfig(bucket, replicas)
-	if !ok {
-		return fmt.Errorf("%s is no bucket a listener copies", bucket)
-	}
-	_, err := bus.EnsureKeyValue(ctx, conn, js, &config)
-	return err
-}
-
 func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
@@ -138,14 +132,14 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
-		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
+	if err := provision(testwait.Context(t), client.Connection(), replicas, createCopied, testnats.MaxWait(t)); err != nil {
+		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }
 
 func RequireFixtureServer(js natsgo.JetStreamContext) error {
 	if _, err := js.StreamInfo(MarkerStream); err != nil {
-		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate a bucket a listener copies on it: %w", MarkerStream, err)
+		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate an operator-managed bucket on it: %w", MarkerStream, err)
 	}
 	return nil
 }

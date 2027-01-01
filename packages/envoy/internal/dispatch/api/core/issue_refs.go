@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,15 @@ import (
 
 func (s *Server) ResolveIssueRef(ctx context.Context, ref string) (string, error) {
 	return resolveIssueRefOn(ctx, s.Deps.Store.Pool, ref)
+}
+
+// ResolveSeenIssueRef is ResolveIssueRef among the issues the context's viewer sees.
+func (s *Server) ResolveSeenIssueRef(ctx context.Context, ref string) (string, error) {
+	keys, err := s.IssueRefKeys(ctx, ref)
+	if err != nil {
+		return "", err
+	}
+	return oneIssueRefKey(ref, keys)
 }
 
 func resolveIssueRefOn(ctx context.Context, q Queryer, ref string) (string, error) {
@@ -44,7 +54,12 @@ func oneIssueRefKey(ref string, keys []string) (string, error) {
 }
 
 func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error) {
-	return IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	keys, err := IssueRefKeysOn(ctx, s.Deps.Store.Pool, ref)
+	if err != nil {
+		return nil, err
+	}
+	seen := IssueKeySeen(ctx)
+	return slices.DeleteFunc(keys, func(key string) bool { return !seen(key) }), nil
 }
 
 func validateIssueRef(ref string) error {
@@ -120,4 +135,8 @@ func externalURLs(repo, number string) []string {
 		externalURL(repo, number),
 		"https://github.com/" + repo + "/pull/" + number,
 	}
+}
+
+type IssueRefResolved struct {
+	Key string `json:"key"`
 }

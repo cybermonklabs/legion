@@ -25,13 +25,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1676,7 +1678,7 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 		t.Errorf("%d answers are counted 2xx, want the two whole listings of the forms and the route's: an early end is none", summary.OK2xx)
 	}
 
-	if bound := dispatchapi.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
+	if bound := apiMoveIssues.DefaultIssueStreamBound; a.forms.Timeout != issueListTimeout || issueListTimeout <= bound || a.client.Timeout != 30*time.Second {
 		t.Fatalf("the forms' client waits %v (issueListTimeout %v) and every other route's %v, want above the stream's %v bound (api.DefaultIssueStreamBound), and 30 s", a.forms.Timeout, issueListTimeout, a.client.Timeout, bound)
 	}
 }
@@ -1732,6 +1734,12 @@ func (s *pageServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(page.status)
 	_, _ = w.Write(page.body)
+}
+
+func (s *pageServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	answer := httptest.NewRecorder()
+	s.ServeHTTP(answer, r)
+	return answer.Result(), nil
 }
 
 func (s *pageServer) sent() ([]string, []time.Time) {
@@ -1825,52 +1833,45 @@ func TestTheLoadClientSendsTheNextCursorFromChangedThrough(t *testing.T) {
 				at = append(at, next.Sub(st.start))
 				return true
 			})
-			apart := len(at) >= 6
-			for k := 1; k < len(at) && apart; k++ {
-				apart = at[k]-at[k-1] >= 300*time.Millisecond
-			}
-			if apart {
+			if len(at) >= 6 {
 				cfg, slots = c, at
 			}
 		}
 		if slots == nil {
-			t.Fatal("no rng seed of 1 to 1000 gives six requests 300 ms apart in 7 s at 1 a second")
+			t.Fatal("no rng seed of 1 to 1000 gives six requests in 7 s at 1 a second")
 		}
 		t.Logf("rng seed %d: %d slots in 7 s at 1 a second, at %v", cfg.rngSeed, len(slots), slots)
-		server := &pageServer{pages: pages}
-		srv := httptest.NewServer(server)
-		defer srv.Close()
-		st := newStep(cfg, sf, lg, 0)
-		p := st.pops[0]
-		st.openWindow(time.Now())
-		var done <-chan struct{}
-		p.reqs, done = st.runRequests(ctx, newAPI(srv.URL, "token", 4), p)
-		<-done
+		synctest.Test(t, func(t *testing.T) {
+			server := &pageServer{pages: pages}
+			st := newStep(cfg, sf, lg, 0)
+			p := st.pops[0]
+			st.openWindow(time.Now())
+			var done <-chan struct{}
+			client := &http.Client{Transport: server}
+			p.reqs, done = st.runRequests(ctx, &api{base: "http://dispatch.example", client: client, forms: client}, p)
+			<-done
 
-		sent, at := server.sent()
-		if len(sent) != len(slots) {
-			t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
-		}
-		want := []string{seed}
-		for k := 1; k < len(slots); k++ {
-			want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
-		}
-		if !slices.Equal(sent, want) {
-			t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
-		}
-		for k, offset := range slots {
-			slot := st.start.Add(offset)
-			if at[k].Before(slot) {
-				t.Errorf("request %d came %v before its slot", k, slot.Sub(at[k]))
+			sent, at := server.sent()
+			if len(sent) != len(slots) {
+				t.Fatalf("the line sent %d requests over its %d slots, want one a slot: a read on from an incomplete page goes in the next slot, never beside it", len(sent), len(slots))
 			}
-			if k+1 < len(slots) && !at[k].Before(st.start.Add(slots[k+1])) {
-				t.Errorf("request %d came at the next slot or after it, %v past its own", k, at[k].Sub(slot))
+			want := []string{seed}
+			for k := 1; k < len(slots); k++ {
+				want = append(want, strconv.FormatInt(pages[min(k-1, len(pages)-1)].through, 10))
 			}
-		}
-		rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
-		if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
-			t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
-		}
+			if !slices.Equal(sent, want) {
+				t.Fatalf("the line sent changed_after %v, want %v: the previous page's changed_through in each slot", sent, want)
+			}
+			for k, offset := range slots {
+				if came := at[k].Sub(st.start); came != offset {
+					t.Errorf("request %d came %v after the start, want it at its slot, %v", k, came, offset)
+				}
+			}
+			rs := summarizeRequests(p.reqs.recs.snapshot(), 0, nil, 0, 0).Routes[mix.Routes[0].Name]
+			if rs.Count != len(slots) || rs.Cursor == nil || *rs.Cursor != (cursorSummary{Pages: len(slots)}) {
+				t.Fatalf("the window recorded %d requests (cursor %+v), want all %d, each a page", rs.Count, rs.Cursor, len(slots))
+			}
+		})
 	})
 }
 

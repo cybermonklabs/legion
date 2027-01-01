@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -142,7 +141,7 @@ func (b *batchBroker) mint(t *testing.T, session, person string, change func(*oa
 	if change != nil {
 		change(&grant)
 	}
-	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), storetest.Grant(t, b.sessions, grant), "batch-test-key")
+	token, err := b.deps.OAuth.MintGrantToken(testwait.Context(t), grant, "batch-test-key")
 	if err != nil {
 		t.Fatalf("mint fixture token: %v", err)
 	}

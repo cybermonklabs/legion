@@ -1,0 +1,14 @@
+# nats-login-length-short-token-counted-after-the-decision: a token with two minutes left at the receipt is warned of as a short one, though its login drew a length.
+# package: ./internal/cipher/natscallout/
+# must fail: TestLoginLengthLogsATokenWithLessThanTwoMinutesLeft
+--- a/packages/envoy/internal/cipher/natscallout/callout.go
++++ b/packages/envoy/internal/cipher/natscallout/callout.go
+@@ -423,7 +423,7 @@
+ 		decision, refused = settle(req)
+ 	}
+ 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
+-	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < natscred.ShortestDrawnToken {
++	if refused == nil && decision.Drawn && decision.Expires.Sub(a.deps.now()) < natscred.ShortestDrawnToken {
+ 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
+ 	}
+ 	if refused != nil && a.refusalWork != nil {

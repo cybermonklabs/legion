@@ -154,11 +154,10 @@ function planningReads(
     const issue = filed.has(key) ? undefined : issueReads(key);
     const project = issueProject(key);
     if (project !== undefined) {
+      const plans = ["api", "v2", "projects", project, "plans"];
       paths.push(
-        cliRoute(["api", "v1", "projects", project, "plans"], {
-          planned_or_rated: true,
-          limit: DISPATCH_PLANS_DEFAULT_COUNT,
-        })
+        cliRoute(plans, { planned_or_rated: true, limit: DISPATCH_PLANS_DEFAULT_COUNT }),
+        cliRoute(plans, { limit: 1 })
       );
     }
     if (issue !== undefined) walkUp(issue.parent, (parent) => issueReads(parent)?.parent, walked);
@@ -232,11 +231,11 @@ export function capturedReads(staged: StagedCase): CapturedRead[] {
   });
 }
 
-export const PLANS_ROUTE = /^\/api\/v1\/projects\/[^/?]+\/plans(?:\?|$)/;
+export const PLANS_ROUTE = /^\/api\/v2\/projects\/[^/?]+\/plans(?:\?|$)/;
 
 const AnswerTime = z.string().refine((value) => parseInstant(value) !== undefined);
 const PlansAnswer = z.looseObject({
-  issues: z
+  items: z
     .array(
       z.looseObject({
         issue: z.string(),
@@ -249,7 +248,7 @@ const PlansAnswer = z.looseObject({
       })
     )
     .nullable(),
-  total: z.number().int().optional(),
+  total: z.number().int(),
 });
 
 const RUN_MEMBERS = [
@@ -279,7 +278,7 @@ export function plansAtTheCut(
   const issues: Record<string, unknown>[] = [];
   let dropped = 0;
   let unknownListing = false;
-  for (const issue of answer.data.issues ?? []) {
+  for (const issue of answer.data.items ?? []) {
     const ratings =
       issue.ratings?.filter((rating) => {
         const end = time(rating.ended_at);
@@ -320,17 +319,15 @@ export function plansAtTheCut(
   }
   const body: Record<string, unknown> = {
     ...answer.data,
-    issues: answer.data.issues === null ? null : issues,
+    items: answer.data.items === null ? null : issues,
   };
   const { total } = answer.data;
-  if (total !== undefined) {
-    if (unknownListing) {
-      delete body.total;
-      leftOut.push("total");
-    } else body.total = total - dropped;
-    if ((dropped > 0 || unknownListing) && total > (answer.data.issues?.length ?? 0)) {
-      leftOut.push("issues");
-    }
+  if (unknownListing) {
+    delete body.total;
+    leftOut.push("total");
+  } else body.total = total - dropped;
+  if ((dropped > 0 || unknownListing) && total > (answer.data.items?.length ?? 0)) {
+    leftOut.push("items");
   }
   const text = JSON.stringify(body);
   return {

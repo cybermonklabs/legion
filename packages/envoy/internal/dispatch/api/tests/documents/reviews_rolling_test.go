@@ -123,7 +123,7 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 				var artifact model.Artifact
 				if owner == "issue document" {
 					issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rolling review", "A spec")
-					artifact = apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
+					artifact = apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
 				} else {
 					if created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 						"key": "PLAN", "name": "Plans",
@@ -141,7 +141,7 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 				if order.first == "changes_requested" {
 					body["reason"] = "Name the rollback path."
 				}
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifact.ID+"/reviews", body, "alice")
+				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifact.ID+"/reviews", body, "alice")
 				if response.Code != http.StatusCreated {
 					t.Fatalf("review as this release: status=%d body=%s", response.Code, response.Body.String())
 				}
@@ -170,7 +170,7 @@ func TestAReviewThePreviousReleaseWritesDuringARolloutReadsAsTheNewest(t *testin
 						Seq   *int64 `json:"seq"`
 					} `json:"approval"`
 				}
-				got := apitest.DecodeBody[sequencedRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID, nil, "alice"))
+				got := apitest.DecodeBody[sequencedRead](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID, nil, "alice"))
 				if got.Approval.State != order.second || got.Approval.Seq == nil || *got.Approval.Seq != int64(event.Seq) {
 					readSeq := "none"
 					if got.Approval.Seq != nil {
@@ -197,7 +197,7 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *tes
 	apitest.ReviseDocument(t, handler, spec, "A spec", "A second spec", 2)
 	apitest.ReviewDocument(t, handler, spec, "bob", "approved", "")
 	apitest.ReviseDocument(t, handler, spec, "A second spec", "A third spec", 3)
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec, nil, "alice"))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+spec, nil, "alice"))
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice", Proven: true}
 	carriesOne, carriesTwo := apitest.RestoreSentence(1), apitest.RestoreSentence(2)
@@ -253,7 +253,7 @@ func TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview(t *testing.
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Concurrent reviews", "A spec")
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
 	ctx := context.Background()
 	reason := new("Name the rollback path.")
 	actorJSON := `{"kind":"user","id":"alice"}`
@@ -307,7 +307,7 @@ func TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMomen
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Same moment", "A spec")
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
 	ctx := context.Background()
 
 	other, err := database.Pool.Begin(ctx)
@@ -346,7 +346,7 @@ func TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Savepoints", "A spec")
-	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
+	artifact := apitest.DecodeBody[model.Artifact](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice"))
 	ctx := context.Background()
 	reason := new("Name the rollback path.")
 

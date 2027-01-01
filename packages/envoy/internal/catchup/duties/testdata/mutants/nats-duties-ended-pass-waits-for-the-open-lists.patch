@@ -1,0 +1,14 @@
+# nats-duties-ended-pass-waits-for-the-open-lists: a pass that ended early waits 5 seconds for the lists that are being written.
+# package: ./internal/catchup/duties/
+# must fail: TestAnEntryThatTheLogTakesBeginsTheCountAnew
+--- a/packages/envoy/internal/catchup/duties/renewal.go
++++ b/packages/envoy/internal/catchup/duties/renewal.go
+@@ -148,7 +148,7 @@
+ 		return left, open
+ 	}
+ 	left, open := renew(sessions)
+-	if len(open) > 0 && !log.ended() {
++	if len(open) > 0 {
+ 		if c.Sleep(ctx, lists.WriterHas) != nil {
+ 			left = append(open, left...)
+ 			open = nil

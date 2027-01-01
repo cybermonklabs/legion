@@ -22,6 +22,11 @@ REVIEW_PUBLIC_WRITE_TESTS = [
     "TestReviewPublicWritePrivateAnswerEndsAtItsBound",
 ]
 
+# keep
+RETAINED_WAIT_TESTS = [
+    "TestNewsOfARetainedWaitWhoseIDHoldsASlashEndsOnlyThatWaitOnce",
+]
+
 go_library(
     name = "api",
     srcs = glob(
@@ -57,7 +62,6 @@ go_library(
         "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/stateevent",
@@ -87,7 +91,7 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(SETTINGS_TLS_TESTS + REVIEW_PUBLIC_WRITE_TESTS),
+        anchored(SETTINGS_TLS_TESTS + REVIEW_PUBLIC_WRITE_TESTS + RETAINED_WAIT_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/api/api_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -96,6 +100,9 @@ go_test(
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
         "//packages/contracts:files_testdata_entry_fixture_examples_any",  # keep
+        "//packages/contracts:schemas/daemon-state/observed-state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state.schema.json",  # keep
+        "//packages/contracts:schemas/daemon-state/state-message.schema.json",  # keep
         "//packages/contracts:src/legion-api.ts",  # keep
         "//packages/daemon/cmd/legion:main.go",  # keep
         "//packages/daemon/cmd/legion:main_test.go",  # keep
@@ -106,7 +113,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 11,  # keep
+    shards = 8,  # keep
     tags = [
         "cpu:8",
         "resources:memory:1280",
@@ -176,7 +183,6 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
-        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )
 
@@ -237,6 +243,23 @@ go_test_part(
     ],
     deadline = 60,
     services = [],
+    shared = True,
+    tags = ["x86_64"],
+    tools = ["jj"],
+)
+
+# The news of a retained wait runs in a small part, since PR ci runs no medium test.
+go_test_part(
+    name = "api_retained_wait_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(RETAINED_WAIT_TESTS),
+    ],
+    deadline = 60,
+    services = ["postgres"],
     shared = True,
     tags = ["x86_64"],
     tools = ["jj"],

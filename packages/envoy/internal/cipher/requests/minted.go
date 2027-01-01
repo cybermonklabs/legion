@@ -19,9 +19,7 @@ type MintedGrants interface {
 }
 
 // MintedTokens mints a minted grant's access token for this broker pod, bound to the pod key whose
-// RFC 7638 thumbprint jkt is, and ending with the grant. It answers
-// oauthstore.ErrMintedGrantNotLive for a grant that has ended since it was read. *oauth.Provider is
-// one.
+// RFC 7638 thumbprint jkt is, and ending with the grant. *oauth.Provider is one.
 type MintedTokens interface {
 	MintGrantToken(ctx context.Context, grant oauthstore.MintedGrant, jkt string) (string, error)
 }
@@ -174,9 +172,6 @@ func (m *Machine) mintedValues(ctx context.Context, kind *MintedKind, id string)
 		return nil, "", err
 	}
 	token, err := m.MintedTokens.MintGrantToken(ctx, grant, m.MintedKey)
-	if errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
-		return nil, "", ErrGrantNotLive
-	}
 	if err != nil {
 		return nil, "", err
 	}

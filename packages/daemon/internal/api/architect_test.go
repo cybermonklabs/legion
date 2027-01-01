@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -40,7 +41,6 @@ func TestArchitectFactRoutesRejectMissingGrantID(t *testing.T) {
 	for _, route := range []string{
 		"/legion/v1/gates/register",
 		"/legion/v1/plans/register",
-		"/legion/v1/tasks/stop",
 		"/legion/v1/phase/backward",
 		"/legion/v1/signoff",
 	} {
@@ -108,11 +108,6 @@ type statusWrite struct {
 	seq    int64
 }
 
-type writtenHandoff struct {
-	issue, phase, session, body, key string
-	record                           dispatch.Handoff
-}
-
 type statusRecorder struct {
 	err              error
 	writes           []statusWrite
@@ -133,14 +128,13 @@ type statusRecorder struct {
 	artifactFails    map[string]error
 	reviewFails      map[string]error
 	reviewReads      map[string]int
-	written          []writtenHandoff
-	handoffErr       error
-	beforeHandoff    any
 	readFails        map[string]error
 	listFails        error
 	plans            map[string]dispatch.DocumentVersion
 	planErr          error
 	taskPlans        map[string]*dispatch.WorkflowPlan
+	workflows        map[string]dispatch.WorkflowSnapshot
+	credited         map[string][]dispatch.IssuePullRequest
 	reads            []string
 	t                testing.TB
 	events           map[string][]statusEvent
@@ -451,39 +445,6 @@ func (r *statusRecorder) Reviews(_ context.Context, artifactID string) ([]dispat
 	return r.reviews[artifactID], nil
 }
 
-func (r *statusRecorder) WriteHandoff(_ context.Context, write dispatch.HandoffWrite) (dispatch.Handoff, error) {
-	switch act := r.beforeHandoff.(type) {
-	case nil:
-	case func():
-		r.beforeHandoff = nil
-		act()
-	case func(dispatch.HandoffWrite):
-		act(write)
-	default:
-		panic(fmt.Sprintf("unsupported beforeHandoff hook: %T", act))
-	}
-	if r.handoffErr != nil {
-		return dispatch.Handoff{}, r.handoffErr
-	}
-	version := 1
-	for _, held := range r.written {
-		if held.key == write.Key {
-			if held.body != write.Body {
-				return dispatch.Handoff{}, &dispatch.Error{Status: http.StatusUnprocessableEntity, Code: dispatch.IdempotencyKeyReused,
-					Message: "the key was used for another request", Echoed: true}
-			}
-			return held.record, nil
-		}
-		if held.issue == write.Issue && held.phase == write.Phase {
-			version++
-		}
-	}
-	record := dispatch.Handoff{ID: fmt.Sprintf("handoff-%s-%s-v%d", write.Issue, write.Phase, version), IssueKey: write.Issue, Phase: write.Phase,
-		Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: write.Session}}
-	r.written = append(r.written, writtenHandoff{issue: write.Issue, phase: write.Phase, session: write.Session, body: write.Body, key: write.Key, record: record})
-	return record, nil
-}
-
 func (r *statusRecorder) WebhookAppInstalled(context.Context, string) (bool, error) {
 	return true, nil
 }
@@ -502,44 +463,33 @@ func (r *statusRecorder) PutGatedSteps(_ context.Context, project string, _ []st
 	return nil
 }
 
-func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ dispatch.StepWrite) error {
+func (r *statusRecorder) PutStep(_ context.Context, key, _ string, _ report.StepWrite) error {
 	r.taken = append(r.taken, "PutStep "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.PlanRating) error {
+func (r *statusRecorder) PutStepRating(_ context.Context, key, _ string, _ report.StepRatingWrite) error {
 	r.taken = append(r.taken, "PutStepRating "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepExperiment) error {
+func (r *statusRecorder) PutStepExperiment(_ context.Context, key, _ string, _ report.StepExperimentWrite) error {
 	r.taken = append(r.taken, "PutStepExperiment "+key)
 	return nil
 }
-func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ dispatch.StepWrite, _ dispatch.StepCommits) error {
+func (r *statusRecorder) PutStepCommits(_ context.Context, key, _ string, _ report.StepCommitsWrite) error {
 	r.taken = append(r.taken, "PutStepCommits "+key)
 	return nil
 }
-func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ dispatch.PlanWrite) error {
+func (r *statusRecorder) PutPlan(_ context.Context, key, _ string, _ report.PlanWrite) error {
 	r.taken = append(r.taken, "PutPlan "+key)
 	return nil
 }
-func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ dispatch.AttestationWrite) error {
+func (r *statusRecorder) PutAttestation(_ context.Context, key string, _ dispatch.AttestationKey, _ report.AttestationWrite) error {
 	r.taken = append(r.taken, "PutAttestation "+key)
 	return nil
 }
 func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispatch.DesignGateDocument, _ *bool) error {
 	r.taken = append(r.taken, "PutDesignGates "+key)
 	return nil
-}
-
-func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
-	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
-}
-func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
-	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
-}
-
-func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return nil, nil
 }
 
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
@@ -556,21 +506,9 @@ func (r *statusRecorder) UploadArtifact(_ context.Context, key, name, _ string) 
 	return name, nil
 }
 
-func (r *statusRecorder) ArtifactToken(context.Context, string, string) (dispatch.DocumentToken, error) {
-	return dispatch.DocumentToken{}, dispatch.ErrDocumentNotFound
-}
-func (r *statusRecorder) UploadArtifactOver(_ context.Context, key, name, _ string, _ dispatch.DocumentToken) (string, error) {
-	r.taken = append(r.taken, "UploadArtifactOver "+key)
-	return name, nil
-}
-
 func (r *statusRecorder) PutRoleHolders(_ context.Context, key string, _ []dispatch.RoleHolder) error {
 	r.taken = append(r.taken, "PutRoleHolders "+key)
 	return nil
-}
-
-func (r *statusRecorder) ForwardMerges(context.Context, string, string, string, string) (dispatch.ForwardMergeAnswer, error) {
-	panic("the architect API does not read forward merges")
 }
 
 var _ dispatch.Client = (*statusRecorder)(nil)
