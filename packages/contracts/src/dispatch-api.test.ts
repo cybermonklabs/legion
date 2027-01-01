@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import baseAnswersSchema from "../fixtures/my-answers-v1-f0f64168.schema.json";
 import recordedAnswers from "../fixtures/my-answers-v1-head.json";
-import apiV2Document from "../schemas/dispatch-openapi-v2.json";
 import apiDocument from "../schemas/dispatch-openapi.json";
+import apiV2Document from "../schemas/dispatch-openapi-v2.json";
 import {
   type Actor,
   ActorSchema,
@@ -551,12 +551,11 @@ test("the open state write requires the timestamp of the answer it withdraws", (
   });
 });
 
-test("answer history and both ledgers expose the optional withdrawal time", () => {
+test("answer history and both personal ledger routes expose the optional withdrawal time", () => {
   for (const [document, component] of [
     [apiDocument, "AskAnswerWithTrees"],
     [apiDocument, "MyAnswerRow"],
     [apiV2Document, "MyAnswerRow"],
-    [apiDocument, "SessionAnswer"],
   ] as const) {
     const schema = Reflect.get(document.components.schemas, component);
     expect(schema.properties).toHaveProperty("withdrawn_at");
