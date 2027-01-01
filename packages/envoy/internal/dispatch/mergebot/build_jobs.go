@@ -415,11 +415,7 @@ func (s BuildSettings) command(req buildJobRequest) string {
 	case BuildRoleInventory:
 		b.WriteString(buildInventoryScript)
 	case BuildRolePart:
-		if armPart {
-			b.WriteString(buildShareScript)
-		} else {
-			b.WriteString(buildSelectScript)
-		}
+		b.WriteString(buildSelectScript)
 		b.WriteString(buildFailedTargetsScript)
 		b.WriteString(buildPartScript)
 	}
