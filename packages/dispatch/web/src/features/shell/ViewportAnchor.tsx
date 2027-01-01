@@ -1085,6 +1085,7 @@ export class ViewportAnchor extends Component<
     const current = this.rowById(snapshot.id);
     if (
       current !== null &&
+      snapshot.scrolls < 0 &&
       thePageShowedPartOf(current, this.scrollerElement(), snapshot.scrolls)
     ) {
       this.rebaseHeld();
