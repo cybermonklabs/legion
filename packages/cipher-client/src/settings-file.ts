@@ -37,10 +37,6 @@ export type SettingsFileRefusal =
   | "test-only-key"
   | "unknown-key";
 
-/**
- * The settings file was refused. `kind` says why, and `line` is the line refused, where the
- * refusal is of one line.
- */
 export class SettingsFileError extends SettingError {
   constructor(
     message: string,

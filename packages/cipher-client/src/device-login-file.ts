@@ -520,7 +520,6 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   };
 }
 
-/** The lock beside the device login stopped being this process's while it held it. */
 export class DeviceLoginLockLostError extends Error {
   constructor(then: string) {
     super(
@@ -536,7 +535,6 @@ export function lockLost(
   return new DeviceLoginLockLostError(then);
 }
 
-/** A new login was not put in its place, and a whole copy of it is kept beside the file. */
 export class KeptCopyError extends Error {
   readonly suffix: string;
   readonly failure: unknown;

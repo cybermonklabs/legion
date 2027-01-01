@@ -34,10 +34,6 @@ export function fileReadReason(error: unknown): string {
     : readErrorCode(error);
 }
 
-/**
- * The options that keep a bounded read's refusal as the cause of the error a caller throws, so
- * its kind stays known. Other read errors are not kept: their messages can hold the file's path.
- */
 export function fileReadCause(error: unknown): ErrorOptions | undefined {
   return error instanceof NotARegularFileError || error instanceof FileTooLargeError
     ? { cause: error }
