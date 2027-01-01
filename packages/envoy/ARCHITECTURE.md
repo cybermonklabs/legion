@@ -4161,6 +4161,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A sign-in of the old session that the service stores after the new one's first list takes the mail back too, and no library can call it back.
   So the old connection stays for up to 30 seconds while such a sign-in or an end has no answer, and ends the list that it makes.
 
+- The answer to its token's request alone says on which path a session of `nativeclient` is, and in Go the host's own `Dial` makes that request.
+  So `ErrOldPath` from it ends the session's connections, and each other error is a path that is not known, which the session asks for again.
+  A connection that stands goes on in both cases, since the service serves it until it ends.
+  A session that has left the path is not used again: what its agent changes on the old side would stand beside the changes that this session still holds, and the next start gives only what still waits.
+
 - A list of a session of `nativeclient` that others always overtake goes again at once after the first `changed` and then with growing pauses.
   The count and its pause belong to what those lists carried: they end once all of it is stored or nothing is left to send, not at a sign-in that is stored in between, else two programs with different rights would store against each other without a pause.
   For the same reason no token cuts a pause short, neither the one after a `changed` nor the one after a `no_list`, whether the list or the mail heard it.

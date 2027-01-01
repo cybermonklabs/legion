@@ -49,15 +49,16 @@ type ownMail struct {
 	report   mailReport
 	late     lateLists
 
-	core    *mailCore
-	link    *link
-	signed  int
-	lists   map[uint64]context.CancelFunc
-	calls   map[string]context.CancelFunc
-	judged  map[string]*mailFault
-	ending  bool
-	hurried bool
-	dropped uint64
+	core        *mailCore
+	link        *link
+	signed      int
+	lists       map[uint64]context.CancelFunc
+	calls       map[string]context.CancelFunc
+	judged      map[string]*mailFault
+	ending      bool
+	isOnOldPath bool
+	hurried     bool
+	dropped     uint64
 
 	ids      map[uint64]string
 	taken    uint64
@@ -232,7 +233,7 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 		some = true
 		m.isUnfit(native.SessionCallVerbList)
 	}
-	if len(due.list.waits) > 0 {
+	if len(due.list.waits) > 0 && !m.isOnOldPath {
 		some = true
 		m.topicsWait(due.list.waits)
 	}
@@ -474,6 +475,7 @@ func (m *ownMail) connected(l *link) {
 	if m.ending {
 		m.core.list.endPause = m.s.pauseOfTheEnds(m.core.list.endPause)
 	}
+	m.core.list.pathChange = l.rights.PathChange
 	m.core.connect(l.rights.Context, l.rights.Projects, l.change != m.signed, m.now())
 	m.signed = l.change
 }
@@ -497,6 +499,7 @@ func (m *ownMail) cut(change int) {
 
 func (m *ownMail) renewed(rights Rights) {
 	m.post(func() {
+		m.core.list.pathChange = rights.PathChange
 		if m.core.list.tokenAsked {
 			m.core.renewed(rights.Context, m.now())
 		}

@@ -1009,6 +1009,12 @@ func (r *mailRig) signedIn(topics ...string) {
 }
 
 func (r *mailRig) wishes(topic string, ends bool) string {
+	c := r.wishesBeforeTheStart(topic, ends)
+	r.Change(c)
+	return c.ID
+}
+
+func (r *mailRig) wishesBeforeTheStart(topic string, ends bool) nativeclient.TopicChange {
 	r.host.mu.Lock()
 	r.ids++
 	c := nativeclient.TopicChange{ID: fmt.Sprint("wish-", r.ids), Topic: topic, Ends: ends}
@@ -1023,8 +1029,7 @@ func (r *mailRig) wishes(topic string, ends bool) string {
 		r.host.follows = append(r.host.follows, topic)
 	}
 	r.host.mu.Unlock()
-	r.Change(c)
-	return c.ID
+	return c
 }
 
 func (r *mailRig) breaks() { r.svc.roles.lose(nil) }

@@ -232,6 +232,7 @@ type follows struct {
 	newsAt time.Time
 
 	context      string
+	pathChange   *uint64
 	tokenAsked   bool
 	wantsToken   bool
 	rights       followRights
@@ -578,7 +579,7 @@ func (f *follows) request(now time.Time) *native.SessionListRequest {
 	r.Start, r.Base, r.NewSession = f.signs.is, f.sent.base, f.fresh
 	f.sent.start = r.Start
 	if r.Start {
-		r.PathChangeSaved = f.known.path
+		r.PathChange, r.PathChangeSaved = f.pathChange, f.known.path
 		r.Replaces = f.names.forStart(f.fresh || state == listGoesWhole)
 	}
 	switch {

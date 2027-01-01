@@ -57,12 +57,22 @@ type Dial func(ctx context.Context, rights Rights, events Events) (Connection, e
 // those of a session that no sign-in has given any. Context is the session's context under them, the last part
 // of each subject. Authority is the text that states them in each call. Projects are the projects that they name.
 // NATS are the options that sign a connection in under them.
+//
+// PathChange is the number of the session's newest move between the two paths, as the answer to the token's request
+// names it, and nil where it names none. The host sets it, and never sets 0 for a number that it does not know. Another
+// number alone makes no other rights.
 type Rights struct {
-	Context   string
-	Authority string
-	Projects  []string
-	NATS      []nats.Option
+	Context    string
+	Authority  string
+	Projects   []string
+	NATS       []nats.Option
+	PathChange *uint64
 }
+
+// ErrOldPath is what a host's own Dial returns where the answer to its token's request names the old path, or neither
+// a path nor a reason. A path that is missing with a reason is no such case: any other error has the session dial
+// again. The session then opens no connection any more and tells WordOldPath.
+var ErrOldPath = errors.New("nativeclient: the session is on the old path")
 
 // NewRights are the rights that a sign-in's answer states for session, whose connection signs in with
 // options.

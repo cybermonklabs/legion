@@ -211,6 +211,7 @@ go_test(
         "session_mail_list_test.go",
         "session_mail_live_test.go",
         "session_mail_lost_project_test.go",
+        "session_mail_move_test.go",
         "session_mail_order_test.go",
         "session_mail_pace_test.go",
         "session_mail_pauses_test.go",

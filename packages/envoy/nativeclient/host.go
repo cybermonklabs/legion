@@ -170,6 +170,12 @@ const (
 	// open calls. The host puts off each message of the project that its agent has not seen, and gets none until the
 	// project is back.
 	WordProjectGone WordKind = "project_gone"
+	// WordOldPath says that the session is back on the old path, so its connection is the last one. It comes once that
+	// one has ended, and mail and receipts have gone on until then. The host closes the session, and hands each change
+	// that it has stored without an answer to the old side. What its agent says there of the same topic takes the
+	// place of such a change. Once a token names this path again the host starts a new session, with the changes that
+	// still have no answer.
+	WordOldPath WordKind = "old_path"
 )
 
 // Word is one thing that a host is told, once for each time that it becomes true. A word about the session
