@@ -590,21 +590,30 @@ func reaperBinary(t *testing.T) string {
 func (m *machine) start() {
 	m.t.Helper()
 	const executorID = "sim-executor"
+	// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as a
+	// shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host where
+	// that cgroup holds everything else too: a stop schedule cannot complete there.
+	root := os.Getenv("LEGION_TEST_CGROUP_ROOT")
 	ex, err := executor.New(executor.Config{
 		ID: executorID, Dir: m.dir, Toolwrap: m.toolwrap, Reaper: reaperBinary(m.t), Token: "test",
-		// The delegated subtree a hosted guest is given. Empty, the executor pins its own cgroup as
-		// a shared scope and EndProcesses refuses with ErrSharedCgroup, which is right for a host
-		// where that cgroup holds everything else too: a stop schedule cannot complete there.
-		CgroupRoot: os.Getenv("LEGION_TEST_CGROUP_ROOT"),
+		CgroupRoot: root,
 		Resolve:    m.tools.resolve, Log: m.log, Start: procgroup.NoReaper,
 		Grace: 200 * time.Millisecond, Poll: 10 * time.Millisecond, Logf: m.t.Logf,
 	})
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	// The registration says what this executor can give, as a deployed one's does: group evidence
+	// only with a delegated subtree. A replacement decides by it whether an earlier incarnation's
+	// cgroup was a session's own, so claiming reaper evidence for a shared scope would let a
+	// restart treat the shared cgroup as a session's.
+	evidence, reasons := executor.EvidenceReaper, []string(nil)
+	if root == "" {
+		evidence, reasons = executor.EvidenceFenceOnly, []string{"the simulation has no delegated cgroup v2 subtree"}
+	}
 	incarnation, err := m.log.log.RegisterExecutor(testwait.Context(m.t), sessionlog.Registration{
 		Executor: sessionlog.Executor{ID: executorID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
-		HostRef:  "host:sim:boot", Evidence: "reaper", RecordDirID: uuid.New(),
+		HostRef:  "host:sim:boot", Evidence: evidence, EvidenceReasons: reasons, RecordDirID: uuid.New(),
 	})
 	if err != nil {
 		_ = ex.Close()

@@ -59,6 +59,17 @@ func TestASharedCgroupIsNeverASessionsKillTarget(t *testing.T) {
 	if one.instance != nil || two.instance != nil {
 		t.Fatal("a shared scope holds a descriptor of a cgroup it may never act on")
 	}
+	// The log holds the same identity the generation does: the persisted start, not this
+	// process's memory of it, is what a later stop reads.
+	for _, call := range []struct {
+		r    *rig
+		name string
+		want uint64
+	}{{first, "one", one.cgroupID}, {second, "two", two.cgroupID}} {
+		if started, ok := call.r.log.started(t, call.r.sid, call.name); !ok || started.CgroupID != call.want {
+			t.Fatalf("the log started %s as %+v (found %v); want cgroup %d", call.name, started, ok, call.want)
+		}
+	}
 
 	for name, gen := range map[string]*generation{"first": one, "second": two} {
 		if err := gen.killGroup(); !errors.Is(err, ErrSharedCgroup) {

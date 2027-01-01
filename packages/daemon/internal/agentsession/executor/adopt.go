@@ -39,12 +39,17 @@ func (e *Executor) adopt(session uuid.UUID, wait sessionlog.EvidenceWait) (*gene
 	if instance == 0 {
 		return nil, errors.Join(fmt.Errorf("%w: it names no cgroup instance", ErrNoReaperToAdopt), client.Close())
 	}
-	// An adopted generation is delegated by construction: a reaper with a bound cgroup instance
-	// is one that was given a subtree of its own. A shared scope never binds one.
+	// The reaper binds the generation's instance in either scope, so the number alone says
+	// nothing about whose cgroup it is. The incarnation's registered evidence does: only one that
+	// registered reaper evidence ran its sessions in leaves of a delegated subtree of their own.
+	scope := scopeShared
+	if wait.Evidence == EvidenceReaper {
+		scope = scopeDelegated
+	}
 	return &generation{
 		number:   wait.Generation,
 		cgroupID: instance,
-		scope:    scopeDelegated,
+		scope:    scope,
 		launcher: client,
 		adopted:  true,
 	}, nil

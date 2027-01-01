@@ -51,6 +51,11 @@ func TestCgroupDirsForJoinsOnlyMountsThatShowTheCgroup(t *testing.T) {
 		mountinfo:  `41 24 0:30 / /run/with\040space rw - cgroup2 cgroup2 rw` + "\n",
 		want:       []string{"/run/with space/a"},
 	}, {
+		name:       "a mount point with a nonbreaking space, which the kernel does not escape",
+		membership: "0::/a\n",
+		mountinfo:  "41 24 0:30 / /run/non\u00a0breaking rw - cgroup2 cgroup2 rw\n",
+		want:       []string{"/run/non\u00a0breaking/a"},
+	}, {
 		name:       "cgroup v1 lines beside the unified one",
 		membership: "12:memory:/elsewhere\n0::/a\n",
 		mountinfo:  "30 24 0:27 / /sys/fs/cgroup/memory rw - cgroup cgroup rw,memory\n" + hostTree,

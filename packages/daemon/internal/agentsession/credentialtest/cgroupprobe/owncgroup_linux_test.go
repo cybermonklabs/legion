@@ -1,10 +1,12 @@
 package cgroupprobe
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,9 +17,10 @@ import (
 )
 
 const (
-	ownLayoutEnv = "LEGION_PROBE_OWN_LAYOUT"
-	ownTargetEnv = "LEGION_PROBE_OWN_TARGET"
-	ownDecoyEnv  = "LEGION_PROBE_OWN_DECOY"
+	ownLayoutEnv    = "LEGION_PROBE_OWN_LAYOUT"
+	ownTargetEnv    = "LEGION_PROBE_OWN_TARGET"
+	ownDecoyEnv     = "LEGION_PROBE_OWN_DECOY"
+	ownParentMntEnv = "LEGION_PROBE_OWN_PARENT_MNT"
 )
 
 // ownCgroupRoutesAgree proves, on a real kernel, the identity an executor with no delegated
@@ -29,6 +32,9 @@ const (
 // tree covered, as Bazel's linux-sandbox covers it with a fresh sysfs; and the tree covered by a
 // different real cgroup, which only the membership check can refuse. In each, the path the
 // executor read before is checked to be blind, so a pass cannot come from it.
+//
+// The routes that read a directory are proven before anything that needs PIDFD_GET_INFO, so a
+// kernel whose pidfd route fails still shows what the directory routes read.
 func ownCgroupRoutesAgree(t *testing.T) {
 	t.Helper()
 	const root = "/sys/fs/cgroup"
@@ -48,10 +54,12 @@ func ownCgroupRoutesAgree(t *testing.T) {
 	if own, err := reaper.ReadOwnCgroup(); err != nil || own.ID != want || own.Via == reaper.ViaPidfd {
 		t.Fatalf("ReadOwnCgroup = %+v, %v; want cgroup %d read from a directory such as %s", own, err, want, ownDir)
 	}
+	moved := t.TempDir()
+	requireLayout(t, "moved", ownDir, want, filepath.Join(moved, self), 0, ownTargetEnv+"="+moved)
+
 	if id, err := reaper.PidfdCgroupID(os.Getpid()); err != nil || id != want {
 		t.Fatalf("PIDFD_GET_INFO gave cgroup %d, %v; the directory's handle is %d", id, err, want)
 	}
-
 	// The control: a process in another cgroup must read as that cgroup through the pidfd, or
 	// the agreement above could come from a route that answers one number for everything.
 	other, err := reaper.Pin(makeLeaf(t, root, "legion-own-other-"))
@@ -61,13 +69,15 @@ func ownCgroupRoutesAgree(t *testing.T) {
 	t.Cleanup(func() { _ = other.Close() })
 	inside := exec.Command("/bin/sleep", "300")
 	inside.SysProcAttr = &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: other.FD()}
-	if err := inside.Start(); err != nil {
+	insidePID, err := orphans.Start(inside)
+	if err != nil {
 		t.Fatalf("clone into the other cgroup: %v", err)
 	}
-	t.Cleanup(func() { _ = inside.Process.Kill(); _ = inside.Wait() })
-	if id, err := reaper.PidfdCgroupID(inside.Process.Pid); err != nil || id != other.KernelID || id == want {
+	t.Cleanup(func() { _ = inside.Process.Kill(); _ = inside.Wait(); orphans.Done(insidePID) })
+	if id, err := reaper.PidfdCgroupID(insidePID); err != nil || id != other.KernelID || id == want {
 		t.Fatalf("PIDFD_GET_INFO gave cgroup %d, %v for a process in cgroup %d; this guest is in %d", id, err, other.KernelID, want)
 	}
+	requireLayout(t, "covered", ownDir, want, reaper.ViaPidfd, 0)
 
 	// The decoy: a real cgroup at the same relative path under another leaf, so that mounting
 	// the leaf over /sys/fs/cgroup puts a real cgroup other than this guest's at its path.
@@ -90,27 +100,21 @@ func ownCgroupRoutesAgree(t *testing.T) {
 	if decoyID == want {
 		t.Fatalf("the decoy answers this guest's own cgroup %d; this case proves nothing", want)
 	}
+	requireLayout(t, "decoy", ownDir, want, reaper.ViaPidfd, decoyID, ownDecoyEnv+"="+decoy)
+	t.Logf("cgroup %d read the same from %s, with the tree moved, through the pidfd, covered, and covered by cgroup %d; a process in cgroup %d read as %d", want, ownDir, decoyID, other.KernelID, other.KernelID)
+}
 
-	moved := t.TempDir()
-	for _, tc := range []struct {
-		layout  string
-		env     []string
-		wantVia string
-		atPath  uint64
-	}{
-		{"moved", []string{ownTargetEnv + "=" + moved}, filepath.Join(moved, self), 0},
-		{"covered", nil, reaper.ViaPidfd, 0},
-		{"decoy", []string{ownDecoyEnv + "=" + decoy}, reaper.ViaPidfd, decoyID},
-	} {
-		id, via, atPath := readOwnInLayout(t, tc.layout, tc.env...)
-		if atPath != tc.atPath {
-			t.Fatalf("in the %s layout %s is cgroup %d, want %d; this layout proves nothing", tc.layout, ownDir, atPath, tc.atPath)
-		}
-		if id != want || via != tc.wantVia {
-			t.Fatalf("in the %s layout ReadOwnCgroup read cgroup %d via %s; want %d via %s", tc.layout, id, via, want, tc.wantVia)
-		}
+// requireLayout reads the own cgroup in one layout and requires the reading and the route, and
+// requires that ownDir, the path read before, is blind there: it pins nothing, or the decoy.
+func requireLayout(t *testing.T, layout, ownDir string, want uint64, wantVia string, wantAtPath uint64, env ...string) {
+	t.Helper()
+	id, via, atPath := readOwnInLayout(t, layout, env...)
+	if atPath != wantAtPath {
+		t.Fatalf("in the %s layout %s is cgroup %d, want %d; this layout proves nothing", layout, ownDir, atPath, wantAtPath)
 	}
-	t.Logf("cgroup %d read the same from %s, through the pidfd, with the tree moved, covered, and covered by cgroup %d; a process in cgroup %d read as %d", want, ownDir, decoyID, other.KernelID, other.KernelID)
+	if id != want || via != wantVia {
+		t.Fatalf("in the %s layout ReadOwnCgroup read cgroup %d via %s; want %d via %s", layout, id, via, want, wantVia)
+	}
 }
 
 // readOwnInLayout runs TestOwnCgroupLayout in a mount namespace of its own and returns what it
@@ -123,9 +127,18 @@ func readOwnInLayout(t *testing.T, layout string, env ...string) (uint64, string
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestOwnCgroupLayout$", "-test.count=1", "-test.v")
-	cmd.Env = append(append(os.Environ(), ownLayoutEnv+"="+layout), env...)
+	cmd.Env = append(append(os.Environ(), ownLayoutEnv+"="+layout, ownParentMntEnv+"="+strconv.FormatUint(mountNamespace(t), 10)), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNS, Pdeathsig: syscall.SIGKILL}
-	out, err := cmd.CombinedOutput()
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	// This guest reaps its descendants' orphans, so the child is held from that reaper until
+	// this Wait has read its status: a status reaped elsewhere would read as a failure here.
+	pid, err := orphans.Start(cmd)
+	if err == nil {
+		err = cmd.Wait()
+		orphans.Done(pid)
+	}
+	out := output.Bytes()
 	t.Logf("the %s layout printed:\n%s", layout, out)
 	if err != nil {
 		t.Fatalf("the %s layout failed: %v", layout, err)
@@ -147,6 +160,16 @@ func readOwnInLayout(t *testing.T, layout string, env ...string) (uint64, string
 	return id, via, atPath
 }
 
+// mountNamespace is the inode of this process's mount namespace.
+func mountNamespace(t *testing.T) uint64 {
+	t.Helper()
+	var st unix.Stat_t
+	if err := unix.Stat("/proc/self/ns/mnt", &st); err != nil {
+		t.Fatalf("read this process's mount namespace: %v", err)
+	}
+	return st.Ino
+}
+
 // TestOwnCgroupLayout is the re-executed half of ownCgroupRoutesAgree. In a mount namespace of
 // its own, made private before anything is mounted, it arranges the cgroup mounts into one
 // layout and prints what ReadOwnCgroup reads there.
@@ -155,6 +178,15 @@ func TestOwnCgroupLayout(t *testing.T) {
 	layout := os.Getenv(ownLayoutEnv)
 	if layout == "" {
 		t.Skip("re-executed by the own case of TestCgroupProbe only")
+	}
+	// Every mount below changes the namespace it runs in. It must be a namespace of its own,
+	// not the guest's, or a layout would cover the guest's cgroup tree for every later case.
+	parent, err := strconv.ParseUint(os.Getenv(ownParentMntEnv), 10, 64)
+	if err != nil {
+		t.Fatalf("the parent gave no mount namespace: %v", err)
+	}
+	if mine := mountNamespace(t); mine == parent {
+		t.Fatalf("this process is still in its parent's mount namespace %d; it mounts nothing there", mine)
 	}
 	const root = "/sys/fs/cgroup"
 	self := membership(t, os.Getpid())

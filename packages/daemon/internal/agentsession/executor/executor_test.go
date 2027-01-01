@@ -52,6 +52,8 @@ type rig struct {
 	followGiveUp time.Duration
 	toolwrap     string
 	namespaces   bool
+	// evidence and hostRef are what open registers; empty means "reaper" and "rig-host".
+	evidence, hostRef string
 }
 
 func TestOutputFilesLiveInTheOutputDir(t *testing.T) {
@@ -409,8 +411,8 @@ func (r *rig) openWith(outputDir string, poll time.Duration) *Executor {
 	r.t.Cleanup(func() { _ = e.Close() })
 	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Registration{
 		Executor:    sessionlog.Executor{ID: e.cfg.ID, URL: "http://127.0.0.1:1", Token: "test", Incarnation: uuid.New()},
-		HostRef:     "rig-host",
-		Evidence:    "reaper",
+		HostRef:     cmp.Or(r.hostRef, "rig-host"),
+		Evidence:    cmp.Or(r.evidence, EvidenceReaper),
 		RecordDirID: uuid.New(),
 	})
 	if err != nil {
