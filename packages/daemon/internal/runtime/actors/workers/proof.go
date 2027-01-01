@@ -103,7 +103,7 @@ func (p Proof) kubeletStopped(ctx context.Context, worker actors.Worker) (bool, 
 	pod, err := p.Kube.CoreV1().Pods(worker.Namespace).Get(ctx, worker.Pod, metav1.GetOptions{})
 	switch {
 	case apierrors.IsNotFound(err):
-		return false, nil
+		return true, nil
 	case err != nil:
 		return false, fmt.Errorf("read worker pod %s/%s: %w", worker.Namespace, worker.Pod, err)
 	case string(pod.UID) != worker.PodUID:
