@@ -466,7 +466,7 @@ export function usePackageDialog({
   const focusRecord = useRef<FocusRecord | null>(null);
 
   useLayoutEffect(
-    () => (container === null ? undefined : enclosing?.(container)),
+    () => (container === null ? undefined : void enclosing),
     [container, enclosing]
   );
 
