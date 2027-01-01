@@ -10,10 +10,13 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
 	keyProjectsStampVersion = 20270101164656
+	keyProjectsStampFile    = "20270101164656_search_records_key_projects.up.sql"
 	keyProjectsRestampFile  = "20270101164657_search_records_key_projects_restamp.up.sql"
 
 	insertPersonSearch = `insert into search_records
@@ -48,6 +51,7 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 		{"a cut list and a key outside it", "ALPHA-1", `{` + kept + `,"project_count":12}`, "issue-key", ofRosters + " true", withAlpha + " true"},
 		{"a cut list that holds the key's project", "ROSTER0-1", `{` + kept + `,"project_count":11}`, "issue-key", ofRosters + " true", ofRosters + " true"},
 		{"a key in its own project", "ALPHA-1", `{"projects":["ALPHA"],"project_count":1}`, "issue-key", "{ALPHA} false", "{ALPHA} false"},
+		{"a key that its count left out", "ALPHA-1", `{"projects":["BETA"],"project_count":1}`, "issue-key", "{BETA} false", "{ALPHA,BETA} false"},
 		{"the words of a key that no direct read found", "ALPHA-1", `{}`, "keyword", "{} false", "{} false"},
 	}
 	ids := make([]string, len(searches))
@@ -143,5 +147,38 @@ func TestTheRestampGivesAKeySearchStampedBeforeItTheProjectsOfItsKey(t *testing.
 		if !slices.Contains([]string{"AccessShareLock", "RowShareLock", "RowExclusiveLock"}, mode) {
 			t.Errorf("the restamp takes %s, which holds off reads or writes of other transactions: %s", mode, locks)
 		}
+	}
+}
+
+// TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes: the stamp of search_records reads the projects of a key
+// with the text of text.WrittenKeyProjectsSQL, the subquery of the server's rule of the list of search records and of the
+// expected keys, and the migration that stamps the stored records again reads them as the migration of that stamp does.
+// Each control changes one character of the text and sees its check refuse it.
+func TestTheSearchStampReadsTheProjectsOfAKeyAsTheServersRuleDoes(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	var body string
+	if err := database.Pool.QueryRow(t.Context(), `select prosrc from pg_catalog.pg_proc where oid = 'public.dispatch_stamp_search_record()'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	read := "key_projects := array" + text.WrittenKeyProjectsSQL("new.words") + ";"
+	if !strings.Contains(body, read) {
+		t.Errorf("the stamp of search_records does not read the projects of a key as\n%s\nbut as:\n%s", read, body)
+	}
+	if strings.Contains(body, strings.Replace(read, "[1-9]", "[0-9]", 1)) {
+		t.Error("control: the stamp reads the projects of a key as a text that reads another number")
+	}
+	_, stamped, found := strings.Cut(readMigrationText(t, keyProjectsStampFile), "key_projects := array")
+	stamped, _, ended := strings.Cut(stamped, ";\n")
+	if !found || !ended {
+		t.Fatalf("%s reads the projects of no key", keyProjectsStampFile)
+	}
+	restamp := readMigrationText(t, keyProjectsRestampFile)
+	again := strings.ReplaceAll(stamped, "new.words", "r.words")
+	if got := strings.Count(restamp, again); got != 2 {
+		t.Errorf("%s reads the projects of a key %d times as %s does, want 2:\n%s", keyProjectsRestampFile, got, keyProjectsStampFile, again)
+	}
+	if got := strings.Count(restamp, strings.Replace(again, "[1-9]", "[0-9]", 1)); got != 0 {
+		t.Errorf("control: %s reads the projects of a key %d times as a text that reads another number", keyProjectsRestampFile, got)
 	}
 }
