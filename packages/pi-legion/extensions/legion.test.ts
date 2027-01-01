@@ -4409,7 +4409,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       pane.context
     );
 
-    const lookups = sent.filter(({ path }) => path.startsWith("/api/v1/issues/REPO-42"));
+    const lookups = sent.filter(({ path }) => path.startsWith("/api/v2/issues/REPO-42"));
     expect(lookups.length).toBeGreaterThan(0);
     for (const { userAgent } of lookups) expect(userAgent).toBe(`pi-legion/${pkg.version}`);
   });
@@ -4461,7 +4461,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     expect(new Set(asked.map(({ host }) => host))).toEqual(new Set(["profile.dispatch.example"]));
     expect(
-      asked.filter(({ pathname }) => pathname.startsWith("/api/v1/issues/REPO-42"))
+      asked.filter(({ pathname }) => pathname.startsWith("/api/v2/issues/REPO-42"))
     ).toHaveLength(1);
   });
 
@@ -9041,7 +9041,7 @@ describe("the vendor base trial", () => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.trial.test") {
         issueReads.push(url.pathname);
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -9099,7 +9099,7 @@ describe("the vendor base trial", () => {
     expect(Reflect.get(Object(rootStart), "systemPrompt")).toContain("VENDOR");
     expect(Reflect.get(Object(childStart), "systemPrompt")).toContain("VENDOR");
     expect(childRequest).toEqual({ system: "VENDOR", messages: [] });
-    expect(issueReads.filter((path) => path === "/api/v1/issues/REPO-43").length).toBe(1);
+    expect(issueReads.filter((path) => path === "/api/v2/issues/REPO-43").length).toBe(1);
     expect(
       await trialLineageFor(hostAgentRegistryMock.AgentRegistry.global()).assigneeOf("REPO-43")
     ).toBe("person@example.com");
@@ -9224,7 +9224,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host !== "dispatch.trial.test") return paneFetch(input, init);
-      if (url.pathname === "/api/v1/issues/REPO-54") reads += 1;
+      if (url.pathname === "/api/v2/issues/REPO-54") reads += 1;
       return answer(init?.signal as AbortSignal);
     }) as typeof fetch;
     await worker.start();
@@ -10048,7 +10048,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.fields.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -10233,7 +10233,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ntools.test") {
-        return url.pathname === "/api/v1/issues/REPO-43"
+        return url.pathname === "/api/v2/issues/REPO-43"
           ? Response.json({ key: "REPO-43", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
@@ -10319,7 +10319,7 @@ describe("the vendor base trial", () => {
     globalThis.fetch = (async (input, init) => {
       const url = new URL(input.toString());
       if (url.host === "dispatch.ctrl.test") {
-        return url.pathname === "/api/v1/issues/REPO-44"
+        return url.pathname === "/api/v2/issues/REPO-44"
           ? Response.json({ key: "REPO-44", assignee: "person@example.com" })
           : new Response(null, { status: 404 });
       }
