@@ -370,6 +370,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       ? { kind: "document", id: resolved.artifact.id }
       : { kind: "issue", issue: await client.resolveIssue(issue()) };
   let compared: SaidOfComparison;
+  let notMade: string | undefined;
   if (optionalBoolean(args, "force") === true) {
     compared = { force: true, ...defined("comparison", optionalString(args, "refusal")) };
   } else {
@@ -378,6 +379,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     );
     if (comparison.kind === "repeat") return repeatedAskResult(comparison);
     compared = comparison.input;
+    notMade = comparison.notMade;
   }
   const askInput = {
     ...written,
@@ -429,7 +431,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         askedLine,
-        ...notComparedLines(ask, compared),
+        ...notComparedLines(ask, compared, notMade),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

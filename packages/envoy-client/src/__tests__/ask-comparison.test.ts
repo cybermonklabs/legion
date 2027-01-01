@@ -472,14 +472,22 @@ describe("a comparison that was not made", () => {
     expect(notCompared(asked.text)).toEqual([`${NOT_COMPARED}${words}`]);
   });
 
-  test("prints no line where the create's answer has no comparison", async () => {
-    const asked = await asking({
-      compare: judged({ outcome: "not_made", reason: "model" }),
-      create: created(),
-    });
-    expect(asked.creates).toHaveLength(1);
-    expect(notCompared(asked.text)).toEqual([]);
-  });
+  test.each([
+    [
+      "not made",
+      judged({ outcome: "not_made", reason: "model" }),
+      ["the model that compares the questions failed."],
+    ],
+    ["not heard", lost, ["the command could not read the result of the comparison."]],
+    ["made", passed, []],
+  ])(
+    "that was %s is told as the command heard it where the create's answer has none",
+    async (_was, compare, words) => {
+      const asked = await asking({ compare, create: created() });
+      expect(asked.creates).toHaveLength(1);
+      expect(notCompared(asked.text)).toEqual(words.map((word) => `${NOT_COMPARED}${word}`));
+    }
+  );
 
   test("is heard until the server's own 15 seconds have ended and its answer has come", async () => {
     const asked = await asking({

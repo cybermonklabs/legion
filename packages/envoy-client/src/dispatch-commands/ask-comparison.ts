@@ -28,7 +28,11 @@ export type SaidOfComparison = Pick<CreateAskInput, "comparison" | "force" | "un
 
 export type AskComparison =
   | RepeatedAsk
-  | { readonly kind: "ask"; readonly input: SaidOfComparison };
+  | {
+      readonly kind: "ask";
+      readonly input: SaidOfComparison;
+      readonly notMade?: string | undefined;
+    };
 
 export async function compareAsk(
   client: DispatchClient,
@@ -47,12 +51,17 @@ export async function compareAsk(
     const verdict = AskVerdictSchema.parse(
       await client.compareAsk(target, { ...input, comparison }, limit.signal)
     );
-    if (verdict.outcome !== "refused") return { kind: "ask", input: { comparison } };
+    if (verdict.outcome !== "refused") {
+      const notMade = verdict.outcome === "not_made" ? verdict.reason : undefined;
+      return { kind: "ask", input: { comparison }, notMade };
+    }
     const { id, would_go_to: wouldGoTo, matches } = verdict;
     return { kind: "repeat", id, wouldGoTo, matches };
   } catch (error) {
     const older = answeredByOlderBuild(error) || refusedQueryKey(error);
-    return { kind: "ask", input: older ? {} : { comparison, unread: true } };
+    return older
+      ? { kind: "ask", input: {} }
+      : { kind: "ask", input: { comparison, unread: true }, notMade: "unread" };
   } finally {
     ended.abort();
   }
@@ -119,9 +128,14 @@ const NOT_MADE_WORDS: Readonly<Record<string, string>> = {
   unrecorded: "the server could not keep a record of the comparison",
 } satisfies Record<AskComparisonReason, string>;
 
-export function notComparedLines({ comparison }: ComparedAsk, said: SaidOfComparison): string[] {
+export function notComparedLines(
+  { comparison }: ComparedAsk,
+  said: SaidOfComparison,
+  heard: string | undefined
+): string[] {
   const olderServer = said.comparison === undefined && said.force !== true;
-  const reason = comparison?.outcome === "not_made" ? comparison.reason : undefined;
+  const created = comparison?.outcome === "not_made" ? comparison.reason : undefined;
+  const reason = comparison === undefined ? heard : created;
   const words = olderServer
     ? "this Dispatch server does not compare questions yet"
     : ((reason && NOT_MADE_WORDS[reason]) ?? reason);
