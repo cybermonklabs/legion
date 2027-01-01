@@ -521,18 +521,6 @@ Sign in, then open **Settings**:
 - **Architecture sources**: add each repository branch holding part of a project's architecture
   model. A project can have several, one per repository, and its model is all of their components
   together. Saving checks that the GitHub App can read the repository.
-- **Delivery timeline**: name the repository that deploys, its deploy and pull-request-check
-  workflows, its production jobs, and whose merged pull requests count.
-  Three job names are optional: the deploy workflow's staging end-to-end job and staging deploy job
-  (each left empty when the pipeline has no such step), and the PR-checks workflow's roll-up job,
-  which only reports the other jobs' result. Saving checks that the GitHub App can read the
-  repository. [Delivery](/legion/dispatch/delivery/) says what Dispatch records from it.
-  Each workflow can be entered as a file name such as `deploy.yml` or as a path such as `.github/workflows/deploy.yml`.
-  Saving looks up both workflows in the deploy repository, which needs the App's Actions read permission, and stores the paths GitHub returns; a workflow GitHub cannot find refuses the save and keeps the stored settings.
-  Saving keeps the recorded merges and deploy runs.
-  It also clears the recorded last event, last reconcile and last error.
-  The five-minute pass lists the separate pull-request checks workflow and, once after a save, fills gaps in its last 28 days.
-  Merges and deploy runs come from GitHub deliveries, not from a history import when settings change.
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 

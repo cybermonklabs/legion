@@ -917,7 +917,6 @@ filegroup(
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
         "e2e/cross-build-channel.ts",
-        "e2e/delivery-seed.ts",
         "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
         "e2e/fake-broker.ts",
