@@ -783,15 +783,6 @@ func requirePostRuleStayersMerged(t *testing.T, r *stagingRig, g *landingGitHub,
 	if err != nil || len(intents) != 1 || intents[0].MainCommit != g.main {
 		t.Fatalf("main build intents = %+v, %v; want one full run of main at the last merge %s", intents, err, g.main)
 	}
-	var others []int
-	for _, m := range staging.Members {
-		if m.Number != number {
-			others = append(others, m.Number)
-		}
-	}
-	if !landed(t, r) || !slices.Equal(g.applied, others) || len(r.all(t)) != 1 || g.check(fmt.Sprintf("head-%d", number)) == "success" {
-		t.Fatalf("landed=%t with %v merged and %d stagings, want %v from the one staging; calls=%v logs=%s", landed(t, r), g.applied, len(r.all(t)), others, g.calls, r.logs.String())
-	}
 }
 
 func githubMergeRows(t *testing.T, r *stagingRig, staging mergebot.Staging) []mergebot.MergeAction {

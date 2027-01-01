@@ -150,6 +150,7 @@ go_test(
         "landing_new_main_test.go",
         "landing_own_check_test.go",
         "landing_reads_test.go",
+        "landing_stack_refused_test.go",
         "landing_stops_test.go",
         "landing_target_reports_test.go",
         "landing_test.go",
