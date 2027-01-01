@@ -505,7 +505,7 @@ func TestAStopSendsTheReceiptOfAProbeWhoseStreamIsGone(t *testing.T) {
 	r := newOrderRelay(orderMessage{role: true, age: time.Hour, copies: []orderCopy{{frame: 0}, {frame: 0}}})
 	defer close(r.abandoned)
 	m := r.relays
-	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
+	m.probeIncarnationRead = func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.StreamValue, probeIncarnation) {
 		return nil, nil, probeMismatch
 	}
 	r.probed(2)

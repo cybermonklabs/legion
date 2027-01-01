@@ -119,7 +119,7 @@ func TestWorkMatchesScanBoundaries(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := at.Add(row.after)
-			m := New[fullText](0, 100, 100, func() time.Duration { return RetryLeast }, func(string, string) {})
+			m := New[fullText](0, 1, 100, 100, func() time.Duration { return RetryLeast }, func(string, string) {})
 			m.SetMailbox("first")
 			m.nears = sweep[fullText]{position: 10, since: now.Add(-20 * time.Second)}
 			m.fars = sweep[fullText]{position: 10, since: now.Add(-20 * time.Second)}
@@ -165,7 +165,7 @@ func TestWantedToBounds(t *testing.T) {
 		{name: "opposite_way", missing: []uint64{15}, next: 1, limit: 15, want: 1, far: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			m := New[fullText](0, 100, 100, func() time.Duration { return RetryLeast }, func(string, string) {})
+			m := New[fullText](0, 1, 100, 100, func() time.Duration { return RetryLeast }, func(string, string) {})
 			m.sessions[1] = &session[fullText]{near: !row.far, rides: !row.excluded, missing: row.missing, blind: row.blind}
 			m.sessions[1].session, m.sessions[1].dueIndex, m.sessions[1].pageIndex = 1, -1, -1
 			m.ordered(time.Unix(1200, 0), m.sessions[1])
@@ -181,7 +181,7 @@ func TestLookupAndWrongRowLeaveReadingHorizon(t *testing.T) {
 	for _, finding := range []Finding{FoundCopy, FoundOther, FoundBeyond} {
 		t.Run(fmt.Sprint(finding), func(t *testing.T) {
 			at := time.Unix(1000, 0)
-			m := New[fullText](0, 100, 100, playWait, func(string, string) {})
+			m := New[fullText](0, 1, 100, 100, playWait, func(string, string) {})
 			m.SetMailbox("first")
 			scan := newFullScanMail(0, 100, 100, func(string, string) {})
 			var got, want []Answer[fullText]
@@ -235,7 +235,7 @@ type wayPlay struct {
 }
 
 func newWayPlay(within uint64) *wayPlay {
-	p := &wayPlay{mail: New[fullText](0, 100, within, playWait, func(string, string) {}), at: time.Unix(1000, 0), pages: map[int][]uint64{}}
+	p := &wayPlay{mail: New[fullText](0, 1, 100, within, playWait, func(string, string) {}), at: time.Unix(1000, 0), pages: map[int][]uint64{}}
 	p.mail.SetMailbox("first")
 	return p
 }

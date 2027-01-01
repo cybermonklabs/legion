@@ -1083,15 +1083,6 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func refusedTopicPart(topic string) (part string, refused bool) {
-	for part := range strings.SplitSeq(topic, ".") {
-		if !native.ValidSubjectToken(part) {
-			return part, true
-		}
-	}
-	return "", false
-}
-
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
@@ -1256,7 +1247,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	if part, refused := refusedTopicPart(request.Topic); refused {
+	if part, refused := native.RefusedSubjectPart(request.Topic); refused {
 		reason := "a message is stored under one topic"
 		if isRole {
 			reason = "a role topic names one role"

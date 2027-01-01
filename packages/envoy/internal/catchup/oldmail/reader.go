@@ -37,6 +37,8 @@ const ReaderSilent lists.Case = "reader_silent"
 // CopyBytes is what one held copy takes of the memory on average.
 const CopyBytes = 7567
 
+const besideBody = 512
+
 type Settings struct {
 	Clock  clock.Clock
 	Logger *slog.Logger
