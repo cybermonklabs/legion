@@ -190,30 +190,36 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 	pchildren := appendPNodeContent(childBuffer[:0], want)
 	ychildren := frag.Children()
 	countUpdateWork(len(ychildren))
-	left, right := 0, 0
-	limit := len(ychildren)
-	if len(pchildren) < limit {
-		limit = len(pchildren)
-	}
+	y, p, yEnd, pEnd := unequalMiddle(ychildren, pchildren, buffers.unchanged)
+	blank := firstHeld(ychildren, 0, len(ychildren)) == len(ychildren)
+	inserted := 0 // the texts that frag holds in front of ychildren[y] and ychildren does not
+	leftFactor, comparedLeft := 0, -1
+	rightFactor, comparedRight := 0, -1
 
-	for left < limit && equalYChildPChild(ychildren[left], pchildren[left], buffers.unchanged) {
-		left++
-	}
-	for right+left < limit && equalYChildPChild(ychildren[len(ychildren)-right-1], pchildren[len(pchildren)-right-1], buffers.unchanged) {
-		right++
-	}
+	for y < yEnd && p < pEnd {
+		leftY := ychildren[y]
+		leftP := pchildren[p]
+		rightY := ychildren[yEnd-1]
+		rightP := pchildren[pEnd-1]
 
-	for len(ychildren)-left-right > 0 && len(pchildren)-left-right > 0 {
-		leftY := ychildren[left]
-		leftP := pchildren[left]
-		rightY := ychildren[len(ychildren)-right-1]
-		rightP := pchildren[len(pchildren)-right-1]
-
+		if isEmptyText(leftY) && !(blank && leftP.isText()) {
+			held := firstHeld(ychildren, y, yEnd)
+			if leftP.isText() && (held == yEnd || !isText(ychildren[held])) {
+				if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+1], buffers); err != nil {
+					return err
+				}
+				inserted++
+				p++
+			}
+			y = held
+			continue
+		}
 		if ytext, ok := leftY.(*crdt.YXmlText); ok && leftP.isText() {
 			if err := updateYText(txn, ytext, leftP.text); err != nil {
 				return err
 			}
-			left++
+			y++
+			p++
 			continue
 		}
 
@@ -223,14 +229,17 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		rightMatches = rightMatches && sameKind(rightY, rightP)
 
 		if leftMatches && rightMatches {
-			leftFactor := computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged)
-			leftUnchanged := buffers.unchanged[leftP.element] == leftElement
-			if leftUnchanged && len(rightP.element.Children) <= leftFactor ||
-				computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged) <= leftFactor {
-				rightMatches = false
-			} else {
-				leftMatches = false
+			if comparedLeft != y {
+				leftFactor, comparedLeft = computeChildEqualityFactor(leftElement, leftP.element, buffers.unchanged), y
 			}
+			leftWins := buffers.unchanged[leftP.element] == leftElement && len(rightP.element.Children) <= leftFactor
+			if !leftWins {
+				if comparedRight != yEnd {
+					rightFactor, comparedRight = computeChildEqualityFactor(rightElement, rightP.element, buffers.unchanged), yEnd
+				}
+				leftWins = rightFactor <= leftFactor
+			}
+			leftMatches, rightMatches = leftWins, !leftWins
 		}
 
 		switch {
@@ -238,40 +247,118 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 			if err := updateElement(txn, leftElement, leftP.element, buffers); err != nil {
 				return err
 			}
-			left++
+			y++
+			p++
 		case rightMatches:
 			if err := updateElement(txn, rightElement, rightP.element, buffers); err != nil {
 				return err
 			}
-			right++
+			yEnd--
+			pEnd--
 		default:
 			run := 1
-			for left+run < len(ychildren)-right && left+run < len(pchildren)-right && !sameKind(ychildren[left+run], pchildren[left+run]) {
+			for y+run < yEnd && p+run < pEnd && !sameKind(ychildren[y+run], pchildren[p+run]) && !isEmptyText(ychildren[y+run]) {
 				run++
 			}
-			frag.Delete(txn, left, run)
+			frag.Delete(txn, y+inserted, run)
 			countUpdateWork(run)
-			if err := insertPChildren(txn, frag, left, pchildren[left:left+run], buffers); err != nil {
+			if err := insertPChildren(txn, frag, y+inserted, pchildren[p:p+run], buffers); err != nil {
 				return err
 			}
-			left += run
+			y += run
+			p += run
 		}
 	}
 
-	deleteCount := len(ychildren) - left - right
-	if len(ychildren) == 1 && len(pchildren) == 0 {
-		if text, ok := ychildren[0].(*crdt.YXmlText); ok {
+	if len(pchildren) == 0 {
+		if text := onlyText(ychildren); text != nil {
 			length := text.Len()
 			countUpdateWork(length)
 			text.Delete(txn, 0, length)
 			return nil
 		}
 	}
-	if deleteCount > 0 {
-		frag.Delete(txn, left, deleteCount)
-		countUpdateWork(deleteCount)
+	deleteUnwanted(txn, frag, ychildren, y, yEnd, inserted)
+	return insertPChildren(txn, frag, y+inserted, pchildren[p:pEnd], buffers)
+}
+
+// deleteUnwanted deletes ychildren[y:yEnd], which frag holds inserted places further on, and keeps
+// the empty texts among them but those that the deletion joins to words behind it (isEmptyText).
+func deleteUnwanted(txn *crdt.Transaction, frag *crdt.YXmlFragment, ychildren []crdt.XMLNode, y, yEnd, inserted int) {
+	deleteBetween := func(from, to int) {
+		frag.Delete(txn, from+inserted, to-from)
+		countUpdateWork(to - from)
 	}
-	return insertPChildren(txn, frag, left, pchildren[left:len(pchildren)-right], buffers)
+	wordsBehind := yEnd < len(ychildren) && isText(ychildren[yEnd])
+	joined, end := false, yEnd
+	for at := yEnd - 1; at >= y; at-- {
+		switch {
+		case !isEmptyText(ychildren[at]):
+			joined = wordsBehind && !isText(ychildren[at])
+		case !joined:
+			deleteBetween(at+1, end)
+			end = at
+		}
+	}
+	deleteBetween(y, end)
+}
+
+// isEmptyText reports whether child is a text that holds nothing. A document's tree holds no node
+// for one, so the writer counts it nowhere, and keeps it, since a page can be typing into it: it is
+// the text of an empty place. Where a write joins it to words that follow, those are the text of the
+// place and the empty one goes, or two pages that type there at once store the words twice. The
+// writer puts words into it only where the line holds nothing else, and otherwise in front of it: a
+// page can delete it from beside other parts of the line, and the words that it holds with it.
+func isEmptyText(child any) bool {
+	text, ok := child.(*crdt.YXmlText)
+	return ok && text.Len() == 0
+}
+
+func isText(child any) bool {
+	_, ok := child.(*crdt.YXmlText)
+	return ok
+}
+
+// onlyText is the text that alone of children is not an empty text, or nil.
+func onlyText(children []crdt.XMLNode) *crdt.YXmlText {
+	only := firstHeld(children, 0, len(children))
+	if only == len(children) || firstHeld(children, only+1, len(children)) < len(children) {
+		return nil
+	}
+	text, _ := children[only].(*crdt.YXmlText)
+	return text
+}
+
+// firstHeld is the index of the first child of children[from:to] that is not an empty text, or to.
+func firstHeld(children []crdt.XMLNode, from, to int) int {
+	for from < to && isEmptyText(children[from]) {
+		from++
+	}
+	return from
+}
+
+// unequalMiddle is what is left of both lists, ychildren[y:yEnd] and pchildren[p:pEnd], without the
+// children that are equal from their start and from their end.
+func unequalMiddle(ychildren []crdt.XMLNode, pchildren []normalizedChild, unchanged map[*Node]*crdt.YXmlElement) (y, p, yEnd, pEnd int) {
+	yEnd, pEnd = len(ychildren), len(pchildren)
+	for p < pEnd {
+		next := firstHeld(ychildren, y, yEnd)
+		if next == yEnd || !equalYChildPChild(ychildren[next], pchildren[p], unchanged) {
+			break
+		}
+		y, p = next+1, p+1
+	}
+	for p < pEnd {
+		last := yEnd - 1
+		for last >= y && isEmptyText(ychildren[last]) {
+			last--
+		}
+		if last < y || !equalYChildPChild(ychildren[last], pchildren[pEnd-1], unchanged) {
+			break
+		}
+		yEnd, pEnd = last, pEnd-1
+	}
+	return y, p, yEnd, pEnd
 }
 
 func sameKind(ychild any, pchild normalizedChild) bool {
@@ -423,6 +510,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
 	countUpdateWork(len(ychildren))
 	child := 0
 	for index := 0; index < len(node.Children); child++ {
+		child = firstHeld(ychildren, child, len(ychildren))
 		if child >= len(ychildren) {
 			return false
 		}
@@ -444,7 +532,7 @@ func equalYElementPNode(element *crdt.YXmlElement, node *Node, unchanged map[*No
 		}
 		index = run
 	}
-	return child == len(ychildren)
+	return firstHeld(ychildren, child, len(ychildren)) == len(ychildren)
 }
 
 func equalYElementAttrs(raw map[string]any, node *Node) bool {
@@ -599,18 +687,8 @@ func computeChildEqualityFactor(element *crdt.YXmlElement, node *Node, unchanged
 	}
 	children := element.Children()
 	countUpdateWork(len(children))
-	limit := len(children)
-	if len(normalized) < limit {
-		limit = len(normalized)
-	}
-	left, right := 0, 0
-	for left < limit && equalYChildPChild(children[left], normalized[left], unchanged) {
-		left++
-	}
-	for left+right < limit && equalYChildPChild(children[len(children)-right-1], normalized[len(normalized)-right-1], unchanged) {
-		right++
-	}
-	return left + right
+	_, left, _, end := unequalMiddle(children, normalized, unchanged)
+	return left + len(normalized) - end
 }
 
 func updateYText(txn *crdt.Transaction, ytext *crdt.YXmlText, want []*Node) error {

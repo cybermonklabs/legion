@@ -28,6 +28,7 @@ export const CREDENTIAL_ROUTES = [
   ["DELETE", "/api/v2/me/agent-tokens/{id}"],
   ["PATCH", "/api/v2/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/me/signins/{id}"],
+  ["DELETE", "/api/v2/tokens/{id}"],
   ["PUT", "/api/v1/projects/{key}/controller"],
   ["PUT", "/api/v2/projects/{key}/controller"],
 ] as const;
@@ -164,6 +165,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempts.[].report.body",
+      "attempts.[].report.notice",
       "attempts.[].report.rating_reason",
       "attempts.[].report.reason",
       "attempts.[].report.summary",
@@ -181,6 +183,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     "none",
     [
       "attempt.report.body",
+      "attempt.report.notice",
       "attempt.report.rating_reason",
       "attempt.report.reason",
       "attempt.report.summary",

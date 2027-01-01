@@ -20,6 +20,7 @@ import {
 import type { Artifact } from "../../api/types";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
@@ -35,7 +36,6 @@ import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
 import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
-import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -109,16 +109,14 @@ export function PaneFrame({
   after,
   children,
   content,
-  head,
   label = "Selected question",
   scroller,
   sectionBar,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: carries main's after content (DocumentPane's after, AskThreadFrame's after) into the pane; typing it belongs to those main props
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
   after?: ReactNode;
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
-  head: ReactNode;
   label?: string;
   scroller?: RefObject<HTMLElement | null>;
   sectionBar?: SectionBar;
@@ -132,7 +130,6 @@ export function PaneFrame({
       id="inbox-pane"
       {...ARM_ON_PRESS}
     >
-      {head}
       <PaneScrollContext value={pane}>{children}</PaneScrollContext>
     </section>
   );
@@ -173,6 +170,7 @@ export interface DocumentAtBlock {
   readonly content: RefObject<HTMLDivElement | null>;
   readonly failed: boolean;
   readonly isClosed: boolean;
+  readonly onBusy: () => void;
   readonly onUnavailable: () => void;
   readonly ready: boolean;
   readonly scroller: RefObject<HTMLDivElement | null>;
@@ -224,10 +222,14 @@ function useDocumentAtBlock({
   const textQuery = useQuery({ ...liveTextQueryOptions(artifactId), enabled: settled });
 
   const artifact = artifactQuery.data;
+  const [busy, setBusy] = useState<string | undefined>(undefined);
   const [unavailable, setUnavailable] = useState<string | undefined>(undefined);
   const refused = unavailable === artifactId;
   const failed =
-    failedUnread(artifactQuery) || failedUnread(textQuery) || (refused && textQuery.isError);
+    busy === artifactId ||
+    failedUnread(artifactQuery) ||
+    failedUnread(textQuery) ||
+    (refused && textQuery.isError);
   const showsDocument = !failed && artifact !== undefined;
   useEffect(() => {
     if (refused && !textQuery.isError) setUnavailable(undefined);
@@ -300,12 +302,13 @@ function useDocumentAtBlock({
     };
   }, [blockId, item, markId, openAt, showsDocument]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs and the setter of `busy`.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();
       placement.current = undefined;
       cancelBlockScroll();
+      setBusy(undefined);
     };
   }, [item, openAt]);
 
@@ -319,6 +322,7 @@ function useDocumentAtBlock({
 
   const queryClient = useQueryClient();
   const retry = () => {
+    setBusy(undefined);
     setUnavailable(undefined);
     void queryClient.refetchQueries({
       predicate: ({ state }) => state.status === "error",
@@ -338,6 +342,7 @@ function useDocumentAtBlock({
     content,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
+    onBusy: () => setBusy(artifactId),
     onUnavailable: () => setUnavailable(artifactId),
     releasePlacement,
     ready:
@@ -378,6 +383,7 @@ function PaneDocument({
       isClosed={document.isClosed}
       key={artifact.id}
       onAskAnswered={onAskAnswered}
+      onBusy={document.onBusy}
       onUnavailable={document.onUnavailable}
       onVersionChange={noVersionChange}
       owner={
@@ -422,12 +428,14 @@ export function DocumentPane({
   onAskAnswered,
   paneBody,
 }: {
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
   after?: ReactNode;
   anchoredThread: ProofDocumentProps["anchoredThread"];
   // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
   around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   artifactId: string;
   blockId: string;
+  // biome-ignore lint/plugin/free-element-prop: drawn in place of a document that cannot be opened, as an error boundary's fallback is; each caller draws its own card there
   fallback: ReactNode;
   hostedBlockId?: string;
   issueKey: string | null;
@@ -488,7 +496,6 @@ export function DocumentPane({
     <PaneFrame
       after={after}
       content={document.content}
-      head={null}
       label={label}
       scroller={document.scroller}
       sectionBar={document.sectionBar}

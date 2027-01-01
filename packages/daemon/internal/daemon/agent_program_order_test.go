@@ -39,14 +39,14 @@ func TestTheDaemonsBuiltinImplementerSpecMakesAValidAgentOrder(t *testing.T) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		}}
 	token := mustClaimToken(t, custodyTestIssue, claim.RoleImplementer)
-	life, err := st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+	_, err = st.OpenTreeLifecycle(ctx, rig.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
 	}
 	startCtx := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"},
 		Placement: report.Placement{Repository: "acme/widgets"}})
 	machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: token, Project: rig.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

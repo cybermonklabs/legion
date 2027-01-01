@@ -9,13 +9,18 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
-// at its two paths (servedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
+// at its two paths (ServedDeclarations) and starts the hooks' fan-out (startTestHooks); a server
 // built without it mounts none. dispatchd-test's main turns it on. The production build's
 // TestHooks is empty.
 type TestHooks struct {
@@ -36,7 +41,7 @@ type TestHooks struct {
 	// id of the post it writes; its error rolls that write back. nil runs nothing; only a test
 	// process sets it (cmd/dispatch: DISPATCH_TEST_DELIVERY_COMMIT, in dispatchd-test), so an
 	// end-to-end run can hold a write open at that point and kill the process there, or end it in
-	// a rollback. register wires it into the server's own seam (Server.BeforeDeliveryCommit),
+	// a rollback. register wires it into the server's own seam (ServerHooks.BeforeDeliveryCommit),
 	// which takes the transaction too.
 	BeforeDeliveryCommit func(ctx context.Context, postKind, postID string) error
 	// ProcessID returns the process's serving registration ID, by which each process acknowledges
@@ -48,12 +53,95 @@ type TestHooks struct {
 
 func (h TestHooks) skipsStoredRoster() bool { return h.ListenerRosterUncached }
 
-type ServerHooks struct {
+type serverTestHooks struct {
 	Fanout           *TestHookFanout                  `json:"-" dispatch:"private"`
 	SlowWrites       sync.Map                         `json:"-" dispatch:"private"`
 	SlowWritesArming sync.Mutex                       `json:"-" dispatch:"private"`
 	NewIssueOverride atomic.Pointer[NewIssueSettings] `json:"-" dispatch:"private"`
+
+	BeforeDeliveryCommit func(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error `json:"-" dispatch:"private"`
+	AfterDeliveryCommit  func(ctx context.Context, write DeliveryWrite)                  `json:"-" dispatch:"private"`
+
+	AfterIssueLoad          func(ctx context.Context, key string) `json:"-" dispatch:"private"`
+	AfterControllerAdmitted func(ctx context.Context)             `json:"-" dispatch:"private"`
+	RepeatFoundInFlight     func()                                `json:"-" dispatch:"private"`
+	KeptSuccessWithheld     func(*http.Request)                   `json:"-" dispatch:"private"`
+	StatusChangeAfterStep   func(ctx context.Context, step int)   `json:"-" dispatch:"private"`
+
+	LiveChecksAwaitingUpgrade atomic.Int64 `json:"-" dispatch:"private"`
+	RoomReadsStarted          atomic.Int64 `json:"-" dispatch:"private"`
+	RoomReadsAnswered         atomic.Int64 `json:"-" dispatch:"private"`
+	HeartbeatChecks           atomic.Int64 `json:"-" dispatch:"private"`
 }
+
+func (h *serverTestHooks) RunBeforeDeliveryCommit(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error {
+	if h.BeforeDeliveryCommit == nil {
+		return nil
+	}
+	return h.BeforeDeliveryCommit(ctx, tx, write)
+}
+
+// RunBeforeCommentCommit runs BeforeDeliveryCommit after the writes of a comment, once intentIDs
+// holds the deliveries that they made.
+func (h *serverTestHooks) RunBeforeCommentCommit(ctx context.Context, ledger *docs.Ledger, tx pgx.Tx, comment string, intentIDs *[]string) error {
+	if h.BeforeDeliveryCommit == nil {
+		return nil
+	}
+	return ledger.AfterWrites(func(*store.WriteBatch) error {
+		return h.BeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostComment, PostID: comment, IntentIDs: *intentIDs})
+	})
+}
+
+func (h *serverTestHooks) BeforeMessageCommit(ctx context.Context, tx pgx.Tx, message model.Message, intentIDs []string) error {
+	if message.Target == nil {
+		return nil
+	}
+	return h.RunBeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: intentIDs})
+}
+
+func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write DeliveryWrite) {
+	if h.AfterDeliveryCommit != nil {
+		h.AfterDeliveryCommit(ctx, write)
+	}
+}
+
+func (h *serverTestHooks) AfterIssueLoadForAPI(ctx context.Context, key string) {
+	if h.AfterIssueLoad != nil {
+		h.AfterIssueLoad(ctx, key)
+	}
+}
+
+func (h *serverTestHooks) RunAfterControllerAdmitted(ctx context.Context) {
+	if h.AfterControllerAdmitted != nil {
+		h.AfterControllerAdmitted(ctx)
+	}
+}
+
+func (h *serverTestHooks) RunAfterRepeatFoundInFlight() {
+	if h.RepeatFoundInFlight != nil {
+		h.RepeatFoundInFlight()
+	}
+}
+
+func (h *serverTestHooks) RunAfterKeptSuccessWithheld(r *http.Request) {
+	if h.KeptSuccessWithheld != nil {
+		h.KeptSuccessWithheld(r)
+	}
+}
+
+func (h *serverTestHooks) RunAfterStatusChangeStep(ctx context.Context, step int) {
+	if h.StatusChangeAfterStep != nil {
+		h.StatusChangeAfterStep(ctx, step)
+	}
+}
+
+func (h *serverTestHooks) RunBeforeUpgradeWait() { h.LiveChecksAwaitingUpgrade.Add(1) }
+
+func (h *serverTestHooks) RunAfterRoomReadStart() { h.RoomReadsStarted.Add(1) }
+
+func (h *serverTestHooks) RunAfterRoomReadAnswer() { h.RoomReadsAnswered.Add(1) }
+
+func (h *serverTestHooks) RunAfterHeartbeatCheck() { h.HeartbeatChecks.Add(1) }
 
 // DecodeJSONTestHook is DecodeJSON for a route this tree alone calls: the test hooks, mounted only
 // under Deps.TestHooks.Enabled. No page or command of another build reaches one, so a member the

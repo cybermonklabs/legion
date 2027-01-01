@@ -10,10 +10,8 @@ import (
 type RefusedBy string
 
 const (
-	byRules           RefusedBy = "the deployment's private-name rules match it"
 	bySharedCheck     RefusedBy = "the shared public leak check refused it"
 	byCredentialRules RefusedBy = "the credential rules match it"
-	byMovedRef        RefusedBy = "the source ref moved during the checks"
 )
 
 type Refusal struct {
@@ -55,15 +53,6 @@ func (f *SetupFailure) Error() string {
 
 func (f *SetupFailure) Unwrap() error {
 	return f.Err
-}
-
-type NotFound struct {
-	What string
-	Repo string
-}
-
-func (f *NotFound) Error() string {
-	return shown(f.What) + ": " + notFoundText(f.Repo)
 }
 
 func notFoundText(repo string) string {

@@ -22,6 +22,7 @@ import { deliveryOutcomeState } from "../conversation/delivery";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
+  doubtAfterReason,
   endedWithoutVerdict,
   SendExpiredError,
   SendInterruptedError,
@@ -119,11 +120,14 @@ function endedReason(error: Error, count: string): string {
   const refused = `Could not send to ${count}: ${error.message}`;
   if (!endedWithoutVerdict(error)) return refused;
   const { made, what } = SEND_KIND_WORDS.message;
+  if (!(error instanceof SendStoppedError)) {
+    return `${refused}. ${doubtAfterReason(what, made, "POST", error)}`;
+  }
   const note = stoppedWriteNote(what, made, { method: "POST", stopped: error });
   if (error instanceof SendInterruptedError) return note;
-  if (error instanceof SendExpiredError) return `Sending to ${count} ended: ${note}`;
-  if (error instanceof SendStoppedError) return `Stopped sending to ${count}: ${note}`;
-  return `${refused}. ${note}`;
+  return error instanceof SendExpiredError
+    ? `Sending to ${count} ended: ${note}`
+    : `Stopped sending to ${count}: ${note}`;
 }
 
 export function BroadcastSends({
@@ -147,7 +151,7 @@ export function BroadcastSends({
   return (
     <section
       aria-label="Sends"
-      className={`max-h-28 overflow-y-auto rounded-xl border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
+      className={`max-h-28 overflow-y-auto rounded-lg border px-3 py-2 text-sm narrow-or-short:text-xs ${card} ${borderDefault} ${className}`}
     >
       <ul className={`space-y-1 ${pressClearanceStack}`}>
         {rows.map((row) => {

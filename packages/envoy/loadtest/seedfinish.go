@@ -29,7 +29,7 @@ const (
 	seedEmbedLogEvery = 15 * time.Minute
 )
 
-const searchCoveragePath = "/api/v1/search/coverage"
+const searchCoveragePath = "/api/v2/search-coverage"
 
 const (
 	sqlUnpublishedEvents = "select count(*) from public.events where published_at is null"

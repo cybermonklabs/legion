@@ -25,8 +25,8 @@ export interface MailLinksOptions {
   readonly signIn: (signal: AbortSignal) => Promise<SignedIn>;
   readonly presence: () => EnvoyPresence;
   readonly log: NativeMailOptions["log"];
-  readonly clock?: NativeClock;
-  readonly random?: () => number;
+  readonly clock?: NativeClock | undefined;
+  readonly random?: (() => number) | undefined;
 }
 
 interface Current {
@@ -200,7 +200,7 @@ export class MailLinks implements SessionMailWire {
   #take(signedIn: SignedIn): void {
     const { connection, rights, follow, refresh } = signedIn;
     if (connection.isClosed())
-      throw new LoggableError("the role connection closed before it could be used");
+      throw new LoggableError("the connection closed before it could be used");
     if (this.#isOver || !signedIn.current()) {
       this.#changed = true;
       this.#close(connection);

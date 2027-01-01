@@ -11,8 +11,8 @@ import (
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
@@ -28,7 +28,12 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	if deliveryIDOf(ctx) == "" {
 		return fmt.Errorf("%w: a %s event names no delivery", errMalformedPayload, event.Kind)
 	}
-	change := store.GitHubAuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
+	if event.Grants() {
+		in.tuning.log.Info("dispatch delivery: a GitHub authority event grants authority; it ends none",
+			"delivery_guid", event.Delivery, "kind", event.Kind, "action", event.Action, "installation_id", event.InstallationID)
+		return nil
+	}
+	change := github.AuthorityChange{RepositoryIDs: event.RepositoryIDs, EveryRepository: event.EveryRepository}
 	switch event.Kind {
 	case contracts.GitHubAuthorityKindRepository:
 		if repo != "" {
@@ -55,8 +60,8 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *contracts.
 	return nil
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAuthorityChange) (bool, store.GitHubAuthorityEnded, error) {
-	var ended store.GitHubAuthorityEnded
+func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange) (bool, github.AuthorityEnded, error) {
+	var ended github.AuthorityEnded
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, ended, err
@@ -66,7 +71,7 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change store.GitHubAut
 	if err != nil || !claimed {
 		return false, ended, err
 	}
-	if ended, err = store.EndGitHubAuthority(ctx, tx, change); err != nil {
+	if ended, err = github.EndAuthority(ctx, tx, change); err != nil {
 		return false, ended, err
 	}
 	var invalidated []model.Event

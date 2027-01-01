@@ -30,7 +30,7 @@ func PostEmbeddingWindows(t *testing.T, database *store.Store, ownerKey string) 
 	t.Helper()
 	var windows int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from embeddings where split_part(id, '#', 1) = $1
+		select count(*) from embeddings e full join embedding_queue q using (kind, id) where split_part(id, '#', 1) = $1
 	`, ownerKey).Scan(&windows); err != nil {
 		t.Fatalf("count the embedding windows of %s: %v", ownerKey, err)
 	}

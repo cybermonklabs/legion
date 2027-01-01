@@ -858,7 +858,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
 	rig.deps.Store = database
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
+	if err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
 	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)

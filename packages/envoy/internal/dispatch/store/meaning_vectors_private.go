@@ -29,25 +29,9 @@ const (
 
 var (
 	errMeaningVectorPartitionsBusy = errors.New("another transaction held the partitions or the vectors of meaning_vectors")
+	errMeaningVectorProjectBusy    = errors.New("the project stayed busy for as long as an attach waits for it")
 	errProjectNotHidden            = errors.New("the project is public and no privacy preparation of it stands")
 )
-
-// MeaningVectorNamesHoldKey reports whether the partition of a project still stands, attached or detached, or an index
-// of it, a partition bound with the project's key or the first try of a graph of it in index_build_declarations: every login
-// can read those names in pg_catalog and the read login that table, and the partition's constraints stand and go with it.
-// It searches no other name, since a key can be a word that other tables have in theirs.
-func (s *Store) MeaningVectorNamesHoldKey(ctx context.Context, key string) (bool, error) {
-	var held bool
-	if err := s.Pool.QueryRow(ctx, `select exists (select from pg_class c where c.relnamespace = 'public'::regnamespace
-			and (c.relname = named.partition or starts_with(c.relname, named.partition || '_')))
-		or exists (select from pg_inherits h join pg_class c on c.oid = h.inhrelid
-			where h.inhparent = 'public.meaning_vectors'::regclass and strpos(pg_get_expr(c.relpartbound, 0), quote_literal($1::text)) > 0)
-		or exists (select from public.index_build_declarations d where d.schema = 'public' and d.table_name = named.partition)
-		from (select public.meaning_vectors_partition_name($1) as partition) named`, key).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether a name of meaning_vectors holds the key %s: %w", key, err)
-	}
-	return held, nil
-}
 
 type meaningVectorWalk struct {
 	kind, id string
@@ -115,12 +99,16 @@ func (part meaningVectorPartition) uncheckedSQL() string {
 }
 
 func endMeaningVectorVacuum(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
+	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
+		return err
+	}
+	return lockMeaningVectorTables(ctx, tx, part)
+}
+
+func lockMeaningVectorTables(ctx context.Context, tx pgx.Tx, part meaningVectorPartition) error {
 	tables := `public.meaning_vectors_default`
 	if part.stands {
 		tables = part.sql() + `, ` + tables
-	}
-	if _, err := tx.Exec(ctx, meaningVectorVacuumWait); err != nil {
-		return err
 	}
 	_, err := tx.Exec(ctx, `lock table `+tables+` in share update exclusive mode`)
 	if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
@@ -141,11 +129,8 @@ func heldMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, excl
 	return lockMeaningVectorPartition(ctx, tx, key)
 }
 
-func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string, owners ...Owner) (part meaningVectorPartition, err error) {
+func lockMeaningVectorPartition(ctx context.Context, tx pgx.Tx, key string) (part meaningVectorPartition, err error) {
 	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
-		return part, err
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
 		return part, err
 	}
 	var held bool

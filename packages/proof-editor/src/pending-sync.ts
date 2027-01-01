@@ -97,6 +97,7 @@ interface RestoredRow {
   key: PendingKey;
   ordinal: number;
   recovery: boolean;
+  stored: Uint8Array;
   sent: Uint8Array;
 }
 
@@ -849,6 +850,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: true,
+            stored: row.update,
             sent: row.update,
           };
           restoredRows.push(restoredRow);
@@ -906,6 +908,7 @@ export function startPendingSync({
             key: row.key,
             ordinal: nextOrdinal,
             recovery: false,
+            stored: row.update,
             sent: row.update,
           });
           Y.applyUpdate(doc, row.update, remoteOrigin);
@@ -916,17 +919,29 @@ export function startPendingSync({
         restoring = false;
       }
       if (parked.length > 0 && !destroyed) {
-        try {
-          await edits.park(parked.map((row) => row.key));
-        } catch (error) {
-          console.error("Could not keep document edits of another history apart", error);
-          await keepInMemory(artifactId, parked, deleteCount, writer);
-        }
+        await parkOrKeepInTab(
+          edits,
+          parked,
+          "Could not keep apart document edits that no longer fit"
+        );
       }
       await report();
     } catch (error) {
       console.error("Could not restore the browser's pending document edits", error);
       await report();
+    }
+  };
+
+  const parkOrKeepInTab = async (
+    edits: PendingEdits,
+    rows: Parameters<typeof keepInMemory>[1],
+    message: string
+  ): Promise<void> => {
+    try {
+      await edits.park(rows.map((row) => row.key));
+    } catch (error) {
+      console.error(message, error);
+      await keepInMemory(artifactId, rows, deleteCount, writer);
     }
   };
 
@@ -964,7 +979,7 @@ export function startPendingSync({
     const droppedHeld = new Set(
       held.filter((_, index) => tainted[restoredOrdinary.length + recorded.length + index])
     );
-    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.sent));
+    const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
     const keptEdits = [
       ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
@@ -984,7 +999,7 @@ export function startPendingSync({
       ...recoveryParks.map((row) => ({
         key: row.key,
         kind: "recovery" as const,
-        update: row.sent,
+        update: row.stored,
       })),
     ];
     if (kept.length > 0) {
@@ -992,6 +1007,7 @@ export function startPendingSync({
     }
     const gone = new Set([...droppedRestored, ...recoveryParks].map((row) => keyText(row.key)));
     if (
+      recoveryParks.length > 0 ||
       restoredRows.some((row) => !gone.has(keyText(row.key))) ||
       recorded.some((entry) => !droppedRecorded.has(entry))
     ) {
@@ -1184,12 +1200,7 @@ export function startPendingSync({
         const droppedHeld = new Set(
           held.filter((_, index) => tainted[stored.length + unstored.length + index])
         );
-        const storedRecovery = new Map(
-          rows.filter((row) => row.kind === "recovery").map((row) => [keyText(row.key), row.update])
-        );
-        const recoveryParks = restoredRows.filter(
-          (row) => row.recovery && touches(storedRecovery.get(keyText(row.key)) ?? row.sent)
-        );
+        const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
         const park = [...parkedRows.map((row) => row.key), ...recoveryParks.map((row) => row.key)];
         const unwritten = [...droppedUnstored].flatMap((entry) =>
           entry.stored === false && entry.seq !== undefined
@@ -1218,7 +1229,7 @@ export function startPendingSync({
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
-              update: storedRecovery.get(keyText(row.key)) ?? row.sent,
+              update: row.stored,
             })),
           ];
           if (keptRows.length > 0) {
@@ -1261,12 +1272,17 @@ export function startPendingSync({
       }
       restoredRows = restoredRows.filter((restored) => restored !== row);
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
-      try {
-        const edits = await ready;
-        await edits.park([row.key]);
-      } catch (error) {
-        console.error("Could not keep a pending document edit saved before a rebuild", error);
-      }
+      await parkOrKeepInTab(
+        await ready,
+        [
+          {
+            key: row.key,
+            update: row.stored,
+            ...(row.recovery ? { kind: "recovery" as const } : {}),
+          },
+        ],
+        "Could not keep apart a document edit saved before a rebuild"
+      );
       await report();
     },
     destroy() {

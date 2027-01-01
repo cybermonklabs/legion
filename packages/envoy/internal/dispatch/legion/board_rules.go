@@ -2,16 +2,12 @@ package legion
 
 // board_rules.go holds the column table a Legion card stands in, and the two rules a Legion card
 // carries beside the facts the daemon reports — what the slot an issue holds is used for, and why
-// the issue waits — which read that table. Three readers place an issue by phase: the board
+// the issue waits — which read that table. Two readers place an issue by phase: the board
 // route, which draws its cards in the columns and writes the reason on a card
-// (internal/dispatch/api/legion/legion_board.go), the metrics, which key each issue's hours by the same
-// columns (internal/dispatch/legion/metrics), and the per-issue facts, which compute the reason
-// for an issue with no card at all (internal/dispatch/legionfacts/facts.go). Each reads the table
-// here (Columns, and PhaseColumns, which is read off it) and the rules beside it: a table or a
-// rule stated in the route alone is one the metrics or the facts state a second time, and one
-// rule stated twice is a card and a metric or a fact that disagree about the same issue. The slot
-// rule (SlotUse) has one reader today, the board route, and it stands here beside the other for
-// the same reason: a second reader of it would state nothing of its own.
+// (internal/dispatch/api/legion/legion_board.go), and the metrics, which key each issue's hours by
+// the same columns (internal/dispatch/legion/metrics). Each reads the table here (Columns, and
+// PhaseColumns, which is read off it): a table or a rule stated twice is a card and a metric that
+// disagree about the same issue.
 //
 // Every rule here takes plain values — a phase, a column, the roles in a turn, a slot — so a
 // reader that builds no card can call it. The two observations a card rule reads are decoded
@@ -168,22 +164,19 @@ const (
 // ColumnOf is the board column an issue stands in: the Queue for a queued issue that has not
 // started work, and the column of its phase for every other issue. It is "" for an issue whose
 // phase no column holds (`done`, and any phase a later daemon adds), which puts it on no card at
-// all. The board draws the columns from this rule and the stored facts read the same rule, so a
-// card and a fact can never place one issue in two columns.
+// all.
 //
 // phase is the daemon's phase of the issue, slot the slot it holds of its own, and queued what
 // the reader knows of the daemon's waiting line. An issue that has started its work keeps the
 // column of its phase while it waits: it holds a slot of its own, or its phase is a working one
 // (WorkingColumns). A slot holder in `admitted` is a root whose architect runs at the design
 // gate. A parent in `awaiting_children` keeps its own column too: the daemon lists it as blocked
-// on its open children while one is open (dispatch://INFRA-3320, R11), but it waits on them and
-// not on a slot.
+// on its open children while one is open, but it waits on them and not on a slot.
 //
 // With no admission block read (QueuedUnread) the Queue holds the issues that are still
 // `admitted` and hold no slot, which are the issues waiting for one. The board draws them in
 // Dispatch's rank order, which is the order the daemon's own line follows once a root's wait is
-// answered. The fallback is here rather than in either reader, so the card and the stored row
-// of one issue cannot disagree about why that issue waits.
+// answered.
 func ColumnOf(phase string, slot *int, queued Queued) string {
 	column, named := PhaseColumns[phase]
 	switch queued {
@@ -280,14 +273,12 @@ const (
 )
 
 // ParseWait is the wait one `waiting_on` observation records (FieldWaitingOn), as far as a board
-// card and the stored facts read it: the kind of wait (`ask`, `gate`, or whatever a later daemon
-// names), when it began, and when a person answered it. An answered root waits for a slot at the
-// front of the queue rather than for a person. The second answer is whether the value was read: it
-// is false where one of those three fields has another shape, and for a wait that names no kind,
-// because the daemon owns the wire shape and a reader of one names what it expects rather than
-// trusting it. A reader then does what it does with a value it cannot read: a board card, which
-// decodes the wait the issue's state holds (IssueState), shows no wait, and the stored facts read
-// no wait at all.
+// card reads it: the kind of wait (`ask`, `gate`, or whatever a later daemon names), when it began,
+// and when a person answered it. An answered root waits for a slot at the front of the queue rather
+// than for a person. The second answer is whether the value was read: it is false where one of those
+// three fields has another shape, and for a wait that names no kind, because the daemon owns the
+// wire shape and a reader of one names what it expects rather than trusting it. A board card, which
+// decodes the wait the issue's state holds (IssueState), then shows no wait.
 func ParseWait(value []byte) (*Wait, bool) {
 	var wait Wait
 	if err := json.Unmarshal(value, &wait); err != nil || wait.Kind == "" {

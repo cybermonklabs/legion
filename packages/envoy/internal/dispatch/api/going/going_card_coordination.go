@@ -32,11 +32,11 @@ func shortCardPerson(author model.Actor) string {
 }
 
 var shortCardStopQuery = `select coalesce(
-  (select coalesce(e.data->>'code', $2) from going_events e
-     where e.request_id = r.id and e.name in (` + graphstore.TerminalFrameNamesSQL + `)),
-  case when exists (select 1 from going_requests newer where newer.card_person = r.card_person
-    and (newer.created_at, newer.id) > (r.created_at, r.id)) then $3 else '' end)
-from going_requests r where r.id = $1::uuid`
+  (select coalesce(last.data->>'code', $2) from (` + graphstore.LastPartSQL("part.name, part.data", "$1::uuid") + `) last
+     where last.name in (` + graphstore.TerminalFrameNamesSQL + `)),
+  case when exists (select 1 from going_request_facts newer where newer.card_person = r.card_person
+    and newer.created_at >= r.created_at and (newer.created_at, newer.id::uuid) > (r.created_at, r.id::uuid)) then $3 else '' end)
+from going_request_facts r where r.id = $1::uuid::text`
 
 func (s *Server) shortCardStop(ctx context.Context, id string) (string, error) {
 	var reason string
@@ -108,9 +108,8 @@ func (s *Server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 		return func() {}
 	}
 	watching, stop := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
+	var watchingWork duty.Work
+	watchingWork.Go(func() {
 		tick := time.NewTicker(shortCardCheck)
 		defer tick.Stop()
 		for {
@@ -134,8 +133,8 @@ func (s *Server) watchShortCard(ctx context.Context, cancel context.CancelCauseF
 			case <-tick.C:
 			}
 		}
-	}()
-	return func() { stop(); <-done }
+	})
+	return func() { stop(); watchingWork.Wait() }
 }
 
 func releaseShortCard(hold *duty.Hold) {

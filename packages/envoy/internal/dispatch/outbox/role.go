@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -276,7 +277,7 @@ func resolveRoles(ctx context.Context, deps Deps, names []string) map[string]rol
 // that hour tells Dispatch with an expiry notice (cmd/listener, endKeptCopyWithExpiryNotice), and
 // the outbox keeps the event again or records it undelivered (readKeptExpiries).
 //
-// The listener's capability check (frameDeliveryMode) does not apply: a Dispatch envelope's payload
+// The listener's capability check (native.DeliveryMode) does not apply: a Dispatch envelope's payload
 // is the event itself, which has no top-level delivery key, so the listener reads it as an untagged
 // send that every holder takes.
 //
@@ -450,7 +451,7 @@ var errHandoverProbeFailed = errors.New("the probe after the failed handover fou
 // its end (sendChains), and a claim that lands between the two leaves the copy on a lane with a
 // live holder and nothing draining it: that claim's own drain read the lane before the copy was
 // on it and ended (cmd/listener/role_keep.go, drainKeptRole), and nothing walks it again until
-// the listener's sweep, up to its interval later (sweepKeptRoleLanes), while the issue's next
+// the listener's sweep, up to its interval later (startKeptRoleSweep), while the issue's next
 // event resolves that holder live and is forwarded straight to it. The holder
 // would be handed event N + 1 minutes before event N. The listener closes the same race at its
 // own keep, by starting a handover after every one of them (keepForNextHolder); the outbox is
@@ -583,6 +584,8 @@ func handOverKept(ctx context.Context, deps Deps, sender bus.Sender, kept *roleF
 // another batch is blocked, no owner's events are read until every open batch has ended. A copy that
 // it leaves waits for the listener's walk of the lane.
 const keptHandoverBound = 5 * time.Second
+
+const _ = uint64(bus.KeptCopyMargin - batchSize*(dispatchenvoy.CallWindow+bus.KeptCopyStoreWait+roleForwardAckTimeout+probeTimeout) - keptHandoverBound - 2*recordTimeout)
 
 // handOverKeptCopy is the handover's reads and its forward, whose failure handOverKept judges:
 // one judgement for all of them, since what each costs the copy is the same and the batch's own

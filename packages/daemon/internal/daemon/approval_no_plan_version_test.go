@@ -129,7 +129,7 @@ func TestAnApprovalWhileTasksRunRegistersAsksAndRelaysNoPlanVersion(t *testing.T
 				blocks: []dispatch.DocumentBlock{{ID: "limit-check", Type: record.CheckBlockType, Attributes: map[string]string{"run": "go test ./..."}}}}
 			rig.tasks.dispatch, rig.tasks.records, rig.tasks.log = board, rig.records, quietLogger()
 			rig.tasks.engine, rig.tasks.handlers = rig.engine, []intake.Handler{rig.engine}
-			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}}
+			defaults := []taskgraph.Role{{Name: "implementer", Type: "implementation"}, {Name: "reviewer", Type: "review"}}
 			queue, err := newTaskIssueQueue(rig.tasks, board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 				return rig.tasks.applyTaskSnapshot(ctx, snapshot, board, defaults)
 			})

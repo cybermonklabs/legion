@@ -507,7 +507,14 @@ test.each(BOTH)(
     try {
       if (layout === "today") {
         expect(box()).toBeDisabled();
-        expect(clearControl()).toBeDisabled();
+        expect(clearControl()).toHaveAttribute("aria-disabled", "true");
+        expect(clearControl()).toHaveAttribute("tabindex", "-1");
+        expect(clearControl()).toHaveAccessibleDescription(
+          "This issue is closed. Reopen it to change the due date."
+        );
+        await closed.user.click(clearControl());
+        expect(closed.patchIssue).not.toHaveBeenCalled();
+        expect(box().value).toBe(HELD);
       } else {
         expect(queryBox()).toBeNull();
         expect(screen.queryByRole("button", { name: /Due date of CORE-1$/ })).toBeNull();

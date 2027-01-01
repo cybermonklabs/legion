@@ -48,8 +48,18 @@ type DispatchIssue struct {
 	Status       string
 	Title        string
 	Parent       string
-	Rank         string
-	HandedOver   bool
+	// ParentKnown says Parent is Dispatch's own answer: a parent key, or a null on the event whose changed
+	// list names the parent. Dispatch writes a parent in a project the reader cannot see as null, so a null on
+	// any other event, or a payload without the parent key, says nothing about where the issue is.
+	ParentKnown bool
+	// Ancestors is the issue's parent chain as the event carries it, parent first up to the root, with
+	// each key in a project the reader cannot see left out. AncestorsKnown says the event carried the
+	// chain: Dispatch writes it on issue.created, issue.updated and issue.closed, and not on an event
+	// stored before it did. A hidden parent shows as a null parent, but its visible ancestors stay.
+	Ancestors      []string
+	AncestorsKnown bool
+	Rank           string
+	HandedOver     bool
 
 	Priority record.Priority
 
@@ -105,7 +115,12 @@ type DispatchIssue struct {
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
+	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
+	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
+	// the reported commit of each delivered attempt and the head of each merged pull request on a
+	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
+	// the run only where this list holds that head.
+	DeliveredCommits []string `json:"-"`
 
 	FoldedCloseSeq int64
 
@@ -132,7 +147,7 @@ type DispatchIssue struct {
 	OutdatedBy int64
 }
 
-type TaskCloseRetro struct {
+type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
@@ -328,6 +343,21 @@ type AdoptedChild struct {
 func (ChildAdoption) namedIssue() (string, bool) { return "", false }
 
 func (f DispatchIssue) namedIssue() (string, bool) { return f.Key, true }
+
+// TreeLeave is the evidence of one Dispatch issue event, Issue, that a tree member's Dispatch parent
+// and ancestors are outside its tree. The native issue worker reads it from an issue.updated event it
+// applies no status from: an edit that leaves the parent as it was, or a parent move made together
+// with a status move. It also reads it from a parent-only move whose own apply left the member in its
+// tree, as it does where a listing recorded the event's sequence first. The mirror writes the parent
+// it carries to the Dispatch copy, where Dispatch sent one. Admission applies the evidence as it
+// applies the same evidence in a DispatchIssue, to an issue whose record has not taken the event's
+// sequence, or still holds the event's parent and the legion label. Of a record that took that
+// sequence, it keeps the sequence, title, rank and status. Nothing else of the event is applied.
+type TreeLeave struct {
+	Issue DispatchIssue
+}
+
+func (f TreeLeave) namedIssue() (string, bool) { return f.Issue.Key, true }
 
 type DispatchArtifactKind string
 
@@ -556,11 +586,10 @@ type BasisChangesRead struct {
 func (f BasisChangesRead) namedIssue() (string, bool) { return f.Issue, true }
 
 type ReparentRead struct {
-	Issue        string
-	Parent       string
-	Tree         string
-	Ran          string
-	BasisVersion int
+	Issue  string
+	Parent string
+	Tree   string
+	Ran    string
 }
 
 func (f ReparentRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1035,6 +1064,16 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow}
 }
 
+// ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop
+// leaves the claim queued in the session it kept, until a retry or the next task start of the child starts it again.
+type ChildArchitectStopped struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+}
+
+func (f ChildArchitectStopped) namedIssue() (string, bool) { return f.Issue, true }
+
 func NamedClaim(c supervise.Claim) claim.Token {
 	named, err := record.SuperviseClaimNamed(c.Project, c.Issue, c.Role, c.Token)
 	if err != nil {
@@ -1312,6 +1351,7 @@ type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
 	Unspent    bool
+	Unnamed    bool
 	Defect     *DefectAnswer
 	Wait       *record.Run
 	WaitEnded  bool
@@ -1526,6 +1566,14 @@ func LookIDLine(id string) string {
 }
 
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
+	return ApplyFactThen(ctx, pool, source, eventID, fact, nil, handlers...)
+}
+
+// ApplyFactThen runs after in the same transaction once the fact's handlers settle.
+// The callback starts with its own handler scope if it applies another fact.
+func ApplyFactThen(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers ...Handler,
+) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 	hooks := testHooks.Load()
 	if hooks != nil && hooks.BeforeTransaction != nil {
@@ -1539,7 +1587,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	var reread []record.LaunchKey
 	for {
-		result, err := applyFact(ctx, pool, source, eventID, fact, handlers, hooks)
+		result, err := applyFact(ctx, pool, source, eventID, fact, after, handlers, hooks)
 		var needed *ReadsNeeded
 		if errors.As(err, &needed) && !joins &&
 			!slices.ContainsFunc(needed.Keys, func(key record.LaunchKey) bool { return slices.Contains(reread, key) }) {
@@ -1559,7 +1607,9 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 }
 
-func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers []Handler, hooks *TestHooks) (Result, error) {
+func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact,
+	after func(context.Context, pgx.Tx) error, handlers []Handler, hooks *TestHooks,
+) (Result, error) {
 	transact := func(write func(context.Context, pgx.Tx) error) error {
 		return store.TransactScoped(ctx, pool, fmt.Sprintf("apply fact %s/%s (%T)", source, eventID, fact), treelock.Exclusive(), write)
 	}
@@ -1630,6 +1680,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		fact := settled
+		transaction := ctx
 		ctx, settle := OpenSettlers(ctx, applying...)
 		applied, err := ApplyHandlers(ctx, tx, fact, applying)
 		if err != nil {
@@ -1637,6 +1688,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		result = applied
 		result.OutdatedBy = outdatedBy
+		if applied.Unnamed {
+			kind := fmt.Sprintf("%T", fact)
+			issue, _ := fact.namedIssue()
+			pg.OnCommit(ctx, func() {
+				slog.Error("intake: the workflow does not name this fact type", "type", kind, "issue", issue, "source", source, "event_id", eventID)
+			})
+		}
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -1650,7 +1708,13 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 				return err
 			}
 		}
-		return closeReplayed(ctx, tx, record.IntakeApplied)
+		if err := closeReplayed(ctx, tx, record.IntakeApplied); err != nil {
+			return err
+		}
+		if apply && after != nil {
+			return after(transaction, tx)
+		}
+		return nil
 	}); err != nil {
 		return Result{}, err
 	}
@@ -1698,6 +1762,7 @@ func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler
 			result.Started = applied.Started
 		}
 		result.Unspent = result.Unspent || applied.Unspent
+		result.Unnamed = result.Unnamed || applied.Unnamed
 	}
 	return result, nil
 }
@@ -1875,7 +1940,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

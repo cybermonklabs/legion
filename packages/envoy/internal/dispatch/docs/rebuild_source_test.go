@@ -180,7 +180,7 @@ func TestAStateItsGuardedPartCannotJoinIsUnloadable(t *testing.T) {
 type unloadableStore struct {
 	VersionedStore
 	broken          atomic.Bool
-	afterSourceRead func()
+	afterSourceRead func(RebuildSource)
 }
 
 func (s *unloadableStore) LoadRoom(ctx context.Context, room string) (StoredLoad, error) {
@@ -214,8 +214,8 @@ func (s *unloadableStore) LoadForEdit(ctx context.Context, room string, client c
 
 func (s *unloadableStore) RebuildSource(ctx context.Context, room string) (RebuildSource, error) {
 	source, err := s.VersionedStore.RebuildSource(ctx, room)
-	if s.afterSourceRead != nil {
-		s.afterSourceRead()
+	if err == nil && s.afterSourceRead != nil {
+		s.afterSourceRead(source)
 	}
 	return source, err
 }
@@ -345,32 +345,6 @@ func TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself(t *testing.T) {
 	waitFor(t, 30*time.Second, "the rebuilt text to be saved as a version", func() bool {
 		return savedVersionsOf(t, service, artifactID)[2] == "One.\n\nTwo.\n"
 	})
-}
-
-func TestARebuildFromGivenTextLogsTheUpdatesThatWaited(t *testing.T) {
-	t.Parallel()
-	_, _, waiting := sourceUpdates(t)
-	given := "Given text.\n"
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "One.\n")
-	appendUpdates(t, NewPgVersioned(database), artifactID, newProofHistory(t, 9).write("One.\n"), waiting)
-	service, held, logs := newUnloadableService(t, database)
-	held.broken.Store(true)
-	report, _, err := rebuildDocument(t, service, artifactID, &given)
-	if err != nil {
-		t.Fatalf("rebuild the document from the given text: %v", err)
-	}
-	requireSource(t, report, FromMarkdown, 2)
-	line := linesHolding(logs.String(), "rebuilt a document's history")
-	if !strings.Contains(line, "source=markdown") || !strings.Contains(line, "waiting_items=") || strings.Contains(line, "waiting_items=0") {
-		t.Fatalf("the rebuild logged %q, want its source and the items that waited", line)
-	}
-	if !strings.Contains(line, "waiting_edits_known=true") || !strings.Contains(line, "waiting_edits=1 ") {
-		t.Fatalf("the rebuild logged %q, want the one edit that waited", line)
-	}
-	if text, err := service.Text(context.Background(), artifactID); err != nil || text != given {
-		t.Fatalf("the rebuilt document reads %q (%v), want %q", text, err, given)
-	}
 }
 
 func requireWaitingLog(t *testing.T, line string, edits, items, clients, deletes int) {
@@ -581,16 +555,9 @@ func TestARebuildReportsWaitingEditsUnknownAfterCompaction(t *testing.T) {
 
 func TestACapTriggeredRebuildLogsWaitingEdits(t *testing.T) {
 	t.Parallel()
-	for _, caller := range []struct {
-		kind capRebuildKind
-		step bool
-	}{
-		{kind: capRebuildEdit},
-		{kind: capRebuildUpload},
-		{step: true},
-	} {
+	for _, kind := range []capRebuildKind{capRebuildEdit, capRebuildUpload} {
 		for _, compact := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s step=%t compacted=%t", caller.kind.words().noun, caller.step, compact), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s compacted=%t", kind.words().noun, compact), func(t *testing.T) {
 				t.Parallel()
 				database := storetest.Open(t)
 				artifactID := createDocument(t, database, "One.\n")
@@ -605,27 +572,8 @@ func TestACapTriggeredRebuildLogsWaitingEdits(t *testing.T) {
 					edits = -1
 				}
 				service, _, logs := newUnloadableService(t, database)
-				var err error
-				if caller.step {
-					err = joinedWrite(service, func(ctx context.Context) error {
-						op, err := service.openLiveOperation(ctx, artifactID)
-						if err != nil {
-							return err
-						}
-						defer op.abandon()
-						valid, err := service.readForkTree(op.fork)
-						if err != nil {
-							return err
-						}
-						op.decisionsStep = true
-						_, _, err = service.rebuildUpload(ctx, &op, valid.Node())
-						return err
-					})
-				} else {
-					_, err = attemptRebuild(service, artifactID, caller.kind, func() {})
-				}
-				if err != nil {
-					t.Fatalf("the %s rebuild: %v", caller.kind.words().noun, err)
+				if _, err := attemptRebuild(service, artifactID, kind, func() {}); err != nil {
+					t.Fatalf("the %s rebuild: %v", kind.words().noun, err)
 				}
 				line := linesHolding(logs.String(), "past the decode cap rebuilt")
 				if !strings.Contains(line, "room="+artifactID) {
@@ -808,9 +756,8 @@ func TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused(t *testing.T) {
 		}
 	}
 	for _, test := range []struct {
-		name     string
-		markdown *string
-		// unreadable is whether the stored history itself fails to load; the test holds the others unloadable.
+		name       string
+		markdown   *string
 		unreadable bool
 		store      func(*testing.T, *store.Store, string)
 	}{

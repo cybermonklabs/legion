@@ -48,6 +48,7 @@ type repositoryEntry struct {
 	readError      string
 	webhookApp     string
 	webhookChecked bool
+	webhookFailed  bool
 	recorded       ghbranch.Repository
 }
 
@@ -179,11 +180,16 @@ func (r *repositories) keepRead(name ghrepo.Repository, apps appInstallations, r
 	return held.appInstallations != before.appInstallations || held.readError != before.readError
 }
 
-func (r *repositories) keepWebhookAnswer(repo ghrepo.Repository, gap string) {
+func (r *repositories) keepWebhookAnswer(repo ghrepo.Repository, gap string, failed bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	held := r.entry(repo.String())
-	held.webhookApp, held.webhookChecked = gap, true
+	held.webhookApp, held.webhookChecked, held.webhookFailed = gap, true, failed
+}
+
+func (r *repositories) webhookAnswer(repo ghrepo.Repository) (string, bool) {
+	held := r.entryOf(repo.String())
+	return held.webhookApp, held.webhookChecked && !held.webhookFailed
 }
 
 func (r *repositories) servedEntryLocked(repo ghrepo.Repository) (ghrepo.Repository, *repositoryEntry) {
@@ -345,7 +351,7 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 	gap, err := checkWebhookApp(check, w.dispatch, repo)
 	cancel()
 	if ctx.Err() == nil {
-		w.repositories.keepWebhookAnswer(repo, gap)
+		w.repositories.keepWebhookAnswer(repo, gap, err != nil)
 	}
 	return gap, err
 }
@@ -373,26 +379,36 @@ func (w *workflowRuntime) reads() repositoryReadBounds {
 
 const repositoryReads = 8
 
-func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository) (apps appInstallations, unread string) {
+func (w *workflowRuntime) readInstallations(ctx context.Context, name ghrepo.Repository, stored bool) (apps, read appInstallations, unread string) {
+	var held appInstallations
+	if stored {
+		held = w.repositories.entryOf(name.String()).appInstallations
+	}
 	installed := w.installs.InstalledOn
 	if _, paired := w.repositories.renames.Partner(name.String()); paired {
 		installed = w.installs.InstalledUnder
 	}
 	for _, role := range distinctApps(w.oneApp) {
-		read, cancel := context.WithTimeout(ctx, w.reads().attempt)
-		answered, err := installed(read, role, name)
+		if answer := *held.of(role); answer.answered {
+			*apps.of(role) = answer
+			continue
+		}
+		attempt, cancel := context.WithTimeout(ctx, w.reads().attempt)
+		answered, err := installed(attempt, role, name)
 		cancel()
 		switch {
 		case err == nil:
 			*apps.of(role) = appInstallation{answered: true, installed: answered}
+			*read.of(role) = *apps.of(role)
 		case unread == "":
 			unread = fmt.Sprintf("the %s App's installation on %s could not be read: %s", role, name, storetext.FarSideError(err.Error()))
 		}
 	}
 	if w.oneApp {
 		apps.review = apps.implement
+		read.review = read.implement
 	}
-	return apps, unread
+	return apps, read, unread
 }
 
 type nameAnswer struct {
@@ -413,14 +429,22 @@ func (a nameAnswer) refusal() string {
 	return a.readError
 }
 
-func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, fresh bool) (nameAnswer, error) {
-	apps, unread := w.readInstallations(ctx, under)
+type readMode int
+
+const (
+	readLive readMode = iota
+	readFresh
+	readStored
+)
+
+func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, mode readMode) (nameAnswer, error) {
+	apps, fresh, unread := w.readInstallations(ctx, under, mode == readStored)
 	answer := nameAnswer{under: under, readError: unread}
 	if unread == "" {
 		answer.missing = apps.missing()
 	}
 	if unread == "" && named != (ghrepo.Repository{}) {
-		read, readError, err := w.readName(ctx, named, fresh)
+		read, readError, err := w.readName(ctx, named, mode == readFresh)
 		if limit, wait, limited := defaultBranchLimit(err); limited {
 			refused := limitedRead{repo: named, answer: limit, err: err, wait: wait, until: w.defaultBranches.now().Add(wait)}
 			answer.limited = &refused
@@ -439,14 +463,21 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 				if strings.EqualFold(read.Name.String(), under.String()) {
 					checked = read.Name
 				}
-				answer.webhookApp, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
+				gap, answered := "", false
+				if mode == readStored {
+					gap, answered = w.repositories.webhookAnswer(checked)
+				}
+				if !answered {
+					gap, answer.webhookError = w.checkWebhookAppOn(ctx, checked)
+				}
+				answer.webhookApp = gap
 			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
 		return nameAnswer{}, err
 	}
-	answer.changed = w.repositories.keepRead(under, apps, answer.readError)
+	answer.changed = w.repositories.keepRead(under, fresh, answer.readError)
 	return answer, nil
 }
 
@@ -466,7 +497,7 @@ func (w *workflowRuntime) readName(ctx context.Context, repo ghrepo.Repository, 
 
 func (w *workflowRuntime) prepareLive(ctx context.Context, repo ghrepo.Repository, branches recordBranches) (ghbranch.Repository, error) {
 	served := w.repositories.serving(repo)
-	answer, err := w.prepareName(ctx, served, repo, branches, false)
+	answer, err := w.prepareName(ctx, served, repo, branches, readLive)
 	if err != nil {
 		return ghbranch.Repository{}, err
 	}
@@ -505,7 +536,7 @@ func (w *workflowRuntime) readPairs(ctx context.Context, onlyUnanswered bool) {
 
 func (w *workflowRuntime) readPairNames(ctx context.Context, names []ghrepo.Repository) {
 	eachRepository(names, func(name ghrepo.Repository) {
-		answer, err := w.prepareName(ctx, name, ghrepo.Repository{}, nil, false)
+		answer, err := w.prepareName(ctx, name, ghrepo.Repository{}, nil, readLive)
 		if err == nil && answer.changed && answer.readError != "" {
 			w.log.Warn("workflow: GitHub did not answer the installation reads of a configured rename's name, so the rename rule serves the pair as configured until it does",
 				"repo", name.String(), "reason", answer.readError, "retryIn", w.reads().retry.Initial.String())
@@ -1626,6 +1657,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
 		}
+		if prepared, err = w.withCurrentAncestors(ctx, *recorded, prepared); err != nil {
+			return prepared, err
+		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
 	if !issue.AdmissionBound() {
@@ -1763,7 +1797,7 @@ func (w *workflowRuntime) readCorrection(ctx context.Context, issue intake.Dispa
 	key := strings.ToLower(issue.ResolvedRepo)
 	answer, taken := reads[key]
 	if !taken {
-		answer = w.correctionReads(ctx, issue.Key, issue.ResolvedRepo)
+		answer = w.correctionReads(ctx, issue.Key, issue.ResolvedRepo, readFresh)
 		if reads != nil && answer.kind != intake.RefusedName {
 			reads[key] = answer
 		}
@@ -1772,7 +1806,7 @@ func (w *workflowRuntime) readCorrection(ctx context.Context, issue intake.Dispa
 	return issue, answer
 }
 
-func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved string) correctionRead {
+func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved string, mode readMode) correctionRead {
 	repo, err := ghrepo.Parse("the repository Dispatch resolves "+key+" to", resolved)
 	if err != nil {
 		return correctionRead{refusal: storetext.FarSideError(err.Error()), kind: intake.RefusedName}
@@ -1780,13 +1814,13 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	if w.installs == nil {
 		return correctionRead{}
 	}
-	answer, err := w.prepareName(ctx, repo, repo, nil, true)
+	answer, err := w.prepareName(ctx, repo, repo, nil, mode)
 	if err != nil {
 		return correctionRead{}
 	}
 	refusal := answer.refusal()
 	if partner, paired := w.repositories.renames.Partner(repo.String()); paired && len(answer.missing) == len(appauth.Roles) {
-		moved, err := w.prepareName(ctx, partner, partner, nil, true)
+		moved, err := w.prepareName(ctx, partner, partner, nil, mode)
 		if err != nil {
 			return correctionRead{}
 		}
@@ -1816,7 +1850,7 @@ func (w *workflowRuntime) correctionReads(ctx context.Context, key, resolved str
 	return correctionRead{read: &read}
 }
 
-func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover) (intake.Handover, error) {
+func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error) {
 	if handover.ResolvedRepo == "" {
 		return handover, nil
 	}
@@ -1828,7 +1862,11 @@ func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.H
 	if !w.correctionMoves(handover.ResolvedRepo, recorded) || recorded.Outdates(record.ReadSeq, handover.Seq) {
 		return handover, nil
 	}
-	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo)
+	mode := readFresh
+	if stored {
+		mode = readStored
+	}
+	answer := w.correctionReads(ctx, handover.Issue, handover.ResolvedRepo, mode)
 	if answer.unanswered() {
 		w.requestFollowOf(handover.Issue)
 	}
@@ -2126,13 +2164,13 @@ func (w *workflowRuntime) prepareRead(ctx context.Context, issue intake.Dispatch
 		w.leaveForRecovery(repo)
 		return issue, nil
 	}
-	answer, err := w.prepareName(ctx, repo, repo, nil, false)
+	answer, err := w.prepareName(ctx, repo, repo, nil, readLive)
 	if err != nil {
 		return issue, err
 	}
 	refusal := answer.refusal()
 	if partner, paired := w.repositories.renames.Partner(repo.String()); paired && len(answer.missing) == len(appauth.Roles) {
-		moved, err := w.prepareName(ctx, partner, partner, nil, false)
+		moved, err := w.prepareName(ctx, partner, partner, nil, readLive)
 		if err != nil {
 			return issue, err
 		}

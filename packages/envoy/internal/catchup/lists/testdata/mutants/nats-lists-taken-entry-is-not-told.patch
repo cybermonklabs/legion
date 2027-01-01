@@ -1,0 +1,14 @@
+# nats-lists-taken-entry-is-not-told: a renewal does not tell that the log took an entry.
+# package: ./internal/catchup/lists/
+# must fail: TestARenewalKeepsTheNameOfTheList
+# must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
+--- a/packages/envoy/internal/catchup/lists/write.go
++++ b/packages/envoy/internal/catchup/lists/write.go
+@@ -260,7 +260,6 @@
+ 	last := &r.Log.Info.State.LastSeq
+ 	*last = max(*last, got.Revision, got.Current.Value.Seq)
+ 	if got.Operation == stores.Stored {
+-		c.took = true
+ 		found, loggedAt := attempt.Entry, c.now
+ 		found.LogID, found.Number, found.Before, found.BeforeID = attempt.LogID, got.Revision, 0, ""
+ 		if got.Current.Value.Seq == got.Revision {

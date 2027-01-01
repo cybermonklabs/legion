@@ -437,7 +437,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 				return headSet{}, err
 			}
 			return headSet{migrations: migrations, migrate: func(ctx context.Context, opened *store.Store) error {
-				if err := opened.MigrateSet(ctx, files); err != nil {
+				if err := migrateSet(ctx, opened, files, nil); err != nil {
 					return err
 				}
 				_, err := opened.Pool.Exec(ctx, "drop table schema_migrations")

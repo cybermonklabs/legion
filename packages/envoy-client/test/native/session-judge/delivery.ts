@@ -5,9 +5,30 @@ import { type Host, nameOf } from "./host";
 import type { Copy, Seen } from "./judge";
 import type { SessionItem } from "./types";
 
-/** @internal A message for a mode that the host does not take is refused without a call to the host. */
 export const isUnfit = ({ mode }: Copy, { modes }: Host): boolean =>
   mode !== undefined && !modes.includes(mode);
+
+/** @internal No page has brought this message, so no record of the host can have it. */
+export function isOnlyLive({ heard }: Pick<Facts, "heard">, id: string): boolean {
+  const hearing = heard.get(id);
+  return hearing?.call === undefined && hearing?.isPaged !== true;
+}
+
+/** @internal A message for a mode that the host does not take is refused without a call where it has only come live. One that a page
+ * has brought is for the host, whose record may have it. */
+export function turnsAwayFacts(
+  facts: Facts,
+  id: string,
+  { copies, host }: Pick<Seen, "copies" | "host">
+): { readonly facts: Facts; readonly faults: readonly string[] } {
+  const isRight =
+    copies.some((copy) => copy.id === id && isUnfit(copy, host)) &&
+    facts.heard.get(id)?.call === undefined;
+  return {
+    facts: { ...facts, putOff: new Map([...facts.putOff].filter(([name]) => name !== id)) },
+    faults: isRight ? [] : ["8: the library refuses by itself what is for the host to answer"],
+  };
+}
 
 export function deliveryFacts(
   facts: Facts,
@@ -21,7 +42,7 @@ export function deliveryFacts(
     faults.push(`limits: more than ${hostCalls} calls are open at the host`);
   if (host.open.some((open) => open.name === name))
     faults.push("3: what the host has open is given to it once more");
-  if (copies.some((copy) => copy.id === name && isUnfit(copy, host)))
+  if (isOnlyLive(facts, name) && copies.some((copy) => copy.id === name && isUnfit(copy, host)))
     faults.push("8: the host gets a message for a mode that it does not take");
   const putOff = facts.putOff.get(name);
   if (putOff !== undefined && now - putOff < PUT_OFF_MS)
@@ -73,6 +94,7 @@ export function deliveryFacts(
   const at = item.kind === "message" ? item.mail.seq : hearing.seq;
   if (
     hearing.call === undefined &&
+    (putOff === undefined || known?.store !== hearing.store) &&
     at === hearing.seq &&
     hearing.after >= next.had.since &&
     (next.had.store !== hearing.store || at > next.had.seq)

@@ -16,10 +16,10 @@ export const WALK_CONTROLS: readonly Control[] = [
   {
     name: "266 the end reads no further page for a refusal",
     edits: [
-      ["session-calls.ts", "  if (canRead && isRefusalAhead(state)) return true;\n", ""],
+      ["session-calls.ts", "  if (canRead && isPageOwed(state)) return true;\n", ""],
       [
         "session-calls.ts",
-        '(mailbox.reading !== "none" && !isRefusalAhead(turn.state))',
+        '(mailbox.reading !== "none" && !isPageOwed(turn.state))',
         'mailbox.reading !== "none"',
       ],
     ],
@@ -34,9 +34,9 @@ export const WALK_CONTROLS: readonly Control[] = [
     name: "273 a removal that outlives a stored is called saved again at once",
     edits: [
       [
-        "session-answers.ts",
-        'result.status === "stored" && saved.get(topic) === notice',
-        "saved.get(topic) === notice && notice < 0",
+        "list-row.ts",
+        "if (answered === undefined || isQuestion(call) || isOwn(row, call)) return undefined;",
+        'if (answered === undefined || isQuestion(call) || isOwn(row, call) || (answered.status === "stored" && call.notices.size > 0)) return undefined;',
       ],
     ],
     expects: /^calls: a list that only calls removals saved goes again before its pause/,

@@ -156,6 +156,18 @@ func (open *openText) placesAgent() bool {
 	return slices.ContainsFunc(places, func(place string) bool { return jsonStringIs(open.name, place) })
 }
 
+// NamedAgent is the agent that an actor names, by the rule that reads it from the actor's text: a
+// session names itself, and a person names the agent through which they acted.
+func (actor DispatchWorkflowActor) NamedAgent() (DispatchWorkflowActor, bool) {
+	switch {
+	case actor.Kind == "session":
+		return actor, true
+	case actor.Kind == "user" && actor.ActingSession != "":
+		return DispatchWorkflowActor{Kind: "session", ID: actor.ActingSession, Alone: true}, true
+	}
+	return DispatchWorkflowActor{}, false
+}
+
 func (a *DispatchAgents) add(named namedAgent, parent *openText) {
 	if parent != nil {
 		parent.agents = append(parent.agents, heldAgent{index: len(a.found), position: parent.position})

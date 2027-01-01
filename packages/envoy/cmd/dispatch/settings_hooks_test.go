@@ -154,6 +154,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("DISPATCH_TEST_CI_RECONCILE_INTERVAL=%q (expected a positive Go duration)", invalid))
 		}
 	},
+	"DISPATCH_TEST_CI_OVERDUE_AFTER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_CI_OVERDUE_AFTER"
+		if boot := resolveWith(t, nil); boot.CIOverdueAfter != 0 {
+			t.Errorf("%s unset: CIOverdueAfter = %v, want 0 (production's waits)", name, boot.CIOverdueAfter)
+		}
+		if boot := resolveWith(t, map[string]string{name: "2s"}); boot.CIOverdueAfter != 2*time.Second {
+			t.Errorf("%s=2s: CIOverdueAfter = %v, want 2s", name, boot.CIOverdueAfter)
+		}
+		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+			refusedWith(t, map[string]string{name: invalid},
+				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+		}
+	},
 	"DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); !boot.CIReconcilePassDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE unset: CIReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", boot.CIReconcilePassDeadline)
@@ -579,25 +592,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("%s=true: MigrateWaitOnce true, want only 1 to set it", name)
 		}
 	},
-	"DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE": func(t *testing.T) {
-		const name = "DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE"
-		if boot := resolveWith(t, map[string]string{}); !boot.DeliveryReconcilePassDeadline.IsZero() {
-			t.Errorf("%s unset: DeliveryReconcilePassDeadline = %q, want the zero value (the pass bound at its interval)", name, boot.DeliveryReconcilePassDeadline)
-		}
-		for _, want := range []clock.Deadline{
-			clock.DeadlineAt(time.Date(2026, time.December, 7, 12, 0, 0, 123456789, time.UTC), true),
-			clock.DeadlineAt(time.Time{}, false),
-		} {
-			boot := resolveWith(t, map[string]string{name: want.String()})
-			if got := boot.DeliveryReconcilePassDeadline; got.String() != want.String() {
-				t.Errorf("%s=%q: DeliveryReconcilePassDeadline = %q, want %q", name, want, got, want)
-			}
-		}
-		for _, invalid := range []string{"not-a-deadline", "90s", "0", "2026-12-07"} {
-			refusedWith(t, map[string]string{name: invalid},
-				fmt.Sprintf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, invalid))
-		}
-	},
 	"DISPATCH_TEST_DELIVERY_SHORT_HOLDS": func(t *testing.T) {
 		const name = "DISPATCH_TEST_DELIVERY_SHORT_HOLDS"
 		if boot := resolveWith(t, map[string]string{}); boot.DeliveryShortHolds {
@@ -943,9 +937,9 @@ func TestDocumentDepsTurnTheDocumentTestHooksOn(t *testing.T) {
 	}
 }
 
-func requireDocumentCap(t *testing.T, documents *docs.Service, capOf func(rooms, connections int) int, name, value string, want int) {
+func requireDocumentCap(t *testing.T, documents *docs.Service, name, value string, want int) {
 	t.Helper()
-	if got := capOf(documents.RoomCapsForTest()); got != want {
+	if got := documents.ConnectionCapForTest(); got != want {
 		t.Errorf("%s=%q: the document service's cap is %d, want %d", name, value, got, want)
 	}
 }

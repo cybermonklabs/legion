@@ -14,9 +14,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:       core.CallerRule{Kind: core.CallerSignedInForAPI},
 	Sight:        core.SightPathForAPI,
 	Description:  "An issue document's blocks and tokens, by slug or unambiguous filename.",
-	Handler:      (*core.Server).GetArtifactBlocks,
+	Handler:      func(s *core.Server, w http.ResponseWriter, r *http.Request) { Of(s).GetArtifactBlocks(w, r) },
 	Successor:    core.DeletedFor(http.MethodGet, "/issues/{key}/artifacts?slug={slug}&include=blocks"),
-	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: core.AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
+	Read:         core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: AsOfBlocksAtACut, WriteNote: core.DocsCompactionNote},
 	Shape:        core.RouteShape{Status: http.StatusOK, Response: []model.ArtifactBlock{}, Params: core.AsOfQuery{}},
 	AbsentFields: asof.BlockFields("/*"),
 })

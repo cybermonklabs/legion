@@ -67,8 +67,8 @@ func TestAStopBetweenAReleasedLaunchsAdmissionAndItsLaunchLeavesItQueuedAtItsGen
 func TestARefusedRelaunchOfAReleasedLaunchLeavesTheStoreAndTheMachineAgreeing(t *testing.T) {
 	t.Parallel()
 	uncertain := queuedClaim()
-	uncertain.State, uncertain.Generation, uncertain.TreeEpoch = StateLaunching, 1, 1
-	store := &epochStore{epoch: 1, reserved: true}
+	uncertain.State, uncertain.Generation = StateLaunching, 1
+	store := &lifecycleStore{reserved: true}
 	h := lifecycleHarness(t, store, uncertain)
 	if released, err := h.m.ReleaseUnfinishedLaunch(h.ctx); err != nil || !released {
 		t.Fatalf("release = %t, %v; want the uncertain launch released", released, err)
