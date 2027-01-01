@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -125,7 +126,7 @@ func NewCloseDeployRig(t *testing.T, program string, sampled, exact bool) CloseD
 	return rig
 }
 
-func (rig CloseDeployRig) Serve(t *testing.T, hook BatchStatementHook) (*api.ServerForTest, http.Handler, uint32) {
+func (rig CloseDeployRig) Serve(t *testing.T, hook BatchStatementHook) (*api.ServerForTest, http.Handler, storetest.CurrentPID) {
 	t.Helper()
 	config := rig.Database.Pool.Config()
 	if hook != nil {
