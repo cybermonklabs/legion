@@ -53,7 +53,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/artifacts/{id}/reviews":      {postCall: noObject},
 	"POST /api/v2/definitions":                 {postCall: noObject},
 	"POST /api/v2/markdown-file-round-trips":   {postCall: noObject},
-	"POST /api/v2/markdown-round-trips":        {postCall: noObject},
+	"POST /api/v2/markdown-round-trips":        {postCall: postCall{succeeds: true, body: map[string]any{"markdown": "# Plan\n"}}},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -106,6 +106,12 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"POST /api/v2/agents/{session_id}/artifacts": {
 		{Name: "a precondition behind the file it replaces", Change: refusalStaleFileUpload("/api/v2/agents/{session_id}/artifacts"), Code: apicode.PreconditionFailed},
 		{Name: "a file whose Content-Type is not UTF-8", Change: refusalUploadedFile("tour-blob.bin", "application/octet-stream; x=\"a\xffb\"", "blob"), Code: apicode.InvalidUTF8},
+	},
+	"POST /api/v2/markdown-round-trips": {
+		{Name: "a text that holds U+0000", Change: refusalBody("markdown", "a\x00b"), Code: apicode.NULCharacter},
+		{Name: "a file that is not UTF-8", Change: refusalRoundTripOfFile("# a\xffb\n"), Code: apicode.InvalidUTF8},
+		{Name: "a file beside the markdown", Change: refusalBody("file", []byte("# Notes\n")), Code: apicode.InvalidInput},
+		{Name: "neither a markdown nor a file", Change: refusalBody("markdown", nil), Code: apicode.InvalidInput},
 	},
 	"GET /api/v2/artifacts/{id}/subscribers": {
 		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
@@ -165,6 +171,9 @@ var _ = callerWriteRows.Add("callerWriteRows",
 	callerPlainHook("POST /api/v1/artifacts/_test/quiesce", nil),
 	callerWorkerPauseHook("PUT /api/v1/issues/_test/task-progress-worker/pause", http.MethodDelete, http.StatusNotFound),
 	callerWorkerPauseHook("DELETE /api/v1/issues/_test/task-progress-worker/pause", http.MethodPut, http.StatusConflict),
+	map[string]callerWrite{http.MethodPost + " " + apitest.MarkdownRoundTripPattern: func(*testing.T, *testserver.RouteTour) callerSend {
+		return callerSend{target: apitest.MarkdownRoundTripPattern, body: map[string]any{"markdown": "1. one\n1. two\n"}}
+	}},
 )
 
 var _ = callerRequestRows.Add("callerRequestRows", map[string]callerRequest{

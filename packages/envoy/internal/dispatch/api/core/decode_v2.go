@@ -143,12 +143,13 @@ func JsonContentTypeRefusal(r *http.Request) *apicode.Refused {
 	return nil
 }
 
+// ReadBounded reads the body of r. One longer than limit is refused, and comes with what was read of it.
 func ReadBounded(r *http.Request, limit routing.BodyLimit) ([]byte, error) {
 	data, err := io.ReadAll(http.MaxBytesReader(MaxBytesDiscarder{}, r.Body, limit.Bytes))
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		return nil, BodyLimitRefusal(limit)
+		return data, BodyLimitRefusal(limit)
 	case err != nil:
 		return nil, UnreadableBody(r, err)
 	}

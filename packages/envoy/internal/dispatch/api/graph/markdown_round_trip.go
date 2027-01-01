@@ -1,7 +1,10 @@
 package graph
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -9,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"strings"
 )
 
 func (s *Server) postMarkdownRoundTrip(w http.ResponseWriter, r *http.Request) {
@@ -76,6 +78,62 @@ type MarkdownRoundTripInput struct {
 type FileRoundTripInput struct {
 	File        []byte `json:"file" required:"true"`
 	NewDocument bool   `json:"new_document,omitempty"`
+}
+
+type markdownRoundTripV2Input struct {
+	Markdown    *string `json:"markdown" description:"The text that an inline upload sends as its content. The body names this or file."`
+	File        *[]byte `json:"file" description:"The bytes of a file that an upload sends as its file part. The body names this or markdown."`
+	NewDocument bool    `json:"new_document,omitempty"`
+}
+
+var (
+	_ routing.JSONBodyValidator = (*markdownRoundTripV2Input)(nil)
+	_ routing.JSONBodyBounder   = (*markdownRoundTripV2Input)(nil)
+)
+
+func (input *markdownRoundTripV2Input) ValidateJSONBody([]byte) error {
+	switch {
+	case input.Markdown == nil && input.File == nil:
+		return core.InputErrorf("markdown", apicode.InvalidInput, "the body names neither markdown nor file: send one of the two, an empty one for an empty text")
+	case input.Markdown != nil && input.File != nil:
+		return core.InputErrorf("file", apicode.InvalidInput, "the body names both markdown and file: send only one of the two")
+	}
+	return nil
+}
+
+// JSONBodyBound holds a body with a file to the bound of a file, which is below the bound of a
+// text: JSON can write one byte of a text in six, and base64 writes three bytes of a file in four.
+func (*markdownRoundTripV2Input) JSONBodyBound(read []byte) error {
+	if len(read) > FileRoundTripLimit && namesFileAlone(read) {
+		return ErrFileRoundTripTooLarge
+	}
+	return nil
+}
+
+func namesFileAlone(read []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(read))
+	if opening, err := decoder.Token(); err != nil || opening != json.Delim('{') {
+		return false
+	}
+	file := false
+	for decoder.More() {
+		name, err := decoder.Token()
+		if err != nil {
+			return file
+		}
+		var value json.RawMessage
+		cut := decoder.Decode(&value)
+		if member, _ := name.(string); cut != nil || string(value) != "null" {
+			if strings.EqualFold(member, "markdown") {
+				return false
+			}
+			file = file || strings.EqualFold(member, "file")
+		}
+		if cut != nil {
+			return file
+		}
+	}
+	return file
 }
 
 type MarkdownRoundTripResponse struct {

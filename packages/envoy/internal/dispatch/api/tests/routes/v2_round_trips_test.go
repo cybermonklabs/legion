@@ -3,13 +3,18 @@
 package routes_test
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -27,12 +32,7 @@ var mintedBlockID = regexp.MustCompile(`#[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 func TestTheV2RoundTripsRefuseEachTextAsTheirV1RoutesDo(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	v2Code := map[string]string{}
-	for _, code := range apicode.All() {
-		if code.InV1() && code.InV2() {
-			v2Code[fmt.Sprintf("%d %s", code.V1Status(), code.V1Name())] = code.Name()
-		}
-	}
+	v2Code := v2CodesOfV1()
 	roundTripV2 := func(t *testing.T, kind, text string, newDocument bool) *httptest.ResponseRecorder {
 		t.Helper()
 		pattern, body := "/api/v2/markdown-round-trips", map[string]any{"markdown": text}
@@ -122,6 +122,162 @@ func TestEachRoundTripIgnoresAU0000InAMemberItDoesNotDeclare(t *testing.T) {
 		}
 		if markdown != first {
 			t.Errorf("POST %s answered the markdown %q, want %q, the answer of POST %s", route.pattern, markdown, first, apitest.MarkdownRoundTripPattern)
+		}
+	}
+}
+
+// The table holds /api/v2/markdown-round-trips to the address that answered each body before it took a
+// file: a text to /api/v1, and a file to /markdown-file-round-trips, byte for byte.
+func TestAMarkdownRoundTripAnswersATextAndAFileAsTheirOwnRoutesDo(t *testing.T) {
+	t.Parallel()
+	const textRoute, fileRoute = apitest.MarkdownRoundTripPattern, "/api/v2/markdown-file-round-trips"
+	type sent struct {
+		name   string
+		old    string
+		body   any
+		status int
+		code   string
+	}
+	const ok, refused, tooLarge = http.StatusOK, http.StatusBadRequest, http.StatusRequestEntityTooLarge
+	member := func(name, value string) json.RawMessage { return json.RawMessage(`{"` + name + `":"` + value + `"}`) }
+	padded := func(bytes int) json.RawMessage {
+		const open, shut = `{"file":"","note":"`, `"}`
+		return json.RawMessage(open + strings.Repeat("a", bytes-len(open)-len(shut)) + shut)
+	}
+	largest := []byte(strings.Repeat("a", core.MaxDocumentMarkdownBytesForTest-1) + "\n")
+	rows := []sent{
+		{"a text", textRoute, map[string]any{"markdown": "1. one\n1. two\n"}, ok, ""},
+		{"the empty markdown", textRoute, map[string]any{"markdown": ""}, ok, ""},
+		{"the empty markdown of a new document", textRoute, map[string]any{"markdown": "", "new_document": true}, ok, ""},
+		{"a text beside a null file", textRoute, map[string]any{"markdown": "1. one\n1. two\n", "file": nil}, ok, ""},
+		{"a text in a body past the bound of a file", textRoute, member("markdown", strings.Repeat(`\u0061`, graph.FileRoundTripLimit/6+1)), ok, ""},
+		{"a text past the larger bound", textRoute, member("markdown", strings.Repeat("a", graph.MarkdownRoundTripLimit)), tooLarge, "REQUEST_TOO_LARGE"},
+
+		{"a file", fileRoute, map[string]any{"file": []byte("1. one\n1. two\n")}, ok, ""},
+		{"a file of a new document", fileRoute, map[string]any{"file": []byte("1. one\n1. two\n"), "new_document": true}, ok, ""},
+		{"an empty file", fileRoute, map[string]any{"file": []byte{}}, ok, ""},
+		{"an empty file of a new document", fileRoute, map[string]any{"file": []byte{}, "new_document": true}, ok, ""},
+		{"a file beside a null markdown", fileRoute, map[string]any{"markdown": nil, "file": []byte("1. one\n1. two\n")}, ok, ""},
+		{"the largest file", fileRoute, map[string]any{"file": largest}, ok, ""},
+		{"a file that is no base64", fileRoute, member("file", "aGVsbG8!"), refused, "INVALID_JSON"},
+		{"a file of the wrong kind", fileRoute, map[string]any{"file": 1234}, refused, "INVALID_JSON"},
+		{"a body at the bound of a file", fileRoute, padded(graph.FileRoundTripLimit), ok, ""},
+		{"a body one byte past the bound of a file", fileRoute, padded(graph.FileRoundTripLimit + 1), tooLarge, "REQUEST_TOO_LARGE"},
+		{"a file past its bound that is no base64", fileRoute, member("file", strings.Repeat("!", graph.FileRoundTripLimit)), tooLarge, "REQUEST_TOO_LARGE"},
+		{"a file past the larger bound", fileRoute, member("file", strings.Repeat("a", graph.MarkdownRoundTripLimit)), tooLarge, "REQUEST_TOO_LARGE"},
+		{"a file past the larger bound, in capitals", fileRoute, member("FILE", strings.Repeat("a", graph.MarkdownRoundTripLimit)), tooLarge, "REQUEST_TOO_LARGE"},
+		{"a file before what passes the larger bound", fileRoute, padded(graph.MarkdownRoundTripLimit + 1), tooLarge, "REQUEST_TOO_LARGE"},
+	}
+	seen := map[string]bool{}
+	for _, refusal := range testserver.RoundTripRefusals(t) {
+		for _, kind := range refusal.Sent {
+			at := kind + refusal.Code + refusal.Scope
+			if seen[at] {
+				continue
+			}
+			seen[at] = true
+			old, body := textRoute, map[string]any{"markdown": refusal.Text}
+			if kind == "file" {
+				old, body = fileRoute, map[string]any{"file": []byte(refusal.Text)}
+			}
+			ofNew := maps.Clone(body)
+			ofNew["new_document"] = true
+			rows = append(rows, sent{refusal.Name + ", " + kind, old, body, 0, ""}, sent{refusal.Name + ", " + kind + ", of a new document", old, ofNew, refusal.Status, ""})
+		}
+	}
+	for _, needed := range []string{"inlineNUL_CHARACTER", "fileNUL_CHARACTER", "fileINVALID_UTF8"} {
+		if !seen[needed+apitest.UploadScope] {
+			t.Errorf("the table of refusals gives no row %s", needed)
+		}
+	}
+
+	rig := testserver.NewDelegationAPIRig(t)
+	v2Code := v2CodesOfV1()
+	for caller, send := range map[string]func(*testing.T, string, any) *httptest.ResponseRecorder{
+		"a person": func(t *testing.T, pattern string, body any) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, pattern, body, "alice")
+		},
+		"a token that only computes": func(t *testing.T, pattern string, body any) *httptest.ResponseRecorder {
+			return rig.Send(t, http.MethodPost, pattern, body, "")
+		},
+	} {
+		for _, row := range rows {
+			t.Run(caller+", "+row.name, func(t *testing.T) {
+				old, answered := send(t, row.old, row.body), send(t, "/api/v2/markdown-round-trips", row.body)
+				want, got := roundTripAnswerOf(t, old), roundTripAnswerOf(t, answered)
+				if row.old == textRoute && want.Code != "" {
+					want.Code = v2Code[fmt.Sprintf("%d %s", want.Status, want.Code)]
+				}
+				if got != want {
+					t.Errorf("/markdown-round-trips answers %.400s, want %.400s, the answer of %s", fmt.Sprintf("%+v", got), fmt.Sprintf("%+v", want), row.old)
+				}
+				if row.old == fileRoute && (withMintedBlocks(answered) != withMintedBlocks(old) || !reflect.DeepEqual(answered.Header(), old.Header())) {
+					t.Errorf("/markdown-round-trips answers %v %.400s, want %v %.400s, as %s does",
+						answered.Header(), answered.Body.String(), old.Header(), old.Body.String(), row.old)
+				}
+				if row.status != 0 && got.Status != row.status || row.code != "" && got.Code != row.code {
+					t.Errorf("/markdown-round-trips answers %.400s, want %d %s", fmt.Sprintf("%+v", got), row.status, row.code)
+				}
+			})
+		}
+	}
+}
+
+type roundTripAnswer struct {
+	Status                      int
+	Code, Words, Mark, Markdown string
+}
+
+func roundTripAnswerOf(t *testing.T, answered *httptest.ResponseRecorder) roundTripAnswer {
+	t.Helper()
+	answer := roundTripAnswer{Status: answered.Code, Mark: answered.Header().Get(contracts.TextRefusalHeader)}
+	if answered.Code != http.StatusOK {
+		answer.Code, answer.Words = testserver.RefusalOf(t, answered)
+		return answer
+	}
+	answer.Markdown = mintedBlockID.ReplaceAllString(apitest.DecodeBody[graph.MarkdownRoundTripResponseForTest](t, answered).Markdown, "#minted")
+	return answer
+}
+
+func withMintedBlocks(answered *httptest.ResponseRecorder) string {
+	return mintedBlockID.ReplaceAllString(answered.Body.String(), "#minted")
+}
+
+func v2CodesOfV1() map[string]string {
+	codes := map[string]string{}
+	for _, code := range apicode.All() {
+		if code.InV1() && code.InV2() {
+			codes[fmt.Sprintf("%d %s", code.V1Status(), code.V1Name())] = code.Name()
+		}
+	}
+	return codes
+}
+
+func TestAMarkdownRoundTripTakesExactlyOneOfMarkdownAndAFile(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	ask := func(pattern string, body map[string]any) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, pattern, body, "alice")
+	}
+	for _, body := range []map[string]any{
+		{"markdown": "# Notes\n", "file": []byte("# Notes\n")},
+		{"markdown": "", "file": []byte{}},
+		{},
+		{"new_document": true},
+		{"text": "# Notes\n"},
+		{"markdown": nil},
+		{"file": nil},
+		{"markdown": nil, "file": nil},
+	} {
+		refused := ask("/api/v2/markdown-round-trips", body)
+		apitest.RequireRefusedNaming(t, fmt.Sprintf("the body %v", body), refused, http.StatusBadRequest, "INVALID_INPUT", "markdown", "file")
+		if mark := refused.Header().Get(contracts.TextRefusalHeader); mark != "" {
+			t.Errorf("the refusal of %v carries %s %q, which marks a refusal of the text", body, contracts.TextRefusalHeader, mark)
+		}
+	}
+	for _, old := range []string{apitest.MarkdownRoundTripPattern, apitest.FileRoundTripPattern, "/api/v2/markdown-file-round-trips"} {
+		if answer := roundTripAnswerOf(t, ask(old, map[string]any{})); answer != (roundTripAnswer{Status: http.StatusOK}) {
+			t.Errorf("%s answers %+v for a body that names no text, want 200 with the empty markdown, as before", old, answer)
 		}
 	}
 }
