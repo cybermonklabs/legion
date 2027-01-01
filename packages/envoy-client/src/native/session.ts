@@ -14,7 +14,14 @@ import {
   signIn,
   standUnder,
 } from "./follows";
-import { failGiven, hearGiven, knowGiven, leaveGiven, NONE_GIVEN } from "./given-again";
+import {
+  failGiven,
+  hearGiven,
+  isOfGiven,
+  knowGiven,
+  leaveGiven,
+  NONE_GIVEN,
+} from "./given-again";
 import type { MailStatus } from "./host";
 import { wholeList } from "./list-answer";
 import { NO_LIST_ROW, rowTried, withOwnStart } from "./list-row";
@@ -90,11 +97,14 @@ export function newSession(inputs: {
     barred: false,
     version: 0,
     follows: newFollows(inputs.session, inputs.options),
-    mailbox: bring(newMailbox(inputs.session), handled),
+    mailbox: bring(
+      newMailbox(inputs.session),
+      handled.filter((id) => !isOfGiven(id))
+    ),
     others: NO_OTHERS,
     ...(isPending ? { awaitsHandled: true } : {}),
     row: { ...EMPTY_ROW, pause: "from-first-held" },
-    again: knowGiven(NONE_GIVEN, handled),
+    again: knowGiven(NONE_GIVEN, handled.filter(isOfGiven)),
     refusals: { pending: new Map(), reasons: new Map(), closed: new Map() },
     calls: 0,
     bound: NEW_BOUND,
@@ -345,8 +355,11 @@ function take(turn: Turn, event: SessionEvent): void {
     case "handled-before":
       update(turn, {
         awaitsHandled: undefined,
-        mailbox: bring(turn.state.mailbox, event.ids),
-        again: knowGiven(turn.state.again, event.ids),
+        mailbox: bring(
+          turn.state.mailbox,
+          event.ids.filter((id) => !isOfGiven(id))
+        ),
+        again: knowGiven(turn.state.again, event.ids.filter(isOfGiven)),
       });
       return;
     case "word":

@@ -111,7 +111,7 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	}}
 	text := agreementBody{"agent", "text"}
 	private := visible.PrivateList{State: visible.ListWhole, Projects: []string{"PRIV"}}
-	successor := visible.Reader{Session: reader, Replaced: []string{previous}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
+	successor := visible.Reader{Session: reader, Addressed: []string{previous}, Replaced: []string{previous}, Projects: projects, RightsKnown: true, Member: visible.LimitedMember, ScopeOpensMail: true}
 	limited := func(channel []string) func(copyScope) bool {
 		return func(scope copyScope) bool {
 			copied := scope.copied

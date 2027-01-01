@@ -2,6 +2,7 @@ package copyform
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -52,6 +54,7 @@ type copyFields struct {
 	MentionDedupeKeys map[string]string `json:"mention_dedupe_keys"`
 	OriginSubject     string            `json:"origin_subject"`
 	OriginProject     string            `json:"origin_project"`
+	ProtectedProjects []string          `json:"protected_projects"`
 	Body              string            `json:"body"`
 }
 
@@ -102,14 +105,14 @@ func TestStoredMessages(t *testing.T) {
 			compare(t, row.Name, want, copyFields{
 				Kind: got.Kind, MessageID: form.ID(), FirstAt: got.Body.FirstAt, PublicationDigest: got.Body.PublicationDigest,
 				Publisher: got.Body.Publisher, MentionDedupeKeys: got.Body.MentionDedupeKeys, OriginSubject: got.Body.OriginSubject,
-				OriginProject: got.Body.OriginProject, Body: got.Body.Body,
+				OriginProject: got.Body.OriginProject, ProtectedProjects: got.Body.ProtectedProjects, Body: got.Body.Body,
 			})
 			stored, err := native.DecodeCopyBody(got.Kind, got.Encoded)
 			require.NoError(t, err)
 			compare(t, row.Name+", as stored", want, copyFields{
 				Kind: got.Kind, MessageID: form.ID(), FirstAt: stored.FirstAt, PublicationDigest: stored.PublicationDigest,
 				Publisher: stored.Publisher, MentionDedupeKeys: stored.MentionDedupeKeys, OriginSubject: stored.OriginSubject,
-				OriginProject: stored.OriginProject, Body: stored.Body,
+				OriginProject: stored.OriginProject, ProtectedProjects: stored.ProtectedProjects, Body: stored.Body,
 			})
 		})
 	}
@@ -119,6 +122,9 @@ func compare(t *testing.T, name string, want, got copyFields) {
 	t.Helper()
 	if len(got.MentionDedupeKeys) == 0 && len(want.MentionDedupeKeys) == 0 {
 		got.MentionDedupeKeys = want.MentionDedupeKeys
+	}
+	if len(got.ProtectedProjects) == 0 && len(want.ProtectedProjects) == 0 {
+		got.ProtectedProjects = want.ProtectedProjects
 	}
 	wanted, is := reflect.ValueOf(want), reflect.ValueOf(got)
 	for i := range wanted.NumField() {
@@ -168,8 +174,40 @@ func TestATextAtTheBoundFitsBesideTheLongestOfEveryOtherField(t *testing.T) {
 		require.Equal(t, native.SessionMailCopyKindMessage, got.Kind)
 		require.Len(t, got.Body.MentionDedupeKeys, row.kept)
 		if row.kept == 1 {
-			unused := len(prefix) + len(native.CopyPublisherLegionDaemon) - len(native.CopyPublisherAgent) + len(strconv.FormatUint(native.JSONSequenceMax, 10)) - len(strconv.FormatUint(got.Body.FirstAt, 10))
+			unused := len(prefix) + len(native.CopyPublisherLegionDaemon) - len(native.CopyPublisherAgent) + len(strconv.FormatUint(native.JSONSequenceMax, 10)) - len(strconv.FormatUint(got.Body.FirstAt, 10)) +
+				native.CopyProtectedProjectsMax*len(`"A123456789",`) - len(",")
 			require.Equal(t, native.CopyBodyMaxBytes, len(got.Encoded)+unused, "the codec's bound for a whole copy is not the sum of the bounds of its fields")
+		}
+	}
+}
+
+func TestEachCopyNamesTheProjectsThatProtectItsMessage(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.dispatch.agent.ACME.ses_a"
+	for _, row := range []struct {
+		kind string
+		pad  int
+	}{{native.SessionMailCopyKindMessage, 1}, {native.SessionMailCopyKindTooLarge, copyrules.MaxFinishedBody}} {
+		read := func(protected string) (Form, error) {
+			text := envelopeText(t, subject, `{"type":"issue.updated","issue_key":"ACME-1","protected_projects":`+protected+
+				`,"actor":{"kind":"user","id":"alice"},"payload":{"title":"`+strings.Repeat("x", row.pad)+`"}}`, nil)
+			return Read(Message{
+				LogID: "lNOTIFICATIONS.0a1b", Seq: 1, StoredAt: storedAt,
+				Frame: storedFrame(t, subject, strings.Replace(text, `"source":"agent"`, `"source":"dispatch"`, 1), ""),
+			}, subject)
+		}
+		form, err := read(`["HIDE","PRIV"]`)
+		require.NoError(t, err)
+		whole, err := form.Whole()
+		require.NoError(t, err)
+		cut, err := form.Cut([]byte(envelopeText(t, subject, strings.Repeat("x", row.pad), nil)))
+		require.NoError(t, err)
+		for _, got := range []Copy{whole, cut} {
+			require.Equal(t, row.kind, got.Kind)
+			require.Equal(t, []string{"HIDE", "PRIV"}, got.Body.ProtectedProjects)
+		}
+		if _, err := read(`"HIDE"`); !errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
+			t.Fatalf("a %s whose list of protecting projects cannot be read gives the error %v, want %v", row.kind, err, frameprojects.ErrProtectedProjectsUnread)
 		}
 	}
 }

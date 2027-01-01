@@ -130,7 +130,7 @@ test("the end of a replaced session waits until the one before must have ended, 
     void mail.end(5_000, "replaced").then(() => {
       isOver = true;
     });
-    await bench.run((closesAt ?? 15_000) - 1_001);
+    await bench.run((closesAt ?? 16_000) - 1_001);
     expect(isOver).toBe(false);
     if (closesAt !== undefined) void mail.close(1);
     await bench.run(1);

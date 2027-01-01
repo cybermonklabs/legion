@@ -58,7 +58,7 @@ export interface SessionMail {
   status(): MailStatus;
   close(withinMs?: number): Promise<void>;
   /** With "replaced" the next session of this program names this one, and the end waits for no open call of the host. Where
-   * `handledBefore` has no answer yet, it can pass `withinMs`, until 15 seconds after the opening. */
+   * `handledBefore` has no answer yet, it can pass `withinMs`, until 16 seconds after the opening. */
   end(withinMs?: number, why?: "replaced"): Promise<Ended>;
   sendFrame(frame: Uint8Array): boolean;
   onOrder(take: TakeOrder): void;
