@@ -162,7 +162,7 @@ func TestAVersionCapturedWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom(t *te
 				actor := model.Actor{Kind: "user", ID: "carol"}
 				if err := joinedWrite(held.service, func(ctx context.Context) error {
 					if capture.joined {
-						if err := held.service.JoinWrite(ctx, held.artifactID); err != nil {
+						if err := held.service.joinWrite(ctx, held.artifactID); err != nil {
 							return err
 						}
 					}

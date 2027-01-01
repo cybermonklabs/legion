@@ -386,7 +386,7 @@ func (r *issueRestore) readState(ctx context.Context, settleDecisions bool) erro
 		return fmt.Errorf("read the asks of %s: %w", r.issue, err)
 	}
 	if settleDecisions {
-		if err := r.service.JoinWrite(ctx, r.decisions.id); err != nil {
+		if err := r.service.joinWrite(ctx, r.decisions.id); err != nil {
 			return err
 		}
 		if _, err := r.writeVersion(ctx, *r.decisions, &r.result.DecisionsVersion, true); err != nil {

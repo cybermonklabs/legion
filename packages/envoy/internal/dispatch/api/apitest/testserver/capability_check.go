@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -229,7 +230,7 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 		expected = append(expected,
 			recordedStatement{sql: apitest.NormalizedStatement(store.SaveStatementTimeout)},
 			recordedStatement{sql: apitest.NormalizedStatement(store.LiftDefaultStatementTimeout)},
-			recordedStatement{apitest.FenceStepGateStatement, []any{nil, recordedProject}},
+			recordedStatement{apitest.FenceStepGateStatement, []any{int64(legion.FenceGateNamespace), recordedProject}},
 			recordedStatement{sql: apitest.NormalizedStatement(store.RestoreStatementTimeout)},
 			recordedStatement{apitest.FenceStepReadStatement, []any{recordedProject}},
 		)
@@ -241,7 +242,7 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 		if statements[i].Connection != statements[first].Connection || statements[i].Failed {
 			return
 		}
-		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous {
+		if slices.Contains(liftedPrepares(), sql) || !statements[i].Traced && sql == previous && expected[next-1].args == nil {
 			continue
 		}
 		if !statements[i].Traced || sql != expected[next].sql || !caller.binds(sent[i], expected[next].args) {
@@ -261,9 +262,23 @@ func (caller capabilityCaller) markRecord(statements []apitest.RequestTraceState
 }
 
 func (caller capabilityCaller) binds(statement storetest.SentStatement, recorded []any) bool {
-	of := map[any]string{recordedSession: caller.session, recordedPerson: caller.person, recordedProject: caller.borrowingProject}
+	of := map[string]string{recordedSession: caller.session, recordedPerson: caller.person, recordedProject: caller.borrowingProject}
 	for index, argument := range recorded {
-		if want, named := of[argument]; named && !bound(statement, index, want) {
+		switch argument := argument.(type) {
+		case string:
+			want, named := of[argument]
+			if !named {
+				want = argument
+			}
+			if !bound(statement, index, want) {
+				return false
+			}
+		case int64:
+			if got, ok := statement.Integer(index); !ok || got != argument {
+				return false
+			}
+		case pgx.QueryRewriter:
+		default:
 			return false
 		}
 	}

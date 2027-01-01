@@ -1784,7 +1784,7 @@ func modelBlockPath(path pmdoc.BlockPath) model.BlockPath {
 	return out
 }
 
-func (s *Service) JoinWrite(ctx context.Context, artifactID string) error {
+func (s *Service) joinWrite(ctx context.Context, artifactID string) error {
 	if s.shuttingDown(artifactID) {
 		return ErrServiceUnavailable
 	}
@@ -1817,8 +1817,14 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if latest.holds(rendered.markdown) {
+	unwritten := func() (VersionResult, error) {
+		if err := refreshUnstoredAnchors(ctx, artifactID, rendered.tree); err != nil {
+			return VersionResult{}, err
+		}
 		return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+	}
+	if latest.holds(rendered.markdown) {
+		return unwritten()
 	}
 	if !pmdoc.OtherRenderer(latest.rendererVersion) {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
@@ -1826,7 +1832,7 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 			return VersionResult{}, err
 		}
 		if !changed && readsAs(latest.markdown, latest.schemaVersion, rendered.markdown) {
-			return VersionResult{Version: latest.Version, held: rendered}, nil // kept for one release: decisions-step
+			return unwritten()
 		}
 	}
 	mergeAuthor(capture.authors, actor)
@@ -2561,10 +2567,8 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	var tree *pmdoc.Node
 	if fromStore {
 		tree, err = s.storedTree(ctx, room)
-	} else if err = ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err == nil {
-		if err = s.refuseFailedRoom(room, state); err == nil {
-			tree, err = stateTree(read)
-		}
+	} else if err = s.storeRoomAhead(ctx, tx, room, state, point, "a version"); err == nil {
+		tree, err = stateTree(read)
 	}
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
@@ -2634,15 +2638,19 @@ func (s *Service) refuseFailedRoom(room string, state *roomState) error {
 	return err
 }
 
+func (s *Service) storeRoomAhead(ctx context.Context, tx pgx.Tx, room string, state *roomState, point roomPoint, ahead string) error {
+	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, point); err != nil {
+		return fmt.Errorf("store the room's updates ahead of %s: %w", ahead, err)
+	}
+	return s.refuseFailedRoom(room, state)
+}
+
 func (s *Service) captureWrite(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor) (renderedTree, authorCapture, error) {
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
-	if err := ledgerFrom(ctx).flushThrough(ctx, tx, room, write.point); err != nil {
-		return renderedTree{}, authorCapture{}, fmt.Errorf("store the room's updates ahead of a version: %w", err)
-	}
-	if err := s.refuseFailedRoom(room, write.state); err != nil {
+	if err := s.storeRoomAhead(ctx, tx, room, write.state, write.point, "a version"); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
 	bound := s.readCreditBound(ctx, room, write.forkSeq, write.point)
