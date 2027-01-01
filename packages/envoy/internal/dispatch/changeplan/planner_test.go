@@ -76,18 +76,26 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 	}
 	for id, question := range questions {
 		decision := agentloop.Decision{Choice: s.choices[id], Confidence: 1}
+		var offered map[string]string
+		if question.Type == "choice" {
+			_ = json.Unmarshal(question.Criteria, &offered)
+		}
 		if odds, set := s.odds[id]; set {
-			decision.Probabilities = odds
+			decision.Probabilities = map[string]float64{}
 			for option, p := range odds {
-				if p > odds[decision.Choice] {
+				if _, held := offered[option]; held || offered == nil {
+					decision.Probabilities[option] = p
+				}
+			}
+			for option, p := range decision.Probabilities {
+				if p > decision.Probabilities[decision.Choice] {
 					decision.Choice = option
 				}
 			}
 		}
-		var offered map[string]string
-		if question.Type == "choice" && decision.Choice == "" && json.Unmarshal(question.Criteria, &offered) == nil {
+		if question.Type == "choice" && decision.Choice == "" && offered != nil {
 			decision.Choice = slices.Sorted(maps.Keys(offered))[0]
-			for _, silent := range []string{unchanged, unnamed, none, nobody, anyone, "open"} {
+			for _, silent := range []string{unchanged, none, nobody, anyone, "open"} {
 				if _, held := offered[silent]; held {
 					decision.Choice = silent
 					break
@@ -102,7 +110,7 @@ func (s scripted) Decide(_ context.Context, _ json.RawMessage, questions map[str
 		if share, set := s.shares[id]; set {
 			decision.Confidence = share
 		}
-		if s.yes[id] {
+		if s.yes[id] || strings.HasPrefix(id, fitsOf) {
 			decision.Noul = 1
 		}
 		if score, scored := s.scores[id]; scored {
@@ -581,6 +589,33 @@ func TestAWordIsALabelOnlyWhenTheProjectOrTheRequestSaysSo(t *testing.T) {
 		}
 		if got := planned(t, source, Request{Words: words}); !slices.Equal(got, tc.want) {
 			t.Errorf("%q plans %s, want %s", words, got, tc.want)
+		}
+	}
+}
+
+func TestAWeakLabelYesBesideAnotherChangeIsDroppedAndAPlainOneAsks(t *testing.T) {
+	t.Parallel()
+	which := []string{"Which label should I add to DEMO-10?"}
+	for _, tc := range []struct {
+		words    string
+		labelAdd float64
+		priority bool
+		want     []string
+	}{
+		{"Set DEMO-10 to P2.", 0.56, true, []string{`PATCH DEMO-10 {"priority":2}`}},
+		{"Set DEMO-10 to P2.", 0.66, true, []string{`PATCH DEMO-10 {"priority":2}`}},
+		{"Set DEMO-10 to P2 and label it", 0.95, true, which},
+		{"Label DEMO-10.", 0.95, false, which},
+	} {
+		source := scripted{
+			issues:  map[string]Issue{"DEMO-10": {Key: "DEMO-10", Project: "DEMO", Title: "Export: PDF layout", Priority: new(3)}},
+			labels:  []string{"export", "pdf"},
+			scores:  map[string]float64{"op:label_add": tc.labelAdd},
+			yes:     map[string]bool{"op:priority": tc.priority},
+			choices: map[string]string{"priority:DEMO-10": "2"},
+		}
+		if got := planned(t, source, Request{Words: tc.words, Project: "DEMO"}); !slices.Equal(got, tc.want) {
+			t.Errorf("%q with label_add %.2f plans %s, want %s", tc.words, tc.labelAdd, got, tc.want)
 		}
 	}
 }

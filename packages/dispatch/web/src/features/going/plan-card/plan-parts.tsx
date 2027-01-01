@@ -1,4 +1,5 @@
-import type { ReactNode } from "react";
+import { Button } from "@legion/design/ui";
+import { type ReactNode, useId } from "react";
 
 import {
   badgeLow,
@@ -6,10 +7,21 @@ import {
   diffAddedText,
   diffRemovedBg,
   diffRemovedText,
+  inlineWarningText,
 } from "../../../theme/classes";
-import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../../theme/shell-classes";
+import {
+  borderDefault,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnSurface,
+} from "../../../theme/shell-classes";
 import { ReferenceLink } from "../../refs/ReferenceLink";
-import type { Part, PartMark, ValueChange } from "./plan-rows";
+import type { ValueEdits } from "./call-values";
+import { approveRefusal, approveWords, type Ticks } from "./plan-review";
+import type { DiffLine, Part, PartMark, RowEdits, RowView, ValueChange } from "./plan-rows";
+import { PRESSED_EARLY } from "./result-words";
+import type { PlanRow } from "./run-api";
 
 export const CHIP = "inline-flex max-w-full items-center gap-1 rounded-full px-2 text-xs";
 
@@ -208,5 +220,117 @@ export function Chip({ change }: { readonly change: ValueChange }): ReactNode {
       <span className={bare ? "sr-only" : undefined}>{`${change.label}: `}</span>
       <Parts parts={change.after} />
     </span>
+  );
+}
+
+function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
+  const words = line.text === "" ? " " : line.text;
+  switch (line.kind) {
+    case "added":
+      return (
+        <ins className={`block px-2 py-1 no-underline ${diffAddedBg} ${diffAddedText}`}>
+          {words}
+        </ins>
+      );
+    case "removed":
+      return <del className={`block px-2 py-1 ${diffRemovedBg} ${diffRemovedText}`}>{words}</del>;
+    case "same":
+      return <span className={`block px-2 py-1 ${textMutedOnSurface}`}>{words}</span>;
+  }
+}
+
+export function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
+  const added = view.diff.filter((line) => line.kind === "added").length;
+  const removed = view.diff.filter((line) => line.kind === "removed").length;
+  return (
+    <>
+      {view.summary === undefined ? null : (
+        <p className={`break-words text-sm leading-prose ${textSecondaryOnSurface}`}>
+          {view.summary}
+        </p>
+      )}
+      {view.diff.length === 0 ? null : (
+        <details className="min-w-0 text-sm">
+          <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>
+            Show the change: {removed} {removed === 1 ? "line" : "lines"} out, {added}{" "}
+            {added === 1 ? "line" : "lines"} in
+          </summary>
+          <div
+            className={`mt-1 flex min-w-0 flex-col overflow-hidden whitespace-pre-wrap break-words rounded-md border leading-prose ${borderDefault}`}
+            data-plan-diff=""
+          >
+            {view.diff.map((line, at) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: a diff is fixed text in order, and one line can come twice.
+              <DiffRow key={at} line={line} />
+            ))}
+          </div>
+        </details>
+      )}
+    </>
+  );
+}
+
+export interface ApproveModel {
+  readonly approve: () => void;
+  readonly busy: string | undefined;
+  readonly edits: RowEdits;
+  readonly enterApproves?: boolean;
+  readonly pressedEarly: boolean;
+  readonly readable: boolean;
+  readonly reading?: boolean;
+  readonly reject: () => void;
+  readonly ticks: Ticks;
+  readonly values: ValueEdits;
+}
+
+export function ApproveControls({
+  model,
+  rows,
+}: {
+  readonly model: ApproveModel;
+  readonly rows: readonly PlanRow[];
+}): ReactNode {
+  const earlyId = useId();
+  const busy = model.busy !== undefined;
+  const refused = approveRefusal(rows, {
+    busy: model.busy,
+    early: model.pressedEarly ? { id: earlyId, words: PRESSED_EARLY } : undefined,
+    edits: model.edits,
+    readable: model.readable,
+    reading: model.reading === true,
+    ticks: model.ticks,
+    values: model.values,
+  });
+  return (
+    <>
+      <Button
+        data-plan-approve=""
+        enterKey={model.enterApproves}
+        onClick={model.approve}
+        onClickCapture={refused === undefined ? undefined : model.approve}
+        pending={busy && model.busy === "approve"}
+        refused={refused}
+        variant="primary"
+      >
+        {approveWords(rows, model.ticks)}
+      </Button>
+      <Button
+        data-plan-reject=""
+        onClick={model.reject}
+        pending={model.busy === "reject"}
+        refused={busy && model.busy !== "reject" ? "Dispatch is answering." : undefined}
+        variant="secondary"
+      >
+        Discard
+      </Button>
+      <span
+        aria-live="polite"
+        className={`min-w-0 text-xs ${inlineWarningText}`}
+        data-plan-early=""
+        id={earlyId}
+      >
+        {model.pressedEarly ? PRESSED_EARLY : null}
+      </span>
+    </>
   );
 }

@@ -210,10 +210,10 @@ func (p *planner) wordLabel(found answers, key string, named []string, decide fu
 	return wordLabelled(answer), nil
 }
 
-func (p *planner) labelsAdded(asked intent, found answers, written []string, named []string, state func([]string) map[string]any) (map[string][]string, error) {
+func (p *planner) labelsAdded(asked intent, found answers, written []string, named []string, state func([]string) map[string]any) (map[string][]string, []string, error) {
 	adding := map[string][]string{}
 	if !asked.fields["label_add"] {
-		return adding, nil
+		return adding, nil, nil
 	}
 	var keys []string
 	decides := map[string]func(map[string]agentloop.Question) (answers, error){}
@@ -232,20 +232,20 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 		keys = append(keys, key)
 		labels, err := p.namedLabels(found, key, named, decides[id])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		adding[id] = labels
 	}
 	for _, labels := range adding {
 		if len(labels) != 0 {
-			return adding, nil
+			return adding, nil, nil
 		}
 	}
 	for _, key := range keys {
 		id := p.answerID("add", key)
 		label, err := p.wordLabel(found, key, named, decides[id])
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if label != "" {
 			adding[id] = []string{label}
@@ -253,16 +253,20 @@ func (p *planner) labelsAdded(asked intent, found answers, written []string, nam
 	}
 	for _, labels := range adding {
 		if len(labels) != 0 {
-			return adding, nil
+			return adding, nil, nil
 		}
 	}
-	if len(keys) == 0 {
-		return adding, nil
+	return adding, keys, nil
+}
+
+func (p *planner) askLabel(asked intent, unlabelled []string) error {
+	if len(unlabelled) == 0 || (len(p.changes) != 0 || p.beside) && !asked.strongly["label_add"] {
+		return nil
 	}
 	if p.grouped {
-		return nil, ask("Which label should I add to these issues?")
+		return ask("Which label should I add to these issues?")
 	}
-	return nil, ask("Which label should I add to %s?", listed(keys))
+	return ask("Which label should I add to %s?", listed(unlabelled))
 }
 
 func (p *planner) ownQuestions(asked intent, key string) map[string]agentloop.Question {
@@ -353,7 +357,7 @@ func (p *planner) fieldValues(asked intent) error {
 		}
 	}
 	written := p.inWritingOrder(found)
-	adding, err := p.labelsAdded(asked, found, written, named, state)
+	adding, unlabelled, err := p.labelsAdded(asked, found, written, named, state)
 	if err != nil {
 		return err
 	}
@@ -375,7 +379,10 @@ func (p *planner) fieldValues(asked intent) error {
 			return err
 		}
 	}
-	return p.statusRows(found, written, func(_, to string) bool { return to == "done" })
+	if err := p.statusRows(found, written, func(_, to string) bool { return to == "done" }); err != nil {
+		return err
+	}
+	return p.askLabel(asked, unlabelled)
 }
 
 func (p *planner) rolesDiffer(asked intent) bool {
