@@ -365,10 +365,14 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, checks []displa
 // merge, whatever the authored verdict of the Verification's check). The refusal holds only until
 // that report exists, whatever its verdict, and it adds no wait: the task's report is the one act
 // that clears it. A person's close keeps its authority. read is the close's check read, which says
-// whether the Verification configures work after the merge. A status change answers the same refusal
-// before it writes any step, and so does its dry run (PredictUnreportedProductionClose).
-func RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, key string, read *core.CloseCheckRead) error {
-	if writer.Credential.IsPerson() || read == nil || !read.PostMergeWork {
+// whether the Verification configures work after the merge. With no merged head attributed to the
+// issue that read judges no check (closeCheckInputsFor), while the workflow can still hold a task's
+// delivered merge; an unreported production check of it then holds the close when the Verification
+// configures work after the merge as the production task reads it (verificationConfiguresPostMergeWork).
+// A status change answers the same refusal before it writes any step, and so does its dry run
+// (PredictUnreportedProductionClose).
+func (s *Server) RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, key string, read *core.CloseCheckRead) error {
+	if !productionChecksMayHoldClose(writer, read) {
 		return nil
 	}
 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, tx, key, nil)
@@ -384,6 +388,15 @@ func RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx, writer core
 	if len(unreported) == 0 {
 		return nil
 	}
+	if !read.PostMergeWork {
+		configured, err := s.verificationConfiguresPostMergeWork(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read whether the Verification of %s configures work after the merge: %w", key, err)
+		}
+		if !configured {
+			return nil
+		}
+	}
 	missing := "its generated production task " + unreported[0] + " has no report at the merge it checks"
 	clears := "The task's report at the merge clears this refusal."
 	if len(unreported) > 1 {
@@ -394,11 +407,33 @@ func RefuseUnreportedProductionClose(ctx context.Context, tx pgx.Tx, writer core
 		"%s cannot be done: %s, and only a person can close the issue with a status write to done before that. %s", key, missing, clears)
 }
 
+// productionChecksMayHoldClose says whether writer's ordinary close can meet
+// RefuseUnreportedProductionClose: the writer is not a person, and its check read found work after
+// the merge, or it judged no check because no merged head is attributed to the issue.
+func productionChecksMayHoldClose(writer core.IssueWriter, read *core.CloseCheckRead) bool {
+	return !writer.Credential.IsPerson() && read != nil && (read.PostMergeWork || !read.Inputs.Basis.Merged)
+}
+
+// verificationConfiguresPostMergeWork reads whether the issue's Verification configures work after
+// the merge as the generated production task reads it (legion productionTaskHold): the checks of its
+// approved version, none while it waits for approval.
+func (s *Server) verificationConfiguresPostMergeWork(ctx context.Context, q core.Queryer, key string) (bool, error) {
+	artifact, held, err := checkkit.Of(s.Server).VerificationDocument(ctx, q, key, "")
+	if err != nil || !held {
+		return false, err
+	}
+	checks, err := checkkit.RequiredCheckBlocksOf(ctx, q, s.Deps.Docs, artifact)
+	if err != nil {
+		return false, err
+	}
+	return checkkit.ConfiguresPostMergeWork(checks), nil
+}
+
 // PredictUnreportedProductionClose answers, for a status change to done before it writes any step,
 // and for its dry run, the refusal the writer's close meets (RefuseUnreportedProductionClose), read in
 // a transaction it rolls back.
 func (s *Server) PredictUnreportedProductionClose(ctx context.Context, writer core.IssueWriter, key string, read *core.CloseCheckRead) error {
-	if writer.Credential.IsPerson() || read == nil || !read.PostMergeWork {
+	if !productionChecksMayHoldClose(writer, read) {
 		return nil
 	}
 	pool, err := s.ReadyPool()
@@ -410,7 +445,7 @@ func (s *Server) PredictUnreportedProductionClose(ctx context.Context, writer co
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	return RefuseUnreportedProductionClose(ctx, tx, writer, key, read)
+	return s.RefuseUnreportedProductionClose(ctx, tx, writer, key, read)
 }
 
 func readCloseJoinProjects(ctx context.Context, q core.Queryer, joins []core.CloseDeliveryJoin) error {
