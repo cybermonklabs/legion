@@ -24,7 +24,10 @@ import (
 )
 
 type Config struct {
-	BrokerURL  string
+	BrokerURL string
+	// Set is the set of NATS servers whose stop the client reads and writes, "" for today's. A client is for
+	// one set.
+	Set        signedrecord.Set
 	Token      func(context.Context) (string, error)
 	SigningKey ed25519.PrivateKey
 	VerifyKeys []ed25519.PublicKey
@@ -95,6 +98,9 @@ func New(cfg Config) (*Client, error) {
 		return nil, errors.New("holdrecord: the configuration gives no way to get the operator's token")
 	case len(cfg.VerifyKeys) == 0:
 		return nil, errors.New("holdrecord: the configuration holds no key to verify an answer with, so every row would read as unknown")
+	}
+	if cfg.Set != "" && cfg.Set != signedrecord.Native {
+		return nil, fmt.Errorf("holdrecord: %q is no set of NATS servers that has a stop", cfg.Set)
 	}
 	if u, err := url.Parse(cfg.BrokerURL); err != nil || u.Scheme == "" || u.Host == "" {
 		return nil, fmt.Errorf("holdrecord: the broker URL %s is not an absolute URL", redact.URL(cfg.BrokerURL))
@@ -266,7 +272,7 @@ func (c *Client) PutRecord(ctx context.Context, holdID, kind, key string, expect
 	if len(c.cfg.SigningKey) == 0 {
 		return Record{}, errNoSigningKey
 	}
-	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.Record(holdID, kind, key, expectedGen+1, value))
+	sig, err := signedrecord.Sign(c.cfg.SigningKey, c.cfg.Set.Record(holdID, kind, key, expectedGen+1, value))
 	if err != nil {
 		return Record{}, fmt.Errorf("holdrecord: sign the %s record %s of hold %s: %w", kind, key, holdID, err)
 	}
@@ -295,7 +301,7 @@ func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 		return err
 	}
 	for _, record := range records {
-		sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.RecordDelete(holdID, cohortKind, record.Key, record.Gen))
+		sig, err := signedrecord.Sign(c.cfg.SigningKey, c.cfg.Set.RecordDelete(holdID, cohortKind, record.Key, record.Gen))
 		if err != nil {
 			return fmt.Errorf("holdrecord: sign the delete of hold %s's cohort record %s: %w", holdID, record.Key, err)
 		}
@@ -307,7 +313,12 @@ func (c *Client) DeleteCohort(ctx context.Context, holdID string) error {
 	return nil
 }
 
+var errNoCutover = errors.New("holdrecord: only the stop of today's servers has cutover rows, which the readers of today's log have")
+
 func (c *Client) Cutovers(ctx context.Context) ([]CutoverRow, error) {
+	if c.cfg.Set != "" {
+		return nil, errNoCutover
+	}
 	var answer struct {
 		Families []cutoverWire `json:"families"`
 	}
@@ -326,6 +337,9 @@ func (c *Client) Cutovers(ctx context.Context) ([]CutoverRow, error) {
 }
 
 func (c *Client) PutCutover(ctx context.Context, family, state, holdID string) (CutoverRow, error) {
+	if c.cfg.Set != "" {
+		return CutoverRow{}, errNoCutover
+	}
 	if len(c.cfg.SigningKey) == 0 {
 		return CutoverRow{}, errNoSigningKey
 	}
@@ -388,7 +402,7 @@ func (c *Client) signRow(gen uint64, phase natsgrant.OperatorPhase, holdID strin
 		return time.Time{}, "", errNoSigningKey
 	}
 	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	sig, err := signedrecord.Sign(c.cfg.SigningKey, signedrecord.HoldRow(gen, string(phase), holdID, signedAt))
+	sig, err := signedrecord.Sign(c.cfg.SigningKey, c.cfg.Set.HoldRow(gen, string(phase), holdID, signedAt))
 	if err != nil {
 		return time.Time{}, "", fmt.Errorf("holdrecord: sign the hold row at gen %d: %w", gen, err)
 	}
@@ -408,7 +422,7 @@ func (c *Client) verifyRow(wire rowWire) (Row, error) {
 	if err != nil {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the hold row at gen %d has a signed_at that is no RFC 3339 time", wire.Gen))
 	}
-	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, signedrecord.HoldRow(wire.Gen, wire.Phase, wire.HoldID, signedAt)); err != nil {
+	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, c.cfg.Set.HoldRow(wire.Gen, wire.Phase, wire.HoldID, signedAt)); err != nil {
 		return Row{}, wrap(ErrUnknown, fmt.Sprintf("the hold row at gen %d: %v", wire.Gen, err))
 	}
 	phase := natsgrant.OperatorPhase(wire.Phase)
@@ -442,7 +456,7 @@ type recordWire struct {
 }
 
 func (c *Client) verifyRecord(wire recordWire) (Record, error) {
-	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, signedrecord.Record(wire.HoldID, wire.Kind, wire.Key, wire.Gen, wire.Value)); err != nil {
+	if err := signedrecord.Verify(c.cfg.VerifyKeys, wire.Sig, c.cfg.Set.Record(wire.HoldID, wire.Kind, wire.Key, wire.Gen, wire.Value)); err != nil {
 		return Record{}, wrap(ErrUnknown, fmt.Sprintf("the %s record %s of hold %s at gen %d: %v", wire.Kind, wire.Key, wire.HoldID, wire.Gen, err))
 	}
 	return Record{HoldID: wire.HoldID, Kind: wire.Kind, Key: wire.Key, Gen: wire.Gen, Value: wire.Value}, nil
@@ -499,8 +513,17 @@ func jsonFailure(err error) string {
 	}
 }
 
+// route names the set in the path, and not in the query: a broker that does not know the sets then answers 404,
+// where it would overlook a query and answer with today's stop.
+func (c *Client) route(path string) string {
+	if c.cfg.Set == "" {
+		return path
+	}
+	return holdPath + "/" + string(c.cfg.Set) + strings.TrimPrefix(path, holdPath)
+}
+
 func (c *Client) exchange(ctx context.Context, method, path string, query url.Values, body any) (int, http.Header, []byte, error) {
-	target := strings.TrimSuffix(c.cfg.BrokerURL, "/") + path
+	target := strings.TrimSuffix(c.cfg.BrokerURL, "/") + c.route(path)
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}

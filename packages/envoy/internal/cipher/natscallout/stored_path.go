@@ -1,9 +1,11 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +24,20 @@ const (
 	listLimit = 200 * time.Millisecond
 )
 
+// pathTold is the path that a session's token was told. A program that cannot run its session's path is told
+// none, or the stored one beside sessionpath.ProgramTooOld, and keeps the subscribes of legacy.
+func pathTold(answer oauthwire.Introspection) sessionpath.Path {
+	told := sessionpath.LoginOf(answer).Told
+	if told.Problem == sessionpath.ProgramTooOld {
+		return sessionpath.Legacy
+	}
+	return cmp.Or(told.Path, sessionpath.Legacy)
+}
+
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
+	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
+		return Decision{}, pathNotHere(valid.answer.Session, told)
+	}
 	var admission sessionpath.Admission
 	if deps.Paths != nil {
 		var err error
@@ -142,6 +157,12 @@ func noRightsNow(session string, cause error) *Refusal {
 	refused := refuse(labelPathTryAgain, "session path: the stored path is known, but the session cannot be given its rights now")
 	refused.Session = session
 	return refused.because(cause)
+}
+
+func pathNotHere(session string, told sessionpath.Path) *Refusal {
+	refused := refuse(labelPathNotHere, "session path: these servers let in no session on the path "+string(told))
+	refused.Session = session
+	return refused
 }
 
 func pathRefusal(session, code string) *Refusal {

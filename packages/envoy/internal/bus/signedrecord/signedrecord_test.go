@@ -333,14 +333,34 @@ func TestARecordWhoseDigestIsNoSHA256IsRefused(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestEachKindOpensWithItsTag(t *testing.T) {
 	for want, lines := range map[string][]string{
-		"nats-hold-v1":                 signedrecord.HoldRow(1, "released", "h", time.Unix(0, 0)),
-		"nats-hold-record-v1":          signedrecord.Record("h", "done", "hold", 1, []byte(`{}`)),
-		"nats-hold-record-delete-v1":   signedrecord.RecordDelete("h", "cohort", "cohort", 1),
-		"nats-cutover-v1":              signedrecord.Cutover("session", "done", "h", 1),
-		"envoy-kv-records-manifest-v1": signedrecord.RecordsManifest([]byte("{}\n")),
+		"nats-hold-v1":                      signedrecord.HoldRow(1, "released", "h", time.Unix(0, 0)),
+		"nats-hold-record-v1":               signedrecord.Record("h", "done", "hold", 1, []byte(`{}`)),
+		"nats-hold-record-delete-v1":        signedrecord.RecordDelete("h", "cohort", "cohort", 1),
+		"nats-cutover-v1":                   signedrecord.Cutover("session", "done", "h", 1),
+		"nats-hold-native-v1":               signedrecord.Native.HoldRow(1, "released", "h", time.Unix(0, 0)),
+		"nats-hold-record-native-v1":        signedrecord.Native.Record("h", "done", "hold", 1, []byte(`{}`)),
+		"nats-hold-record-delete-native-v1": signedrecord.Native.RecordDelete("h", "cohort", "cohort", 1),
+		"envoy-kv-records-manifest-v1":      signedrecord.RecordsManifest([]byte("{}\n")),
 	} {
 		if lines[0] != want {
 			t.Errorf("lines open with %q, want %q", lines[0], want)
+		}
+	}
+}
+
+// TestTodaysRecordStaysAsItIs holds the lines of today's servers to those that a client and a broker of before
+// the new servers sign and verify.
+func TestTodaysRecordStaysAsItIs(t *testing.T) {
+	at := time.Date(2026, 11, 20, 1, 2, 3, 4000, time.UTC)
+	for _, row := range []struct{ name, got, want string }{
+		{"the row", strings.Join(signedrecord.HoldRow(3, "held", "h-1", at), "|"), "nats-hold-v1|3|held|h-1|2026-11-20T01:02:03.000004Z"},
+		{"a record", strings.Join(signedrecord.Record("h-1", "done", "hold", 2, []byte(`{}`)), "|"),
+			"nats-hold-record-v1|h-1|done|hold|2|44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"},
+		{"a delete", strings.Join(signedrecord.RecordDelete("h-1", "cohort", "first", 1), "|"), "nats-hold-record-delete-v1|h-1|cohort|first|1"},
+		{"a cutover", strings.Join(signedrecord.Cutover("session", "done", "h-1", 3), "|"), "nats-cutover-v1|session|done|h-1|3"},
+	} {
+		if row.got != row.want {
+			t.Errorf("the lines of %s are %s, want %s", row.name, row.got, row.want)
 		}
 	}
 }

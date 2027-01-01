@@ -145,6 +145,7 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "7s",
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "7s",
@@ -158,6 +159,7 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "25s",
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "20s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "25s",
@@ -171,6 +173,7 @@ go_binary(
     embed = [":cipherd_lib"],
     gotags = ["cipher_test_time_unit"],
     x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild": "5s",
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
@@ -280,7 +283,8 @@ _CIPHERD_NATIVE_BINARY = {
         "-ldflags",
         "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
         " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s",
+        " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=7s" +
+        " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=7s",
     ],
     "path": "$(rlocationpath :cipherd_test_native)",
 }
@@ -352,7 +356,8 @@ _CIPHERD_BINARIES = [
                     "-ldflags",
                     "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=5s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=2s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s",
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=5s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=5s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_no_reserve)",
             },
@@ -363,7 +368,8 @@ _CIPHERD_BINARIES = [
                     "-ldflags",
                     "-X github.com/sjawhar/envoy/internal/cipher/natscallout.sessionLifeBuild=20s" +
                     " -X github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild=5s" +
-                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s",
+                    " -X github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild=25s" +
+                    " -X github.com/sjawhar/envoy/internal/cipher/ends.lastsElsewhereBuild=25s",
                 ],
                 "path": "$(rlocationpath :cipherd_test_native_frozen)",
             },

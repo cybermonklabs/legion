@@ -227,7 +227,7 @@ func (l *cutLooks) answerLooks(ctx context.Context, report closer.Report) error 
 			return err
 		}
 	}
-	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
+	if l.ends.OtherServers || len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
 		return nil
 	}
 	return l.lists.FinishLooks(ctx, l.servers)
@@ -322,7 +322,7 @@ type connectionCut struct {
 
 func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpool.Pool, losses *oauthstore.Store, registry *metrics.Registry) (*connectionCut, error) {
 	looks := &cutLooks{
-		losses: losses, ends: ends.Store{Pool: pool, Schema: login.Schema}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
+		losses: losses, ends: ends.Store{Pool: pool, Schema: login.Schema, OtherServers: cfg.NativeURLs != nil}, lists: sessionlist.Store{Pool: pool, Schema: login.Schema},
 		servers: cfg.ServerNames, clock: clock.Real(), metrics: newCutMetrics(registry),
 	}
 	signIn, _ := natscred.ConnectionCut(natscred.ServiceFile(cfg.ServiceTokenFile, natscred.ServiceTokenFileEnvVar))
@@ -340,6 +340,9 @@ func newConnectionCut(cfg config.NATSCallout, login *loginDatabase, pool *pgxpoo
 		return nil, fmt.Errorf("the cut of NATS connections: %w", err)
 	}
 	looks.ask = hub.Look
+	if looks.ends.OtherServers {
+		slog.Info("broker: the login that cuts NATS connections asks today's servers alone, so each ended right stays open until no login from before its end can be left on the new ones", "open_for", ends.LastsElsewhere.String())
+	}
 	return &connectionCut{looks: looks, closer: hub, login: login}, nil
 }
 
