@@ -13,15 +13,32 @@ running_stand_ins() {
     ! kill -0 "$pid" 2>/dev/null || printf '%s\n' "$pid"
   done <"$TEST_STAND_INS"
 }
+part_runs=()
 cleanup() {
   local pid
-  for pid in $(running_stand_ins); do kill "$pid" 2>/dev/null || true; done
+  for pid in "${part_runs[@]}" $(running_stand_ins); do kill "$pid" 2>/dev/null || true; done
   rm -rf -- "$scratch"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 fail() { printf 'FAIL: %s\n' "$*" >&2; exit 1; }
+
+parts=(first second third halves input)
+if [ $# = 0 ]; then
+  for part in "${parts[@]}"; do
+    bash "${BASH_SOURCE[0]}" "$part" >"$scratch/$part.said" 2>&1 &
+    part_runs+=("$!")
+  done
+  failed=0
+  for i in "${!parts[@]}"; do
+    wait "${part_runs[i]}" || failed=1
+    cat -- "$scratch/${parts[i]}.said"
+  done
+  part_runs=()
+  exit "$failed"
+fi
+[[ " ${parts[*]} " == *" $1 "* ]] || fail "choose one of: ${parts[*]}"
 
 fixture_stack() {
   cat <<'BASH'
@@ -380,15 +397,5 @@ case_input() {
   [ ! -e "$saved" ] || fail 'a run that measured nothing took its name'
 }
 
-parts=(first second third halves input)
-if [ "${1:-}" = --parts ]; then
-  printf '%s\n' "${parts[@]}"
-  exit 0
-fi
-selected=("${parts[@]}")
-[ $# = 0 ] || selected=("$1")
-for part in "${selected[@]}"; do
-  [[ " ${parts[*]} " == *" $part "* ]] || fail "choose one of: ${parts[*]}"
-  "case_$part"
-  printf 'PASS: %s\n' "$part"
-done
+"case_$1"
+printf 'PASS: %s\n' "$1"
