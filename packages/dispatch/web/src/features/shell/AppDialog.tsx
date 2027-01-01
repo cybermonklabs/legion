@@ -20,7 +20,6 @@ export interface AppDialogProps
     | "onChangeCapture"
     | "onClickCapture"
     | "onFocus"
-    | "onKeyDown"
     | "onKeyDownCapture"
     | "placement"
     | "render"
@@ -28,17 +27,20 @@ export interface AppDialogProps
   > {
   readonly "data-testid"?: string;
   readonly initialFocusRef?: RefObject<HTMLElement | null>;
+  readonly keepMounted?: boolean;
   readonly label: string;
   readonly onClose: () => void;
+  readonly open?: boolean;
   readonly popupRef?: (popup: HTMLElement | null) => void;
   readonly restoreFocusTo?: () => HTMLElement | null | undefined;
 }
 
 export function AppDialog({
   initialFocusRef,
+  keepMounted,
   label,
   onClose,
-  onKeyDown,
+  open = true,
   popupRef,
   restoreFocusTo,
   ...popup
@@ -48,7 +50,13 @@ export function AppDialog({
   useEffect(() => {
     if (openedWith === undefined) loadPanelParts().catch(() => {});
   }, [openedWith]);
-  const dialog = usePackageDialog({ initialFocusRef, onClose, restoreFocusTo });
+  const dialog = usePackageDialog({
+    initialFocusRef,
+    keepMounted,
+    onClose,
+    open,
+    restoreFocusTo,
+  });
   const hold = dialog.popup.ref;
   const ref = useCallback(
     (node: HTMLElement | null) => {
@@ -58,12 +66,12 @@ export function AppDialog({
     [hold, popupRef]
   );
   if (openedWith === undefined) {
+    if (!open && !dialog.popup.keepMounted) return null;
     return (
       <EarlyDialogPopup
         {...popup}
         aria-label={label}
         hidden={dialog.popup.hidden}
-        onKeyDown={onKeyDown}
         onPressBackdrop={onClose}
         ref={ref}
       />
@@ -72,16 +80,7 @@ export function AppDialog({
   const { Dialog, DialogPopup } = openedWith;
   return (
     <Dialog {...dialog.root}>
-      <DialogPopup
-        {...popup}
-        {...dialog.popup}
-        aria-label={label}
-        onKeyDown={(event) => {
-          onKeyDown?.(event);
-          event.preventBaseUIHandler();
-        }}
-        ref={ref}
-      />
+      <DialogPopup {...popup} {...dialog.popup} aria-label={label} ref={ref} />
     </Dialog>
   );
 }

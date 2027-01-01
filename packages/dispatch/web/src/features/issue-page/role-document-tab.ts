@@ -1,6 +1,5 @@
+import type { Artifact } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Artifact } from "../../api/types";
 
 export interface RoleDocumentTabProps {
   active?: boolean;

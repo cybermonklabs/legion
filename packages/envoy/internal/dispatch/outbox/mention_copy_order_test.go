@@ -50,7 +50,7 @@ func TestAnEarlierEventTheOutboxHasNotRecordedHoldsAMentionCopy(t *testing.T) {
 	database := storetest.Open(t)
 	earlier, comment, _ := earlierEventAndComment(t, database, events.NewBroker())
 	s1 := contracts.LegacyAgentSubject("s1")
-	const failure = `publish owner topic "notifications.dispatch.issue.T-1.message.created": no responders`
+	const failure = `publish owner topic "notifications.dispatch.issue.TT.T-1.message.created": no responders`
 	const current = `owed_seq = (select last_seq from issues where key = 'T-1')`
 	for _, row := range []struct {
 		name    string

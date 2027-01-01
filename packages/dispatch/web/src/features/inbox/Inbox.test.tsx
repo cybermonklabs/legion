@@ -8420,7 +8420,7 @@ test.each([
     if (settled) act(press);
     if (key === "n") {
       expect(screen.getByRole("dialog", { name: "Decline to answer" })).toBeTruthy();
-      expect(screen.queryByRole("dialog", { name: "New message" })).toBeNull();
+      expect(screen.queryByRole("dialog", { hidden: true, name: "New message" })).toBeNull();
     } else {
       expect(second.getByRole("radio", { name: `b choice ${key}` })).toBeChecked();
     }
