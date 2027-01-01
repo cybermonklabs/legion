@@ -38,6 +38,7 @@ type Tap struct {
 	sent   []Sent
 	texts  map[string]bool
 	lines  map[int]*line
+	answer chan struct{}
 	next   int
 }
 
@@ -144,6 +145,37 @@ func (t *Tap) During(do func()) []Sent {
 	defer t.mu.Unlock()
 	t.on = false
 	return t.sent
+}
+
+const heldFor = 50 * time.Millisecond
+
+// Needed is During for one request, and gives only what its answer needed. Each statement waits on its
+// way for a moment. Where the answer comes meanwhile, it did not need that statement: the server does
+// that work after it. A statement that the answer needs keeps the answer back.
+func (t *Tap) Needed(request func()) []Sent {
+	answer := make(chan struct{})
+	t.mu.Lock()
+	t.answer = answer
+	t.mu.Unlock()
+	sent := t.During(request)
+	t.mu.Lock()
+	t.answer = nil
+	t.mu.Unlock()
+	close(answer)
+	return sent
+}
+
+func (t *Tap) hold() {
+	t.mu.Lock()
+	answer := t.answer
+	t.mu.Unlock()
+	if answer == nil {
+		return
+	}
+	select {
+	case <-answer:
+	case <-time.After(heldFor):
+	}
 }
 
 func (t *Tap) accept() {
@@ -283,6 +315,9 @@ func watched(kind byte) bool {
 }
 
 func (t *Tap) fromServer(id int, own *line, kind byte, body []byte) {
+	if kind == 'Q' || kind == 'B' {
+		t.hold()
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch kind {

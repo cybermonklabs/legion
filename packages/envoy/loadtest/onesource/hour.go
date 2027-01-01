@@ -101,21 +101,17 @@ func (s *Station) learn(ctx context.Context, build Build) (_ *known, err error) 
 		k.takes[name] = taken
 	}
 	for _, write := range Writes() {
-		calls, err := write.Make(ctx, o.shop, warmRuns+1+o.Runs)
-		if err != nil {
-			return nil, Fail("getting ready for "+write.Name, err)
-		}
-		sent, explained, err := o.SeeWrite(ctx, o.shop, write, calls[:warmRuns+1])
+		sent, explained, left, err := o.look(ctx, o.shop, write)
 		if err != nil {
 			return nil, err
 		}
 		plans := byID(explained)
 		note(write.Name, sent, plans)
-		taken, err := o.takesWrite(ctx, o.shop, calls[warmRuns+1:], plans)
+		taken, err := o.takesWrite(ctx, o.shop, left, plans)
 		if err != nil {
 			return nil, Fail(write.Name, err)
 		}
-		taken.Route = routeOf(calls[0])
+		taken.Route = routeOf(left[0])
 		k.takes[string(write.Name)] = taken
 	}
 	newer, passes, err := s.innerSent(ctx, build, o)

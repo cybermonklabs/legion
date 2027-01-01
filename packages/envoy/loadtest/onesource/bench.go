@@ -284,16 +284,20 @@ func (b *Bench) calm(ctx context.Context) error {
 }
 
 // SeeWrite makes the write with each of the calls and gives what the server sent for the last one,
-// with the plans of what it sent for most of them. Before each call it waits until the server has done
-// what the one before it left to do.
+// with the plans of what the answer to the last one needed and the server sent for most of them. Before
+// each call it waits until the server has done what the one before it left to do.
 func (b *Bench) SeeWrite(ctx context.Context, shop *Shop, write Write, calls []Call) (sent []Sent, explained []Explained, err error) {
 	seen := map[string]int{}
-	for _, call := range calls {
+	for i, call := range calls {
 		if err := b.calm(ctx); err != nil {
 			return nil, nil, Fail("waiting for the server before "+write.Name, err)
 		}
 		var answer Answer
-		sent = b.own(b.Tap.During(func() { answer, err = b.Client.Do(ctx, call) }))
+		watch := b.Tap.During
+		if i == len(calls)-1 {
+			watch = b.Tap.Needed
+		}
+		sent = b.own(watch(func() { answer, err = b.Client.Do(ctx, call) }))
 		if err != nil {
 			return nil, nil, Fail(write.Name, err)
 		}
@@ -463,15 +467,11 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 	}
 	var all []ready
 	for _, write := range writes {
-		calls, err := write.Make(ctx, shop, warmRuns+1+b.Runs)
-		if err != nil {
-			return nil, Fail("getting ready for "+write.Name, err)
-		}
-		_, explained, err := b.SeeWrite(ctx, shop, write, calls[:warmRuns+1])
+		_, explained, left, err := b.look(ctx, shop, write)
 		if err != nil {
 			return nil, err
 		}
-		all = append(all, ready{write, calls[warmRuns+1:], byID(explained)})
+		all = append(all, ready{write, left, byID(explained)})
 	}
 	var items []Item
 	for _, one := range all {
@@ -485,6 +485,15 @@ func (b *Bench) Writes(ctx context.Context, shop *Shop, writes []Write, item str
 		})
 	}
 	return items, nil
+}
+
+func (b *Bench) look(ctx context.Context, shop *Shop, write Write) (sent []Sent, explained []Explained, left []Call, err error) {
+	calls, err := write.Make(ctx, shop, warmRuns+1+b.Runs)
+	if err != nil {
+		return nil, nil, nil, Fail("getting ready for "+write.Name, err)
+	}
+	sent, explained, err = b.SeeWrite(ctx, shop, write, calls[:warmRuns+1])
+	return sent, explained, calls[warmRuns+1:], err
 }
 
 func (b *Bench) takesWrite(ctx context.Context, shop *Shop, calls []Call, plans map[string]Plan) (Taken, error) {

@@ -121,6 +121,20 @@ func EachRow(r Request, before, after float64) Request { return r.each(before, a
 // WorkedIn is the time of PostgreSQL's own processes in these hours.
 var WorkedIn = workedIn
 
+// CalmFor is how long the server has to be silent.
+const CalmFor = calmFor
+
+// HeldFor is how long the proxy holds a statement of one request.
+const HeldFor = heldFor
+
+// TextsOf are the texts of what a server sent.
+func TextsOf(sent []Sent) (texts []string) {
+	for _, one := range sent {
+		texts = append(texts, one.text)
+	}
+	return texts
+}
+
 // SaysTheSame says whether a server that sent this text sent the statement that the database counts.
 func SaysTheSame(sent, counted string) bool { return withoutValues(sent) == withoutValues(counted) }
 

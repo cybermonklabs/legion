@@ -993,7 +993,9 @@ While a later build migrates, somebody writes beside it, and the result names th
 
 The pages of a write are those that `pg_stat_statements` counted for three kinds of statements: those that the server sent up to its answer, the commits, and those that no server ever sent.
 A trigger that waits for the end of its transaction runs the last kind, and `explain` leaves them out.
+A statement that such a trigger and a server both send has one id in PostgreSQL, and counts as the server's.
 Each statement counts with the median of its runs.
+To tell them apart, the program holds each statement of one request for a moment: where the answer comes meanwhile, it did not need that statement.
 What the server does by itself, or only after its answer, does not count: it meets whichever request comes next, and would make a write look dearer that is not.
 The time of the database's processors holds all of it.
 

@@ -28,7 +28,7 @@ type keeper struct {
 	stale  int
 	posts  int
 	bursts []int
-	after  time.Duration
+	beside *pgx.Conn
 	left   sync.WaitGroup
 }
 
@@ -79,7 +79,7 @@ func (k *keeper) tick(ctx context.Context) error {
 }
 
 func (k *keeper) burst(ctx context.Context) error {
-	_, err := k.conn.Exec(ctx, `select count(filler) from notes`)
+	_, err := k.conn.Exec(ctx, `select max(filler) from notes`)
 	return err
 }
 
@@ -102,15 +102,12 @@ func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if k.after > 0 {
-			k.left.Go(func() {
-				time.Sleep(k.after)
-				k.mu.Lock()
-				defer k.mu.Unlock()
-				_ = k.burst(context.WithoutCancel(r.Context()))
-			})
-		}
 		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
+		if k.beside != nil {
+			k.left.Wait()
+			k.left.Go(func() { _, _ = k.beside.Exec(context.WithoutCancel(r.Context()), `select count(filler) from notes`) })
+			time.Sleep(5 * time.Millisecond)
+		}
 		fail(err)
 		return
 	}
@@ -354,7 +351,7 @@ func lightRow(t *testing.T, bench *onesource.Bench) onesource.Taken {
 	return taken
 }
 
-func TestWhatTheServerDoesAfterAnAnswerIsNoPartOfTheNextWrite(t *testing.T) {
+func TestWhatTheServerDoesBesideItsAnswerIsNoPartOfTheWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	bench, server := opened(t, 0)
@@ -366,8 +363,12 @@ func TestWhatTheServerDoesAfterAnAnswerIsNoPartOfTheNextWrite(t *testing.T) {
 	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
 		t.Fatal(err)
 	}
-	server.after = time.Millisecond
-	t.Cleanup(server.left.Wait)
+	beside, err := pgx.Connect(ctx, bench.Tap.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.beside = beside
+	t.Cleanup(func() { server.left.Wait(); _ = beside.Close(ctx) })
 	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{rowFor("light")}, "a place", true)
 	if err != nil {
 		t.Fatal(err)
@@ -379,10 +380,189 @@ func TestWhatTheServerDoesAfterAnAnswerIsNoPartOfTheNextWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	if bursts != 6 {
-		t.Fatalf("the server worked after %v answers; want all six", bursts)
+		t.Fatalf("the server worked beside %v answers; want all six", bursts)
 	}
 	if items[0].Pages > pages/10 {
-		t.Errorf("a plain row takes %v pages, where the server reads the %v pages of the notes after each answer", items[0].Pages, pages)
+		t.Errorf("a plain row takes %v pages, where the server reads the %v pages of the notes beside each answer", items[0].Pages, pages)
+	}
+}
+
+func TestARequestCountsWhatItSendsItsCommitsAndWhatNobodySends(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	bench, _ := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	server, err := pgx.Connect(ctx, bench.Tap.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close(ctx) }()
+	nobody, err := pgx.ConnectConfig(ctx, bench.DB.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = nobody.Close(ctx) }()
+	const own, late, unsent = `insert into light values ($1)`, `select min(id) from notes where id > $1`, `select max(id) from notes where id > $1`
+	request := func(ctx context.Context) error {
+		mustExec(t, server, `begin`)
+		mustExec(t, server, own, 1)
+		mustExec(t, server, `commit`)
+		mustExec(t, server, late, 1)
+		mustExec(t, nobody, unsent, 1)
+		return nil
+	}
+	if err := request(ctx); err != nil {
+		t.Fatal(err)
+	}
+	texts := map[string]string{}
+	rows, err := bench.DB.Query(ctx, `select queryid::text, query from pg_stat_statements where toplevel and dbid = (select oid from pg_database where datname = current_database())`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id, text string
+	plans := map[string]onesource.Plan{}
+	if _, err := pgx.ForEachRow(rows, []any{&id, &text}, func() error {
+		if texts[id] = text; text == own {
+			plans[id] = onesource.Plan{}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := bench.Takes(ctx, plans, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var counted, commits []string
+	for id, calls := range taken.Calls {
+		if counted = append(counted, texts[id]); calls != 1 {
+			t.Errorf("%q counts %v times for one request", texts[id], calls)
+		}
+	}
+	for _, id := range taken.Commits {
+		commits = append(commits, texts[id])
+	}
+	slices.Sort(counted)
+	if want := []string{"commit", own, unsent}; !slices.Equal(counted, want) || !slices.Equal(commits, want[:1]) {
+		t.Errorf("a request counts %q with the commits %q; want %q", counted, commits, want)
+	}
+}
+
+func TestALaterRequestOfAListSaysWhatItsStatementsTake(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	bench, server := opened(t, 0)
+	if err := onesource.Named(ctx, bench.DB); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
+	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
+		t.Fatal(err)
+	}
+	seen, err := bench.See(ctx, []onesource.Asked{notes("notes")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const planned = 1 << 20
+	one := seen["the notes/#1"]
+	for id, plan := range one.Plans {
+		plan.Written = planned
+		one.Plans[id] = plan
+	}
+	taken, err := bench.TakesRead(ctx, notes("notes"), one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPlan := 0
+	for _, cost := range taken.Alone {
+		if cost.Pages >= planned {
+			byPlan++
+		}
+	}
+	if len(taken.Alone) != 2 || byPlan != 1 {
+		t.Errorf("%d of the %d statements take what their plan says; want only the one that the first request alone sends: %+v", byPlan, len(taken.Alone), taken)
+	}
+}
+
+func TestAWriteIsLookedAtOnceTheServerIsSilent(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	bench, _ := opened(t, 0)
+	busy, err := pgx.Connect(ctx, bench.Tap.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close(ctx) }()
+	const other = `select 'something else'`
+	mustExec(t, busy, other)
+	ended := make(chan error, 1)
+	go func() {
+		for began := time.Now(); time.Since(began) < 3*onesource.CalmFor; {
+			if _, err := busy.Exec(ctx, other); err != nil {
+				ended <- err
+				return
+			}
+		}
+		ended <- nil
+	}()
+	write := rowFor("light")
+	calls, err := write.Make(ctx, nil, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, _, err := bench.SeeWrite(ctx, &onesource.Shop{}, write, calls)
+	if err := errors.Join(err, <-ended); err != nil {
+		t.Fatal(err)
+	}
+	if texts := onesource.TextsOf(sent); len(texts) == 0 || slices.Contains(texts, other) {
+		t.Errorf("the look at a write holds %q", texts)
+	}
+}
+
+func TestWorkThatTheAnswerDoesNotNeedIsNoPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	conn := connected(t)
+	tap, err := onesource.OpenTap(ctx, conn.Config().Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tap.Close()
+	var lines [2]*pgx.Conn
+	for i := range lines {
+		if lines[i], err = pgx.Connect(ctx, tap.DSN()); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = lines[i].Close(ctx) }()
+	}
+	began := time.Now()
+	sent := tap.Needed(func() {
+		mustExec(t, lines[0], `select 1`)
+		mustExec(t, lines[1], `select 2 where $1`, true)
+	})
+	if took := time.Since(began); took < 2*onesource.HeldFor || !slices.Equal(onesource.TextsOf(sent), []string{"select 1", "select 2 where $1"}) {
+		t.Errorf("a request of two statements needed %q and took %v", onesource.TextsOf(sent), took)
+	}
+	var left sync.WaitGroup
+	sent = tap.Needed(func() {
+		mustExec(t, lines[0], `select 1`)
+		left.Go(func() {
+			if _, err := lines[1].Exec(ctx, `select 2 where $1`, true); err != nil {
+				t.Error(err)
+			}
+		})
+	})
+	left.Wait()
+	if !slices.Equal(onesource.TextsOf(sent), []string{"select 1"}) {
+		t.Errorf("the request needed %q, with work that began as its answer came", onesource.TextsOf(sent))
+	}
+	began = time.Now()
+	sent = tap.During(func() { mustExec(t, lines[0], `select 3`) })
+	if took := time.Since(began); len(sent) != 1 || took >= onesource.HeldFor {
+		t.Errorf("after it the proxy keeps %q, and one statement took %v", onesource.TextsOf(sent), took)
 	}
 }
 
@@ -395,7 +575,7 @@ func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
 	}
 	mustExec(t, bench.DB, `create extension if not exists pg_stat_statements`)
 	mustExec(t, bench.DB, `alter table notes drop constraint notes_pkey`)
-	server.bursts = []int{3, 5, 6}
+	server.bursts = []int{3, 7, 8}
 	mustExec(t, bench.DB, `create function read_once() returns trigger language plpgsql as $$ begin if (select count(*) from light) = 4 then perform count(filler) from notes; end if; return null; end $$`)
 	mustExec(t, bench.DB, `create trigger the_first_that_counts after insert on light for each row execute function read_once()`)
 	if err := onesource.ListenWhile(bench, func() error { return server.tick(ctx) }); err != nil {
