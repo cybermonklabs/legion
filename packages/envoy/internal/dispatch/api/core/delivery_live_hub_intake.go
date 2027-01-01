@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -24,12 +23,12 @@ type hubInbox struct {
 	mu       sync.Mutex
 	heard    hubHeard
 	filled   chan struct{}
-	retrying map[*bool]struct{}
+	retrying bool
 }
 
 type hubHeard struct {
-	connected, events, changes bool
-	states, runs               map[string]struct{}
+	connected, events bool
+	states, runs      map[string]struct{}
 }
 
 func (b *hubInbox) put(add func(*hubHeard)) {
@@ -39,29 +38,26 @@ func (b *hubInbox) put(add func(*hubHeard)) {
 	Signal(b.filled)
 }
 
-func (b *hubInbox) retry(clock HubClock, read *bool) bool {
-	if !b.firstToRetry(read) {
+func (b *hubInbox) retryEvents(clock HubClock) bool {
+	if !b.firstToRetry() {
 		return false
 	}
 	clock.At(clock.Now().Add(hubReadRetry), func() {
-		b.put(func(*hubHeard) {
-			delete(b.retrying, read)
-			*read = true
+		b.put(func(heard *hubHeard) {
+			b.retrying = false
+			heard.events = true
 		})
 	})
 	return true
 }
 
-func (b *hubInbox) firstToRetry(read *bool) bool {
+func (b *hubInbox) firstToRetry() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, waits := b.retrying[read]; waits {
+	if b.retrying {
 		return false
 	}
-	if b.retrying == nil {
-		b.retrying = map[*bool]struct{}{}
-	}
-	b.retrying[read] = struct{}{}
+	b.retrying = true
 	return true
 }
 
@@ -86,7 +82,6 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 		(*signals)[payload] = struct{}{}
 	}
 	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
-	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
 	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload) }) })
 	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.runs, payload) }) })
 	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
@@ -101,9 +96,6 @@ func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
 	}
 	if heard.events || heard.connected {
 		h.readEvents(g)
-	}
-	if heard.changes || heard.connected {
-		h.catchUp(g)
 	}
 	if heard.connected {
 		h.hooks.note(deliveryHubNote{what: "connected"})
@@ -154,14 +146,8 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	}
 }
 
-func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, read *bool) {
-	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, read) {
-		slog.Warn(failed, "error", err)
-	}
-}
-
 func (h *DeliveryHub) intake(g *hubGeneration) {
-	if !h.untilRead(g, h.readChangeCursor) || !h.untilRead(g, h.seedEvents) {
+	if !h.untilSeeded(g) {
 		return
 	}
 	close(g.ready)
@@ -177,9 +163,9 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 	}
 }
 
-func (h *DeliveryHub) untilRead(g *hubGeneration, read func(*hubGeneration) bool) bool {
+func (h *DeliveryHub) untilSeeded(g *hubGeneration) bool {
 	polls := h.Server.PollClock()
-	for attempt := 1; !read(g); attempt++ {
+	for attempt := 1; !h.seedEvents(g); attempt++ {
 		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
 			return false
 		}
@@ -187,112 +173,10 @@ func (h *DeliveryHub) untilRead(g *hubGeneration, read func(*hubGeneration) bool
 	return true
 }
 
-func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
-	checked := h.Clock.Now()
-	head, err := delivery.ChangesHead(g.readContext(), h.Server.Deps.Store.Pool)
-	if err != nil {
-		if g.ctx.Err() == nil {
-			slog.Warn("dispatch: delivery live hub could not read where the change log stands; retrying", "error", err)
-		}
-		return false
-	}
-	head.ReadAt = checked
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	g.change = head
-	return true
-}
-
-func (h *DeliveryHub) catchUp(g *hubGeneration) {
-	if err := h.catchUpChanges(g); err != nil {
-		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, &g.inbox.heard.changes)
-	}
-}
-
-func (h *DeliveryHub) catchUpChanges(g *hubGeneration) error {
-	ctx, pool := g.readContext(), h.Server.Deps.Store.Pool
-	_, refused, err := h.Server.DeliveryChanges.Move(ctx)
-	if err != nil {
-		return err
-	}
-	var waiting []delivery.WaitingChange
-	if refused {
-		if waiting, err = delivery.WaitingChanges(ctx, pool); err != nil {
-			return err
-		}
-	}
-	h.markWaiting(g, waiting)
-	for {
-		h.mu.Lock()
-		cursor := g.change
-		h.mu.Unlock()
-		checked := h.Clock.Now()
-		lost, err := delivery.CursorLost(ctx, pool, cursor, checked)
-		if err != nil {
-			return err
-		}
-		if lost {
-			head, err := delivery.ChangesHead(ctx, pool)
-			if err != nil {
-				return err
-			}
-			head.ReadAt = checked
-			now := h.Clock.Now()
-			h.mu.Lock()
-			defer h.mu.Unlock()
-			g.change = head
-			g.epoch++
-			h.dirtyAllLocked(g, now, deliveryMarkCursorLost)
-			return nil
-		}
-		changes, err := delivery.ChangesSince(ctx, pool, cursor.Seq, deliveryLivePage)
-		if err != nil {
-			return err
-		}
-		now := h.Clock.Now()
-		h.mu.Lock()
-		h.markChangesLocked(g, changes, now)
-		g.change = g.change.Through(changes, deliveryLivePage, checked)
-		h.mu.Unlock()
-		if len(changes) < deliveryLivePage {
-			return nil
-		}
-	}
-}
-
 func (h *DeliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
 		h.markDirtyLocked(g, view, now, mark)
 	}
-}
-
-func (h *DeliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Change, now time.Time) {
-	for _, change := range changes {
-		for _, view := range g.views {
-			if change.Seq > max(view.seq, view.readingSeq) && view.touchedBy(change) {
-				h.markDirtyLocked(g, view, now, change.Kind)
-			}
-		}
-	}
-}
-
-func (h *DeliveryHub) markWaiting(g *hubGeneration, waiting []delivery.WaitingChange) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	marked := make(map[int64]struct{}, len(waiting))
-	for _, change := range waiting {
-		marked[change.ID] = struct{}{}
-		if _, done := g.waiting[change.ID]; done {
-			continue
-		}
-		for _, view := range g.views {
-			if view.touchedBy(change.Change) {
-				h.markDirtyLocked(g, view, now, change.Kind)
-			}
-		}
-	}
-	g.waiting = marked
 }
 
 func (h *DeliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
@@ -316,8 +200,4 @@ func (view *deliveryView) countMark(mark string) {
 		view.marks = map[string]int{}
 	}
 	view.marks[mark]++
-}
-
-func (view *deliveryView) touchedBy(change delivery.Change) bool {
-	return change.Kind == delivery.ChangeKindIssueFacts && view.spec.kind == LegionBoardView && view.spec.project == change.Repo
 }
