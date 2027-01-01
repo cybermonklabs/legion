@@ -13,7 +13,7 @@ Record defects and reusable lessons. The retro itself neither returns work nor h
 
 - Every defect follows step 6's reporting route.
 - One issue comment records step 7's entries, if any.
-- The completion of your task is accepted with the summary and rating.
+- Your completion is accepted with the summary and rating.
 
 Run every step in your own session, even for a small change. A retro can work beside the merger or after close.
 Use the delivery and revision in the task brief. Do not edit the working copy, move a branch or bookmark, commit or push.
@@ -67,10 +67,11 @@ Outside the retro, a worker can save its own work on a new recovery branch from 
    ```
 
 8. **Update required path lines.** Read the pull request template, contributing guide, agent guide and workflow that reads the body. If the repository requires lines based on changed paths, follow `skill://legion-retro/references/update-body.md`. Write only when the pull request's current head is the assigned `<head>`. Otherwise leave the body unchanged.
-9. **Complete the retro.** Confirm that each defect was recorded or sent to the architect at the affected revision. Confirm that you posted the comment or explain in the summary why there was nothing to record. Follow `skill://legion-retro/references/before-you-complete.md`. Complete the task with a two-sentence `summary` for the architect. If your task's text ends with “Report your result”, run the command that it shows, and give the rating there as `rating` and its reason as `rating_reason`. Otherwise call `handoff_complete`, and if the task has a `Task report identity:` line, copy its JSON unchanged into `task_report`. Send no `verdict`, `report` or `failed_tasks`. Rate how well the plan's tasks and assigned roles fit the work:
+9. **Complete the retro.** Confirm that each defect is recorded or sent, and that the comment is posted. Without a comment, say why in the summary. Follow `skill://legion-retro/references/before-you-complete.md`. Give a two-sentence `summary` for the architect, and rate how well the plan's tasks and roles fit the work:
    - `plan_rating`: 1 (the plan hindered the work) to 5 (the plan fit the work).
    - `plan_reason`: one nonblank sentence of at most 2,000 characters. Cite the tasks or reports behind the rating.
-   Send both fields together. Omit them only if `handoff_complete` accepts neither. If the rating is refused, correct it and try again.
+   If your task's text ends with “Report your result”, run its command: it has `rating` and `rating_reason`. Otherwise call `handoff_complete`, and copy a `Task report identity:` line's JSON unchanged into `task_report`.
+   Send no `verdict`, `report` or `failed_tasks`. Omit the rating only if the tool takes neither field. Correct a refused rating.
 
 ## When the retro stops
 
