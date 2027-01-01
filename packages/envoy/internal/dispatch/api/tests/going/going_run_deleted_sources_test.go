@@ -8,7 +8,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,7 +29,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAPostReadBeforeItsDeletionStaysASourceThoughTheHistoryTellsOfTheDeletion(t *testing.T) {
@@ -431,19 +429,13 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 			c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 			c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
 			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line, Continues: first.RunField.ID})
-			ended := testwait.Until(t, "the run to stop or to make something", func() (string, bool) {
-				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
-				apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-				got := apitest.DecodeBody[struct {
-					State  string `json:"state"`
-					Reason string `json:"stop_reason"`
-				}](t, read)
-				return got.State + " " + got.Reason, slices.Contains([]string{"waiting", "done", "failed", "stopped"}, got.State)
-			})
+			path := apitest.CommandBarRuns + "/" + run
+			state, reason := w.StoredEnd(t, path)
 			lost, _ := apiMoveGoing.GoingEndReason(apiMoveGoing.GoingGrantSourceLostForTest, "")
-			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || ended != "stopped "+lost {
-				t.Errorf("the run is %q, and its writer was given:\n%s", ended, given)
+			if given := c.Writer.Since(0); strings.Contains(given, apitest.HarbourCode) || state != "stopped" || reason != lost {
+				t.Errorf("the stored run is %s %q, want stopped %q, and its writer was given:\n%s", state, reason, lost, given)
 			}
+			requireRunGoneTo(t, w.Bob, path, true, "bob lost VAULT during a follow-up of a conversation told of it", apitest.HarbourCode)
 		})
 	}
 }
