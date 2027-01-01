@@ -1524,12 +1524,12 @@ go_tagged_test(
         (
             "dispatch_agent_panic_test",
             _AGENT_PROCESS_MEMORY[0],
-            300,
+            130,
         ),
         (
             "dispatch_agent_stuck_test",
             _AGENT_PROCESS_MEMORY[1],
-            540,
+            190,
         ),
     ]
 ]

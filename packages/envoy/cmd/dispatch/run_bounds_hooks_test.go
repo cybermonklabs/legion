@@ -85,12 +85,23 @@ func agentRunBoundsHooks() {
 	hold := parentSetting(runBoundsAgentHoldEnv) == "1"
 	panicking := parentSetting(runBoundsAgentPanicEnv)
 	if keep > 0 || hold || panicking != "" {
-		wrapAgentWireForTest = func(wire goingagent.Wire) goingagent.Wire {
-			return &claimHooks{Wire: wire, keep: keep, hold: hold, panicking: panicking, panics: map[string]bool{}}
-		}
+		shapeAgent(func(agent *goingagent.Agent) {
+			agent.Wire = &claimHooks{Wire: agent.Wire, keep: keep, hold: hold, panicking: panicking, panics: map[string]bool{}}
+		})
 	}
 	if parentSetting(runBoundsLeaksEnv) == "1" {
 		reportLeaksOnSignal(runBoundsAgent)
+	}
+}
+
+// shapeAgent adds shape to what shapeAgentForTest does to the agent its main builds.
+func shapeAgent(shape func(*goingagent.Agent)) {
+	before := shapeAgentForTest
+	shapeAgentForTest = func(agent *goingagent.Agent) {
+		if before != nil {
+			before(agent)
+		}
+		shape(agent)
 	}
 }
 

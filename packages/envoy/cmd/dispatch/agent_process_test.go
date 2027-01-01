@@ -9,13 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -39,7 +37,6 @@ const (
 	agentPlanPanicked   = "dispatch: planning a change panicked"
 	agentKilledUnended  = "AGENT_KILLED: the work on this run stopped three times without an end"
 	agentKilledPanicked = "AGENT_KILLED: planning the change panicked"
-	agentRoundBound     = 2 * time.Minute
 	agentStopsToEnd     = 3
 )
 
@@ -51,14 +48,14 @@ func init() {
 	if clock == "" && stuck == "" && callback == "" {
 		return
 	}
-	shapeAgentForTest = func(agent *goingagent.Agent) {
+	shapeAgent(func(agent *goingagent.Agent) {
 		if clock != "" {
 			agent.Now = (&fileClock{path: clock}).now
 		}
 		if stuck != "" || callback != "" {
 			agent.Proser = &plantedProser{Proser: agent.Proser, stuck: stuck, callback: callback}
 		}
-	}
+	})
 }
 
 type fileClock struct {
@@ -153,47 +150,21 @@ func told(runs map[string]agentRun, ids []string) string {
 	return strings.Join(shown, "; ")
 }
 
-func (s *runServer) agentPIDs() []int {
-	var pids []int
-	for _, line := range dispatchlog.ServerLines(s.output.String()) {
-		if named, ok := line.Field("pid"); ok && line.Message == agentStarted {
-			if pid, err := strconv.Atoi(named); err == nil {
-				pids = append(pids, pid)
-			}
-		}
-	}
-	return pids
-}
-
-func (s *runServer) within(t *testing.T, bound time.Duration, what string, done func() (string, bool)) {
-	t.Helper()
-	deadline := time.Now().Add(bound)
-	for {
-		state, ok := done()
-		if ok {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("%s: not within %s: %s\n%s", what, bound, state, s.outputTail())
-		}
-		select {
-		case <-s.exited:
-			t.Fatalf("%s: the server exited: %s\n%s", what, state, s.outputTail())
-		case <-time.After(100 * time.Millisecond):
-		}
-	}
-}
-
 func (s *runServer) requireServing(t *testing.T) {
+	t.Helper()
+	s.requireRunning(t)
+	answer, err := s.trySend(http.MethodGet, "/healthz", "", nil, nil)
+	if err != nil || answer.status != http.StatusOK {
+		t.Fatalf("the server process %d answers /healthz with %d, %v; want 200", s.pid, answer.status, err)
+	}
+}
+
+func (s *runServer) requireRunning(t *testing.T) {
 	t.Helper()
 	select {
 	case <-s.exited:
 		t.Fatalf("the server process %d exited:\n%s", s.pid, s.outputTail())
 	default:
-	}
-	answer, err := s.trySend(http.MethodGet, "/healthz", "", nil, nil)
-	if err != nil || answer.status != http.StatusOK {
-		t.Fatalf("the server process %d answers /healthz with %d, %v; want 200", s.pid, answer.status, err)
 	}
 }
 
@@ -225,7 +196,7 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 			return fmt.Sprintf("%d model calls stuck; %s", n, told(s.agentRuns(t, ctx, stuck), stuck)), n >= want
 		}
 	}
-	s.within(t, agentRoundBound, "the four runs' model calls", stuckCalls(runBoundsPlaces))
+	testwait.Until(t, "the four runs' model calls", stuckCalls(runBoundsPlaces))
 	fifth, err := s.queueRun("carol", runBoundsWords(key), "")
 	if err != nil {
 		t.Fatal(err)
@@ -241,14 +212,14 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 	for round := 1; round <= agentStopsToEnd; round++ {
 		offset += going.ProseTime + agentStuckGrace + 2*time.Second
 		setAgentClock(t, clock, offset)
-		s.within(t, agentRoundBound, fmt.Sprintf("start %d of the agent, once its clock passed the stuck calls' deadline and grace", round+1),
+		testwait.Until(t, fmt.Sprintf("start %d of the agent, once its clock passed the stuck calls' deadline and grace", round+1),
 			func() (string, bool) {
 				return told(s.agentRuns(t, ctx, all), all), len(s.agentPIDs()) == round+1
 			})
 		if round == agentStopsToEnd {
 			break
 		}
-		s.within(t, agentRoundBound, fmt.Sprintf("the four runs claimed again after exit %d of the agent", round), stuckCalls(runBoundsPlaces*(round+1)))
+		testwait.Until(t, fmt.Sprintf("the four runs claimed again after exit %d of the agent", round), stuckCalls(runBoundsPlaces*(round+1)))
 		runs := s.agentRuns(t, ctx, all)
 		for _, id := range stuck {
 			if run := runs[id]; run.state != "working" || run.kills != round {
@@ -259,7 +230,7 @@ func TestAStuckStepGivesUpItsLeaseAndTheAgentStartsAgain(t *testing.T) { //nolin
 			t.Fatalf("after exit %d of the agent the fifth run is not queued behind the four claimed again: %s", round, told(runs, all))
 		}
 	}
-	s.within(t, agentRoundBound, "the stuck runs to fail and the fifth to plan", func() (string, bool) {
+	testwait.Until(t, "the stuck runs to fail and the fifth to plan", func() (string, bool) {
 		runs := s.agentRuns(t, ctx, all)
 		ended := runs[fifth].state == "waiting"
 		for _, id := range stuck {
@@ -311,7 +282,7 @@ func TestAPanicInTheAgentStopsNoRequestOfTheServer(t *testing.T) { //nolint:para
 		t.Fatal(err)
 	}
 	all := []string{panicking, callback, beside}
-	s.within(t, agentRoundBound, "the three runs to end", func() (string, bool) {
+	testwait.Until(t, "the three runs to end", func() (string, bool) {
 		runs := s.agentRuns(t, ctx, all)
 		for _, id := range all {
 			if state := runs[id].state; state == "queued" || state == "working" {

@@ -973,19 +973,24 @@ const agentStarted = "dispatch: the agent process started"
 // agentPID is the process the server started as its agent last, and how many it has started.
 func (s *runServer) agentPID(t *testing.T) (pid, started int) {
 	t.Helper()
-	found := testwait.Until(t, "the server's line naming its agent process", func() ([]string, bool) {
-		var pids []string
-		for _, line := range dispatchlog.ServerLines(s.output.String()) {
-			if named, ok := line.Field("pid"); ok && line.Message == agentStarted {
-				pids = append(pids, named)
-			}
-		}
+	pids := testwait.Until(t, "the server's line naming its agent process", func() ([]int, bool) {
+		pids := s.agentPIDs()
 		return pids, len(pids) > 0
 	})
-	if _, err := fmt.Sscan(found[len(found)-1], &pid); err != nil {
-		t.Fatal(err)
+	return pids[len(pids)-1], len(pids)
+}
+
+// agentPIDs is each process the server started as its agent, in the order it started them.
+func (s *runServer) agentPIDs() []int {
+	var pids []int
+	for _, line := range dispatchlog.ServerLines(s.output.String()) {
+		if named, ok := line.Field("pid"); ok && line.Message == agentStarted {
+			if pid, err := strconv.Atoi(named); err == nil {
+				pids = append(pids, pid)
+			}
+		}
 	}
-	return pid, len(found)
+	return pids
 }
 
 // signalLeaks asks the goleak hook (runBoundsLeaksEnv) of the server, or of the agent process it
