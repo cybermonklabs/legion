@@ -1,8 +1,9 @@
 // Package checknodes reads the check nodes of issues' conversation trees as a result is recorded
-// against one and as the results reads list them: each node in its accepted version (Read, OfIssue),
-// the blocks of documents whose moved_to chain reaches it (Node.MovedFrom), and which SQL names the
-// results that count for it (ResultsSQL). It is the one reader of these, so the result write, the
-// checks read and the tree read agree on what a check node's accepted version and results are.
+// against one, as the results reads list them and as the coverage read counts them: each node in
+// its accepted version (Read, OfIssue, ServingCounts), the blocks of documents whose moved_to chain
+// reaches it (Node.MovedFrom), and which SQL names the results that count for it (ResultsSQL). It
+// is the one reader of these, so the result write, the checks read, the tree read and the coverage
+// read agree on what a check node's accepted version and results are.
 package checknodes
 
 import (
@@ -58,11 +59,13 @@ type MovedBlock struct {
 	Address, ArtifactID, BlockID, IssueKey, Slug string
 }
 
-// Node is a check node in its accepted version (Accepted): its state, issue and project, the
-// revision of that version (the seq of the last tuple from the node it holds), its text, its
-// fields, the ids of the requirements it serves, when it was made, and the blocks moved to it.
+// Node is a check node in its accepted version (Accepted): its state, issue and project, whether a
+// person settled that version (it is settled, or a change of it waits after a settle), the revision
+// of that version (the seq of the last tuple from the node it holds), its text, its fields, the ids
+// of the requirements it serves, when it was made, and the blocks moved to it.
 type Node struct {
 	ID, Issue, Project, State string
+	Settled                   bool
 	Revision                  int64
 	Text                      string
 	Fields                    map[string]string
@@ -151,14 +154,53 @@ func BlockWordsDigest(block string) (string, bool) {
 	return digest(body, fields), true
 }
 
-// acceptedSQL reads the nodes $1 picks ($1 ids, or with $2 the proposed and settled check nodes of
-// the issue $2) in their accepted version. A settled node's accepted version is what it holds now; a
+// boundSQL is, for the check node n of a select, the seq of the last tuple of its accepted version
+// where that version is not its current one: for a proposed node that was settled before (an
+// agent's change waits), the newest tuple of the write of its newest state = settled tuple (the
+// tuples of one write share its time and writer); null otherwise.
+var boundSQL = `case when n.state = '` + graphstore.StateProposed + `' then (
+		           select coalesce((select max(w.seq) from graph_tuples w
+		                            where w.from_kind = n.kind and w.from_id = n.id and w.at = s.at and w.who = s.who), s.seq)
+		           from graph_tuples s
+		           where s.from_kind = n.kind and s.from_id = n.id and s.kind = '` + graphstore.AttributeState + `'
+		             and s.to_kind = '` + graphstore.KindValue + `' and s.to_id = '` + graphstore.StateSettled + `' and s.asserted
+		           order by s.seq desc limit 1)
+		       end`
+
+// servingSQL counts, for each requirement of $1, the proposed and settled check nodes whose
+// accepted version a person settled (it is settled, or it has a bound) and serves it. It reads only
+// what the count needs, so the coverage read does not pay for the whole node that acceptedSQL reads.
+var servingSQL = `
+	with node as (
+		select n.id, n.state, ` + boundSQL + ` as bound
+		from graph_nodes n
+		where n.kind = '` + graphstore.KindCheck + `'
+		  and n.state in ('` + graphstore.StateProposed + `', '` + graphstore.StateSettled + `')
+		  and n.id in (select t.from_id from graph_tuples t
+		               where t.from_kind = '` + graphstore.KindCheck + `' and t.kind = '` + graphstore.TupleServes + `'
+		                 and t.to_kind = '` + graphstore.KindRequirement + `' and t.to_id = any($1::text[]))
+	)
+	select served.to_id, count(*)
+	from node
+	cross join lateral (
+		select distinct on (t.to_id) t.to_id, t.asserted from graph_tuples t
+		where t.from_kind = '` + graphstore.KindCheck + `' and t.from_id = node.id
+		  and t.kind = '` + graphstore.TupleServes + `' and t.to_kind = '` + graphstore.KindRequirement + `'
+		  and (node.bound is null or t.seq <= node.bound)
+		order by t.to_id, t.seq desc) served
+	where served.asserted and served.to_id = any($1::text[])
+	  and (node.state = '` + graphstore.StateSettled + `' or node.bound is not null)
+	group by served.to_id`
+
+// acceptedSQL reads the nodes $1 picks ($1 ids, with $2 the proposed and settled check nodes of the
+// issue $2, and with $3 the check nodes that ever served one of the requirements $3) in their
+// accepted version. A settled node's accepted version is what it holds now; a
 // proposed node a person settled before holds, while a change waits for a person, the version the
 // write of its newest settle left (every tuple from it up to the last that write appended: the
 // tuples of one write share its time and writer); a node never settled is what it holds now, as a check
 // block only in a draft of its document takes results against its live words.
-// It is the one place the accepted version of a check node is read: a change of that rule changes
-// this statement alone.
+// It and servingSQL are the two places the accepted version of a check node is read, both through
+// boundSQL: a change of that rule changes boundSQL and the serves these two read after it.
 var acceptedSQL = `
 	with picked as (
 		select ids.id from unnest($1::text[]) ids(id)
@@ -166,6 +208,10 @@ var acceptedSQL = `
 		select o.from_id from graph_tuples o
 		where $2::text is not null and o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $2
 		  and o.kind = '` + graphstore.TupleOfIssue + `' and o.from_kind = '` + graphstore.KindCheck + `'
+		union
+		select t.from_id from graph_tuples t
+		where t.from_kind = '` + graphstore.KindCheck + `' and t.kind = '` + graphstore.TupleServes + `'
+		  and t.to_kind = '` + graphstore.KindRequirement + `' and t.to_id = any($3::text[])
 	),
 	node as (
 		select n.id, n.state, n.project_key, n.made_at,
@@ -173,19 +219,13 @@ var acceptedSQL = `
 		        where o.from_kind = n.kind and o.from_id = n.id and o.kind = '` + graphstore.TupleOfIssue + `'
 		          and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
 		        order by o.seq desc limit 1) as issue,
-		       case when n.state = '` + graphstore.StateProposed + `' then (
-		           select coalesce((select max(w.seq) from graph_tuples w
-		                            where w.from_kind = n.kind and w.from_id = n.id and w.at = s.at and w.who = s.who), s.seq)
-		           from graph_tuples s
-		           where s.from_kind = n.kind and s.from_id = n.id and s.kind = '` + graphstore.AttributeState + `'
-		             and s.to_kind = '` + graphstore.KindValue + `' and s.to_id = '` + graphstore.StateSettled + `' and s.asserted
-		           order by s.seq desc limit 1)
-		       end as bound
+		       ` + boundSQL + ` as bound
 		from picked
 		join graph_nodes n on n.kind = '` + graphstore.KindCheck + `' and n.id = picked.id
 		where $2::text is null or n.state in ('` + graphstore.StateProposed + `', '` + graphstore.StateSettled + `')
 	)
-	select node.id, node.state, coalesce(node.project_key, ''), coalesce(node.issue, ''), node.made_at,
+	select node.id, node.state, node.state = '` + graphstore.StateSettled + `' or node.bound is not null,
+	       coalesce(node.project_key, ''), coalesce(node.issue, ''), node.made_at,
 	       coalesce((select max(r.seq) from graph_tuples r
 	                 where r.from_kind = '` + graphstore.KindCheck + `' and r.from_id = node.id
 	                   and (node.bound is null or r.seq <= node.bound)), 0),
@@ -269,11 +309,14 @@ func movedTargetSQL(from string) string {
 		limit 1)`
 }
 
-func read(ctx context.Context, q store.Queryer, ids []string, issue *string) ([]Node, error) {
+func read(ctx context.Context, q store.Queryer, ids []string, issue *string, serving []string) ([]Node, error) {
 	if ids == nil {
 		ids = []string{}
 	}
-	rows, err := q.Query(ctx, acceptedSQL, ids, issue)
+	if serving == nil {
+		serving = []string{}
+	}
+	rows, err := q.Query(ctx, acceptedSQL, ids, issue, serving)
 	if err != nil {
 		return nil, err
 	}
@@ -281,7 +324,7 @@ func read(ctx context.Context, q store.Queryer, ids []string, issue *string) ([]
 		var node Node
 		var values map[string]string
 		var addresses, artifacts, blocks, issues, slugs []string
-		if err := row.Scan(&node.ID, &node.State, &node.Project, &node.Issue, &node.MadeAt, &node.Revision,
+		if err := row.Scan(&node.ID, &node.State, &node.Settled, &node.Project, &node.Issue, &node.MadeAt, &node.Revision,
 			&values, &node.Serves, &addresses, &artifacts, &blocks, &issues, &slugs); err != nil {
 			return Node{}, err
 		}
@@ -305,7 +348,7 @@ func read(ctx context.Context, q store.Queryer, ids []string, issue *string) ([]
 // Read reads the check nodes ids name in their accepted version, in any state, by id; an id the
 // store holds no check of is left out.
 func Read(ctx context.Context, q store.Queryer, ids []string) (map[string]Node, error) {
-	nodes, err := read(ctx, q, ids, nil)
+	nodes, err := read(ctx, q, ids, nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read the check nodes %v: %w", ids, err)
 	}
@@ -319,11 +362,39 @@ func Read(ctx context.Context, q store.Queryer, ids []string) (map[string]Node, 
 // OfIssue reads the proposed and settled check nodes of issue in their accepted version, in the
 // order they were made.
 func OfIssue(ctx context.Context, q store.Queryer, issue string) ([]Node, error) {
-	nodes, err := read(ctx, q, nil, &issue)
+	nodes, err := read(ctx, q, nil, &issue, nil)
 	if err != nil {
 		return nil, fmt.Errorf("read the check nodes of %s: %w", issue, err)
 	}
 	return slices.DeleteFunc(nodes, func(node Node) bool { return node.Issue != issue }), nil
+}
+
+// ServingCounts counts, for each of the requirement nodes requirements, the check nodes whose
+// accepted version a person settled and serves it: a check whose change waits for a person still
+// serves as it was settled, and a check never settled serves nothing yet. A requirement no such
+// check serves is left out.
+func ServingCounts(ctx context.Context, q store.Queryer, requirements []string) (map[string]int, error) {
+	counts := map[string]int{}
+	if len(requirements) == 0 {
+		return counts, nil
+	}
+	rows, err := q.Query(ctx, servingSQL, requirements)
+	if err != nil {
+		return nil, fmt.Errorf("count the check nodes serving the requirements %v: %w", requirements, err)
+	}
+	for rows.Next() {
+		var requirement string
+		var count int
+		if err := rows.Scan(&requirement, &count); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("count the check nodes serving the requirements %v: %w", requirements, err)
+		}
+		counts[requirement] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("count the check nodes serving the requirements %v: %w", requirements, err)
+	}
+	return counts, nil
 }
 
 // Filter names the results that count for some check nodes: each node's own results, by address,

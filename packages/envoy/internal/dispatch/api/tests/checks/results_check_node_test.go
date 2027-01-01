@@ -80,19 +80,33 @@ func (r checkNodeRig) ops(issue string, session bool, ops ...map[string]any) []c
 	}](r.t, response).Nodes
 }
 
+// requirement is a requirement a person made, settled, under a message of the issue.
 func (r checkNodeRig) requirement(issue string) checkNodeAnswer {
+	r.t.Helper()
+	return r.ops(issue, false, map[string]any{
+		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": r.message(issue),
+	})[0]
+}
+
+// proposedRequirement is a requirement a session made, proposed, under a message of the issue.
+func (r checkNodeRig) proposedRequirement(issue string) checkNodeAnswer {
+	r.t.Helper()
+	return r.ops(issue, true, map[string]any{
+		"op": "create", "kind": "requirement", "text": "An agent's requirement.", "under": r.message(issue),
+	})[0]
+}
+
+// message is the address of a new message of the issue, which a requirement is made under.
+func (r checkNodeRig) message(issue string) string {
 	r.t.Helper()
 	response := apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages",
 		map[string]any{"body": "Every write keeps its order."}, "alice")
 	if response.Code != http.StatusCreated {
 		r.t.Fatalf("write the message: status=%d body=%s", response.Code, response.Body.String())
 	}
-	message := apitest.DecodeBody[struct {
+	return "dispatch://" + issue + "/message/" + apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](r.t, response).ID
-	return r.ops(issue, false, map[string]any{
-		"op": "create", "kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + issue + "/message/" + message,
-	})[0]
 }
 
 func (r checkNodeRig) check(issue, text string, serves checkNodeAnswer, fields map[string]string) checkNodeAnswer {

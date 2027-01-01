@@ -25,6 +25,7 @@
 ["TestACheckNamingItsRepositoryStandsOnThatRepositorysHeadAlone"]	300
 ["TestACheckNamingItsRepositoryWithAGitSuffixReadsItsRows"]	300
 ["TestACheckNodeOfAHiddenAncestorIsAnUnknownCheck"]	300
+["TestACheckNodeServesOnlyARequirementOfItsOwnIssue"]	300
 ["TestACheckNodeTakesAResultFromItsIssueAndFromAnIssueBelow"]	300
 ["TestACheckOfAPartIsComparedWithTheHeadsOfItsBranches"]	300
 ["TestACheckOfAnotherJobIsRefused"]	300
@@ -132,6 +133,7 @@
 ["TestARequestOfTwoDocumentsRefusesASecondDefinition"]	300
 ["TestARequestRefusesALineOutsideTermsThatItsOtherDocumentDefines"]	300
 ["TestARequestRefusesATermLineUnderAnotherHeadingThatNamesAListedTerm"]	300
+["TestARequirementOfTheTreeIsARequirementAndAProposalIsNoGap"]	300
 ["TestAResolveThatDidNotAnswerIsUnknownAndNotAVerdict"]	300
 ["TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended"]	300
 ["TestAResultAgainstACheckNodeIsRefusedAsOneAgainstABlockIs"]	300
@@ -339,6 +341,7 @@
 ["TestTheChecksReadListsEachCheckNodeAsItListsABlock"]	300
 ["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300
 ["TestTheChecksReadSendsNoStatementACheckNode"]	300
+["TestTheCoverageReadListsTheGapsOfTheConversationTree"]	300
 ["TestTheDaemonWritesAnAttestationAndAReaderListsIt"]	300
 ["TestTheDaemonsRatingAndExperimentWritesSetNoEndCommit"]	300
 ["TestTheDryRunPrintsTheRoleTheSessionHolds"]	300
