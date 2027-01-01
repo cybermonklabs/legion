@@ -116,7 +116,7 @@ func callOperation(lookups Lookups, call goingapi.Call) (goingapi.Operation, map
 
 func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, error) {
 	if call, operation, values, kept := keptCall(lookups, row); kept {
-		return observeKept(ctx, lookups, call, operation, values)
+		return observeKept(ctx, lookups, call, operation, values, row.Needs)
 	}
 	if lookups.Sights != nil {
 		sight, err := lookups.Sights.of(row)
@@ -137,7 +137,7 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 		Item: call.Path, Issue: issueOf(operation, values), Fields: callFields(operation, call),
 		Undoable: operation.Undo.Made(), Leaves: leavesOf(operation),
 	}
-	showValues(&shown, lookups, operation, call, values)
+	showValues(&shown, lookups, operation, call, values, row.Needs)
 	nameMembers(ctx, &shown, lookups, operation)
 	if shown.After, err = json.Marshal(call.Body); err != nil {
 		return Observation{}, err
@@ -788,8 +788,8 @@ func sightKey(arguments json.RawMessage) string {
 	return string(canonical)
 }
 
-func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string) {
-	shown.Values = lookups.Catalogue.Values(operation, call, path)
+func showValues(shown *Observation, lookups Lookups, operation goingapi.Operation, call goingapi.Call, path map[string]string, needs []int) {
+	shown.Values = lookups.Catalogue.Values(operation, call, path, needs)
 	shown.Says = goingapi.Said(operation, shown.Values)
 	shown.Editable = nil
 	for _, value := range shown.Values {

@@ -119,7 +119,7 @@ func TestEveryQueryKeyThatTakesAListSendsEachValueAndEveryOtherKeySendsOne(t *te
 				t.Errorf("%s: the stored call %s reads back as %v (%v, %v)", operation.Name, raw, again, err, parsed)
 			}
 			shown := false
-			for _, value := range catalogue.Values(operation, call, nil) {
+			for _, value := range catalogue.Values(operation, call, nil, nil) {
 				shown = shown || value.In == "query" && value.Name == parameter.Name && string(value.Value) == `["1","2"]`
 			}
 			if !shown {

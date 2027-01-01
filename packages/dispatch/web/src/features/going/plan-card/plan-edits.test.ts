@@ -67,6 +67,15 @@ test("the row's identity, its fences and a value bound to a create in the plan h
   expect(kinds(bound)).toEqual(["title:text:Parse footnotes"]);
 });
 
+test("a value shaped like $5 on a row that needs no change 5 is its own words and has its editor", () => {
+  const worded = planRow(4, {
+    arguments: { body: { title: "$5" }, method: "PATCH", path: "/api/v2/issues/DEMO-15" },
+    editable: ["title"],
+    needs: [],
+  });
+  expect(kinds(worded)).toEqual(["title:text:$5"]);
+});
+
 test("a field row of the one dispatch tool edits only the body members the server lets a review change", () => {
   const patched = planRow(7, {
     arguments: {

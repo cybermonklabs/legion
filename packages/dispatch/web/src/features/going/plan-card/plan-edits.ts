@@ -49,7 +49,7 @@ interface Shape {
 }
 
 const KEY = new RegExp(`^${issueKeyPattern}$`, "u");
-const SYMBOLIC = /^\$\d+$/u;
+const SYMBOLIC = /^\$(\d+)$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const ROUTE = /^(role|session):\S+$/u;
 const ISSUE_KEY_WORDS = "Write each issue as a key, such as DEMO-12.";
@@ -208,9 +208,12 @@ function strings(value: unknown): readonly string[] | undefined {
     : undefined;
 }
 
-function bound(value: unknown): boolean {
-  if (typeof value === "string") return SYMBOLIC.test(value);
-  return Array.isArray(value) && value.some(bound);
+function bound(value: unknown, needs: readonly number[]): boolean {
+  if (typeof value === "string") {
+    const at = SYMBOLIC.exec(value)?.[1];
+    return at !== undefined && needs.includes(Number(at));
+  }
+  return Array.isArray(value) && value.some((item) => bound(item, needs));
 }
 
 function wordsOf(value: unknown): string | undefined {
@@ -311,7 +314,7 @@ function opened(row: PlanRow): readonly Opened[] {
       const components = componentsOf(value);
       return components === undefined ? [] : [{ components, field, shape, shown: "" }];
     }
-    if (bound(value)) return [];
+    if (bound(value, row.needs ?? [])) return [];
     const labels = shape.kind === "labels" ? strings(value) : undefined;
     const shown = labels === undefined ? wordsOf(value) : labelWordsOf(labels);
     return shown === undefined ? [] : [{ field, shape, shown }];

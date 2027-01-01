@@ -58,12 +58,12 @@ func keptCall(lookups Lookups, row Row) (goingapi.Call, goingapi.Operation, map[
 	return call, operation, values, err == nil && operation.Kept != ""
 }
 
-func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, operation goingapi.Operation, values map[string]string) (Observation, error) {
+func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, operation goingapi.Operation, values map[string]string, needs []int) (Observation, error) {
 	if err := keptUnshown(operation, call); err != nil {
 		return Observation{}, err
 	}
 	shown := Observation{Undoable: true, Keeps: keptClasses[operation.Kept]}
-	showValues(&shown, lookups, operation, call, values)
+	showValues(&shown, lookups, operation, call, values, needs)
 	var before, after any
 	if operation.Kept == goingapi.KeptMade {
 		project, err := keptProject(ctx, lookups, call)

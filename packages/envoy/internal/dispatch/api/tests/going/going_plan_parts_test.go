@@ -215,7 +215,7 @@ func TestALostReaderOfAMessageRowReadsNeitherItsReadersNameNorItsMessageInItsHea
 	if !held || operation.Heading == "" {
 		t.Fatalf("control: the catalogue holds no headed message route for %s: %+v", call.Path, operation)
 	}
-	values := catalogue.Values(operation, call, path)
+	values := catalogue.Values(operation, call, path, nil)
 	for at := range values {
 		if values[at].Name == "target" {
 			values[at].Shown = "“" + reader + "”"
@@ -398,7 +398,7 @@ func TestEveryWriteOfTheCatalogueShowsALostReaderOnlyWhatItsSchemaFixes(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
-		values := catalogue.Values(operation, call, path)
+		values := catalogue.Values(operation, call, path, nil)
 		row := goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments, Observation: goingplan.Observation{
 			Item: target, Before: json.RawMessage("null"), After: after, Values: values, Says: goingapi.Said(operation, values)}}
 		shown, err := json.Marshal(core.RowWithoutWords(catalogue, row))
