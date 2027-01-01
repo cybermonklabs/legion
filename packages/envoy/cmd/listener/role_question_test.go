@@ -174,6 +174,43 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 	}
 }
 
+func TestARoleQuestionShowsAStoppedPrivateRegistrationsTimeOnlyToACallerNamingItsProject(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		caller native.VerifiedDelegatedCaller
+		shown  bool
+	}{
+		{"session_without_PRIV", passSession(passSender, "INFRA"), false},
+		{"control_session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), true},
+		{"control_Dispatch", passDispatch(), true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig, _ := questionRig(t)
+			rig.makePrivate(t, "PRIV")
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.harness.sessionClock.Advance(time.Minute)
+			stopped := stopUnderPRIVWith(t, rig.privateRig, rig.personToken(passHolder, "PRIV"), passHolder)
+			putSnapshotRecord(t, rig.privateRig, publicSnapshot(passHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+			answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
+			if answer.Result != native.LeaseResultLease || answer.Holder == nil || answer.Holder.Session != passHolder {
+				t.Fatalf("the question answered %+v, want the lease of %s, so its time is not under test", answer, passHolder)
+			}
+			var lastSeen, want int64
+			if answer.Holder.LastSeen != nil {
+				lastSeen = *answer.Holder.LastSeen
+			}
+			if row.shown {
+				want = stopped.UpdatedAt
+			}
+			if lastSeen != want {
+				t.Errorf("the question answered last_seen %d, want %d (the heartbeat of the stopped registration under PRIV: %d)", lastSeen, want, stopped.UpdatedAt)
+			}
+		})
+	}
+}
+
 func TestARoleQuestionLetsTheHolderReadItsEpochToReleaseTheRole(t *testing.T) {
 	t.Parallel()
 	rig, _ := questionRig(t)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -20,7 +22,9 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -131,7 +135,11 @@ func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, 
 
 func stopUnderPRIV(t *testing.T, rig *privateRig, target string) session.SessionEntry {
 	t.Helper()
-	privToken := rig.namedToken(target, "PRIV")
+	return stopUnderPRIVWith(t, rig, rig.namedToken(target, "PRIV"), target)
+}
+
+func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) session.SessionEntry {
+	t.Helper()
 	requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
 	entry, err := rig.deps.sessions.Get(target)
 	if err != nil {
@@ -375,6 +383,138 @@ func TestANotFoundAnswerShowsARememberedHeartbeatOnlyWhereThePrivateRuleShowsIts
 				if refusal.State != session.Gone || refusal.LastSeen != want {
 					t.Errorf("GET %s answered state %q, last_seen %d; want state %q and last_seen %d (the heartbeat of the stopped registration under PRIV: %d): %s",
 						path, refusal.State, refusal.LastSeen, session.Gone, want, stopped.UpdatedAt, got.Body.String())
+				}
+			})
+		}
+	}
+}
+
+type answeredTimes struct {
+	SessionID string `json:"session_id"`
+	Holder    string `json:"holder"`
+	Error     string `json:"error"`
+	LastSeen  int64  `json:"last_seen"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
+func readAnsweredTimes(t *testing.T, answer *httptest.ResponseRecorder, target string) answeredTimes {
+	t.Helper()
+	rows := make([]answeredTimes, 1)
+	var into any = &rows[0]
+	if bytes.HasPrefix(answer.Body.Bytes(), []byte("[")) {
+		into = &rows
+	}
+	if err := json.Unmarshal(answer.Body.Bytes(), into); err != nil {
+		t.Fatalf("decode %s: %v", answer.Body.String(), err)
+	}
+	named := slices.IndexFunc(rows, func(row answeredTimes) bool { return row.SessionID == target || row.Holder == target })
+	if named < 0 {
+		t.Fatalf("the answer names no %s, so its times are not under test: %s", target, answer.Body.String())
+	}
+	return rows[named]
+}
+
+func storedInterestRow(t *testing.T, rig *privateRig, target string) store.Interest {
+	t.Helper()
+	row, err := rig.deps.registry.Get(testwait.Context(t), target)
+	if err != nil {
+		t.Fatalf("read the interest row of %s: %v", target, err)
+	}
+	return row
+}
+
+func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACallerNamingItsProject(t *testing.T) {
+	t.Parallel()
+	const target, role = "ses_snapshot_interest_and_role", "lead-reviewer"
+	publish := func(fields string) string {
+		return fmt.Sprintf(`{"topic":%q,"message":"for the reviewer","source":"agent","source_session":%q%s}`, contracts.RoleTopicPrefix+role, privIntruder, fields)
+	}
+	for _, view := range []struct {
+		name, method, path, body string
+		status                   int
+		row                      bool
+	}{
+		{name: "interest_list", method: http.MethodGet, path: "/v1/interests/", status: http.StatusOK, row: true},
+		{name: "interest_row", method: http.MethodGet, path: "/v1/interests/" + target, status: http.StatusOK, row: true},
+		{name: "role_lookup", method: http.MethodGet, path: "/v1/roles/" + role, status: http.StatusNotFound},
+		{name: "role_publish_refused", method: http.MethodPost, path: publishRoute, body: publish(`,"keep":false`), status: http.StatusNotFound},
+		{name: "role_publish_kept", method: http.MethodPost, path: publishRoute, body: publish(""), status: http.StatusAccepted},
+	} {
+		for _, namesPRIV := range []bool{false, true} {
+			reader := "token_without_PRIV"
+			if namesPRIV {
+				reader = "control_token_names_PRIV"
+			}
+			t.Run(view.name+"/"+reader, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, namesPRIV)
+				privToken := rig.namedToken(target, "PRIV")
+				requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the first registration of "+target+" under PRIV")
+				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
+				rig.harness.sessionClock.Advance(time.Minute)
+				stopped := stopUnderPRIV(t, rig, target)
+				putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+				written := storedInterestRow(t, rig, target).UpdatedAt
+				if written == 0 || stopped.UpdatedAt == 0 {
+					t.Fatalf("the interest row is dated %d and the stopped registration %d, want both dated", written, stopped.UpdatedAt)
+				}
+				answer := rig.call(t, view.method, token, view.path, view.body)
+				requireStatus(t, answer, view.status, view.method+" "+view.path)
+				got := readAnsweredTimes(t, answer, target)
+				wantSeen, wantUpdated, wantText := int64(0), int64(0), "(last seen unavailable)"
+				if namesPRIV {
+					wantSeen, wantText = stopped.UpdatedAt, fmt.Sprintf("(last seen %d)", stopped.UpdatedAt)
+					if view.row {
+						wantUpdated = written
+					}
+				}
+				if got.LastSeen != wantSeen || got.UpdatedAt != wantUpdated {
+					t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the heartbeat of the stopped registration under PRIV: %d, the time of the interest row it wrote: %d): %s",
+						view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.UpdatedAt, written, answer.Body.String())
+				}
+				if view.status == http.StatusNotFound && !strings.Contains(got.Error, wantText) {
+					t.Errorf("%s %s answered the error %q; want it to say %q", view.method, view.path, got.Error, wantText)
+				}
+			})
+		}
+	}
+}
+
+func TestAnInterestRowShowsItsTimeOnlyToACallerNamingEveryPrivateProjectThatCanHaveWrittenIt(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_row_time"
+	for _, view := range []struct{ name, path string }{
+		{"interest_list", "/v1/interests/"},
+		{"interest_row", "/v1/interests/" + target},
+	} {
+		for _, namesPRIV := range []bool{false, true} {
+			reader := "token_without_PRIV"
+			if namesPRIV {
+				reader = "control_token_names_PRIV"
+			}
+			t.Run(view.name+"/"+reader, func(t *testing.T) {
+				t.Parallel()
+				rig, token := newSnapshotRig(t, namesPRIV)
+				requireStatus(t, oneRegistrations["PRIV"].register(t, rig, target, sharedRegistrationTopic), http.StatusOK, "the registration under PRIV")
+				written := storedInterestRow(t, rig, target).UpdatedAt
+				rig.harness.sessionClock.Advance(time.Minute)
+				requireStatus(t, oneRegistrations["PUB"].register(t, rig, target, sharedRegistrationTopic), http.StatusOK, "the later registration under PUB")
+				entry, err := rig.deps.sessions.Get(target)
+				if err != nil {
+					t.Fatalf("read the registration of %s under PUB: %v", target, err)
+				}
+				if kept := storedInterestRow(t, rig, target).UpdatedAt; written == 0 || kept != written || !slices.Equal(entry.Projects, []string{"PUB"}) || entry.UpdatedAt <= written {
+					t.Fatalf("the interest row is dated %d, first %d, under a registration of %v at %d; want the row the registration under PRIV wrote, under a later registration of PUB", kept, written, entry.Projects, entry.UpdatedAt)
+				}
+				answer := rig.call(t, http.MethodGet, token, view.path, "")
+				requireStatus(t, answer, http.StatusOK, "GET "+view.path)
+				got, wantUpdated := readAnsweredTimes(t, answer, target), int64(0)
+				if namesPRIV {
+					wantUpdated = written
+				}
+				if got.LastSeen != entry.UpdatedAt || got.UpdatedAt != wantUpdated {
+					t.Errorf("GET %s answered last_seen %d and updated_at %d; want the heartbeat %d of the registration under PUB and %d (the registration under PRIV wrote the row at %d): %s",
+						view.path, got.LastSeen, got.UpdatedAt, entry.UpdatedAt, wantUpdated, written, answer.Body.String())
 				}
 			})
 		}
