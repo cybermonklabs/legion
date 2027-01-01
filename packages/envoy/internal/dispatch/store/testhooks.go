@@ -210,6 +210,18 @@ func (p *Pool) WritersWaitingForTest() (inLine, inMemory int) {
 	return inLine, inMemory
 }
 
+// AdmittedRequestsForOwnersForTest counts caller writes in each owner's turn queue.
+// An admitted request stays counted while it retries the lock. Counts follow the owners' order.
+func (p *Pool) AdmittedRequestsForOwnersForTest(owners []Owner) []int {
+	counts := make([]int, len(owners))
+	p.turns.mu.Lock()
+	defer p.turns.mu.Unlock()
+	for index, owner := range owners {
+		counts[index] = p.turns.requestsFor(turnLock{owner: owner})
+	}
+	return counts
+}
+
 // WritersWaitingForOwnerForTest is how many writers of p that need owner's lock wait for their turn
 // with no connection.
 func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
