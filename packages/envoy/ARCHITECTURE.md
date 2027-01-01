@@ -1703,9 +1703,9 @@ The six share one module, which pins their dependency versions, and one image; t
   To a retry, a message that was withdrawn at or after the press is done, so it withdraws no other attempt of it.
   A first press withdraws the latest attempt that existed at the press, also while another Stop withdraws an earlier one.
 
-- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row the rules of `/api/v2` bind (`ApiRoute.V2Bound`), and as `{code, error}` on `/api/v1`, on the rows that `Undecoded` marks and on the test hooks.
+- Package `api`'s refusals write through `internal/dispatch/apirefusal`: as an RFC 9457 problem on every row of `/api/v2`, and as `{code, error}` on `/api/v1` and on the test hooks (`ApiRoute.RefusalFormForAPI`).
   The router's refusals that write through `apirefusal` follow the version of the path.
-  Two checks hold every row of `/api/v2`, in either form: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
+  Two checks hold every row of `/api/v2`: the route's refusal policy holds each code to the codes that the row declares, and the test binary holds each refusal body to the row's operation in its committed document.
   The second check reads an answer with a status of 400 or more, and a problem at any status.
   A test hook declares no codes, so the policy reads none of its answers, and its bodies are held to the hooks' own document.
   It lists a route that no document has, such as one that a test makes up, and does not hold its refusals.
@@ -4106,6 +4106,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - What a limited member writes is stored whether or not an agent gets it, and the answer of the write counts no agent that cannot get it.
   Dispatch judges by the projects that any login of the agent ever named (`agent_sessions.target_project_keys`, `access.CopiesOutOfSight`).
   Where none of the entry's projects is among them, no copy goes to the agent: a mention of it and a message to it fail with a reason, and the recipients of the write leave it out.
+  Such a mention ends before Dispatch asks the listener anything, and its attempt names no session, so the writer reads the same of an agent of another project as of an id that no agent has (`endUnnamed`).
   Where one is, the copy goes out, and the listener judges it by the login that the agent has then.
   A copy of an event for a role is judged when it is handed over to the role's holder, so the answer says that the copy is kept and gives no session.
   A mention of a role and a message to it ask the same of the holder that Dispatch finds as of a session that is named directly (`judgedHolder`, `internal/dispatch/api/conversations/resolved_delivery.go`).
