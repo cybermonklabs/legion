@@ -18,7 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -375,7 +375,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			return err
 		}
 		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-			Kind: graphstore.KindComment, ID: private.ID, Supertag: graphstore.KindComment,
+			Type: graphstore.TypeComment, ID: private.ID,
 			State: graphstore.StateLive, MadeAt: private.CreatedAt, MadeBy: by, SourceEvent: graphstore.NoEvent,
 		}); err != nil {
 			return err

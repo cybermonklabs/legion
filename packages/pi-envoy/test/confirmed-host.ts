@@ -546,6 +546,11 @@ export async function bootRecordedHost(
   const emit = async (name: string, event: unknown = {}): Promise<void> => {
     await fixture.handlers.get(name)?.(event, context);
   };
+  const finishSwitch = async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+    moveTo(next);
+    await emit("session_switch", { reason });
+    await settle();
+  };
   const takeOrQueue = (input: QueuedInput): Promise<void> => {
     if (!busy) return input.write();
     queued.push(input);
@@ -772,11 +777,10 @@ export async function bootRecordedHost(
       emit("session_before_switch", { reason }),
     takeRole: (role: string) => useTool(fixture, context, "envoy_role_set", { role }),
     moveTo,
+    finishSwitch,
     switchTo: async (next: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
       if (native !== undefined) await emit("session_before_switch", { reason });
-      moveTo(next);
-      await emit("session_switch", { reason });
-      await settle();
+      await finishSwitch(next, reason);
     },
     beat: async (): Promise<void> => {
       stillOn(ownRow, "ticking the heartbeat");

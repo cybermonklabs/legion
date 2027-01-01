@@ -98,9 +98,13 @@ type SendOutcome struct {
 }
 
 func (outcome SendOutcome) observeDelivered(fence model.Fence) {
-	if outcome.destination != "" {
-		fence.Delivered(outcome.destination)
-		fence.Acknowledged(outcome.roundTrip)
+	if outcome.destination == "" {
+		return
+	}
+	fence.Delivered(outcome.destination)
+	fence.Acknowledged(outcome.roundTrip)
+	if outcome.takenByRoleService() {
+		fence.TakenByRoleService()
 	}
 }
 
@@ -1307,7 +1311,7 @@ func queueAnsweredDelivery(
 		return nil
 	}
 	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.TupleDeliveredTo,
+		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
 		ToKind: graphstore.KindSession, ToID: session,
 		At: at, Who: actor, SourceEvent: event, Asserted: true,
 	}})
