@@ -24,12 +24,13 @@ newest_, oldest_ = sql("select extract(epoch from max(created_at)), extract(epoc
 q = lambda v: u.quote(v, safe='')
 latest = "(select octet_length(v.markdown) from artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1)"
 old_docs = f"a.kind = 'doc' and a.created_at <= {OLD}"; docs = f"{old_docs} and a.project_key is distinct from 'PADDOC'"; added = f"{old_docs} and a.project_key = 'PADDOC'"  # the typical and the largest document are the generator's, which have asks and blocks; the largest of those that documents.sql adds, which have a text alone, is one more of the worst
+ADDED = 'and t.id not in (select id from corpus.added)' if sql("select to_regclass('corpus.added') is not null")[0][0] == 't' else ''  # the comments that plant5.py adds are on issues that no read here opens, and they do not move what is typical
 by_issue = lambda table, more='': f"select t.issue_key, count(*) from {table} t join issues o on o.key = t.issue_key and o.created_at <= {OLD} where t.created_at <= {OLD} {more} group by 1"
 text_of = [f"select a.id::text, coalesce({latest}, 0) from artifacts a where {docs}", f"select a.id::text, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} group by 1"]; blocks = picked(*text_of); text = picked(*text_of, f"select a.id::text, coalesce({latest}, 0) from artifacts a where {added}")  # the letters of an added text are exchanged, its markup too, so the server refuses its blocks with 409 (DOC_NEWER_CONTENT: it cannot read an element of the document): with blocks=true the generator's documents alone are read
-issues = picked(by_issue('events'), by_issue('comments'), by_issue('artifacts'), f"select c.parent_key, count(*) from issues c join issues o on o.key = c.parent_key and o.created_at <= {OLD} where c.created_at <= {OLD} group by 1", by_issue('asks'))
+issues = picked(by_issue('events'), by_issue('comments', ADDED), by_issue('artifacts'), f"select c.parent_key, count(*) from issues c join issues o on o.key = c.parent_key and o.created_at <= {OLD} where c.created_at <= {OLD} group by 1", by_issue('asks'))
 of_issue = picked(f"select a.issue_key, a.slug, coalesce({latest}, 0) from artifacts a where {docs} and a.issue_key is not null", f"select a.issue_key, a.slug, count(*) from artifacts a join asks k on a.id in (k.artifact_id, k.block_artifact_id) where {docs} and a.issue_key is not null group by 1, 2")
 session = f"select session_id, count(*) from (select session_id from comment_deliveries where created_at <= {OLD} union all select session_id from message_deliveries where created_at <= {OLD}) d where session_id is not null and session_id <> '' group by 1"
-comment = picked(f"select c.id::text, length(c.body) from comments c where c.deleted_at is null and c.created_at <= {OLD}", f"select c.reply_to::text, count(*) from comments c join comments o on o.id = c.reply_to and o.created_at <= {OLD} and o.deleted_at is null group by 1")
+comment = picked(f"select c.id::text, length(c.body) from comments c where c.deleted_at is null and c.created_at <= {OLD} {ADDED.replace('t.id', 'c.id')}", f"select c.reply_to::text, count(*) from comments c join comments o on o.id = c.reply_to and o.created_at <= {OLD} and o.deleted_at is null group by 1")
 checked = picked(f"select a.issue_key, a.slug, {latest} from artifacts a where a.role = 'verification' and {docs}")
 inbox = picked(f"""select coalesce(a.asked_of, i.assignee, p.default_assignee), count(*) from asks a left join issues i on i.key = a.issue_key left join artifacts d on d.id = a.artifact_id join projects p on p.key = coalesce(i.project_key, d.project_key)
     where a.state = 'open' and a.created_at <= {OLD} group by 1""", f"select asked_of, count(*) from asks where asked_of = 'fixture-inbox-2@example.test' and created_at <= {OLD} group by 1")
@@ -38,7 +39,7 @@ ROUTES = [
     ('/api/v1/issues/{key}', 'as_of=set;referenced_by_count=none', issues, lambda k: f'/api/v1/issues/{q(k)}?referenced_by_count=none'),
     ('/api/v1/issues/{key}', 'as_of=set', issues, lambda k: f'/api/v1/issues/{q(k)}'),
     ('/api/v1/comments/{id}', 'as_of=set', comment, lambda i: f'/api/v1/comments/{i}'),
-    ('/api/v1/issues/{key}/comments', 'as_of=set', picked(by_issue('comments')), lambda k: f'/api/v1/issues/{q(k)}/comments'),
+    ('/api/v1/issues/{key}/comments', 'as_of=set', picked(by_issue('comments', ADDED)), lambda k: f'/api/v1/issues/{q(k)}/comments'),
     ('/api/v1/asks/{id}', 'as_of=set', picked(f"select id::text, length(question) + length(options::text) from asks where created_at <= {OLD}", f"select c.ask_id::text, count(*) from comments c join asks o on o.id = c.ask_id and o.created_at <= {OLD} group by 1"), lambda i: f'/api/v1/asks/{i}'),
     ('/api/v1/artifacts/{id}/text', 'as_of=set', text, lambda i: f'/api/v1/artifacts/{i}/text'),
     ('/api/v1/artifacts/{id}/text', 'as_of=set;blocks=true', blocks, lambda i: f'/api/v1/artifacts/{i}/text?blocks=true'),
