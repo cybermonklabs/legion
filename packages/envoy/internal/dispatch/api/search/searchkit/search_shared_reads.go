@@ -12,10 +12,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -50,7 +50,8 @@ type sharedReads struct {
 	pageTx    pgx.Tx
 
 	beside   pgx.Tx
-	second   errgroup.Group
+	second   duty.Work
+	failed   error
 	panicked any
 	stop     context.CancelFunc
 }
@@ -84,9 +85,9 @@ func (s *Server) shareSearchReads(ctx, apart context.Context, snapshot string, p
 	}
 	shared.reads = append(shared.reads, shared.planPage)
 	apart, shared.stop = context.WithCancel(apart)
-	shared.second.Go(func() error {
+	shared.second.Go(func() {
 		defer func() { shared.panicked = recover() }()
-		return shared.readOn(apart, shared.beside, func(ctx context.Context) ([]float32, error) {
+		shared.failed = shared.readOn(apart, shared.beside, func(ctx context.Context) ([]float32, error) {
 			vector, err := embedding.vectorFor(ctx)
 			if err != nil && !errors.Is(err, ctx.Err()) {
 				return nil, errNoSearchVector
@@ -194,11 +195,11 @@ func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) e
 }
 
 func (r *sharedReads) awaitSecond() error {
-	err := r.second.Wait()
+	r.second.Wait()
 	if r.panicked != nil {
 		panic(r.panicked)
 	}
-	return err
+	return r.failed
 }
 
 func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err error) {
