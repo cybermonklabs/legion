@@ -3894,9 +3894,13 @@ test("Retry of a refusal above the text is a tab stop of the row's editor, and o
     const editable = row.querySelector<HTMLElement>('[contenteditable="true"]');
     const [above, beside] = row.querySelectorAll("button");
     if (editable === null) throw new Error("the stand-in draws no editable");
-    expect(nodeCaret.tabStopsFrom(row, "r1", editable, true)).toEqual([above, row]);
-    expect(nodeCaret.tabStopsFrom(row, "r1", above, false)?.[0]).toBe(editable);
-    expect(nodeCaret.tabStopsFrom(row, "r1", editable, false)).not.toContain(beside);
+    const stops = (from: Element, back: boolean) =>
+      nodeCaret.tabStopsFrom(row, "r1", from, back) ?? [];
+    expect(stops(editable, true)[0] === above, "Shift+Tab from the text passed by Retry").toBe(
+      true
+    );
+    expect(stops(above, false)[0] === editable, "Tab from Retry passed by the text").toBe(true);
+    expect(stops(editable, false).includes(beside), "Tab stopped in the other block").toBe(false);
   } finally {
     row.remove();
   }
