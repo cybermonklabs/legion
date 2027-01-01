@@ -3522,7 +3522,11 @@ describe("a second host in one program", () => {
     const waiting = first.give(question);
     await world.settle();
     expect(world.asked).toEqual(["why?"]);
+    const [identity = expect.unreachable()] = (await world.view()).handOvers;
+    const untilEnded = endOf(first.mail.untilEnded(identity) ?? expect.unreachable());
     await first.mail.close();
+    await untilEnded;
+    expect(first.mail.untilEnded(identity)).toBeUndefined();
     const second = await world.openBeside();
     const { writes } = world;
     answered.resolve();

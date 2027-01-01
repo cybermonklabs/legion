@@ -4188,6 +4188,7 @@ function installRecordRestore(
       stopping: () => vars.shuttingDown || vars.recorded !== active,
       waits: outage.waits,
       runningTurns,
+      endsOnNative: (identity) => vars.native?.untilEnded(identity),
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
     })
