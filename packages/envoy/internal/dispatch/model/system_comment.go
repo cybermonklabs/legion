@@ -18,6 +18,7 @@ type SystemComment struct {
 
 // CommitComment commits the transaction that a SystemComment was queued in: it writes the comment,
 // runs last as the transaction's last statement, commits, and then publishes the comment's event.
+// One for a send whose comment has no place to go writes and publishes none.
 // An error of any step before the commit rolls the transaction back. The writes can wait for the
 // row of the comment's issue or document, so a lock that must not be held through that wait is
 // taken in last. None of the writes is sent before it, so one that is never called needs no release.

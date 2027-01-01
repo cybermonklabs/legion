@@ -69,6 +69,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	if len(args) > 0 && args[0] == "accounts-compare" {
 		return accountgate.Command(ctx, args[1:], stdout, stderr, open.cluster)
 	}
+	if len(args) > 0 && args[0] == "aws-role-token" {
+		return runAWSRoleToken(ctx, args[1:], stderr)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -78,7 +81,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, census, waiting-items-metrics, barrier-read, step-read or accounts-compare, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, census, waiting-items-metrics, barrier-read, step-read, accounts-compare, aws-role-token, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
@@ -90,6 +93,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	waitingmetrics.Command(ctx, []string{"--help"}, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, open.stack)
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
+	awsRoleTokenUsage(stderr)
 	if help {
 		return 0
 	}
