@@ -135,7 +135,7 @@ func diskCounts(table, device string) (DiskCounts, error) {
 	return c, fmt.Errorf("%s no longer has the disk %s", diskTable, device)
 }
 
-func watchDisk(dir string) (stop func() (DiskUse, error), err error) {
+func watchDisk(dir string, hold *syncHold) (stop func() (DiskUse, error), err error) {
 	mounts, err := os.ReadFile(mountTable)
 	if err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func watchDisk(dir string) (stop func() (DiskUse, error), err error) {
 	watching, end := context.WithCancel(context.Background())
 	var wg sync.WaitGroup
 	var markErr, syncErr error
-	wg.Go(func() { use.Syncs, syncErr = timeSyncs(watching, dir, 1, 100*time.Millisecond) })
+	wg.Go(func() { use.Syncs, syncErr = timeSyncs(watching, dir, hold, 1, 100*time.Millisecond) })
 	if use.Device != "" {
 		wg.Go(func() {
 			for nextSecond(watching) {
@@ -187,11 +187,13 @@ func nextSecond(ctx context.Context) bool {
 }
 
 // Steady is what the servers' machines must show before a run: in one whole Window of PerSecond synced
-// writes of 4 KiB a second to each disk, 99% of them took at most P99, and after it no two of the run's
-// clocks can differ by more than Clocks. Such a window must come Within the time after the wait began. A
-// disk is slow at first where its machine still loads the image of a container.
+// writes of 4 KiB a second to each disk, 99% of them took at most P99 and half of them at most Median, where
+// that is above 0, and after it no two of the run's clocks can differ by more than Clocks. Such a window must
+// come Within the time after the wait began. A disk is slow at first where its machine still loads the image of
+// a container.
 type Steady struct {
 	P99       time.Duration `json:"p99"`
+	Median    time.Duration `json:"median,omitempty"`
 	PerSecond int           `json:"per_second"`
 	Clocks    time.Duration `json:"clocks"`
 	Window    time.Duration `json:"window"`
@@ -199,10 +201,11 @@ type Steady struct {
 }
 
 // SteadyWindow is how long the timed writes took on each server's disk in one window of a wait, and how
-// many seconds two of the clocks can have differed by after it.
+// many seconds two of the clocks can have differed by after it. LogDisks are those of the log's own servers.
 type SteadyWindow struct {
 	From        time.Time   `json:"from"`
 	Disks       []SyncTimes `json:"disks"`
+	LogDisks    []SyncTimes `json:"log_disks,omitempty"`
 	ClocksApart float64     `json:"clocks_apart"`
 }
 
@@ -211,29 +214,35 @@ const steadyEvery = 20 * time.Millisecond
 // Writers is how many writers make PerSecond writes a second, or an error where no number of them does.
 func (s Steady) Writers() (int, error) {
 	each := int(time.Second / steadyEvery)
-	if s.P99 <= 0 || s.Clocks <= 0 || s.Window <= 0 || s.Within < s.Window || s.PerSecond <= 0 || s.PerSecond%each != 0 {
+	if s.P99 <= 0 || s.Median < 0 || s.Clocks <= 0 || s.Window <= 0 || s.Within < s.Window || s.PerSecond <= 0 || s.PerSecond%each != 0 {
 		return 0, fmt.Errorf("steady disks as %+v: want times above 0, a window within the wait, and a multiple of %d writes a second", s, each)
 	}
 	return s.PerSecond / each, nil
 }
 
 // AwaitSteady waits until the servers' machines show what is wanted, and gives each window that it timed.
-// The error says that they did not.
-func (r *Rig) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, error) {
-	writers, err := want.Writers()
-	if err != nil {
+// The error says that they did not. The disks of the log's own servers are timed, and nothing waits for them.
+func (s *Sets) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, error) {
+	if _, err := want.Writers(); err != nil {
 		return nil, err
 	}
 	var windows []SteadyWindow
 	for ends := time.Now().Add(want.Within); !time.Now().Add(want.Window).After(ends); {
-		window := SteadyWindow{From: time.Now(), Disks: make([]SyncTimes, members)}
-		err := r.askEach(ctx, askTimeWrites, memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}, func(i int) any { return &window.Disks[i] })
+		window := SteadyWindow{From: time.Now()}
+		err := s.together(func(r *Rig) (err error) {
+			into := &window.Disks
+			if r != s.Mailboxes {
+				into = &window.LogDisks
+			}
+			*into, err = r.TimeWrites(ctx, want)
+			return err
+		})
 		if err != nil {
-			return windows, fmt.Errorf("time the writes on the servers' disks: %w", err)
+			return windows, err
 		}
 		apart := time.Duration(0)
-		if r.Apart() {
-			clocks, err := r.readClocks(ctx)
+		if s.Apart() {
+			clocks, err := s.readClocks(ctx)
 			if err != nil {
 				return windows, err
 			}
@@ -241,18 +250,45 @@ func (r *Rig) AwaitSteady(ctx context.Context, want Steady) ([]SteadyWindow, err
 		}
 		window.ClocksApart = apart.Seconds()
 		windows = append(windows, window)
-		if apart <= want.Clocks && !slices.ContainsFunc(window.Disks, func(s SyncTimes) bool { return s.Syncs == 0 || s.P99 > want.P99.Seconds() }) {
+		if apart <= want.Clocks && !slices.ContainsFunc(window.Disks, want.tooSlow) {
 			return windows, nil
 		}
 	}
-	return windows, fmt.Errorf("the servers' machines were not steady within %s: after none of %d windows of %s was the p99 of a synced write at most %s on each disk and the difference of the clocks at most %s", want.Within, len(windows), want.Window, want.P99, want.Clocks)
+	median := ""
+	if want.Median > 0 {
+		median = fmt.Sprintf(", its median at most %s", want.Median)
+	}
+	return windows, fmt.Errorf("the servers' machines were not steady within %s: after none of %d windows of %s was the p99 of a synced write at most %s on each disk%s and the difference of the clocks at most %s", want.Within, len(windows), want.Window, want.P99, median, want.Clocks)
 }
 
-func timeSyncs(ctx context.Context, dir string, writers int, every time.Duration) ([]TimedSync, error) {
+func (s Steady) tooSlow(d SyncTimes) bool {
+	return d.Syncs == 0 || d.P99 > s.P99.Seconds() || s.Median > 0 && d.Median > s.Median.Seconds()
+}
+
+// TimeWrites times one Window of want's writes on the disk of each server.
+func (r *Rig) TimeWrites(ctx context.Context, want Steady) ([]SyncTimes, error) {
+	writers, err := want.Writers()
+	if err != nil {
+		return nil, err
+	}
+	times := make([]SyncTimes, members)
+	err = r.askEachOf(ctx, askTimeWrites, r.askHeld(memberAsk{Writers: writers, Every: steadyEvery, For: want.Window}), func(i int) any { return &times[i] })
+	if err != nil {
+		return nil, fmt.Errorf("time the writes on the servers' disks: %w", err)
+	}
+	return times, nil
+}
+
+func timeSyncs(ctx context.Context, dir string, hold *syncHold, writers int, every time.Duration) ([]TimedSync, error) {
 	by, errs := make([][]TimedSync, writers), make([]error, writers)
 	var wg sync.WaitGroup
 	for i := range writers {
-		wg.Go(func() { by[i], errs[i] = timeWriter(ctx, dir, every) })
+		wg.Go(func() {
+			errs[i] = hold.run(func() (err error) {
+				by[i], err = timeWriter(ctx, dir, every)
+				return err
+			})
+		})
 	}
 	wg.Wait()
 	timed := slices.Concat(by...)
