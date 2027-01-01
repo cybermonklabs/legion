@@ -3422,6 +3422,9 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			"drop table issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
 		{"a column of a table that the candidate creates under the name of a table that it renames away", issuesTable + plpgsqlMark,
 			"alter table issues rename to probe_old_issues; create table issues (key text primary key, title text, issue_key text);", sameName("public.issues.issue_key", "probe_mark(text)")},
+		{"a column of a table that the candidate creates in another schema and moves to the table's name by SET SCHEMA", issuesTable + plpgsqlMark,
+			"create schema probe_new; create table probe_new.issues (key text primary key, title text, issue_key text); create schema probe_old; alter table issues set schema probe_old; alter table probe_new.issues set schema public;",
+			sameName("public.issues.issue_key", "probe_mark(text)")},
 		{"control: a table that the candidate creates under a name that no table of the previous release has", "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_notes n where n.key = issue_key; end $$;",
 			"create table probe_notes (key text, issue_key text);", ""},
 		{"control: an SQL-standard body, which PostgreSQL resolves when it creates the function", "create function probe_count(issue_key text) returns bigint language sql begin atomic select count(*) from issues where key = issue_key; end;", issueKey, ""},
@@ -3441,6 +3444,111 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 			}
 		})
 	}
+}
+
+// functionNameCase is a previous release's function migration, the candidate's migrations by path,
+// the texts that the check's error must each hold, and a text it must not hold. With neither, the
+// check must pass.
+type functionNameCase struct {
+	name, previous string
+	candidate      map[string]string
+	wants          []string
+	not            string
+}
+
+func runFunctionNameCases(t *testing.T, cases []functionNameCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := map[string]string{}
+			if tc.previous != "" {
+				previous[probeFunctionPath] = tc.previous + "\n"
+			}
+			gitRepository(t, claimsReader, previous, tc.candidate)
+			useRecords(t)
+			err := check(io.Discard, "HEAD~1", "HEAD", false)
+			for _, want := range tc.wants {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("check = %v, want %q", err, want)
+				}
+			}
+			if tc.not != "" && err != nil && strings.Contains(err.Error(), tc.not) {
+				t.Errorf("check = %v, want no %q", err, tc.not)
+			}
+			if len(tc.wants) == 0 && tc.not == "" && err != nil {
+				t.Errorf("check = %v, want it to pass", err)
+			}
+		})
+	}
+}
+
+// TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog holds rows from #19465's tester. Each
+// fails when one part of the rule is broken: an assignment's value, the retry of an assignment's
+// split, a qualifier that names a FROM item of an outer level, a nearer item of another table, a
+// joined item or an UPDATE's target, a column RENAME's old and new names, SET SCHEMA, ADD COLUMN IF
+// NOT EXISTS of a new column, DROP COLUMN, and a PL/pgSQL body that does not parse.
+func TestTheFunctionNameRuleReadsEachPartOfAFunctionAndTheCatalog(t *testing.T) {
+	const mark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	one := func(sql string) map[string]string { return map[string]string{probeColumnPath: sql + "\n"} }
+	refusal := sameName("public.issues.issue_key", "probe_mark(text)")
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "a parameter in a query in an assignment's value",
+			previous:  "create function probe_mark(issue_key text) returns bigint language plpgsql as $$ declare n bigint; begin n := (select count(*) from issues where key = issue_key); return n; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: an assignment with = whose target's subscript holds >=",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ declare v text[] := '{a,b}'; begin v[case when length(issue_key) >= 1 then 1 else 2 end] = 'ok'; end $$;",
+			candidate: one(issueKey)},
+		{name: "a qualifier in a subquery that names a FROM item of the level around it",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where exists (select 1 from claims c where c.issue = probe_mark.issue_key); end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: a qualifier that a nearer FROM item of another table has",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues probe_mark where exists (select 1 from claims probe_mark where probe_mark.issue_key = 'x'); end $$;",
+			candidate: one(issueKey)},
+		{name: "a qualifier that names a joined FROM item",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from claims c join issues probe_mark on probe_mark.key = c.issue where probe_mark.issue_key = 'x'; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "a qualifier that names an UPDATE's target",
+			previous:  "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin update issues probe_mark set title = title where probe_mark.issue_key = 'x'; end $$;",
+			candidate: one(issueKey), wants: []string{refusal}},
+		{name: "control: a column renamed away in the migration that adds it",
+			previous: mark, candidate: one(issueKey + "\nalter table issues rename column issue_key to issue_owner_key;")},
+		{name: "a column added under a temporary name and renamed",
+			previous: mark, candidate: one("alter table issues add column probe_tmp text;\nalter table issues rename column probe_tmp to issue_key;"), wants: []string{refusal}},
+		{name: "control: SET SCHEMA keeps a table's columns",
+			previous:  "create table probe_items (key text, issue_key text); create function probe_open() returns bigint language sql as $$ select count(*) from probe_items where issue_key = 'x' $$;",
+			candidate: one("create schema probe_s;\nalter table probe_items set schema probe_s;\nalter table probe_s.probe_items add column if not exists issue_key text;"),
+			wants:     []string{"cannot classify migration statement: alter table probe_items set schema probe_s;"}, not: "a name that function probe_open() writes"},
+		{name: "ADD COLUMN IF NOT EXISTS of a new column",
+			previous: mark, candidate: one("alter table issues add column if not exists issue_key text;"), wants: []string{refusal}},
+		{name: "control: a column dropped in the migration that adds it",
+			previous: mark, candidate: one(issueKey + "\nalter table issues drop column issue_key;")},
+		{name: "a PL/pgSQL body that does not parse",
+			previous:  "create function probe_mark() returns void language plpgsql as $$ begin loop $$;",
+			candidate: one("alter table issues add column probe_note text;"),
+			wants:     []string{unreadFunction("public.issues.probe_note", "probe_mark()", "its body does not parse")}},
+	})
+}
+
+// TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns holds #19465's tester's rows
+// D1a to D1c: CREATE TABLE IF NOT EXISTS of the table, or a temporary table of its name in the same
+// migration or in the one before, hides no column that the candidate then adds to the table.
+func TestATemporaryTableOrCreateTableIfNotExistsKeepsTheTablesNewColumns(t *testing.T) {
+	const mark = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const temp = daemon + "/internal/store/migrations/20990101000001_probe_temp.up.sql"
+	const column = daemon + "/internal/store/migrations/20990101000002_probe_column.up.sql"
+	refusal := sameName("public.issues.issue_key", "probe_mark(text)")
+	runFunctionNameCases(t, []functionNameCase{
+		{name: "CREATE TABLE IF NOT EXISTS of the table, then the column",
+			previous: mark, candidate: map[string]string{probeColumnPath: "create table if not exists issues (key text primary key);\n" + issueKey + "\n"}, wants: []string{refusal}},
+		{name: "a temporary table of the table's name, then the column on public's table",
+			previous: mark, candidate: map[string]string{probeColumnPath: "create temp table issues (key text);\nalter table public.issues add column issue_key text;\n"}, wants: []string{refusal}},
+		{name: "a temporary table of the table's name, then the column in the next migration",
+			previous:  mark,
+			candidate: map[string]string{temp: "create temp table issues (key text);\n", column: issueKey + "\n"},
+			wants:     []string{"adds public.issues.issue_key, a name that function probe_mark(text) writes without a table name"}},
+	})
 }
 
 // TestAnErrorReadingThePreviousReleasesFunctionsKeepsTheCandidatesOtherRefusals runs check on a
