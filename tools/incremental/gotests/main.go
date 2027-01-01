@@ -93,7 +93,7 @@ type plugin struct {
 	targets map[string]target
 	// skip matches the tests that nobody runs, as the flag of go test does.
 	skip *regexp.Regexp
-	// where are the variables that only say where a server is.
+	// where are the variables and the files that only say where something is, such as a server or this machine.
 	where []string
 	// shard and shards choose one of several parts of the groups, for machines that share the work.
 	shard, shards uint64
@@ -217,7 +217,7 @@ func run() error {
 		p.skip, err = regexp.Compile(text)
 		return err
 	})
-	flag.Func("where", "comma-separated variables that only say where a server is, so that another value starts nothing", func(text string) error {
+	flag.Func("where", "comma-separated variables, and files outside of the project by their whole name, that only say where something is, such as a server or this machine (/etc/hosts in a container), so that another value or content starts nothing", func(text string) error {
 		p.where = append(p.where, strings.Split(text, ",")...)
 		return nil
 	})

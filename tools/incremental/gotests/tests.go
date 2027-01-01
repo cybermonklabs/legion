@@ -348,7 +348,7 @@ func (p *plugin) questions(all []flags.Ask, b *binary, temp string) (asked []any
 			at = name
 			continue
 		}
-		if own(name) {
+		if own(name) || slices.Contains(p.where, name) {
 			continue
 		}
 		of := within(p.root, name)

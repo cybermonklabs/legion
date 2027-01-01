@@ -580,6 +580,43 @@ func TestSays(t *testing.T) {
 	h.expect("another value of a variable by which the runtime goes", all...)
 }
 
+func TestWhatOnlySaysWhereSomethingIsStartsNothing(t *testing.T) {
+	outside := t.TempDir()
+	here, there := filepath.Join(outside, "hosts"), filepath.Join(outside, "words")
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import ("os"; "testing")
+
+func TestReads(t *testing.T) {
+	for _, name := range []string{"HERE", "THERE"} {
+		if _, err := os.ReadFile(os.Getenv(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Log(os.Getenv("PORT"))
+}
+`,
+	}, "-where=PORT,"+here)
+	h.env = append(h.env, "HERE="+here, "THERE="+there, "PORT=1")
+	for _, name := range []string{here, there} {
+		if err := os.WriteFile(name, []byte("one"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.run()
+	h.env = append(h.env, "PORT=2")
+	if err := os.WriteFile(here, []byte("another"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("another port and another machine")
+	if err := os.WriteFile(there, []byte("another"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("another file outside of the project", "m TestReads")
+}
+
 func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

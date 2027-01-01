@@ -36,7 +36,8 @@ Each line of the output is one process of tests, by its package and its first te
 - `-tags` and `-race`, as with `go test`.
 - `-maker`, where the tests of a package copy something that one test makes first, such as a prepared database. Add `-made` with a command that lists what is there now.
   Without it, all tests that copy it run again whenever the maker does.
-- `-where`, for variables that only say where a server is, so that another port runs nothing again.
+- `-where`, for variables and files that only say where something is, so that another port or another machine runs nothing again.
+  In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts` lets results serve in the next container.
 
 ## When all tests of a package run
 
