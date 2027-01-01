@@ -1104,19 +1104,28 @@ test("each route whose cursor is required continues another route's answer", () 
   ).toEqual([]);
 });
 
-// Each route is asked in one row for each scope kind. Its last row asks the moved next pages and
-// checks all the answers together: in one row, all of a route's requests took more than half of
-// the row's guard on a loaded machine. A kind's requests run once; the last row asks a kind that
-// no earlier row asked, such as when it runs alone, one kind after another, because `request`
-// tells reads apart by one `current`.
+// Each route is asked in one row for each group of its selection forms: a scope kind, and for a
+// kind whose scope lists keys, one count of them, so no row holds two of the forms that vary every
+// parameter. One row for all of a route's requests, and then one row for each scope kind, took more
+// than half of the row's guard on a loaded machine. Its last row asks the moved next pages and
+// checks all the answers together. A group's requests run once; the last row asks a group that no
+// earlier row asked, such as when it runs alone, one group after another, because `request` tells
+// reads apart by one `current`.
+function groupOf({ selection: { scope } }: Form): string {
+  const keys = scope.kind === "roots" ? scope.roots : scope.kind === "experiments" ? scope.ids : [];
+  return keys.length === 0
+    ? `${scope.kind} selection forms`
+    : `${scope.kind} selection forms of ${keys.length} ${keys.length === 1 ? "key" : "keys"}`;
+}
+
 const parts = new Map<string, Promise<Part>>();
-function askKind(route: Route, kind: string) {
-  const key = `${address(route)}\0${kind}`;
+function askGroup(route: Route, group: string) {
+  const key = `${address(route)}\0${group}`;
   let part = parts.get(key);
   if (part === undefined) {
     part = askForms(
       route,
-      acceptedForms(route).filter((form) => kindOf(form) === kind)
+      acceptedForms(route).filter((form) => groupOf(form) === group)
     );
     parts.set(key, part);
   }
@@ -1124,18 +1133,18 @@ function askKind(route: Route, kind: string) {
 }
 
 for (const route of routes.filter((each) => !takesCursor(each, true))) {
-  const kinds = [...new Set(acceptedForms(route).map(kindOf))];
-  for (const kind of kinds)
-    test(`${address(route)} is asked in each cell of its ${kind} selection forms`, async () => {
-      expect((await askKind(route, kind)).asked.length).toBeGreaterThan(0);
+  const groups = [...new Set(acceptedForms(route).map(groupOf))];
+  for (const group of groups)
+    test(`${address(route)} is asked in each cell of its ${group}`, async () => {
+      expect((await askGroup(route, group)).asked.length).toBeGreaterThan(0);
     });
   test(`${address(route)} declares readsStore exactly when a request in some cell the router accepts reads the transcript store; each answer is 200 or a reviewed refusal, as a refusal before a store read hides that read, or a 400 for a parameter left out or out of its scope kind`, async () => {
     const accepted = acceptedForms(route);
     const asked: Asked[] = [];
     const donors: Donor[] = [];
     const problems = [...formProblems];
-    for (const kind of kinds) {
-      const part = await askKind(route, kind);
+    for (const group of groups) {
+      const part = await askGroup(route, group);
       asked.push(...part.asked);
       donors.push(...part.donors);
       problems.push(...part.problems);
