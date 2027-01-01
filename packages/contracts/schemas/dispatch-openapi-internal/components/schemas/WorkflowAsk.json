@@ -1,0 +1,117 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskAnswer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "answered": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "approval": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskApproval"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "author": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "link": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": "boolean"
+    },
+    "opened": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/WorkflowPeopleSource"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": "array"
+    },
+    "question": {
+      "type": "string"
+    },
+    "resolution": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskResolution"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
+      "type": "string"
+    },
+    "waiting_on": {
+      "enum": [
+        "human",
+        "agent"
+      ],
+      "type": "string"
+    },
+    "waiting_on_person": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "link",
+    "kind",
+    "state",
+    "revision",
+    "author",
+    "question",
+    "options",
+    "multiple",
+    "opened",
+    "answered",
+    "answer",
+    "resolution",
+    "approval"
+  ],
+  "type": "object"
+}
