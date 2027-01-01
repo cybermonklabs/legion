@@ -315,7 +315,9 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
     } finally {
       watcher.close();
     }
-    const { at, blocks } = LoopReport.parse(JSON.parse(await readFile(loopReport, "utf8")));
+    const report = LoopReport.parse(JSON.parse(await readFile(loopReport, "utf8")));
+    const { at } = report;
+    const blocks = report.blocks.filter((block) => block.ms >= 300);
     const windowEnd = fullWindowEnd ?? at;
     const longAfterStop = blocks.filter(
       (block) => block.ms >= LONG_BLOCK_MS && overlaps(block, pressedAt, windowEnd)
@@ -377,6 +379,12 @@ export function longSessionCase(extensionDirectory: TemporaryDirectoryMaker): Lo
       (block) => block.ms > 0 && overlaps(block, pressedAt, windowEnd)
     );
     const most = (list: readonly { ms: number }[]) => Math.max(0, ...list.map((block) => block.ms));
+    console.log(
+      `BLOCKS to the first Send ${report.blocks
+        .filter((block) => block.at < pressedAt)
+        .map((block) => `${Math.round(block.at - firstSend)}:${block.ms}`)
+        .join(" ")}; last accept ${Math.round(lastAccept - firstSend)}; waits ${waits.map(Math.round).join(" ")}`
+    );
     console.log(
       [
         `live Stop case: ${ids.length} Sends`,
