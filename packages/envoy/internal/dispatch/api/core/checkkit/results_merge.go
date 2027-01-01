@@ -660,6 +660,7 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 			candidates = append(candidates, landed)
 		}
 	}
+	c.mergesCompared = c.mergesCompared || len(candidates) > 1
 	candidates, err := delivery.WithoutContainedMerges(ctx, c.server.Deps.Store.Pool, at.walked, candidates)
 	if err != nil {
 		apirefusal.WarnUnread(ctx, err, "dispatch: read stored containment of branch merge candidates", "repo", at.walked)

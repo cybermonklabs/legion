@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/BUILD.bazel b/packages/envoy/internal/dispatch/api/issues/BUILD.bazel
+index b367c9abb52c5c29000f488967f6d08f47a9e209..9f656453ac93fc57436f6452c6f2b59b5fb6f432 100644
+--- a/packages/envoy/internal/dispatch/api/issues/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/issues/BUILD.bazel
+@@ -271,7 +271,10 @@ go_library(
+         "subscribers.go",
+         "task_archives.go",
+         "task_dependent_notices.go",
++        "task_launch_binding.go",
++        "task_launch_placement.go",
+         "task_pull_binding.go",
++        "task_reports.go",
+         "task_review_comparison.go",
+         "task_text.go",
+         "text_scopes.go",

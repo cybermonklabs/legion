@@ -505,7 +505,7 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 		return nil, err
 	}
 	reader.Learn(ctx, checks)
-	reader.HeadCI, err = checkkit.Of(s.Server).DeriveCIResults(ctx, reader, issueKey, checks, nil)
+	err = reader.PrepareAnswers(ctx, issueKey, checks, nil)
 	if refused := connwait.EndedOnRefusal(ctx); refused != nil {
 		return nil, refused
 	}

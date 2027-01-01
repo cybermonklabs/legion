@@ -102,6 +102,7 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
+	ctx = store.WithTurnClock(ctx)
 	for {
 		var busy time.Duration
 		answer, refusal := a.tryApprovedRow(ctx, request, admitted, final, &busy)

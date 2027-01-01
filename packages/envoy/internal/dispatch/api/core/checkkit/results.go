@@ -205,14 +205,13 @@ func (s *Server) DiscoverIssueChecks(
 		if finishLearning != nil {
 			finishLearning()
 		}
-		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
+		err := reader.PrepareAnswers(ctx, issueKey, checks, gate)
 		if refused := connwait.EndedOnRefusal(ctx); refused != nil {
 			return IssueCheckResults{}, nil, refused
 		}
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
-		reader.HeadCI = headCI
 		for index := range checks {
 			compared[index], err = reader.Answer(ctx, &checks[index])
 			if refused := connwait.EndedOnRefusal(ctx); refused != nil {
