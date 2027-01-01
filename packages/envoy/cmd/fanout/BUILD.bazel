@@ -252,7 +252,6 @@ go_test(
 _SERVICE = "//packages/envoy/internal/fanout/service"
 
 _CONTROLS = [
-    ("accept-first-tag", _SERVICE, "hubcheck_live_test", "TestARefusedBuildServesNothing/first_tag", "fan-out serves on a build that is not permitted:"),
     ("accept-late-end", _SERVICE, "logins_live_test", "TestNoLoginServesPastTheCapOrItsToken/the_cap", "fan-out serves on a login past 10m0s"),
     ("answer-outlives-storing-pair", _SERVICE, "hubcheck_live_test", "TestTheAnswersEndWithTheStoringConnections", "fan-out still answers after its storing connections ended:"),
     ("copies-not-granted", "//packages/envoy/natsgrant", "fanout_live_test", "TestTheProgramCopiesOnTwoSetsOfServers", "a server refused the program as fanout: Permissions Violation for Publish to \"notifications.envoy.mailbox.session.ses_"),

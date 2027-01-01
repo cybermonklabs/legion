@@ -133,7 +133,10 @@ func (n *side) createPrivateProjects(t *testing.T) {
 
 func (n *side) createNativeStores(t *testing.T, age time.Duration) {
 	t.Helper()
-	testnats.CreateStreamOn(t, n.conn, nats.StreamConfig{Name: native.MailboxStream, Subjects: []string{native.SessionMailboxPrefix + ">"}, Storage: nats.MemoryStorage})
+	stores := topology.Declared()
+	mailboxes := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == native.MailboxStream })].Config()
+	mailboxes.Storage, mailboxes.Replicas, mailboxes.MaxBytes = nats.MemoryStorage, 1, -1
+	testnats.CreateStreamOn(t, n.conn, mailboxes)
 	testnats.CreateKeyValueOn(t, n.conn, &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 64, Storage: nats.MemoryStorage})
 	testnats.CreateKeyValueOn(t, n.conn, &nats.KeyValueConfig{Bucket: topology.FanoutLivenessBucket, TTL: age, Storage: nats.MemoryStorage})
 }
@@ -141,6 +144,7 @@ func (n *side) createNativeStores(t *testing.T, age time.Duration) {
 type rig struct {
 	log, mailboxes *side
 	draws          chan float64
+	rule           natsversion.HubRule
 }
 
 func newRig(t *testing.T, sets int) *rig {
@@ -150,7 +154,7 @@ func newRig(t *testing.T, sets int) *rig {
 
 func newRigAging(t *testing.T, sets int, age time.Duration) *rig {
 	t.Helper()
-	r := &rig{log: newSide(t), draws: make(chan float64, 8)}
+	r := &rig{log: newSide(t), draws: make(chan float64, 8), rule: hubRule}
 	r.mailboxes = r.log
 	if sets == 2 {
 		r.mailboxes = newSide(t)
@@ -278,7 +282,7 @@ func (r *rig) start(t *testing.T, token string, changes ...func(*copier)) *progr
 		}
 	})
 	p.Service = service.New(r.values(token), slog.New(slog.NewTextHandler(logs, nil)), p.clock, p.take)
-	p.Hook(service.Hooks{Rule: hubRule, Pace: pace, Draw: func() float64 {
+	p.Hook(service.Hooks{Rule: r.rule, Pace: pace, Draw: func() float64 {
 		select {
 		case share := <-r.draws:
 			return share

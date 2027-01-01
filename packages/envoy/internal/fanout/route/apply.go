@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -196,7 +197,7 @@ func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
 	case !s.borderSet:
 		s.held.NoBorder++
 		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropNoBorder})
-	case m.StoredAt < s.border:
+	case time.Unix(0, m.StoredAt).Before(s.border):
 		s.held.BeforeBorder++
 		verdict.Dropped = append(verdict.Dropped, Drop{Session: id, Reason: DropBeforeBorder})
 	default:

@@ -251,7 +251,7 @@ type Option func(*State)
 // InstructionsFrom sets the border of daemon instructions: route copies a message of a daemon's
 // instruction lane only if the log stored it at or after from. Without it route copies none.
 func InstructionsFrom(from time.Time) Option {
-	return func(s *State) { s.border, s.borderSet = from.UnixNano(), true }
+	return func(s *State) { s.border, s.borderSet = from, true }
 }
 
 // CheckSources turns on the check of a message's stated source against the subject it came on.
@@ -283,7 +283,7 @@ type State struct {
 	owns    func(session string) bool
 	keeps   func(session string) bool
 
-	border       int64
+	border       time.Time
 	borderSet    bool
 	checkSources bool
 

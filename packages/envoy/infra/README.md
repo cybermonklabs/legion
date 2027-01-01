@@ -274,6 +274,8 @@ So it does not run for a hub on AWS.
 Each set has a namespace of its own, with such a ConfigMap of its own.
 An entry in one of them holds back no server and no note of the other set.
 The auth service has to be of this release or a later one, because it gives the operator the rights.
+An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
+While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
 Do not run the command while a writer hold stands.
 
 Run it between 08:00Z and 01:30Z.
@@ -294,6 +296,7 @@ It prints numbers, digests, stored times and names of servers, and never the tex
 | `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
 
 The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
+The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
 
 | The command says of a note | What to do |
 | --- | --- |
