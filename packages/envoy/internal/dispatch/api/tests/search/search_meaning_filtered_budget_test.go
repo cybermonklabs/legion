@@ -104,8 +104,8 @@ func (w *filteredWorld) budgetRun(t *testing.T, plan filteredBudgetPlan) *filter
 			testcleanup.Add(t, run.openGate[name])
 		}
 	}
-	w.served.BeforeMeaningItem = run.beforeItem
-	w.served.MeaningFilteredSeen = run.seen
+	w.served.Hooks.BeforeMeaningItem = run.beforeItem
+	w.served.Hooks.MeaningFilteredSeen = run.seen
 	return run
 }
 
@@ -270,7 +270,7 @@ func (w *filteredWorld) budgetSearch(t *testing.T, kind, project string) filtere
 }
 
 func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction float64) {
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = allowance, w.passRows, w.exact
@@ -282,16 +282,16 @@ func tuneFilteredBudget(w *filteredWorld, allowance time.Duration, fraction floa
 }
 
 func filteredOnConn0(w *filteredWorld) {
-	w.served.MeaningArmsInline = true
+	w.served.Hooks.MeaningArmsInline = true
 }
 
 func filteredBesideFirstHelper(w *filteredWorld) {
-	w.served.MeaningQueueHelpers, w.served.MeaningFirstHelperOffShared, w.served.MeaningArmsAcquire = 1, true, time.Minute
+	w.served.Hooks.MeaningQueueHelpers, w.served.Hooks.MeaningFirstHelperOffShared, w.served.MeaningArmsAcquire = 1, true, time.Minute
 }
 
 func filteredOnOtherHelper(w *filteredWorld) {
-	w.served.MeaningQueueHelpers, w.served.MeaningArmsAcquire = 2, time.Minute
-	w.served.MeaningFirstHelperOffShared, w.served.MeaningConn0OffShared = true, true
+	w.served.Hooks.MeaningQueueHelpers, w.served.MeaningArmsAcquire = 2, time.Minute
+	w.served.Hooks.MeaningFirstHelperOffShared, w.served.Hooks.MeaningConn0OffShared = true, true
 }
 
 func holdFilteredBudgetLock(t *testing.T, w *filteredWorld) {
