@@ -894,7 +894,7 @@
 ["TestTheRefresherCountsUnderItsOwnKind"]	120
 ["TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt"]	120
 ["TestTheRemovalOfAnIssuesWorkspaceRemovesEachTasksWorkingCopy"]	120
-["TestTheReparentSeedNamesR1sPathOnlyWhereTheParentOpensIt"]	120
+["TestTheReparentSeedTellsTheRootItStaysItsOwnTreeWithNoDispatchRead"]	120
 ["TestTheRepositoryCacheReachesTheSandboxRuntime"]	120
 ["TestTheResumesPassIsAFactOfItsOwnAppliedOnce"]	120
 ["TestTheReviveOfAnArchitectRunningWhenItsChildWasMovedBackToTodoResetsNothing"]	120
