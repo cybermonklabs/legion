@@ -76,7 +76,8 @@ func (r relistRig) unarmed(what string) {
 // TestADroppedListingsIssueIsListedAgainFiveMinutesAfterEachDropAndNoSooner: admission drops LEGION-7's retained
 // listing. The issue reconcile reads LEGION-7 again five minutes later, not before, and the timer is gone. The listing
 // that read queues fails six more owed passes, 12 s, and is dropped again: the next read comes five minutes after that
-// drop. A listing that keeps failing is read once per five minutes, with one line per read (INFRA-9179).
+// drop. A listing that keeps failing gets one read per drop, five minutes after that drop where no read is pending,
+// with one line per read (INFRA-9179).
 func TestADroppedListingsIssueIsListedAgainFiveMinutesAfterEachDropAndNoSooner(t *testing.T) {
 	t.Parallel()
 	r := newRelistRig(t)
