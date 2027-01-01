@@ -366,9 +366,6 @@ func checkRouteMixSeed(m routeMix, ls *loopSeed) error {
 			if ls != nil && pollsSourceOf(name) != nil {
 				return fmt.Errorf("route mix %s: %s uses {%s}, which polls-seed.json fills and cannot be used with -loop-seed", m.Source, rt.Name, name)
 			}
-			if ls != nil && name == laterPageHole {
-				return fmt.Errorf("route mix %s: %s uses {%s}, which the issues of seed.json fill and cannot be used with -loop-seed", m.Source, rt.Name, name)
-			}
 			need, drawn := loopPlaceholders[name]
 			if !drawn {
 				continue
@@ -443,9 +440,13 @@ func checkRouteMixPolls(m routeMix, ps *pollsSeed) error {
 	return nil
 }
 
+const firstPageOffset = "0"
+
+func (r route) readsLaterPages() bool { return slices.Contains(r.holes, laterPageHole) }
+
 func (r route) laterPage(is seedIssue, rng *rand.Rand) (seedIssue, string) {
 	if len(r.laterPages) == 0 {
-		return is, ""
+		return is, firstPageOffset
 	}
 	page := r.laterPages[0]
 	if rng != nil {
@@ -567,6 +568,8 @@ func (r route) renderLoop(ls *loopSeed, at int, rng *rand.Rand, eventHead string
 			b.WriteString(status)
 		case eventHeadHole:
 			b.WriteString(eventHead)
+		case laterPageHole:
+			b.WriteString(firstPageOffset)
 		default:
 			r.writeIssueList(&b, r.holes[i])
 		}

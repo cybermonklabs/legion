@@ -120,17 +120,16 @@ const laterPageReaders = 8
 func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue) error {
 	for i := range m.Routes {
 		rt := &m.Routes[i]
-		if !slices.Contains(rt.holes, laterPageHole) {
+		if !rt.readsLaterPages() {
 			continue
 		}
+		rt.laterPages = nil
 		pages := make([][]laterPage, len(issues))
 		g, gctx := errgroup.WithContext(ctx)
 		g.SetLimit(laterPageReaders)
 		for n, is := range issues {
 			g.Go(func() error {
-				first := *rt
-				first.laterPages = []laterPage{{issue: is}}
-				path := first.render(is, is.Project, nil, "")
+				path := rt.render(is, is.Project, nil, "")
 				res := a.callRetry(gctx, http.MethodGet, path, who{}, nil)
 				if res.err != nil || res.status != http.StatusOK {
 					return fmt.Errorf("GET %s: %w", path, &listRefusal{res})
@@ -148,9 +147,7 @@ func (m routeMix) readLaterPages(ctx context.Context, a *api, issues []seedIssue
 		if err := g.Wait(); err != nil {
 			return fmt.Errorf("route mix %s: count the pages of %s: %w", m.Source, rt.Name, err)
 		}
-		if rt.laterPages = slices.Concat(pages...); len(rt.laterPages) == 0 {
-			return fmt.Errorf("route mix %s: %s reads a page after the first, and none of the seed's %d issues has one", m.Source, rt.Name, len(issues))
-		}
+		rt.laterPages = slices.Concat(pages...)
 	}
 	return nil
 }
@@ -160,11 +157,35 @@ func (st *step) readLaterPages(ctx context.Context, a *api) error {
 		if p.requests <= 0 {
 			continue
 		}
-		if err := p.routes.readLaterPages(ctx, a, p.sf.Issues); err != nil {
-			return err
+		if p.loop == nil {
+			if err := p.routes.readLaterPages(ctx, a, p.sf.Issues[:p.active]); err != nil {
+				return err
+			}
+		}
+		for _, rt := range p.routes.Routes {
+			if rt.readsLaterPages() {
+				st.lg.Printf("population %s: %s has %d later pages to draw from; with none, it reads the first page", p.name, rt.Name, len(rt.laterPages))
+			}
 		}
 	}
 	return nil
+}
+
+func (s requestsSummary) countLaterPages(populations ...*population) {
+	for _, p := range populations {
+		for _, rt := range p.routes.Routes {
+			rs, sent := s.Routes[rt.Name]
+			if !sent || !rt.readsLaterPages() {
+				continue
+			}
+			pages := len(rt.laterPages)
+			if rs.LaterPages != nil {
+				pages += *rs.LaterPages
+			}
+			rs.LaterPages = &pages
+			s.Routes[rt.Name] = rs
+		}
+	}
 }
 
 type documentText struct {

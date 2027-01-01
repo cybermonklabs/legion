@@ -919,6 +919,7 @@ go_test(
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/relaywire",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",

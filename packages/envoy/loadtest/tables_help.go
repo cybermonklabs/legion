@@ -955,8 +955,12 @@ There is one row per route and one column per step.
       generator and not Dispatch. When some answers carried a refusal code, the codes and their
       counts follow, as (10/100; OVERLOADED 8, REQUEST_TIMEOUT 2). "-" when the step's summary has
       no such route: it is not in the mix, or no request of it was drawn in the window. "- (0/0)"
-      when requests of it were drawn and each was dropped at the in-flight cap.
-      [ms, then count; requests.routes.<route>.latency_ms, .failures, .count, .tolerated, .refusals]
+      when requests of it were drawn and each was dropped at the in-flight cap. For a row with
+      {later_page}, "later pages <n>" follows: the pages after the first that the step's issues had
+      before the load, from which each request drew one. At 0 the row read first pages, so compare
+      it with no row that read later ones.
+      [ms, then count; requests.routes.<route>.latency_ms, .failures, .count, .tolerated, .refusals,
+      .later_pages]
 
 Recovery
 

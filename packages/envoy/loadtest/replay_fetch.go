@@ -259,6 +259,9 @@ func (f *replayFetcher) fetchLog(ctx context.Context, key string, number int, un
 			break
 		}
 		last := lg.Events[len(lg.Events)-1]
+		if last.Seq <= after {
+			return lg, fmt.Errorf("%s: its last event is %d, and the page starts after %d", filepath.Join(bundleRawDir, rel), last.Seq, after)
+		}
 		if last.CreatedAt.After(until.Add(replayPageSlack)) {
 			break
 		}
@@ -286,6 +289,14 @@ type listedVersion struct {
 
 func artifactsFile(key string) string { return filepath.Join("artifacts", key+".json") }
 
+func versionsDir(id string) (string, error) {
+	dir := filepath.Join("versions", id)
+	if filepath.Dir(dir) != "versions" || filepath.Base(dir) != id {
+		return "", fmt.Errorf("artifact id %q is no name for a directory", id)
+	}
+	return dir, nil
+}
+
 func (f *replayFetcher) artifacts(ctx context.Context, key string) ([]listedArtifact, error) {
 	return fetchList[listedArtifact](ctx, f, artifactsFile(key), "/api/v2/issues/{key}/artifacts", "/api/v2/issues/"+url.PathEscape(key)+"/artifacts?")
 }
@@ -300,7 +311,11 @@ func (f *replayFetcher) artifactsAt(ctx context.Context, key string, at time.Tim
 		if !la.CreatedAt.Before(at) {
 			continue
 		}
-		la.Versions, err = fetchList[listedVersion](ctx, f, filepath.Join("versions", la.ID, "list.json"), "/api/v2/artifacts/{id}/versions",
+		dir, err := versionsDir(la.ID)
+		if err != nil {
+			return nil, err
+		}
+		la.Versions, err = fetchList[listedVersion](ctx, f, filepath.Join(dir, "list.json"), "/api/v2/artifacts/{id}/versions",
 			"/api/v2/artifacts/"+url.PathEscape(la.ID)+"/versions?")
 		var se *httpStatusError
 		if errors.As(err, &se) && (se.status == http.StatusNotFound || se.status == http.StatusGone) {
@@ -326,7 +341,11 @@ func versionAt(versions []listedVersion, at time.Time) (listedVersion, bool) {
 }
 
 func (f *replayFetcher) docText(ctx context.Context, id string, n int) ([]byte, bool, error) {
-	dir := filepath.Join(f.raw, "versions", id)
+	dir, err := versionsDir(id)
+	if err != nil {
+		return nil, false, err
+	}
+	dir = filepath.Join(f.raw, dir)
 	okPath := filepath.Join(dir, strconv.Itoa(n)+".document.json")
 	badPath := filepath.Join(dir, strconv.Itoa(n)+".unreadable")
 	body, err := os.ReadFile(okPath)

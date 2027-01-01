@@ -615,6 +615,7 @@ type routeSummary struct {
 	Refusals           map[string]int          `json:"refusals,omitempty"`
 	Cursor             *cursorSummary          `json:"cursor,omitempty"`
 	Whole              *wholeSummary           `json:"whole,omitempty"`
+	LaterPages         *int                    `json:"later_pages,omitempty"`
 	Values             map[string]routeSummary `json:"values,omitempty"`
 }
 
@@ -1786,7 +1787,7 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
 		},
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durS),
+		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1932,11 +1933,13 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			join.windows = windows
 		}
 		events, _ := join.join()
+		requests := summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS)
+		requests.countLaterPages(p)
 		out = append(out, populationSummary{
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, st.populationRequestTarget(p), durS),
+			Requests: requests,
 		})
 	}
 	return out
@@ -1985,6 +1988,12 @@ func errStreamConsumers(s sessionsSummary) error {
 	}
 	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
 		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
+}
+
+func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {
+	out := summarizeRequests(reqs, dropped, st.routeSchedules(), st.requestTarget(), durationS)
+	out.countLaterPages(st.pops...)
+	return out
 }
 
 func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
