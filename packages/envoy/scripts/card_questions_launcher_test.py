@@ -2,6 +2,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -308,6 +309,61 @@ class SuppliedBinaryTest(unittest.TestCase):
         self.assertEqual(asked, ["/api/v2/going-requests"], launched.output)
         self.assertIsNone(launched.probed, launched.output)
         self.assertIsNone(launched.served, launched.output)
+
+
+API_STAND_IN = """\
+import json
+import sys
+
+path = sys.argv[1]
+if path.startswith("/api/v1/search/results"):
+    hits = [] if "keywords_only=true" in path else [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1"}]
+    answer = {"results": hits}
+elif path == "/api/v1/issues/DEMO-1":
+    answer = {"key": "DEMO-1", "project": "DEMO", "children": [{"key": "OPS-2", "title": "A child in another project"}]}
+elif path == "/api/v1/projects":
+    answer = [{"key": "DEMO", "name": "Demo"}, {"key": "OPS", "name": "Ops"}]
+else:
+    sys.exit("no answer for " + path)
+print(json.dumps(answer))
+"""
+
+
+class CorpusReadTest(unittest.TestCase):
+    def test_a_child_in_another_project_brings_its_project_into_the_corpus(self):
+        with tempfile.TemporaryDirectory() as work:
+            work = Path(work)
+            (work / "api.py").write_text(API_STAND_IN, encoding="utf-8")
+            (work / "questions.tsv").write_text(
+                "kind\tproject\twords\twhere\nwhat-is\tDEMO\twhat is the board\tdispatch://DEMO-1\n", encoding="utf-8"
+            )
+            done = subprocess.run(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("card_questions.py")),
+                    "read",
+                    "--questions",
+                    str(work / "questions.tsv"),
+                    "--meaning-query",
+                    "the board",
+                    "--meaning-hit",
+                    "/issues/DEMO-1",
+                    "--reads",
+                    "1",
+                    "--out",
+                    str(work / "corpus"),
+                ],
+                env={**os.environ, "CARD_QUESTIONS_API": shlex.join([sys.executable, str(work / "api.py")])},
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            items = [json.loads(line) for line in (work / "corpus" / "items.jsonl").read_text().splitlines()]
+            projects = sorted(item["id"] for item in items if item["kind"] == "project")
+            self.assertEqual(projects, ["DEMO", "OPS"], "the load writes OPS-2 into project OPS, so the corpus needs its row")
+
 
 
 if __name__ == "__main__":
