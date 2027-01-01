@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock"
@@ -266,12 +265,9 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 		})
 	}
 
-	release := make(chan struct{})
-	unhold := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(unhold)
 	pull := pullSession(t, consumers, session)
 	awaitRequests("a pull request to wait on the consumer", func(waiting int) bool { return waiting > 0 })
-	deletes.HoldNext(release)
+	deletes.Arm(1)
 	giveUpUpdate(t, fake, func() { awaitSent(t, deletes, 1, "the delete of a consumer that a pull request waits on") }, restart)
 	pull.Stop()
 	awaitRequests("the stopped pull to leave no request", func(waiting int) bool { return waiting == 0 })
@@ -279,11 +275,9 @@ func TestARestartWhoseConsumerAnEarlierDeleteRemovesMakesItAgain(t *testing.T) {
 	giveUpUpdate(t, fake, func() { awaitSent(t, updates, 1, "the first update") }, restart)
 
 	land := sync.OnceFunc(func() {
-		unhold()
-		testwait.Until(t, "the held delete to land", func() (string, bool) {
-			_, err := owner.JS().ConsumerInfo(Stream, name)
-			return fmt.Sprint(err), errors.Is(err, nats.ErrConsumerNotFound)
-		})
+		if err := owner.JS().DeleteConsumer(Stream, name); err != nil {
+			t.Errorf("land the unanswered delete under the restart: %v", err)
+		}
 	})
 	consumers.SetRequeueFault(func() bool {
 		land()

@@ -91,6 +91,7 @@ go_library(
         "nohooks_rooms.go",
         "nohooks_task_progress.go",
         "nohooks_transaction.go",
+        "own_places.go",
         "page_update_check.go",
         "parked_appender.go",
         "parked_resync.go",
@@ -103,6 +104,7 @@ go_library(
         "read_cache.go",
         "rebuild.go",
         "rebuild_source.go",
+        "rebuild_waiting.go",
         "reference_excerpts.go",
         "refs_forms.go",
         "refs_one_source_seed.go",
@@ -151,6 +153,7 @@ go_library(
         "socket_caller.go",
         "socket_end.go",
         "stored_head.go",
+        "stored_places.go",
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",
@@ -250,6 +253,13 @@ _DECODE_CAP_REBUILDS = [
 _DECODE_CAP_CHECK = ["TestTheDecodeCapCheckDecodesOnlyADocumentWhoseItemsPassTheCap"]
 
 # keep
+_UNLOADABLE_HISTORIES = [
+    "TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge",
+    "TestAnUndecodableHistoryLoadsAsDocumentUnloadable",
+    "TestRebuildDocumentRestoresDocumentThatCannotLoad",
+]
+
+# keep
 _PLACEMENT_REBUILD = ["TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor"]
 
 # keep
@@ -296,7 +306,6 @@ _REBUILD_ONCE = [
     "TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt",
     "TestAPageThatHoldsBothHistoriesIsClosed",
     "TestARebuildClosesThePageThatAnotherProcessHoldsOpen",
-    "TestARebuildFromGivenTextLogsTheUpdatesThatWaited",
     "TestARebuildFromStoredUpdatesHoldingNewerContentIsRefused",
     "TestARebuildFromStoredUpdatesIsSavedAsAVersionByItself",
     "TestARebuildGoesOnWhereItsProcessGivesTheDocumentUpWhileItReads",
@@ -504,6 +513,7 @@ go_test(
         "compaction_queue_test.go",
         "compaction_rig_test.go",
         "compaction_shutdown_test.go",
+        "compaction_snapshot_test.go",
         "compaction_sweep_hooks_test.go",
         "compaction_sweep_test.go",
         "compaction_test.go",
@@ -664,7 +674,13 @@ go_test(
         "nil_origin_credit_test.go",
         "node_version_source_test.go",
         "observer_test.go",
+        "one_place_equal_cells_test.go",
+        "one_place_generated_test.go",
+        "one_place_harness_test.go",
+        "one_place_stored_hooks_test.go",
+        "one_place_stored_test.go",
         "one_place_test.go",
+        "one_place_writes_test.go",
         "open_repair_hooks_test.go",
         "outlived_fork_test.go",
         "own_text_link_whole_find_test.go",
@@ -785,6 +801,7 @@ go_test(
         "room_change_hooks_test.go",
         "room_change_test.go",
         "room_commit_failure_test.go",
+        "room_commit_order_hooks_test.go",
         "room_commit_window_test.go",
         "room_door_hooks_test.go",
         "room_door_test.go",
@@ -809,6 +826,7 @@ go_test(
         "room_load_bench_test.go",
         "room_load_diagnostic_test.go",
         "room_lock_wait_test.go",
+        "room_lock_watch_hooks_test.go",
         "room_memory_hooks_test.go",
         "room_memory_test.go",
         "room_metrics_hooks_test.go",
@@ -959,6 +977,7 @@ go_test(
         "typed_block_delete_test.go",
         "typed_block_insert_test.go",
         "unobserved_commit_test.go",
+        "upgrade_write_bound_test.go",
         "upload_after_compaction_test.go",
         "upload_alike_test.go",
         "upload_anchors_test.go",
@@ -972,6 +991,7 @@ go_test(
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
         "upload_render_once_test.go",
+        "upload_typed_text_test.go",
         "uploaded_document_version_test.go",
         "version_index_bench_test.go",
         "version_line_feeds_test.go",
@@ -989,7 +1009,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_HISTORIES + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS + _REBUILD_ONCE + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1181,6 +1201,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_DECODE_CAP_CHECK),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_unloadable_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_UNLOADABLE_HISTORIES),
         "-test.v",
     ],
     deadline = 60,
