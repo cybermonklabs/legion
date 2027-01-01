@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -85,9 +84,6 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	if !taskSynchronize || issue.ClosedOnChecksAt == nil || (issue.Parent == nil) != claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return nil, nil
-	}
-	if record.OnNextChange(*issue) && issue.Phase != phase.Done {
 		return nil, nil
 	}
 	carry := place.Carry
