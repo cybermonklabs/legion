@@ -56,6 +56,11 @@
   height: var(--foot-clearance);
 }
 
+/* Control only (scratch): every button in a card or drawer row moves 1 px while a held line shows. */
+:is([data-ask-card], [data-inbox-row]):has([data-held-press]) :is(button, [role="button"]) {
+  translate: 0 1px;
+}
+
 :root {
   font-family: var(--font-sans);
   color: var(--color-root-ink);
