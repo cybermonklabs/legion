@@ -201,6 +201,9 @@ type stagingRead struct {
 	// service tested. A record that holds none, not even an empty list, did not read them, so an
 	// empty list is kept when the record is written.
 	MainRuns []buildMainRead `json:"main_runs,omitzero" strict:"optional"`
+	// TestedAt is Dispatch's time at which the bot stored a passed or lands verdict
+	// (merge_bot_stagings.tested_at), or nil where it stored none.
+	TestedAt *time.Time `json:"tested_at,omitempty"`
 }
 
 type stagingPushRead struct {

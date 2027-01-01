@@ -637,6 +637,68 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 	}
 }
 
+// TestStagingWindowJudgesAPassAtItsTestedAt: the bot stores a passed or lands verdict at tested_at,
+// and the staging ends later (ended_at), so the window compares such a verdict with the checks as
+// they stood at tested_at; a passing staging whose recording has no tested_at is UNKNOWN. Other
+// verdicts keep ended_at. S1 passed at 01:40 on run 9001, whose ci ran from 01:01:07 to 01:35; S2
+// ended at 02:50 on run 9003, whose ci ran from 02:10:07 to 02:40 and failed.
+func TestStagingWindowJudgesAPassAtItsTestedAt(t *testing.T) {
+	t.Parallel()
+	// staging sets the fields of staging id's journal row; a nil value deletes the field.
+	staging := func(id string, fields map[string]any) func(record map[string]any) {
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, id)
+			for k, v := range fields {
+				if v == nil {
+					delete(s, k)
+				} else {
+					s[k] = v
+				}
+			}
+		}
+	}
+	// ci sets the start and end of the ci check run of run id.
+	ci := func(id int64, started, completed string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			check := checks[id]["check_runs"].([]any)[0].(map[string]any)
+			check["started_at"], check["completed_at"] = started, completed
+		}
+	}
+	endedLater := staging(windowS1, map[string]any{"ended_at": "2026-12-20T01:55:00Z"})
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"a re-run that failed after the pass was stored", endedLater, func(checks map[int64]map[string]any) {
+			appendRun(checks[9001], windowCheckRun(80001, "ci", windowSHA, 15368, 9001, "completed", "failure", "2026-12-20T01:45:00Z", "2026-12-20T01:50:00Z"))
+		}, 0, "verdicts: passed 1, splits 1"},
+		{"a listed check that ended after the pass was stored", endedLater, ci(9001, "2026-12-20T01:01:07Z", "2026-12-20T01:45:00Z"), 1,
+			"the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+				"listed check ci had not ended by 2026-12-20T01:40:00Z at staging commit " + windowSHA},
+		{"a pass whose recording has no tested_at", staging(windowS1, map[string]any{"tested_at": nil}), nil, 3,
+			"the verdict of staging " + windowS1 + " is unread at run 9001's commit: staging " + windowS1 + " passed but its recording has no tested_at"},
+		{"a lands whose failure ended after it was stored", staging(windowS2, map[string]any{"verdict": "lands", "tested_at": "2026-12-20T02:45:00Z"}),
+			ci(9003, "2026-12-20T02:10:07Z", "2026-12-20T02:47:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict lands, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:45:00Z"},
+		{"a lands whose recording has no tested_at", staging(windowS2, map[string]any{"verdict": "lands"}), nil, 3,
+			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: staging " + windowS2 + " lands but its recording has no tested_at"},
+		{"a split keeps its ended_at", staging(windowS2, map[string]any{"tested_at": "2026-12-20T02:45:00Z"}),
+			ci(9003, "2026-12-20T02:10:07Z", "2026-12-20T02:47:00Z"), 0, "verdicts: passed 1, splits 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // windowRunMap is the run id's entry of a window record read as JSON: the run, its jobs and its
 // checks.
 func windowRunMap(t *testing.T, record map[string]any, id float64) map[string]any {
@@ -722,8 +784,15 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		status["created_at"] = at
 		return status
 	}
+	// verdict gives S2 verdict v; the bot stores lands at the verdict's time, tested_at.
 	verdict := func(v string) func(record map[string]any) {
-		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, windowS2)
+			s["verdict"] = v
+			if v == "lands" {
+				s["tested_at"] = s["ended_at"]
+			}
+		}
 	}
 	for _, tc := range []struct {
 		name   string
