@@ -892,7 +892,6 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_staging_pushes":       {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_bot_stagings":             {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_bot_target_report_chunks": {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
-	"merge_bot_tell_attempts":        {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_window_code_owners":       {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_window_merge_groups":      {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"merge_window_repositories":      {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
