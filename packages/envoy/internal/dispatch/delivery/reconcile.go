@@ -195,6 +195,7 @@ func (r *Reconcile) leasedPass(ctx context.Context, leases duty.Leases, due time
 }
 
 func (r *Reconcile) runOnce(ctx context.Context) {
+	ctx = store.WithBackgroundPass(ctx)
 	if !r.HasApp() {
 		r.passWithoutApp(ctx, r.clock.Now())
 		return
@@ -213,7 +214,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	r.runCIRepair(caller)
 	r.retireJobConsumer(ctx)
 	r.pruneReceipts(ctx, now)
-	coverageCtx, cancelCoverage := context.WithTimeout(ctx, time.Minute)
+	coverageCtx, cancelCoverage := context.WithTimeout(githubrate.WithCaller(ctx, AppCoverageCaller), time.Minute)
 	r.appCoverage.Check(coverageCtx, now, r.pool, r.github, r.logger(), "dispatch delivery")
 	cancelCoverage()
 	r.pruneChangeLog(ctx)

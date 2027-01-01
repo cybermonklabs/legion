@@ -70,6 +70,7 @@ The probe makes the first of these trades once it has connected its first sessio
 The probe dials the hub for this session only while the broker names the path `native`, since the hub stores the path of a session at its first login for good.
 It then connects as the session, on a connection of its own to one server at a time of `NATIVE_NATS_URLS`, or of `NATS_URLS` where that is empty, through the same proxy and with the same rule on other machines as above.
 Where one server of that list is written with `tls` or `wss`, it asks each of them for TLS, as `bus.Dial` does.
+It dials no address that only a server names, so a server on another machine is dialled only where the list names it.
 A new token brings the session's new rights, and other rights bring a new connection.
 A connection that runs goes on when a token request fails, and the probe writes no line of that.
 The same is true when the broker names the path `native` with the problem `another_list`: the token brings another list of projects than the login that runs, and the hub admits it once the last login with the older list is over (`infra/docs/nats-hub.md`, "One list of projects").
@@ -127,7 +128,8 @@ A probe with a session on the native path serves three more, with no `path`:
 
 A fleet reading adds each of the two counters.
 
-`testdata/served-series.txt` lists each series' `# TYPE` line, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less these three.
+`testdata/served-series.txt` lists each series' `# TYPE` line and the name and labels of each sample that carries labels, which `TestTheProbeServesEverySeriesOfItsList` holds equal to what a probe with that session serves from its start and writes with `-update`; it also holds a probe without the session, with a bearer file and with broker credentials, to the same list less the series of these three.
+The alert rules' check (`packages/envoy/alerts/check`) reads each label matcher of `packages/envoy/alerts/delivery.rules.yaml` against the file.
 
 ## Standard output
 
@@ -200,12 +202,12 @@ envoy-probe role-send: sending publish.6a5e0007d684146c0b8148abbd12f177 as sessi
 
 `refused` with `forbidden_caller` means that the role service did not take the rights that the session stated, which is a fault of the setup and not of the message: bring this program, the auth service and the role service to releases that know the same members of `authority`.
 
-**A repeat with the same `--id` is the same message.** The stream drops the second copy, and the answer names the event id of the first.
+**A repeat with the same `--id` and the same text is the same message.** The stream drops the second copy, and the answer names the event id of the first.
 So after exit 4, or after `unavailable`, send it again with the printed id: the role gets the message once.
 That holds for 72 hours after the first send, after which the stream no longer knows the id.
 A message that was kept for the role's next holder is an exception: once it has been handed over or has expired, a repeat to a role with no live holder is kept as a new message with an event id of its own.
 If another session took the role in between, that session gets the message too, with an event id of its own, unless it is the sender itself.
-An id that another session's message holds is refused with `key_taken`.
+An id that another session's message holds, or this session's with another text, is refused with `key_taken`.
 
 ## The observation build
 

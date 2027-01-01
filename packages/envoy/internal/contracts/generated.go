@@ -542,6 +542,7 @@ var DispatchEventTypes = []string{
 	"issue.pull_request_attribution_changed",
 	"issue.pull_request_closed",
 	"issue.released",
+	"issue.role_failed",
 	"issue.role_holders_changed",
 	"issue.stopped",
 	"issue.updated",
@@ -914,6 +915,21 @@ const LiveSocketBuildRetiredClose = 4002
 const DashboardEntryChunkPattern = "^\\/assets\\/index-[^/]+\\.js$"
 const DispatchWebBuildHeader = "Dispatch-Web-Build"
 const LiveSocketWebBuildParam = "web_build"
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = "Dispatch-Web-Browser"
+const DispatchWebTabHeader = "Dispatch-Web-Tab"
+const DispatchWebReadHeader = "Dispatch-Web-Read"
+const SocketWebBrowserParam = "web_browser"
+const SocketWebTabParam = "web_tab"
+
+var DispatchWebReads = []string{"initial", "interactive", "background", "write"}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:

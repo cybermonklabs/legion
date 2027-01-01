@@ -26,8 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"lists the IDs of undelivered tasks that merge separately, or else the merged pull requests (owner/repo#N) with no " +
 			"recorded merge commit into the default branch, or nothing when nothing merged and no check can deliver document-only " +
 			"work. After those it lists each merged pull request (owner/repo#N) whose merge the close needs and that still waits for a read of its " +
-			"repository's default branch, as POST describes; this read reads no branch. A check blocker lists check block IDs, and the generated production check's task key where that check holds " +
-			"the close. " + closeVerificationDescription +
+			"repository's default branch, as POST describes; this read reads no branch. A check blocker lists Verification check block IDs. " +
+			"Its checks list names each outstanding check with its delivered merge and pull request when known. " + closeVerificationDescription +
 			"Dispatch computes the standing check verdicts and checks their inputs in the snapshot used for the other close facts. " +
 			"Repeated changes give 503 ISSUE_CHECKS_CHANGED. Disposition is " +
 			"verified, cancelled or ordinary for a closed issue, as its newest issue.closed marks it (ordinary where it marks none), and null for an open one. " +

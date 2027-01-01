@@ -29,7 +29,7 @@ func TestTheIdlePassLeavesAQuietAgentAndItsSiblingRunningUntilTheBacklogMove(t *
 		t.Fatalf("mint the sibling's locator: %v", err)
 	}
 	stored := supervise.Claim{Token: sibling, Project: "legion", Tree: rig.issue.Tree, Issue: rig.issue.Key,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
+		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, Locator: &locator, Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 		PluginContract: api.DaemonAPIVersion()}
 	if _, err := rig.st.PutClaim(ctx, stored); err != nil {

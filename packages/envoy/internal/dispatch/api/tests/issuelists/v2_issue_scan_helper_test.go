@@ -41,6 +41,7 @@ type issueScanRecord struct {
 	Part      issueScanPart
 	CTE       string
 	Index     string
+	IndexCond string
 	Node      explaintest.Node
 	RowsRead  float64
 }
@@ -334,6 +335,7 @@ func collectIssueScans(t *testing.T, planKind string, stmtNum int, sqlText strin
 			Part:      part,
 			CTE:       cte,
 			Index:     index,
+			IndexCond: indexCond,
 			Node:      node,
 			RowsRead:  rowsRead,
 		})

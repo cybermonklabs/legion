@@ -1,0 +1,16 @@
+# nats-cut-right-renewal-ends-the-login: the renewal of a login leaves an ended right of the login's credential, so each of its sessions is cut while the login goes on.
+# package: ./cmd/cipherd/
+# must fail: TestARevokedRightIsCutWithinTenSeconds/a-renewal
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -935,6 +935,10 @@
+ 			where signature = $1`, signature, refreshGrace.Seconds()); err != nil {
+ 			return fmt.Errorf("rotate refresh token: %w", err)
+ 		}
++		if _, err := s.db(ctx).Exec(ctx, `insert into ended_rights (kind, record, cause)
++			select 'credential', credential_id::text, 'credential_revoked' from oauth_refresh_tokens where signature = $1`, signature); err != nil {
++			return err
++		}
+ 		return s.EndAccessTokens(ctx, requestID)
+ 	})
+ }

@@ -22,6 +22,8 @@ func TestNoDifferenceOfAPodButItsRepositoryOpensARoundWhileNoRoleWaits(t *testin
 		t.Run(string(declared.Kind), func(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+			// A running subagent holds the pod, so a round that opens stays open through the sweeps.
+			rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 			rig.driftsBy(driftOf(declared.Kind))
 			rig.sweepsWithNoOtherWait(5)
 			if opens {
@@ -57,7 +59,7 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 				rig.drifts(podUpdateDrift)
 				rig.tick()
 				for _, role := range roles {
-					rig.awaitAsked(role, podUpdateRound)
+					rig.awaitInRound(role, podUpdateRound)
 				}
 				next = rig.restart()
 			} else {
@@ -70,19 +72,22 @@ func TestARoundAnEarlierReleaseLeftOpenRunsToItsEndWhileNoRoleWaits(t *testing.T
 			}
 			next.drifts(podUpdateDrift)
 			next.podAwaited = false
+			for _, role := range roles {
+				next.reportsBackgroundWork(role, "subagent")
+			}
 			next.tick()
 			for _, role := range roles {
-				if c := next.awaitAsked(role, podUpdateRound); c.UpdateRound != podUpdateRound {
+				if c := next.awaitInRound(role, podUpdateRound); c.UpdateRound != podUpdateRound {
 					t.Fatalf("the %s after the upgrade is in round %q, want the open round %s", role, c.UpdateRound, podUpdateRound)
 				}
 			}
 			if calls := next.replacements(); len(calls) != 0 {
-				t.Fatalf("the pod was replaced %d times while nobody had answered", len(calls))
+				t.Fatalf("the pod was replaced %d times while both roles' subagents ran", len(calls))
 			}
 			for _, role := range roles {
 				next.signal(role, "a1b2c3d")
 			}
-			next.awaitReplacement(1, "once both roles have answered the round that the earlier release left open")
+			next.awaitReplacement(1, "once both roles reported that nothing runs in the round that the earlier release left open")
 		})
 	}
 }

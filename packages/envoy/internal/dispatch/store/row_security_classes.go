@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 )
 
 // RowSecurityClass says whose rows a relation of schema public holds, and so which row security it
@@ -684,7 +686,7 @@ var roleProjects, namedRoleProjects = func() (from, RowSecurityParent) {
 
 var nodeItemOf = slices.Concat(itemRowsOf("kind", "id", lateItems{tables: []string{"issues", "artifacts", "comments", "asks", "messages"}}),
 	from{lateRowOf("projects", "p.key = t.project_key")}, roleProjects,
-	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^([A-Z][A-Z0-9]{1,9})(?:-[0-9]+)?/')")},
+	from{rowOf("projects", "t.kind = 'artifact' and p.key = substring(t.id from '^("+keyshape.ProjectKeyShape+")(?:-[0-9]+)?/')")},
 )
 
 const carriedPass = `t.carried_from is not null and p.check_artifact_id = t.check_artifact_id and p.check_block_id = t.check_block_id` +
@@ -826,7 +828,7 @@ var RowSecurityClasses = RowSecurityList{
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
-	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true},
+	"artifact_version_forms":         {Class: RowSecurityOwned, Parents: from{lateOf(requiredRowOf("artifact_versions", `p.id = t.version_id`, "true"))}, Unkeyed: true, MeetsInOneRow: "a deadlock with the fill of the task run starts is accepted: the loser's whole transaction rolls back, the fill runs its batch again, and a document's move that lost can be sent again"},
 	"artifact_versions":              {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `(select 'session:' || file.session_id from public.artifacts file where file.id = t.artifact_id)`, Writer: true, WriterActor: "t.authors -> -1", KeyOrder: []string{"id"}, LockOrder: 200},
 	"artifacts":                      {Class: RowSecurityOwned, Unfound: "its versions are its own, and a foreign key holds its project", Key: "subject_project", Parents: from{rowOf("projects", `p.key = t.project_key`), lateRowOf("artifact_versions", `t.project_key is null and p.artifact_id = t.id and p.number = (select max(newest.number) from public.artifact_versions newest where newest.artifact_id = t.id)`)}, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.created_by", KeyOrder: []string{"id"}, LockOrder: 300},
 	"ask_block_state":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
@@ -993,6 +995,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
 	"ci_reconcile_passes":                  {Class: RowSecurityServer, Holds: "the repository that a pass reached", Requests: true},
+	"ci_repair_outbox":                     {Class: RowSecurityServer, Holds: "GitHub's answer about a check, with its repository and commit"},
 	"delivery_changes_pending":             {Class: RowSecurityServer, Holds: "a repository and a ref", Requests: true},
 	"delivery_owed_envelopes":              {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"delivery_rank_issue_revisions":        {Class: RowSecurityServer, Holds: "an issue", Requests: true},
@@ -1002,10 +1005,11 @@ var RowSecurityClasses = RowSecurityList{
 	"delivery_settings":                    {Class: RowSecurityServer, Holds: "the repositories that deliveries leave out", Requests: true},
 	"doc_compaction_owed":                  {Class: RowSecurityServer, Holds: "a document that a worker owes a compaction", Requests: true},
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
+	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
-	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. No request reads or writes it yet: the first one that does needs the keys of the event and of the addressee here, a trigger and a policy"},
-	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read. No request reads or writes it yet"},
-	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. No request reads or writes it yet: the first one that does needs the keys of the event here, a trigger and a policy"},
+	"event_recipients":                     {Class: RowSecurityServer, Holds: "the sessions and the roles that an event goes to. Before a request reads or writes it under row security, it needs the keys of the event and of the addressee here, a trigger and a policy", Requests: true},
+	"event_recipients_catch_up":            {Class: RowSecurityServer, Holds: "the last event that the pass over older events has read", Requests: true},
+	"event_recipients_written":             {Class: RowSecurityServer, Holds: "each event whose write stored its recipients. Before a request reads or writes it under row security, it needs the keys of the event here, a trigger and a policy", Requests: true},
 	"github_read_attempts":                 {Class: RowSecurityServer, Holds: "a read of a repository, with the kind of its failure", Requests: true},
 	"github_read_claims":                   {Class: RowSecurityServer, Holds: "a repository", Requests: true},
 	"github_reader_proofs":                 {Class: RowSecurityServer, Holds: "a repository and a person", Requests: true},
@@ -1129,6 +1133,8 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_lane_controls":                         {Class: RowSecurityNone},
 	"ci_loss_interior_scan":                    {Class: RowSecurityNone},
 	"ci_loss_recovery":                         {Class: RowSecurityNone},
+	"ci_repair_passes":                         {Class: RowSecurityNone},
+	"ci_repair_turns":                          {Class: RowSecurityNone},
 	"dashboard_assets":                         {Class: RowSecurityNone},
 	"dashboard_build_assets":                   {Class: RowSecurityNone},
 	"dashboard_builds":                         {Class: RowSecurityNone},
@@ -1180,6 +1186,9 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_repair_needs":                    {Class: RowSecurityOwned, View: true},
 	"document_block_history":             {Class: RowSecurityOwned, View: true},
 	"document_block_text_store":          {Class: RowSecurityOwned, View: true},
+	"going_request_facts":                {Class: RowSecurityLink, View: true},
+	"going_request_nodes":                {Class: RowSecurityLink, View: true},
+	"going_request_parts":                {Class: RowSecurityLink, View: true},
 	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},

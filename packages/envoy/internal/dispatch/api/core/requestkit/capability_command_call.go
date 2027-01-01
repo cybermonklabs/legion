@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -376,19 +377,25 @@ func messageAddress(under string) (string, bool) {
 	return id, held && whole && under == "dispatch://"+link.IssueKey+"/message/"+id
 }
 
-var commentOfDocument = regexp.MustCompile(`^dispatch://[A-Z][A-Z0-9]{1,9}/artifact/([^/]+)/comment/`)
+var documentCommentLink = regexp.MustCompile(`^dispatch://(` + keyshape.ProjectKeyShape + `)/artifact/([^/@]+)/comment/([^/@]+?)(#b-.*)?$`)
 
 func commentLink(value string) (text.Ref, bool) {
-	link, held := dispatchLink(value)
-	if at := commentOfDocument.FindStringSubmatchIndex(value); at != nil {
-		name := value[at[2]:at[3]]
-		if _, fragment, _ := strings.Cut(name, "#"); strings.Contains(name, "@") || strings.HasPrefix(fragment, "b-") {
-			return text.Ref{}, false
-		}
-		link, held = dispatchLink(value[:at[2]] + "named" + value[at[3]:])
-		link.Document = name
+	part := documentCommentLink.FindStringSubmatch(value)
+	if part == nil {
+		link, held := dispatchLink(value)
+		return link, held && link.IssueKey != "" && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
 	}
-	return link, held && link.Pin == 0 && (link.Kind == "comment" || link.Kind == "block" && link.Item == "comment")
+	link := text.Ref{Kind: "comment", Project: part[1], Document: part[2], ID: part[3]}
+	if strings.Contains(link.Document, "#b-") {
+		return text.Ref{}, false
+	}
+	fragment, ofBlock := strings.CutPrefix(part[4], "#b-")
+	if !ofBlock {
+		return link, true
+	}
+	block, held := text.DecodeBlockID(fragment)
+	link.Block = block
+	return link, held
 }
 
 var ErrCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")

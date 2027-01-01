@@ -344,7 +344,7 @@ func placeRequestAsDocument(markdown, outer string, texts []string) []string {
 			continue
 		}
 		if !parsed {
-			nested, parsed = graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested, true
+			nested, parsed = graphkit.FootnoteParseOfForTest(context.Background(), markdown, "document", true).Nested, true
 		}
 		if prefix, found := graphkit.RangedPrefixForTest(markdown, nested, texts[index]); found {
 			prefixes[index] = prefix
@@ -384,7 +384,7 @@ func TestARequestPlacesBlocksWithManyCopiesAsTheirDocumentDoes(t *testing.T) {
 				t.Fatalf("the document is %d bytes and %d elements (counted %t), past the %d bytes and %d elements one upload may send",
 					size.Bytes, size.Elements, size.Counted, pmdoc.MaxDocumentBytes, pmdoc.MaxDocumentElements)
 			}
-			nested := graphkit.FootnoteParseOfForTest(markdown, "document", true).Nested
+			nested := graphkit.FootnoteParseOfForTest(t.Context(), markdown, "document", true).Nested
 			parsed := make([]string, len(texts))
 			for index, text := range texts {
 				prefix, found := graphkit.RangedPrefixForTest(markdown, nested, text)
@@ -416,7 +416,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 				shape.document = shape.list + "\n"
 				shape.size = pmdoc.MeasureDocument(shape.document)
 				b.Logf("the document is %d bytes and %d elements (counted %t)", shape.size.Bytes, shape.size.Elements, shape.size.Counted)
-				nested := graphkit.FootnoteParseOfForTest(shape.document, "document", true).Nested
+				nested := graphkit.FootnoteParseOfForTest(b.Context(), shape.document, "document", true).Nested
 				shape.parsed = make([]string, len(shape.texts))
 				for index, text := range shape.texts {
 					prefix, found := graphkit.RangedPrefixForTest(shape.document, nested, text)
@@ -433,7 +433,7 @@ func BenchmarkARequestPlacingBlocksWithManyCopiesInOneContainer(b *testing.B) {
 			if shape.unranged > 0 {
 				b.Fatalf("the parse of the document gives %d of its %d paragraphs no range", shape.unranged, len(shape.texts))
 			}
-			graphkit.FootnoteParseOfForTest(shape.document, "document", true)
+			graphkit.FootnoteParseOfForTest(b.Context(), shape.document, "document", true)
 			b.ReportAllocs()
 			b.ResetTimer()
 			for range b.N {
@@ -527,7 +527,7 @@ func TestTheReferenceTargetsReadDrawsAnUnplacedBlockAsItsDocumentsParseDoes(t *t
 		}
 	}
 
-	nested := graphkit.FootnoteParseOfForTest(document, uploaded.ID, true).Nested
+	nested := graphkit.FootnoteParseOfForTest(t.Context(), document, uploaded.ID, true).Nested
 	for index, text := range texts {
 		what := "placed"
 		if unplaced[index] {

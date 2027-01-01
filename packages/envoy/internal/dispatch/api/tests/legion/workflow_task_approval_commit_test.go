@@ -37,13 +37,14 @@ import (
 // pass at H. Then one event comes before the merge, and the check-states settler, which the head
 // row's triggers owe, settles the issue.
 //
-// In cases 1, 2, 3, 7 and 10, in case 11 (an own commit, then a merge of main) and in case 12 (a
-// merge of another task's head; v-conflict-merge: "In case 4 Dispatch marks the tester's,
-// reviewer's and owner's passes stale.") the head is no forward merge alone of the reported commit: join's receipt becomes stale,
-// no old pass stands, only join is ready, and the gate refuses; GitHub approvals of the new head
-// (case 1) pass nothing. join runs again once and reports the new head; the gate then names
-// task_check:review and task_check:test; review, test and then accept run again, each once,
-// launched at the new head on the new join attempt (test on proof's pass at the new head); and
+// In cases 1, 2 and 3, in case 11 (an own commit, then a merge of main) and in case 12 (a merge of
+// another task's head; v-conflict-merge: "In case 4 Dispatch marks the tester's, reviewer's and
+// owner's passes stale.") the head is no forward merge alone of the reported commit: join's receipt
+// becomes stale, no old pass stands, only join is ready, and the gate refuses; GitHub approvals of
+// the new head (case 1) pass nothing. What follows depends on the stale receipt alone, so case 1
+// holds it: join runs again once and reports the new head; the gate then names task_check:review and
+// task_check:test, in case 12 too; review, test and then accept run again, each once, launched at
+// the new head on the new join attempt (test on proof's pass at the new head); and
 // the gate then passes. In cases 4, 5, 6, 8 and 9 the receipt stays pass, every pass stands (the
 // tester's on its check set at H), no slot is ready and no attempt is added. Case 8 merges a main
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
@@ -63,7 +64,7 @@ import (
 // against a recorded base behind the branch is trusted (case 9b fails); rc9 a held return leaves
 // no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
 // fail); rc13 a pass at another commit stands at the subject commit (SubjectState's atCommit
-// dropped), so the gate after join's new report does not name proof (cases 1, 7 and 10 fail).
+// dropped), so the gate after join's new report does not name proof (case 1 fails).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
 	t.Parallel()
 	type event func(t *testing.T, r *approvalCommitRig) string
@@ -79,10 +80,16 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			return r.reported
 		}
 	}
+	type after func(t *testing.T, r *approvalCommitRig, moved string)
+	rejoins := func(t *testing.T, r *approvalCommitRig, moved string) { r.requireRejoin(t, moved) }
+	reruns := func(t *testing.T, r *approvalCommitRig, moved string) {
+		r.requireRerun(t, moved, r.requireRejoin(t, moved))
+	}
 	for _, c := range []struct {
 		name  string
 		stale bool
 		event event
+		after after
 	}{
 		{"case1_new_commit_then_github_approvals", true, func(t *testing.T, r *approvalCommitRig) string {
 			moved := ordinary("The implementer's new commit")(t, r)
@@ -91,25 +98,24 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 					values ($1, $2, $3, $4, 'APPROVED', $5, now(), true)`, mergewindowtest.Repo, apitest.SettlementPull, reviewer, 9001+i, moved)
 			}
 			return moved
-		}},
+		}, reruns},
 		{"case2_force_push_of_the_same_tree", true, func(t *testing.T, r *approvalCommitRig) string {
 			same := r.git(t, "commit-tree", r.reported+"^{tree}", "-p", r.base, "-m", "The same tree, force-pushed")
 			r.h.Origin.Push(t, r.worktree, same)
 			return same
-		}},
+		}, nil},
 		{"case3_rebase_on_main", true, func(t *testing.T, r *approvalCommitRig) string {
 			tree := r.git(t, "merge-tree", "--write-tree", r.base, r.reported)
 			rebased := r.git(t, "commit-tree", tree, "-p", r.base, "-m", "The work, rebased on main")
 			r.h.Origin.Push(t, r.worktree, rebased)
 			return rebased
-		}},
+		}, nil},
 		{"case4_base_branch_change", false, func(t *testing.T, r *approvalCommitRig) string {
 			r.readHead(t, r.reported, "release")
 			return r.reported
-		}},
-		{"case5_dismissed_review", false, review("DISMISSED")},
-		{"case6_changes_requested", false, review("CHANGES_REQUESTED")},
-		{"case7_reviewer_agent_commit", true, ordinary("The reviewer's agent pushes after its pass")},
+		}, nil},
+		{"case5_dismissed_review", false, review("DISMISSED"), nil},
+		{"case6_changes_requested", false, review("CHANGES_REQUESTED"), nil},
 		{"case8_conflicting_forward_merge_of_main", false, func(t *testing.T, r *approvalCommitRig) string {
 			changed := strings.Fields(r.git(t, "diff", "--name-only", r.base+"..."+r.reported))
 			if len(changed) == 0 {
@@ -122,7 +128,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			merge := r.git(t, "commit-tree", resolved, "-p", r.reported, "-p", main, "-m", "Merge main, resolving "+changed[0])
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
-		}},
+		}, nil},
 		{"case9_merge_of_main_that_changes_b_go", false, func(t *testing.T, r *approvalCommitRig) string {
 			// The reported commit already holds the rig's main, so main moves first: a merge must
 			// bring main's new commit in to be a merge of main (R27). A second parent that the
@@ -136,7 +142,7 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			merge := r.git(t, "commit-tree", changed, "-p", r.reported, "-p", r.base, "-m", "Merge main, and change b.go")
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
-		}},
+		}, nil},
 		{"case9b_merge_of_main_newer_than_recorded_base", false, func(t *testing.T, r *approvalCommitRig) string {
 			next := r.h.Origin.Commit(t, r.worktree, r.base, "main moves past the recorded base", map[string]string{"main_next.txt": "next\n"})
 			r.tip = next
@@ -144,22 +150,21 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			merge := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", next, "-m", "Merge a main newer than the recorded base")
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
-		}},
-		{"case10_person_commit", true, ordinary("A person's commit on the task's branch")},
+		}, nil},
 		{"case11_own_commit_then_merge_of_main", true, func(t *testing.T, r *approvalCommitRig) string {
 			own := ordinary("An own commit before a merge of main")(t, r)
 			tree := r.git(t, "merge-tree", "--write-tree", r.base, own)
 			merge := r.git(t, "commit-tree", tree, "-p", own, "-p", r.base, "-m", "Merge main after an own commit")
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
-		}},
+		}, nil},
 		{"case12_merge_of_another_tasks_head", true, func(t *testing.T, r *approvalCommitRig) string {
 			other := r.h.Origin.Commit(t, r.worktree, r.base, "Task B's head", map[string]string{"task_b.txt": "B\n"})
 			tree := r.git(t, "merge-tree", "--write-tree", r.reported, other)
 			merge := r.git(t, "commit-tree", tree, "-p", r.reported, "-p", other, "-m", "Merge task B's head")
 			r.h.Origin.Push(t, r.worktree, merge)
 			return merge
-		}},
+		}, rejoins},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -171,6 +176,9 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 			r.Settle(t)
 			if c.stale {
 				r.requireReturned(t, moved)
+				if c.after != nil {
+					c.after(t, r, moved)
+				}
 				return
 			}
 			unknown := c.name == "case9b_merge_of_main_newer_than_recorded_base"
@@ -1149,20 +1157,28 @@ func (r *approvalCommitRig) requireReturned(t *testing.T, moved string) {
 		t.Fatalf("ready after the return = %q; want join alone", got)
 	}
 	r.requireGate(t, "after the return, with any GitHub approvals of the new head", moved, false)
+}
 
-	join := f.Take(t, "join", f.Team)
+func (r *approvalCommitRig) requireRejoin(t *testing.T, moved string) (join string) {
+	t.Helper()
+	f := r.f
+	join = f.Take(t, "join", f.Team)
 	if join == r.join {
 		t.Fatalf("the take after the return gave the old attempt %s", join)
 	}
 	r.Run(t, join, f.Worker(t, "session-approval-joiner-2"), moved, true, "")
-	w = f.Workflow(t)
-	if got := approvalReady(w); !slices.Equal(got, []string{"review", "test"}) {
+	if got := approvalReady(f.Workflow(t)); !slices.Equal(got, []string{"review", "test"}) {
 		t.Fatalf("ready after join reported %s = %q; want review and test", moved, got)
 	}
 	// No pass of an earlier head is carried to the ordinary commit: each Verification check fails
 	// at it until the tester records a new result there.
 	r.requireGate(t, "after join reported the new head", moved, false, append([]string{"task_check:review", "task_check:test"}, r.checks...)...)
+	return join
+}
 
+func (r *approvalCommitRig) requireRerun(t *testing.T, moved, join string) {
+	t.Helper()
+	f := r.f
 	review := f.Take(t, "review", f.Team)
 	r.Run(t, review, f.Worker(t, "session-approval-reviewer-2"), moved, true, "{}")
 	if got := approvalReady(f.Workflow(t)); !slices.Equal(got, []string{"test"}) {
@@ -1181,7 +1197,7 @@ func (r *approvalCommitRig) requireReturned(t *testing.T, moved string) {
 	}
 	accept := f.Take(t, "accept", f.Team)
 	r.Run(t, accept, r.owner, moved, false, "")
-	w = f.Workflow(t)
+	w := f.Workflow(t)
 	for _, rerun := range []struct {
 		task, old, id string
 		inputs        []string

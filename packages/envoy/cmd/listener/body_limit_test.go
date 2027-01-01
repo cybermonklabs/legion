@@ -94,7 +94,7 @@ func (rig *bodyLimitRig) next(prefix string) string {
 
 func (rig *bodyLimitRig) register(t *testing.T, id string) {
 	t.Helper()
-	if _, _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}, nil); err != nil {
+	if _, err := rig.sessions.PutWithin(testwait.Context(t), id, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine", Dir: "/test/" + id, Title: id}, nil); err != nil {
 		t.Fatalf("register %s: %v", id, err)
 	}
 }

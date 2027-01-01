@@ -537,6 +537,28 @@ func TestReconcileRefreshesAPullRequestHeadWithNoDeliverySettings(t *testing.T) 
 	}
 }
 
+// The receipts grow with no delivery settings saved too, so a pass that finds none still deletes them.
+func TestAPassWithNoDeliverySettingsDeletesTheReceiptOfAnAppliedMessage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	if _, err := pool.Exec(ctx, `
+		insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at)
+			values ('acme/widgets', 1, repeat('a', 40), 'check_run', 91, '', 0, 'applied', 1, 1, now()),
+				('acme/widgets', 1, repeat('a', 40), 'check_run', 92, '', 0, 'awaited', 1, 2, now());
+		insert into applied_deliveries (delivery_id, effect) values ('applied', 'ci_check_run')`); err != nil {
+		t.Fatalf("store the receipts of an applied and an awaited message: %v", err)
+	}
+
+	NewReconcile(pool, newFakeGitHub(t).newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+
+	if applied := count(t, ctx, pool, `select count(*) from ci_receipt_debts where delivery_guid = 'applied'`); applied != 0 {
+		t.Errorf("the pass left %d receipts of the applied message, want none", applied)
+	}
+	if awaited := count(t, ctx, pool, `select count(*) from ci_receipt_debts where delivery_guid = 'awaited'`); awaited != 1 {
+		t.Errorf("the pass left %d receipts of the awaited message, want 1", awaited)
+	}
+}
+
 func TestReconcileAttributesAMergedHeadAnEarlierPassLeftCreditedToNobody(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
