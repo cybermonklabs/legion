@@ -46,7 +46,7 @@ import {
 import { LateStatus } from "../writes/LateStatus";
 import { readAfterRefusal, useAskSubmitGuard } from "../writes/second-press";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
