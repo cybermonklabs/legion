@@ -365,6 +365,10 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 	const daemonToken, agentToken = "the-daemon-of-the-hidden-project", "an-outsiders-agent-that-names-it"
 	reads.Rig.Broker.Says(daemonToken, daemon)
 	reads.Rig.Broker.Says(agentToken, agent)
+	readers := []struct {
+		token string
+		sees  bool
+	}{{daemonToken, true}, {agentToken, false}}
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	for _, read := range []struct{ target, names string }{
 		{"/api/v1/issues", reads.HiddenChild},
@@ -382,11 +386,15 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},
+		{"/api/v2/issues", reads.HiddenChild},
+		{"/api/v2/issues?project=" + apitest.SightHidden + "&limit=1&offset=1", apitest.SightHidden + "-"},
+		{"/api/v2/issues?project=" + apitest.SightSeen, reads.Hidden.Issue},
+		{"/api/v2/issues?advances=" + hiddenReadsPriority + "&limit=20", reads.Hidden.Issue},
+		{"/api/v2/issues?parent=" + reads.Seen.Issue, reads.HiddenChild},
+		{"/api/v2/issues?" + past, reads.HiddenChild},
+		{"/api/v2/issues?" + past + "&parent=" + reads.Seen.Issue, reads.HiddenChild},
 	} {
-		for _, reader := range []struct {
-			token string
-			sees  bool
-		}{{daemonToken, true}, {agentToken, false}} {
+		for _, reader := range readers {
 			answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, read.target, reader.token, nil))
 			apitest.RequireTaken(t, "GET "+read.target+" with "+reader.token, answer, http.StatusOK)
 			body := answer.Body.String()
@@ -395,6 +403,43 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 			}
 			if strings.Contains(body, other+"-") {
 				t.Errorf("GET %s names an issue of %s, which the token does not name, to %s: %.600s", read.target, other, reader.token, body)
+			}
+		}
+	}
+
+	const label = "legion"
+	apitest.RequireTaken(t, "label "+reads.Hidden.Issue, apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v2/issues/"+reads.Hidden.Issue,
+		map[string]any{"labels": []string{label}}, apitest.SightControl), http.StatusOK)
+	for _, reader := range readers {
+		for _, list := range []string{
+			"project=" + apitest.SightHidden,
+			"project=" + apitest.SightHidden + "&label=" + label + "&status=triage&status=todo",
+			"parent=" + reads.Seen.Issue,
+		} {
+			old := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/issues?"+list, reader.token, nil))
+			apitest.RequireTaken(t, "GET /api/v1/issues?"+list+" with "+reader.token, old, http.StatusOK)
+			want := listedIssueKeys(apitest.DecodeAnswer[[]displaymodel.IssueSummary](t, old.Body.Bytes()))
+			if slices.ContainsFunc(want, func(key string) bool { return strings.HasPrefix(key, apitest.SightHidden+"-") }) != reader.sees {
+				t.Fatalf("GET /api/v1/issues?%s names %v to %s, want an issue of HIDDEN there: %t", list, want, reader.token, reader.sees)
+			}
+			slices.Sort(want)
+			for _, form := range []string{"limit=250", "limit=250&continuation=true", "limit=1&continuation=true&include=steps"} {
+				var got []string
+				for target := "/api/v2/issues?" + list + "&" + form; target != ""; {
+					answer := reads.Rig.Serve(caller.Presenting(t, http.MethodGet, target, reader.token, nil))
+					apitest.RequireTaken(t, "GET "+target+" with "+reader.token, answer, http.StatusOK)
+					got = append(got, listedIssueKeys(apitest.DecodeAnswer[struct {
+						Items []displaymodel.IssueSummary `json:"items"`
+					}](t, answer.Body.Bytes()).Items)...)
+					target = ""
+					if strings.Contains(strings.Join(answer.Header().Values("Link"), " "), `rel="next"`) {
+						target, _ = apitest.NextTargetOf(t, answer)
+					}
+				}
+				slices.Sort(got)
+				if !slices.Equal(got, want) {
+					t.Errorf("GET /api/v2/issues?%s&%s names %v to %s, want what /api/v1/issues names: %v", list, form, got, reader.token, want)
+				}
 			}
 		}
 	}

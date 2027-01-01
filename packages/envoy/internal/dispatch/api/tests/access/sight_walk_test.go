@@ -153,7 +153,13 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //     stands in sightRefusedSteps, and a write that no step sends in sightUnsentWrites. Writes on
 //     HIDDEN itself are refused, an agent's too whose token names HIDDEN while its person does not
 //     see it. A direct message to an agent of HIDDEN is taken as one to an id that nobody holds is,
-//     and its sender sees no answer.
+//     and its sender sees no answer;
+//   - a GET call that shows the member a row of HIDDEN is sent again as HIDDEN's own daemon, whose
+//     person does not see HIDDEN, and as the daemon of a project that nobody holds. The first is
+//     shown each of the member's rows, or sightDaemonExempt names the route; a route that it names
+//     and that shows the daemon every row fails. The second is held as the readers who do not see
+//     HIDDEN. Rows of the caller's own, a refusal by the route's caller rule or by a scope, and the
+//     ids of sessions are not compared.
 //
 // Reads go out with the headers of the web app, which bring a second copy of every text as a tree.
 // Writes on visible things go out as the member, the outsider, the restricted member and the agent
@@ -350,10 +356,10 @@ func holdSightWalkPart(t *testing.T) {
 	if !slices.Contains(names, sightWorkflowRow) {
 		t.Errorf("the server lists no %s row, so no part reads HIDDEN's workflow", sightWorkflowRow)
 	}
-	for _, table := range []map[string]string{sightBlindExempt, sightKinds, sightWriteReasons, sightUnsentWrites} {
+	for _, table := range []map[string]string{sightBlindExempt, sightDaemonExempt, sightKinds, sightWriteReasons, sightUnsentWrites} {
 		for _, name := range slices.Sorted(maps.Keys(table)) {
 			if _, held := w.routes[name]; !held {
-				w.judge.unmounted("sightBlindExempt, sightKinds, sightWriteReasons or sightUnsentWrites names " + name)
+				w.judge.unmounted("sightBlindExempt, sightDaemonExempt, sightKinds, sightWriteReasons or sightUnsentWrites names " + name)
 			}
 		}
 	}
@@ -488,6 +494,7 @@ func holdSightWalkPart(t *testing.T) {
 			part+1, sightWalkParts, reportRows, reportReads, runReportRowsHere)
 	}
 	t.Logf("part %d of %d walked %d rows and left out %d test hooks", part+1, sightWalkParts, walked, hooks)
+	t.Logf("part %d of %d sent %d requests to compare what the daemons are shown", part+1, sightWalkParts, w.daemonReads)
 }
 
 func logRowSecurity(t *testing.T, tour *testserver.RouteTour) {

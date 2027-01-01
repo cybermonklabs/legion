@@ -123,6 +123,9 @@ type sightWalk struct {
 	outsider, restricted sightCaller
 	agent, noList, token sightCaller
 	shared, unseeing     sightCaller
+	daemon               sightCaller
+	nobodysDaemon        sightCaller
+	daemonReads          int
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
@@ -161,6 +164,7 @@ func (w *sightWalk) admit() {
 		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
 	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
+	w.admitDaemons()
 }
 
 func (w *sightWalk) send(caller sightCaller, write sightWrite) *httptest.ResponseRecorder {
