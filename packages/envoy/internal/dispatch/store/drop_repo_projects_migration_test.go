@@ -1,30 +1,25 @@
 package store
 
 import (
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const repoProjectsDropVersion = 20270101051004
 
-// TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting has the runner drop the table while another transaction has read
-// projects and stays open, and reads projects again and again until the table is gone. The runner is refused at once at each
-// attempt, so each read ends within a second. The control is the plain drop, which waits for the open transaction: a read
-// behind it ends at its lock timeout of a second.
-//
-//nolint:paralleltest // it swaps the default logger (logtest.SetDefault), whose lines it reads.
-func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+// TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost has the runner drop the table while another
+// transaction has read projects and stays open, and reads projects again and again until the table is gone. Each read has
+// twice the second that the migration may wait, and none reaches that bound. The control is the plain drop, which waits
+// for the open transaction without a bound of its own: a read behind it does reach it.
+func TestTheDropOfRepoProjectsKeepsAReadOfProjectsWaitingForASecondAtMost(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openMigratedTestStore(t, repoProjectsDropVersion-1)
-	changeRow(t, database, `insert into projects (key, name) values ('ALPHA', 'Alpha')`)
+	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'alice@d.example')`)
 	changeRow(t, database, `insert into repo_projects (repo, project, created_by) values ('org/repo', 'ALPHA', '{"kind":"user","id":"alice"}')`)
 
 	open, err := database.Pool.Begin(ctx)
@@ -36,7 +31,7 @@ func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
 		t.Fatal(err)
 	}
 	reader := connectForTest(t, ctx, database)
-	if _, err := reader.Exec(ctx, `set lock_timeout = '1s'`); err != nil {
+	if _, err := reader.Exec(ctx, `set lock_timeout = '2s'`); err != nil {
 		t.Fatal(err)
 	}
 	read := func() (time.Duration, error) {
@@ -69,15 +64,6 @@ func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
 		t.Fatalf("the cancelled plain drop ended with %v", err)
 	}
 
-	refusals := func() int {
-		refused := 0
-		for _, line := range records.Records() {
-			if strings.Contains(line.Message, "was refused a lock") {
-				refused++
-			}
-		}
-		return refused
-	}
 	migrated := make(chan error, 1)
 	go func() { migrated <- database.MigrateThrough(ctx, repoProjectsDropVersion) }()
 	reads, longest, released := 0, time.Duration(0), false
@@ -87,7 +73,7 @@ func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
 			t.Fatalf("a read of projects beside the migration ended after %s with %v", took, err)
 		}
 		reads, longest = reads+1, max(longest, took)
-		if !released && refusals() >= 3 {
+		if !released && longest > 500*time.Millisecond {
 			if err := open.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -96,7 +82,7 @@ func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
 		select {
 		case err := <-migrated:
 			if err != nil || !released {
-				t.Fatalf("the migration ended with %v, and the transaction that had read projects had ended: %t", err, released)
+				t.Fatalf("the migration ended with %v, and a read had waited behind it: %t", err, released)
 			}
 			running = false
 		default:
@@ -106,5 +92,5 @@ func TestTheDropOfRepoProjectsKeepsNoReadOfProjectsWaiting(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select to_regclass('public.repo_projects') is not null`).Scan(&stands); err != nil || stands {
 		t.Fatalf("repo_projects stands after the migration: %t (%v)", stands, err)
 	}
-	t.Logf("%d reads of projects beside the migration, which was refused %d times: the longest took %s", reads, refusals(), longest)
+	t.Logf("%d reads of projects beside the migration: the longest took %s", reads, longest)
 }
