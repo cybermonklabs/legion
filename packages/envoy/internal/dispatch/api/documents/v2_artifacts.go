@@ -24,9 +24,10 @@ type ArtifactsV2 struct {
 }
 
 // ArtifactDryRunV2 is what an upload would store: Markdown is that of a document, and MIME the type
-// of a file or an image.
+// of a file or an image. Name is the name that an upload with free_name=true would take.
 type ArtifactDryRunV2 struct {
 	Kind     string  `json:"kind" enum:"doc,file,image"`
+	Name     string  `json:"name,omitempty"`
 	MIME     string  `json:"mime,omitempty"`
 	Markdown *string `json:"markdown,omitempty"`
 }
@@ -220,13 +221,13 @@ func (s *Server) uploadDryRun(r *http.Request, owner *core.ArtifactTarget) (stor
 			return stored, false, refusal
 		}
 	}
-	var kind, storedType string
+	var kind, storedType, freeName string
 	var newDocument bool
 	if owner == nil {
 		newDocument = core.V2Query[ownerlessDryRunQuery](r).NewDocument
 		kind, storedType, err = kindStored(input, core.ArtifactTarget{})
 	} else {
-		kind, storedType, newDocument, err = s.ownedDryRun(r, *owner, input)
+		kind, storedType, freeName, newDocument, err = s.ownedDryRun(r, *owner, input)
 	}
 	if err != nil {
 		return stored, false, err
@@ -235,46 +236,63 @@ func (s *Server) uploadDryRun(r *http.Request, owner *core.ArtifactTarget) (stor
 		if refusal := core.UnstorableText("file Content-Type", input.ContentType); refusal != nil {
 			return stored, false, refusal
 		}
-		return ArtifactDryRunV2{Kind: kind, MIME: storedType}, false, nil
+		return ArtifactDryRunV2{Kind: kind, Name: freeName, MIME: storedType}, false, nil
 	}
 	markdown, err := documentkit.MarkdownRoundTrip(input.Content, input.File, newDocument)
 	if err != nil {
 		return stored, true, err
 	}
-	return ArtifactDryRunV2{Kind: kind, Markdown: &markdown}, false, nil
+	return ArtifactDryRunV2{Kind: kind, Name: freeName, Markdown: &markdown}, false, nil
 }
 
-func (s *Server) ownedDryRun(r *http.Request, owner core.ArtifactTarget, input documentkit.ArtifactUploadInput) (kind, storedType string, newDocument bool, err error) {
+func (s *Server) ownedDryRun(r *http.Request, owner core.ArtifactTarget, input documentkit.ArtifactUploadInput) (kind, storedType, freeName string, newDocument bool, err error) {
 	if err := unnamedUploadRefusal(input); err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	if kind, storedType, err = kindStored(input, owner); err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	input.NeedsToken = true
+	if input.FreeName, err = freeNameAsked(r); err != nil {
+		return "", "", "", false, err
+	}
+	if err := documentkit.FreeNameRefusal(input); err != nil {
+		return "", "", "", false, err
+	}
 	if input.Precondition != nil {
 		if err := docs.ValidateUploadPrecondition(*input.Precondition); err != nil {
-			return "", "", false, err
+			return "", "", "", false, err
 		}
+	}
+	if caller, human, admitted := core.AdmittedCallerOf(r); admitted && core.CredentialProvesSession(caller) {
+		if input.Sender, _, err = s.ResolveRecordedActor(r, caller, human, input.Supplied); err != nil {
+			return "", "", "", false, err
+		}
+	}
+	if input.FreeName {
+		if freeName, err = documentkit.FreeUploadName(r.Context(), s.Deps.Store.Pool, owner, input.Name, kind); err != nil {
+			return "", "", "", false, err
+		}
+		input.Name = freeName
 	}
 	destination, err := documentkit.Of(s.Server).UploadDestinationOf(r.Context(), s.Deps.Store.Pool, owner, input.Name, kind)
 	if err != nil {
-		return "", "", false, err
+		return "", "", "", false, err
 	}
 	if input.Blank {
 		if err := documentkit.BlankUploadRefusal(destination, input.Name, kind); err != nil {
-			return "", "", false, err
+			return "", "", "", false, err
 		}
 	}
-	if err := documentkit.FirstUploadTokenRefusal(destination, input.Name, input.Precondition); err != nil {
-		return "", "", false, err
+	if err := documentkit.FirstUploadTokenRefusal(destination, input); err != nil {
+		return "", "", "", false, err
 	}
 	if kind == "doc" {
 		err = s.documentUploadRefusal(r, destination, input, destination.Uploaded(owner, kind))
 	} else {
-		err = FileTokenRefusal(kind, input, destination.Artifact.ID, destination.Standing())
+		err = FileTokenRefusal(r.Context(), input, destination.Artifact, destination.Standing())
 	}
-	return kind, storedType, destination.Created || destination.Converted, err
+	return kind, storedType, freeName, destination.Created || destination.Converted, err
 }
 
 func (s *Server) documentUploadRefusal(r *http.Request, destination documentkit.UploadDestination, input documentkit.ArtifactUploadInput, uploaded model.Artifact) error {
@@ -292,12 +310,19 @@ func (s *Server) documentUploadRefusal(r *http.Request, destination documentkit.
 			return err
 		}
 	}
-	if destination.Created || destination.Converted {
+	switch {
+	case destination.Created:
 		return nil
+	case destination.Converted:
+		return FileTokenRefusal(ctx, input, destination.Artifact, destination.Standing())
 	}
-	document := destination.Artifact.ID
-	if err := s.Deps.Docs.UploadRefusal(docs.RequiringToken(ctx), document, DocumentPrecondition(input.Precondition, input.DeleteCount)); err != nil {
-		return heldDocumentRefusal{err, input.Name, document}
+	document := destination.Artifact
+	err = s.Deps.Docs.UploadRefusal(docs.RequiringToken(ctx), document.ID, input.Sender, DocumentPrecondition(input.Precondition, input.DeleteCount))
+	if errors.Is(err, docs.ErrTokenRequired) {
+		return documentkit.UploadTokenMissingRefusal(ctx, input.Name, document, destination.Standing())
+	}
+	if err != nil {
+		return heldDocumentRefusal{err, input.Name, document.ID}
 	}
 	return nil
 }

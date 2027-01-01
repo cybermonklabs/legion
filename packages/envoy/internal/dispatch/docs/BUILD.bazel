@@ -184,6 +184,7 @@ go_library(
         "window_source.go",
         "write_pauses.go",
         "write_queue.go",
+        "wrote_alone.go",
         "yjs_state_testhook.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs",
