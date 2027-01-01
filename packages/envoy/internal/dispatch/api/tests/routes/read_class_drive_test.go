@@ -36,7 +36,8 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range apptest.ReadOnlyTable() {
+	table := apptest.ReadOnlyTable()
+	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
 			continue
@@ -49,11 +50,14 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			drive, ok = apitest.GetWriteDrives[name]
 		}
 		if !ok {
+			drive, ok = testserver.MadeUpDrives[name]
+		}
+		if !ok {
 			missing = append(missing, name)
 			continue
 		}
 		rows = append(rows, name)
-		drives[name] = drive
+		drives[name] = testserver.DriveAt(t, table, route, drive)
 	}
 	if len(missing) != 0 {
 		sort.Strings(missing)
@@ -175,8 +179,9 @@ const driveWorlds = 2
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events. It runs on the drive rig (newDriveRig) with
-// only the state those writes read (driveWorld.seedWrites), not the whole seeded store. Each is
+// its deadline in going_events, and a worker's read of its task stores when it read the text. It runs on
+// the drive rig (newDriveRig) with only the state those writes read (driveWorld.seedWrites) and the
+// project it lies in, not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
@@ -196,8 +201,9 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		world := worlds[version]
 		if world == nil {
 			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
-			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
+			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			worlds[version] = world
 		}
 		writer := world.BrokerSend("the writing token", world.Writer)

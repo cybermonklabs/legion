@@ -15,29 +15,63 @@ import (
 
 var errUnsetForm = errors.New("versionstest: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
 
-// HasTaskRunStarts answers whether the form rows of form hold a version's task run starts.
-func HasTaskRunStarts(form versions.Form) bool { return form == versions.HeadForm }
+// Form is a schema's version form and whether its form rows hold a version's task run starts.
+type Form struct {
+	versions.Form
 
-func CopyColumns(form versions.Form) []string {
+	TaskRunStarts bool
+}
+
+// HeadForm is the form of the newest schema.
+var HeadForm = Form{Form: versions.HeadForm, TaskRunStarts: true}
+
+// BaseForm is the form of a schema from before the version form.
+var BaseForm = Form{Form: versions.BaseForm}
+
+// ReadForm answers the form of the schema that q reads.
+func ReadForm(ctx context.Context, q versions.Querier) (Form, error) {
+	var has, taskRunStarts bool
+	err := q.QueryRow(ctx, `
+		select exists (
+			select 1
+			  from pg_class
+			 where oid = to_regclass($1)
+			   and relkind in ('r', 'p')
+		), exists (
+			select 1
+			  from pg_attribute
+			 where attrelid = to_regclass($1)
+			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
+		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
+	if err != nil {
+		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
+	}
+	if has {
+		return Form{Form: versions.HeadForm, TaskRunStarts: taskRunStarts}, nil
+	}
+	return BaseForm, nil
+}
+
+func CopyColumns(form Form) []string {
 	columns := [...]string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version", "task_run_starts"}
 	if !form.HasTextForm() {
 		return columns[:7]
 	}
-	if !HasTaskRunStarts(form) {
+	if !form.TaskRunStarts {
 		return columns[:8]
 	}
 	return columns[:]
 }
 
-func CopyRow(form versions.Form, id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
-	if form == (versions.Form{}) {
+func CopyRow(form Form, id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int, taskRunStarts map[string]int) ([]any, error) {
+	if form.Form == (versions.Form{}) {
 		return nil, errUnsetForm
 	}
 	if form.HasTextForm() {
 		if err := versions.CheckSchemaVersion(schemaVersion); err != nil {
 			return nil, err
 		}
-		if HasTaskRunStarts(form) {
+		if form.TaskRunStarts {
 			return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion, taskRunStarts}, nil
 		}
 		return []any{id, artifactID, number, markdown, authors, named, createdAt, schemaVersion}, nil
@@ -73,8 +107,8 @@ const writeCopiedVersionsWithTaskRuns = writeCopiedVersionsPrefix + `
 	insert into public.artifact_version_forms (version_id, schema_version, task_run_starts)
 	select copied.id, copied.schema_version, copied.task_run_starts from copied join written on written.id = copied.id`
 
-func CopyVersions(ctx context.Context, tx Copier, form versions.Form, rows [][]any) error {
-	if form == (versions.Form{}) {
+func CopyVersions(ctx context.Context, tx Copier, form Form, rows [][]any) error {
+	if form.Form == (versions.Form{}) {
 		return errUnsetForm
 	}
 	if !form.HasTextForm() {
@@ -90,7 +124,7 @@ func CopyVersions(ctx context.Context, tx Copier, form versions.Form, rows [][]a
 		return fmt.Errorf("copy the version rows: %w", err)
 	}
 	statement := writeCopiedVersions
-	if HasTaskRunStarts(form) {
+	if form.TaskRunStarts {
 		statement = writeCopiedVersionsWithTaskRuns
 	}
 	if _, err := tx.Exec(ctx, statement); err != nil {

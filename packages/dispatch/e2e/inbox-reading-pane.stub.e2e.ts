@@ -42,6 +42,11 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
+    row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
     request: "GET //stub/api/v1/artifacts/{uuid}/versions/3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
@@ -51,8 +56,18 @@ const abortsUnanswered = knownMisses(
     row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   },
   {
+    project: "stub",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
     project: "stub-phone",
     request: "GET //stub/api/v1/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
     row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   }
 );

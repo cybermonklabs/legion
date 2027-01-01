@@ -128,7 +128,7 @@ func SessionConsumerAdoptable(sessionID, name string, info []byte) error {
 	if err := json.Unmarshal(info, &held); err != nil {
 		return fmt.Errorf("bus: read the answer about consumer %s: %w", name, err)
 	}
-	return adoptable(name, held.Config, (&SessionConsumers{}).freshConfig(name, sessionID, 1, nil))
+	return adoptable(name, held.Config, (&SessionConsumers{}).freshConfig(name, sessionID, 1, nil, 0))
 }
 
 func adoptable(name string, held map[string]json.RawMessage, create jetstream.ConsumerConfig) error {

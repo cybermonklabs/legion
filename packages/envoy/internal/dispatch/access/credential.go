@@ -12,7 +12,7 @@ import (
 // reader as restricted before it. Listed is the credential's list of projects, and Restricted whether its list
 // narrows every project it reaches or only the private ones (CredentialCovers): a restricted
 // member's list narrows every one, and so does a results token's one project, the project of the CI
-// run it was minted for (api's withinProjectScope). Lost is whether it listed projects and may reach
+// run it was minted for (api's WithinProjectScope). Lost is whether it listed projects and may reach
 // none of them any more.
 //
 // Unseen is whether the credential's reader does not see the project it lists, so its list lets it
@@ -57,7 +57,7 @@ func DaemonProject(token *model.Credential) (string, bool) {
 // VisibleProjectsSQL has its SQL twin for reads, which TestTheListRuleIsOneInGoAndSQL holds equal
 // to it over every combination. Each check in internal/dispatch/api builds the credential with its
 // list and Restricted, its person's member kind from the request's read of what it sees (api's
-// listedCredential; withinProjectScope also reads a results token as restricted), and asks it of
+// ListedCredential; withinProjectScope also reads a results token as restricted), and asks it of
 // the project each write names with that project's visibility, which each check reads in the
 // statement or the transaction that reads the project, before the write. The project check of a
 // retraction asks it once more, for the check's issue, before any other layer reads the request
@@ -65,7 +65,7 @@ func DaemonProject(token *model.Credential) (string, bool) {
 // under its planner's owner locks (api's planStatusChangeUnderLocks). seenBy calls it the same way
 // to leave out of an answer each issue that the caller cannot see: the issues of a 409
 // PARENT_STATUS_CONFLICT (seenConflictIssues) and the children of a 409 FOREIGN_CHILD_OPEN.
-// seesAnswerProject calls it, through listedCredential, for the checks a result's check value
+// SeesAnswerProject calls it, through ListedCredential, for the checks a result's check value
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
 	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)

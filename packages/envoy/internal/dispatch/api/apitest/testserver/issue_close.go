@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -127,6 +127,18 @@ func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseR
 func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
 	t.Helper()
 	return rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": revision})
+}
+
+// RequireVerifiedCloseOnce closes the issue, repeats the same request, and requires one transition and one answer.
+func (rig CloseRig) RequireVerifiedCloseOnce(t *testing.T) {
+	t.Helper()
+	request, revision := uuid.NewString(), rig.Revision(t)
+	first := rig.Close(t, rig.Daemon, request, revision)
+	WantClosed(t, first, core.CloseOutcomeClosedForTest)
+	again := rig.Close(t, rig.Daemon, request, revision)
+	if again.Code != first.Code || again.Body.String() != first.Body.String() || rig.Events(t, "issue.closed") != 1 {
+		t.Fatalf("the close did not replay its single transition: first %d %s, replay %d %s", first.Code, first.Body, again.Code, again.Body)
+	}
 }
 
 func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {

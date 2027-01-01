@@ -245,6 +245,29 @@ func TestAGoingCarryUsesOnlyTheDedicatedRoute(t *testing.T) {
 	}
 }
 
+// TestAGoingResultRecordSendsNoRole: the dispatch_result tool still takes a role argument, and a
+// record sends none of it, since Dispatch refuses a result body that names a role.
+func TestAGoingResultRecordSendsNoRole(t *testing.T) {
+	t.Parallel()
+	catalogue := goingCatalogue(t)
+	for _, role := range []bool{false, true} {
+		arguments := map[string]any{"issue": "ACME-1", "check": "k1", "verdict": "pass", "commit": apitest.FormerB}
+		if role {
+			arguments["role"] = "tester"
+		}
+		sent, err := testserver.GoingCallOf(catalogue, "dispatch_result", arguments, "")
+		if err != nil {
+			t.Fatalf("record naming a role=%v: %v", role, err)
+		}
+		if sent.Route.Method != http.MethodPost || sent.Path != "/api/v2/issues/ACME-1/results" {
+			t.Fatalf("record naming a role=%v is %s %s, want POST /api/v2/issues/ACME-1/results", role, sent.Route.Method, sent.Path)
+		}
+		if wantBody := map[string]any{"check": "k1", "verdict": "pass", "commit": apitest.FormerB}; !reflect.DeepEqual(sent.Body, wantBody) {
+			t.Fatalf("record naming a role=%v sends %v, want %v", role, sent.Body, wantBody)
+		}
+	}
+}
+
 func TestAGoingCallSendsTheDeleteCountOnlyAsTheWritesOwn(t *testing.T) {
 	t.Parallel()
 	catalogue := goingCatalogue(t)
@@ -369,7 +392,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 		{apicode.IssueChecksChanged, "The release check changed; retry the close."},
 	} {
 		t.Run(refusal.code.Name(), func(t *testing.T) {
-			refused := core.ErrorBodyForTest{Code: refusal.code.Name(), Error: refusal.text}
+			refused := apitest.RefusalAnswer{Code: refusal.code.Name(), Error: refusal.text}
 			var writes []map[string]any
 			refusing := http.NewServeMux()
 			refusing.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +412,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			if len(writes) != 1 || !reflect.DeepEqual(writes[0], map[string]any{"status": "done"}) {
 				t.Fatalf("the close wrote %v, want one write of only status done", writes)
 			}
-			var got core.ErrorBodyForTest
+			var got apitest.RefusalAnswer
 			if err := json.Unmarshal(answer.Body, &got); err != nil {
 				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 			}

@@ -61,6 +61,7 @@ type versionTaskRuns struct {
 
 type wholeText struct {
 	markdown      string
+	layout        *pmdoc.Layout
 	schemaVersion int
 	stamp         RenderStamp
 	repaired      bool
@@ -92,27 +93,6 @@ func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID strin
 	written.taskRuns = runs
 	l.wholeTexts[artifactID] = written
 	return nil
-}
-
-type uploadOrphans struct {
-	artifactID string
-	orphans    int
-}
-
-func (l *Ledger) uploaded(artifactID string, orphans int) {
-	if l == nil {
-		return
-	}
-	l.uploads = append(l.uploads, uploadOrphans{artifactID: artifactID, orphans: orphans})
-}
-
-func (l *Ledger) logUploads() {
-	uploads := l.uploads
-	l.uploads = nil
-	for _, upload := range uploads {
-		l.service.log().Info("dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided",
-			"artifact", upload.artifactID, "orphans", upload.orphans)
-	}
 }
 
 func (l *Ledger) repairedOf(artifactID, markdown string) bool {

@@ -44,10 +44,8 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 	return id
 }
 
-// commentsReadTogether has writer comment four times and lets one read of the outbox take all four. Until then it holds
-// both rows that an outbox can read: the previous release reads the event's own columns, and this tree's build the
-// state row, which its append writes without them. Each table's trigger goes in a transaction of its own, since the
-// outboxes read both tables and a drop locks each against them.
+// commentsReadTogether has writer comment eight times and lets one read of the outbox take all eight. Until then it holds
+// the state rows that both builds' outboxes read.
 func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) []model.Event {
 	t.Helper()
 	exec := func(sql string) {
@@ -56,11 +54,6 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 			t.Fatal(err)
 		}
 	}
-	exec(`
-		create function outbox_run_not_due() returns trigger language plpgsql as $$
-		begin new.next_attempt_at := now() + interval '1 hour'; return new; end $$;
-		create trigger outbox_run_not_due before insert on events
-		for each row when (new.issue_key = '` + issue + `') execute function outbox_run_not_due()`)
 	exec(`
 		create function outbox_run_state_not_due() returns trigger language plpgsql as $$
 		begin
@@ -71,7 +64,7 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 		end $$;
 		create trigger outbox_run_state_not_due before insert on event_delivery_state
 		for each row execute function outbox_run_state_not_due('` + issue + `')`)
-	run := make([]model.Event, 4)
+	run := make([]model.Event, 8)
 	ids := make([]int64, len(run))
 	for i := range run {
 		run[i].ID = commentEvent(t, builds, writer, issue, fmt.Sprintf("%s, %d.", body, i+1))
@@ -79,15 +72,12 @@ func commentsReadTogether(t *testing.T, builds *twoBuilds, writer *dispatchProce
 	}
 	var held int
 	if err := builds.database.Pool.QueryRow(t.Context(), `
-		select count(*) from events e join event_delivery_state s using (id)
-		where e.id = any($1) and e.published_at is null and s.published_at is null
-		  and e.next_attempt_at > now() and s.next_attempt_at > now()`, ids).Scan(&held); err != nil || held != len(run) {
+		select count(*) from event_delivery_state
+		where id = any($1) and published_at is null and next_attempt_at > now()`, ids).Scan(&held); err != nil || held != len(run) {
 		t.Fatalf("setup: %d of the %d comments of the %s are held for both builds' outboxes: %v", held, len(run), builds.buildName(writer), err)
 	}
 	exec(`drop function outbox_run_state_not_due() cascade`)
 	exec(`
-		drop function outbox_run_not_due() cascade;
-		update events set next_attempt_at = null where issue_key = '` + issue + `' and published_at is null;
 		update event_delivery_state s set next_attempt_at = null from events e
 		where e.id = s.id and e.issue_key = '` + issue + `' and s.published_at is null and s.next_attempt_at is not null;
 		insert into events (seq, type, actor, payload, notify)
@@ -119,15 +109,15 @@ func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, run []model.Even
 	return stored
 }
 
-func requireRunStoredOnceInOrder(t *testing.T, js natsgo.JetStreamContext, run []model.Event) {
+func requireRunStoredOnceInOrder(t *testing.T, js natsgo.JetStreamContext, run []model.Event, subjects []string) {
 	t.Helper()
 	want := make([]string, len(run))
 	for i, event := range run {
 		want[i] = fmt.Sprint(event.ID)
 	}
 	stored := storedTopicSends(t, js, run)
-	if len(stored) != 2 {
-		t.Fatalf("the stream holds events %v on %v, want them on both of their issue's subjects", want, stored)
+	if got := slices.Sorted(maps.Keys(stored)); !slices.Equal(got, subjects) {
+		t.Fatalf("the stream holds events %v on %v, want them on %v", want, stored, subjects)
 	}
 	for subject, ids := range stored {
 		if !slices.Equal(ids, want) {
@@ -136,7 +126,7 @@ func requireRunStoredOnceInOrder(t *testing.T, js natsgo.JetStreamContext, run [
 	}
 }
 
-func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, conn *natsgo.Conn, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, issue, body string) (run []model.Event, replies []string) {
+func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, conn *natsgo.Conn, js natsgo.JetStreamContext, writer, publisher *dispatchProcess, project, issue, body string) (run []model.Event, subjects, replies []string) {
 	t.Helper()
 	sends, err := conn.SubscribeSync(envoybustest.DispatchTopicPrefix + ">")
 	if err != nil {
@@ -148,13 +138,11 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, conn *natsgo.Conn, js
 	}
 	held, blocker := holdOutboxMarks(t, builds.database, issue)
 	run = commentsReadTogether(t, builds, writer, issue, body)
-	testwait.Until(t, "the stream storing each comment of the run on both issue subjects", func() (map[string][]string, bool) {
+	canonical := contracts.DispatchIssueSubject(project, issue, "comment.created")
+	testwait.Until(t, "the stream storing each comment of the run on "+canonical, func() (map[string][]string, bool) {
 		stored := storedTopicSends(t, js, run)
-		count := 0
-		for _, ids := range stored {
-			count += len(ids)
-		}
-		return stored, count >= 2*len(run)
+		subjects = slices.Sorted(maps.Keys(stored))
+		return stored, len(stored[canonical]) >= len(run)
 	})
 	replies = repliesOf(t, conn, sends, run)
 	killBeforeMark(t, builds.database, publisher, blocker)
@@ -167,16 +155,17 @@ func sendKilledBeforeMark(t *testing.T, builds *twoBuilds, conn *natsgo.Conn, js
 	if _, err := builds.database.Pool.Exec(t.Context(), `drop function outbox_mark_boundary() cascade`); err != nil {
 		t.Fatal(err)
 	}
-	return run, replies
+	return run, subjects, replies
 }
 
 // An event that one build sent and did not mark is stored once, in its order, after the other build
-// takes the hold, whether it went in a fast batch or alone. One comment at a time makes two sends,
-// too few for a batch, so each direction kills the sender of four comments that the other build wrote
-// and that one read of the outbox took: under the lane window set here, a build that sends fast
-// batches sends six of their eight topic sends as one batch and the last two alone. The previous
-// release may send each alone. This tree's build has to show its batch, or the test would pass on
-// single sends.
+// takes the hold, whether it went in a fast batch or alone. One comment at a time makes one send,
+// too few for a batch, so each direction kills the sender of eight comments that the other build
+// wrote and that one read of the outbox took: under the lane window set here, this tree's build
+// sends the first six as one batch and the last two alone. The previous release may send each alone,
+// and may store each comment on the issue's subject without the project too. This tree's build stores
+// none there, so after either direction the run stands on the subjects that the previous release
+// sends on. This tree's build has to show its batch, or the test would pass on single sends.
 func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t *testing.T) {
 	t.Parallel()
 	const machine, laneWindow = "outbox-roll", 6
@@ -199,26 +188,27 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 	waitForEveryEventPublished(t, builds.database)
 	head := streamHead(t, js)
 
-	sentByPrevious, replies := sendKilledBeforeMark(t, builds, conn, js, current, previous, issue, "Sent by the previous build")
+	sentByPrevious, previousSubjects, replies := sendKilledBeforeMark(t, builds, conn, js, current, previous, project, issue, "Sent by the previous build")
 	alone := slices.DeleteFunc(replies, func(reply string) bool { return strings.HasSuffix(reply, fastBatchReplySuffix) })
 	t.Logf("the %s sent the run's %d events with %d sends alone and the others in fast batches", builds.previousName(), len(sentByPrevious), len(alone))
 	current.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
-	requireRunStoredOnceInOrder(t, js, sentByPrevious)
-	requireStoredComments(t, js, head, builds.database, issue, len(sentByPrevious))
-	requireFaultCompatibility(t, builds.database, issue)
+	requireRunStoredOnceInOrder(t, js, sentByPrevious, previousSubjects)
+	requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, len(sentByPrevious))
 
 	previous = builds.startPrevious(t, env)
-	sentByCurrent, replies := sendKilledBeforeMark(t, builds, conn, js, previous, current, issue, "Sent by this tree's build")
+	sentByCurrent, currentSubjects, replies := sendKilledBeforeMark(t, builds, conn, js, previous, current, project, issue, "Sent by this tree's build")
+	if want := []string{contracts.DispatchIssueSubject(project, issue, "comment.created")}; !slices.Equal(currentSubjects, want) {
+		t.Fatalf("this tree's build stored the run on %v, want %v", currentSubjects, want)
+	}
 	batches := slices.Collect(maps.Values(fastBatchesOf(t, natsgrant.DispatchOutboxInbox(machine), replies)))
-	if len(replies) != 2*len(sentByCurrent) || !slices.Equal(batches, []int{laneWindow}) {
-		t.Fatalf("this tree's build sent the run in %d sends with fast batches of %v, want %d sends with one fast batch of %d", len(replies), batches, 2*len(sentByCurrent), laneWindow)
+	if len(replies) != len(sentByCurrent) || !slices.Equal(batches, []int{laneWindow}) {
+		t.Fatalf("this tree's build sent the run in %d sends with fast batches of %v, want %d sends with one fast batch of %d", len(replies), batches, len(sentByCurrent), laneWindow)
 	}
 	previous.awaitLoggedLine(t, outboxHoldTookLine)
 	waitForEveryEventPublished(t, builds.database)
-	requireRunStoredOnceInOrder(t, js, sentByCurrent)
-	requireStoredComments(t, js, head, builds.database, issue, len(sentByPrevious)+len(sentByCurrent))
-	requireFaultCompatibility(t, builds.database, issue)
+	requireRunStoredOnceInOrder(t, js, sentByCurrent, previousSubjects)
+	requireStoredCommentsOfBothBuilds(t, js, head, builds.database, issue, len(sentByPrevious)+len(sentByCurrent))
 	stop(t, previous)
 }
 
@@ -284,7 +274,7 @@ func TestThePreviousBuildFinishesThisBuildsTaskWakeUnderItsMessageID(t *testing.
 	wake := contracts.DispatchIssueSubject(to, waiting, "workflow.task.dependency_changed")
 	recorded := func() (finished, completed bool) {
 		t.Helper()
-		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from events where id = $1`,
+		if err := builds.database.Pool.QueryRow(t.Context(), `select published_at is not null, $2 = any(published_destinations) from event_delivery where id = $1`,
 			source.ID, wake).Scan(&finished, &completed); err != nil {
 			t.Fatal(err)
 		}

@@ -7,10 +7,9 @@ import type {
   AgentStreamSubagentsFrame,
 } from "@legion/contracts";
 import { Status, type StatusValue } from "@legion/design/forms";
-import { TextButton } from "@legion/design/ui";
+import { DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useId, useState } from "react";
 
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
 import { occurrenceKeys } from "../../lib/occurrence-keys";
 import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
@@ -241,13 +240,14 @@ export function SubagentList({
       )}
       {finished.length === 0 ? null : (
         <div>
-          <DisclosureToggle
-            controls={finishedId}
-            expanded={finishedOpen}
-            label={`Finished ${finished.length}`}
-            onToggle={() => setFinishedOpen((open) => !open)}
-            testId="agent-subagents-finished"
-          />
+          <DisclosureButton
+            aria-controls={finishedId}
+            data-testid="agent-subagents-finished"
+            onClick={() => setFinishedOpen((open) => !open)}
+            open={finishedOpen}
+          >
+            {`Finished ${finished.length}`}
+          </DisclosureButton>
           <ul className="flex flex-col gap-2" hidden={!finishedOpen} id={finishedId}>
             {finished.map((subagent) => (
               <SubagentRow key={subagent.id} now={now} sends={sends} subagent={subagent} />

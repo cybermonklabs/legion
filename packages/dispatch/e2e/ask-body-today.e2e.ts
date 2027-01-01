@@ -30,6 +30,7 @@ import {
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
+import { versionPath } from "./file-kinds";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
@@ -1408,7 +1409,9 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const api = "/api/v1";
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
+  const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
+  const picture = versionPath({ id: data.pictureId });
+  const pictureRecord = `${issue}/summary`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
@@ -1417,7 +1420,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
-    `${issue}/subscribers`,
+    `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
   ]);
@@ -1434,7 +1437,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     picture,
     specArtifact,
     `${specArtifact}/text`,
-    `${specArtifact}/blocks`,
+    `${specDocument}?include=blocks`,
     `${issue}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,
   ]);
@@ -1477,7 +1480,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+    if (
+      path === `${specDocument}?include=text&include=blocks` ||
+      path === picture ||
+      path === pictureRecord
+    ) {
+      return true;
+    }
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {

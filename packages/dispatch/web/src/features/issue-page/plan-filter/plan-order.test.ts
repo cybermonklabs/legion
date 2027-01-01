@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Artifact, ArtifactBlock } from "../../../api/types";
+import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";

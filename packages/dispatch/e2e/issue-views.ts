@@ -1,42 +1,27 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
-export type IssueView = "All" | "Spec" | "Verification" | "Plan" | "Decisions";
+/** A tab of the issue page's one row that holds the conversation or a document drawn from it. */
+export type IssueView = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
 
-const PANELS: Readonly<Record<IssueView, string>> = {
-  All: "#issue-everything-panel",
-  Decisions: "#issue-decisions-panel",
-  Plan: "#issue-plan-panel",
-  Spec: "#issue-spec-panel",
-  Verification: "#issue-verification-panel",
-};
-
-export function viewButton(page: Page, view: IssueView): Locator {
-  return page
-    .getByRole("group", { exact: true, name: "View" })
-    .getByRole("button", { exact: true, name: view });
+export function issueTabList(page: Page): Locator {
+  return page.getByRole("tablist", { exact: true, name: "Issue detail" });
 }
 
-export function viewRow(page: Page): Locator {
-  return page.getByRole("group", { exact: true, name: "View" }).locator("xpath=..");
+export function viewTab(page: Page, view: IssueView): Locator {
+  return issueTabList(page).getByRole("tab", { exact: true, name: view });
 }
 
 export function viewPanel(page: Page, view: IssueView): Locator {
-  return page.locator(PANELS[view]);
+  return page.locator(`#issue-${view.toLowerCase()}-panel`);
 }
 
 export async function expectView(page: Page, view: IssueView): Promise<void> {
-  await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-  await expect(viewButton(page, view)).toHaveAttribute("aria-pressed", "true");
+  await expect(viewTab(page, view)).toHaveAttribute("aria-selected", "true");
 }
 
 export async function openView(page: Page, view: IssueView): Promise<void> {
-  const tab = page.getByRole("tab", { exact: true, name: "Conversation" });
+  const tab = viewTab(page, view);
   if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
-  const button = viewButton(page, view);
-  if ((await button.getAttribute("aria-pressed")) !== "true") await button.click();
 }
 
 export function planRows(page: Page): Locator {

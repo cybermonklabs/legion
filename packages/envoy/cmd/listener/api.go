@@ -68,13 +68,7 @@ func lastSeenOf(ctx context.Context, sessions *session.SessionRegistry, hold *pr
 	if !answersFromEntry(entry) {
 		entry = sessions.LastSeenEntry(ctx, sessionID)
 	}
-	if !answersFromEntry(entry) {
-		return 0
-	}
-	if hidden, err := hold.hidesSessionScope(sessionID, entryScope(entry)); hidden || err != nil {
-		return 0
-	}
-	return entry.UpdatedAt
+	return hold.shownHeartbeat(sessionID, entry)
 }
 
 type roleSetResponse struct {
@@ -415,7 +409,7 @@ func beforeForward(item contracts.Envelope, holder string, entry session.Session
 	if item.SourceSession != "" && item.SourceSession == holder {
 		return forwardVerdict{kind: forwardEcho}
 	}
-	if seen(bus.MsgIDKey(item), holder) {
+	if seen != nil && seen(bus.MsgIDKey(item), holder) {
 		return forwardVerdict{kind: forwardRepeat}
 	}
 	return deliveryModeVerdict(holder, entry, item.Payload)
@@ -662,17 +656,29 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 		}
 		found, foundState, err := d.shownSessionEntry(ctx, r, recipientSession, sendRequestBound(sendSessionReadTimeout), notGone)
-		if hidden, confErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, recipientSession, found, err); confErr != nil {
+		var away nativeRecipient
+		if !aliasTarget {
+			away = d.recipientOf(ctx, recipientSession, found, err)
+		}
+		hidden, confErr := edgeScopeOf(r, nil).hidesRecipient(ctx, d.sessions, recipientSession, found, err, away)
+		if hidden && !aliasTarget {
+			confErr = d.recipientAsUnknown(ctx, recipientSession, away).err
+		}
+		if confErr != nil {
 			record.refuseBusUnavailable(w, confErr)
 			return
-		} else if hidden {
+		}
+		if hidden {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		hold := d.privateProjects.holdOf(r)
-		sought, err := d.sought(hold, recipientSession, found, foundState, err)
-		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-			record.refuseBusUnavailable(w, err)
+		hold, registered := d.privateProjects.holdOf(r), err == nil
+		sought, err := d.soughtAway(ctx, hold, recipientSession, found, foundState, err, away)
+		if untold := sought.unseen != nil || !sought.recorded && (sought.away.path == onNewPath || registered && err != nil); untold && !aliasTarget {
+			sought.away = d.recipientAsUnknown(ctx, recipientSession, sought.away)
+		}
+		if unread := cmp.Or(sought.recordErr, err); unread != nil && !errors.Is(unread, nats.ErrKeyNotFound) {
+			record.refuseBusUnavailable(w, unread)
 			return
 		}
 		if aliasTarget && err != nil {
@@ -721,7 +727,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		var entryRead legionEntryRead
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, hold: hold, read: &entryRead, probe: probe,
+			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, hold: hold, read: &entryRead, probe: probe,
 			readAgent: func(ctx context.Context) error {
 				_, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: target.unseen})
 				return sendAnswered(answered)
@@ -764,7 +770,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		wake := func() {
 			if decision.wakeOwed {
 				if target.unseen == nil {
-					reportAgentWake(d, logger, targetSession, wakeKey, entryRead)
+					woken, agent := target.away.woken(targetSession, entryRead)
+					reportAgentWake(d, logger, woken, wakeKey, agent)
 				}
 				charge.woke()
 			}
@@ -787,6 +794,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 			}
 			target.judgeEntry(ctx, logger, probe)
+		}
+		if target.onNewPath() {
+			item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, stampSession, readers...)
 		}
 		if repeat == nil {
 			if err := d.stampedTooLarge(item); err != nil {
@@ -1089,15 +1099,6 @@ func publisherSourceRefusal(source string) string {
 	return ""
 }
 
-func refusedTopicPart(topic string) (part string, refused bool) {
-	for part := range strings.SplitSeq(topic, ".") {
-		if !native.ValidSubjectToken(part) {
-			return part, true
-		}
-	}
-	return "", false
-}
-
 func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = authorizeMailRequest(r, d)
@@ -1262,7 +1263,7 @@ func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, log
 		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, err.Error())
 		return
 	}
-	if part, refused := refusedTopicPart(request.Topic); refused {
+	if part, refused := native.RefusedSubjectPart(request.Topic); refused {
 		reason := "a message is stored under one topic"
 		if isRole {
 			reason = "a role topic names one role"
@@ -1497,6 +1498,11 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 		}
 		result := make([]listenerwire.SessionInfo, 0, len(entries))
 		scope, hold := edgeScopeOf(r, d.repositories), d.privateProjects.holdOf(r)
+		unregistered, records := query.IncludeUnresponsive && scope == nil, d.known.Look()
+		if unregistered && hold.mayHide() && errors.Is(records.Err(), kvwatch.ErrRefilling) {
+			writeListRefilling(w)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range entries {
@@ -1531,8 +1537,8 @@ func sessionsHandler(d *listenerDeps) http.HandlerFunc {
 			}
 			result = append(result, info)
 		}
-		if query.IncludeUnresponsive && scope == nil {
-			if result, err = listedWithoutEntry(ctx, d, hold, rolesOf, withoutEntry(), query, entries, result); err != nil {
+		if unregistered {
+			if result, err = listedWithoutEntry(ctx, d, records, hold, rolesOf, withoutEntry(), query, entries, result); err != nil {
 				writeListedWithoutEntryError(w, err)
 				return
 			}
@@ -1831,6 +1837,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 		case errors.Is(err, bus.ErrRefused):
 			writeBusUnavailable(w, err)
 		case errors.Is(err, nats.ErrKeyNotFound):
+			if scope == nil && asked && sought.recordErr != nil {
+				writeBusUnavailable(w, sought.recordErr)
+				return
+			}
 			stopped := includes(include, sessionStateStopped)
 			recordFirst := scope == nil && asked && !hold.mayHide()
 			if recordFirst && writeRecordedSession(ctx, w, d, hold, sessionID, entry, sought.known, sought.recorded, stopped) {
@@ -1883,10 +1893,10 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 	}
 }
 
-func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, item store.Interest) listenerwire.InterestRow {
-	row := listenerwire.InterestRow{Interest: item.Wire()}
+func interestRowFor(ctx context.Context, sessions *session.SessionRegistry, hold *privateHold, item store.Interest) listenerwire.InterestRow {
+	row := listenerwire.InterestRow{Interest: hold.shownRow(item).Wire()}
 	entry, _ := sessions.Get(item.SessionID)
-	row.LastSeen = lastSeenOf(ctx, sessions, nil, item.SessionID, entry)
+	row.LastSeen = lastSeenOf(ctx, sessions, hold, item.SessionID, entry)
 	return row
 }
 
@@ -1904,6 +1914,9 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 	rows := make([]listenerwire.InterestRow, 0, len(items))
 	for _, item := range items {
 		hidden, err := hold.hidesSession(sessions, known, item.SessionID)
+		if errors.Is(err, errRecordUnread) {
+			continue
+		}
 		if err == nil && !hidden {
 			item.Topics, err = hold.topics(item.SessionID, item.Topics)
 		}
@@ -1919,7 +1932,7 @@ func listedInterests(ctx context.Context, registry *store.Registry, sessions *se
 				continue
 			}
 		}
-		rows = append(rows, interestRowFor(ctx, sessions, item))
+		rows = append(rows, interestRowFor(ctx, sessions, hold, item))
 	}
 	return rows, nil
 }
@@ -1992,7 +2005,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			if subject != "" {
 				item.Topics = store.MatchingTopics(item.Topics, subject)
 			}
-			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, item))
+			writeJSON(w, http.StatusOK, interestRowFor(ctx, sessions, hold, item))
 		case http.MethodDelete:
 			if refusal := sessionNotBound(r, logger, sessionID); refusal != "" {
 				writeJSONError(w, http.StatusForbidden, refusal, "session_id")
@@ -2015,6 +2028,10 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+					return
+				}
 			}
 			mutation := &interestMutation{sent: sentSeries(checkCounters.RecordWrites, "term", "interest_admin_delete")}
 			removal, err := registry.Remove(ctx, sessionID, nil, release, mutation)
@@ -2027,7 +2044,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			if removed != nil {
 				if err := removed(ctx, sessionID, removalChangedRow(removal)); err != nil {
-					writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, release.FailedAtRow(nil, err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -2464,7 +2481,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			if err == nil && tries.replaced != "" {
 				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
 			}
-			if away, ok := awayOf(err); ok {
+			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
 				writeRoleAway(w, away, roleActClaim)
 				return
 			}
@@ -2588,7 +2605,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 		}
 	}
 	claim.item.Topics = shownTopics
-	answer := roleSetResponse{Interest: claim.item, HolderEpoch: claim.epoch}
+	answer := roleSetResponse{Interest: hold.shownRow(claim.item), HolderEpoch: claim.epoch}
 	if claim.roleWarning != "" {
 		answer.Warnings = []string{claim.roleWarning}
 	}
@@ -2745,16 +2762,10 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeBusUnavailable(w, confErr)
 			return
 		}
-		result = confirmed
-		if result.State != roles.Unclaimed {
-			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
-			if err != nil {
-				writeHolderUnchecked(w, logger, role, result.Holder, err)
-				return
-			}
-			if hidden {
-				result = roles.Resolution{State: roles.Unclaimed}
-			}
+		result, err = d.privateProjects.holdOf(r).shownHolder(d.sessions, d.known, confirmed)
+		if err != nil {
+			writeHolderUnchecked(w, logger, role, confirmed.Holder, err)
+			return
 		}
 		if result.State != roles.Live {
 			writeJSON(w, http.StatusNotFound, roleLookupRefusal(ctx, d, role, result))
@@ -3052,29 +3063,30 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 // of the consumer until the session's next heartbeat, and every message published on it in that
 // window undelivered.
 //
-// Nothing a pass answers carries into the next, save the gap: a pass that can give no consumer
-// answers none, and that answer stands (sessionDelivery.register). The loop keeps the gap because
+// A pass that can give no consumer answers none, and that answer stands
+// (sessionDelivery.register). The loop keeps the gap because
 // only the pass that creates the consumer is told its start fell below the stream's first sequence
 // or was clamped from past its end (bus.SessionConsumers.Ensure). A later pass finds the consumer
 // already made and reports neither. A resume point naming another stream, or one of this stream
 // past its end, is answered a gap on every pass, whether it creates the consumer or finds it, and
 // so is a resume point below the stream's first sequence the session has not been told of
 // (sessionDelivery.consumerFor).
-// The flag starts false, is read out of each pass's answer and never back out of it, and the loop
-// sets it on the answer of the pass that answers, which is the answer this registration returns.
-// The loop keeps it within this registration's passes alone: the session's next registration
-// finds the consumer there and is told no gap unless its resume point names another stream, is
-// past the stream's end, or has a next sequence below the first sequence and is not yet told. That
-// point is told once: the answering pass's entry write records the point it told
-// (session.SessionEntry.ToldResumeGap), and a registration with that point again is told none. A
-// heartbeat this listener answers on its unchanged path takes no gap from a read of the stream
-// (listenerDeps.registerUnchanged): one whose resume point names a stream other than the kept
-// answer's takes this full path and is told the gap; one whose point's next sequence is below the
-// stream's first sequence this listener holds, which the presence observer's read every
-// presenceInterval keeps apart from registrations, and not yet told is told it there, once
-// (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept answer's stream
-// is told gap false, since only a read of the stream can judge that point and the unchanged path
-// judges no point by one (listenerwire.DeliveryAnswer.Gap).
+// The flag starts false and is set by the answer of each pass that tells a gap, and never cleared.
+// On the pass that answers, the gap that a lost topic leaves owed sets it too
+// (gapNotices.owesTopicGap), and the loop puts it on that pass's answer, which is the answer this
+// registration returns. The loop keeps it within this registration's passes alone: the session's
+// next registration finds the consumer there and is told no gap unless the gap of a lost topic is
+// owed, or its resume point names another stream, is past the stream's end, or has a next sequence
+// below the first sequence and is not yet told. That point is told once: the answering pass's entry
+// write records the point it told (session.SessionEntry.ToldResumeGap), and a registration with
+// that point again is told none. A heartbeat this listener answers on its unchanged path takes no
+// gap from a read of the stream (listenerDeps.registerUnchanged): one whose resume point names a
+// stream other than the kept answer's takes this full path and is told the gap; one whose point's
+// next sequence is below the stream's first sequence this listener holds, which the presence
+// observer's read every presenceInterval keeps apart from registrations, and not yet told is told
+// it there, once (sessionDelivery.heldResumeGap); and one whose point is past the end of the kept
+// answer's stream is told gap false, since only a read of the stream can judge that point and the
+// unchanged path judges no point by one (listenerwire.DeliveryAnswer.Gap).
 //
 // A registration this listener can give no consumer is refused, which the caller answers by
 // name: a session is delivered to through its own consumer alone, so such a registration must
@@ -3160,7 +3172,11 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
+	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
+		return registeredSession{}, nil, err
+	}
 	replanned := false
+	asked.lastPass = &passPlace{}
 	for attempt := 1; attempt <= registrationPlanAttempts; {
 		plan := store.InterestPlan{}
 		var dropped []string
@@ -3200,6 +3216,7 @@ func (d *listenerDeps) registerSession(
 		deliveryWarnings = append(deliveryWarnings, registered.delivery.warnings...)
 		if answeredPass {
 			if registered.delivery.answer != nil {
+				gap = gap || d.consumers.gaps.owesTopicGap(body.SessionID)
 				registered.delivery.answer.Gap = &gap
 			}
 			registered.delivery.warnings, registered.delivery.wasStopped, registered.delivery.made = deliveryWarnings, wasStopped, made
@@ -3272,7 +3289,7 @@ func (d *listenerDeps) registerPass(
 	if previous, err := d.sessions.Get(body.SessionID); err == nil && !notice.recordedHere(previous.ToldResumeGap) {
 		told = previous.ToldResumeGap
 	}
-	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan.Topics, plan.WasStopped, told, asked)
+	outcome, refusal, unlock := d.consumers.register(ctx, d, body, plan, told, asked)
 	defer func() { unlock() }()
 	wrote := false
 	defer func() {
@@ -3283,6 +3300,7 @@ func (d *listenerDeps) registerPass(
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
 	}
+	asked.lastPass.take(outcome)
 	registered := registeredSession{plan: plan, delivery: outcome}
 	locked := bus.WithLockHeld(ctx)
 	row, revision, err := d.registry.UpsertPlanned(locked, store.Interest{
@@ -3311,6 +3329,9 @@ func (d *listenerDeps) registerPass(
 	observeRegistrationBeforeEntryWrite(ctx, body.SessionID)
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, brokerToken, session.SessionEntry{})
 	entry.AdmissionToken, entry.NarrowedUntil = session.NewAdmissionToken(admissionPrincipal, admissionKey), narrowed
+	if outcome.relayed() && outcome.consumerCreatedAt.IsZero() {
+		entry.MarkConsumerUnconfirmed()
+	}
 	sent := sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "sessions")
 	var written session.Written
 	if restore, recorded, ok := notice.toldToRestore(outcome.toldResume); ok {
@@ -3326,11 +3347,15 @@ func (d *listenerDeps) registerPass(
 	if d.consumers != nil {
 		d.consumers.looks.registered(body.SessionID, written.Replaced, outcome.look)
 	}
+	d.consumers.settleReturn(body.SessionID)
 	notice.recorded(outcome.toldResume, written.Revision)
 	move.recorded()
 	registered.entryRevision, registered.registeredAt = written.Revision, written.UpdatedAt
 	if stored, revision, found := d.sessions.CachedWithRevision(body.SessionID); found && revision == written.Revision {
 		registered.entry = stored
+		if outcome.relayed() {
+			outcome.answer.ConsumerStart = stored.ConsumerStart
+		}
 	}
 	if outcome.relayed() {
 		d.consumers.failed.forgetOwed(body.SessionID)
@@ -3437,7 +3462,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		warnings := make([]string, 0)
 		for _, topic := range requested {
 			if bus.ReachesPrivateStreamSubject(body.SessionID, topic, plan.Roles) {
-				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
+				warnings = append(warnings, fmt.Sprintf("%s was not registered: it reaches a private stream subject (another session's inbox, a failed-delivery lane, a session's list, the record of a refused message, or a Legion controller notice lane), and of those a session registers only its own agent subject, %s, and the notice lane of a project whose controller role it holds",
 					topic, contracts.LegacyAgentSubject(body.SessionID)))
 				continue
 			}
@@ -3863,6 +3888,13 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refusals.writeStoreError(ctx, w, r, refusal.RegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
 			}
+			if (errors.Is(err, store.ErrInterestPlanConflict) || errors.Is(err, bus.ErrUnreadableSubject)) && d.registry.InterestUnreadable(ctx, body.SessionID) {
+				renewing := hold
+				if renewing == nil {
+					renewing = &edgeTopicHold{sessionID: body.SessionID, tokenProjects: projects.Named, logger: logger, budgetEnds: budgetEnds, checkCounters: d.checkCounters, presence: d.presence}
+				}
+				renewing.renewThroughOutage(ctx, d.sessions, rule, present, nil)
+			}
 			logger.Warn("listener could not register the session's interest",
 				slog.String("session_id", body.SessionID),
 				slog.Any("topics", body.Topics),
@@ -3871,7 +3903,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			if errors.Is(err, store.ErrInterestPlanConflict) {
 				cause = refusal.InterestPlanConflict
 			}
-			refusals.writeStoreError(ctx, w, r, cause, err, http.StatusServiceUnavailable)
+			refusals.writeStoreError(ctx, w, r, cause, hold.roleRule().FailedAtRow(err), http.StatusServiceUnavailable)
 		}
 		answerRefusal := func(refusal *deliveryRefusal) {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4189,13 +4221,21 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	}
 	logRegistration(logger, *body, false)
 	logger.Info("listener registration accepted", slog.String("outcome", "accepted"), slog.Int("status", http.StatusOK))
-	writeToldAnswer(w, r, answer, notice.answeredOK, told)
+	writeToldAnswer(w, r, answer, func(gap bool) {
+		if d.consumers != nil {
+			d.consumers.consumers.LossTold(record.SessionID)
+		}
+		notice.answeredOK(gap)
+	}, told)
 	d.records.testHooks().registrationAnswered()
 	return stored, landed
 }
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+		return store.InterestRemoval{}, nil, err
+	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
 	unrecorded = reconcileRemoval(ctx, d, sessionID, removal, err, mutation)
@@ -4244,8 +4284,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: []string{}})
 			return
 		}
-		projects, edge := heldProjects(r)
-		rule := requestRoleRule(projects, edge, d.privateProjects.holdOf(r))
+		rule := d.roleRuleOf(r)
 		epochs, statedNames := statedEpochs(body.HolderEpochs)
 		if err := epochs.JudgeableBy(rule); err != nil {
 			writePrivateHoldError(w, err)
@@ -4270,7 +4309,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			d.beforeUnsubscribeAnswer(body.SessionID)
 		}
 		if err != nil {
-			writeStoreError(ctx, w, err, http.StatusServiceUnavailable)
+			writeStoreError(ctx, w, release.FailedAtRow(body.Topics, err), http.StatusServiceUnavailable)
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.UnsubscribeResponse{Removed: removal.Removed, RoleRefusals: roleEffectRefusals(removal.Superseded, statedNames)})
@@ -4294,6 +4333,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

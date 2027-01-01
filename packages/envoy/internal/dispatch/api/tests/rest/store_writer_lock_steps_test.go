@@ -37,7 +37,7 @@ import (
 //     already, which appends no event and states nothing of its follow, and once handing the
 //     request back, which follows after its event and states the node under it in the follow's
 //     own statement;
-//   - a run of the command bar, its record (recordGoingRequest) and one frame of it
+//   - a run of the command bar, its record (RecordGoingRequest) and one frame of it
 //     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
 //     before recorded with no node, which writes that node from the run's row first
 //     (lockGoingRun, through graphstore.WriteRun), each in a transaction of its own that writes
@@ -60,7 +60,7 @@ import (
 //     they create - the document's, and the issue's and its spec's - before the row that names
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
-// The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
+// The order is written on api/inbox/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
 // event is appended before the tuples whose cause it is; a write of several nodes takes them in
 // ascending (kind, id); and a writer under the revision fence takes the document's

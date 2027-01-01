@@ -3,13 +3,22 @@
 // the call list a session says what it follows, by mail it gets what it lacks, by receipt it says how far
 // all is handled, and by refuse that its host can never take a copy. A heartbeat with mail hears what is new.
 //
+// An operator asks by report how the mail of a session stands, has handled mail go out again by give_again, and puts a
+// wrong place right by set_place. These calls are answered below the operator's own reply address alone, and share few
+// places, so that they keep no session waiting. A report comes also while the service may give out no mail, and says why.
+// The tool that moves a session back to the old path ends its list by move_end, and hears what of its mail stays here.
+// It is answered below its own reply address alone.
+//
 // It uses two logins. The answering one takes the calls and answers them, and has no right on any
 // store. The storage one reads and writes, and can answer nobody. Where the streams stand on two sets of
 // NATS servers, the storage one signs in on each of them, and the answering one only where the mail stands.
 //
-// A page of mail goes out only while all the connections on which it was judged still stand, and only while
-// the service knows that the answering one ends when its sign-in says. So no page outlives the login that
-// asked for it.
+// A page of mail or of stored messages goes out only while all the connections on which it was judged still stand,
+// and only while the service knows that the answering one ends when its sign-in says. So no page outlives the login
+// that asked for it.
+//
+// By read a session looks through the log for stored messages. A stop ends a search at once, and its session asks
+// again.
 //
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
@@ -28,7 +37,6 @@ import (
 	"log/slog"
 	"net/http"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -40,10 +48,13 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/oldmail"
+	"github.com/sjawhar/envoy/internal/catchup/search"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
@@ -73,7 +84,8 @@ type Service struct {
 
 	refused       chan error
 	refusedAnswer sync.Once
-	stopping      atomic.Bool
+	running       context.Context
+	halt          context.CancelFunc
 	attendance    attendance
 	beside        sync.WaitGroup
 
@@ -89,11 +101,15 @@ type Service struct {
 	signIns    *pool
 	changes    *pool
 	ends       singleflight.Group
+	searcher   *search.Searcher
 	mailPlaces chan struct{}
+	owed       *owed
+	handedOn   chan struct{}
 	keeper     *lists.Keeper
 	private    *topics.Private
 	listClock  clock.Clock
 	wanted     *duties.Wanted
+	old        *oldmail.Reader
 	keepDuty   func(ctx context.Context, settings duties.Settings, name string, work duties.Work)
 
 	mu               sync.Mutex
@@ -142,6 +158,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		mailPlaces:    make(chan struct{}, mailPartsAtOnce),
 		signIns:       newSignIns(signInsAtOnce, requestsAtOnce, pendingBytes),
 		changes:       newChanges(changesAtOnce, requestsAtOnce/4, pendingBytes/4),
+		owed:          newOwed(),
+		handedOn:      make(chan struct{}, handedOnAtOnce),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,
 		askEnd:        askEnd,
@@ -149,6 +167,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
+	s.running, s.halt = context.WithCancel(context.Background())
+	s.searcher = search.New(logger, c)
 	s.series = newSeries(s)
 	s.served = s.servedCalls()
 	s.newGate = func(connections ...func() *nats.Conn) *bus.HubGate {
@@ -159,9 +179,13 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		Done: func(d lists.Did) { s.series.lists.Inc(string(d)) },
 	})
 	s.private = topics.NewPrivate(logger)
+	s.old = oldmail.New(oldmail.Settings{Clock: c, Logger: logger, Places: s.requestPlaces, Bytes: settings.OldMailBytes, Silent: s.oldMailSilent})
 	s.calls = calls.New(calls.Settings{
 		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
-		Walker: &chains.Walker{Clock: c}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck,
+		Walker: &chains.Walker{Clock: c, Old: s.old, Timed: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
+		Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+		Seen:   s.seenOf, Heard: s.heardOf, OldSilent: s.old.ConsumerSilent,
 	})
 	return s
 }
@@ -182,7 +206,7 @@ func (s *Service) Run(ctx context.Context) error {
 	case refused = <-s.refused:
 	case <-ctx.Done():
 	}
-	s.stopping.Store(true)
+	s.halt()
 	stop()
 	select {
 	case err := <-ended:
@@ -209,7 +233,7 @@ func (s *Service) work(ctx context.Context) error {
 	kept.Go(func() { s.renewLogins(ctx) })
 	kept.Go(func() { s.keepDuties(ctx) })
 	kept.Wait()
-	err = s.leave(ctx, s.standing())
+	err = s.leave(ctx, s.standing(), StopLimit)
 	s.beside.Wait()
 	return err
 }
@@ -251,7 +275,7 @@ func (s *Service) report(status, why string) {
 }
 
 func (s *Service) health() listenerwire.Health {
-	if s.stopping.Load() {
+	if s.running.Err() != nil {
 		return listenerwire.Health{Status: listenerwire.HealthDegraded, Error: "stopping"}
 	}
 	s.mu.Lock()

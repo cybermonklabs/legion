@@ -142,7 +142,7 @@ func (state *startupState) connectMessageBus() (closeNATS func()) {
 }
 
 func (state *startupState) openAgentStream(publisher *bus.Client) (source agentstream.Source, closeConnections func(), err error) {
-	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsTries.After(publisher))
+	conn, err := dialAgentStream("dispatch-agent-stream", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, state.natsLogger(), state.natsTries.After(publisher))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -174,7 +174,7 @@ func (state *startupState) startOutboxDial() <-chan outboxDial {
 	state.outboxLaneWindow = laneWindow
 	dialed := make(chan outboxDial, 1)
 	go func() {
-		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsTries.First())
+		path, err := dialOutbox(state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, inbox, state.outboxRoundTrips.Observe, state.natsLogger(), state.natsTries.First())
 		dialed <- outboxDial{path, err}
 	}()
 	return dialed
@@ -210,11 +210,15 @@ func dialAgentStream(name string, urls []string, lookup func(string) (string, bo
 }
 
 func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) (*bus.Client, error) {
-	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential, extra...)
+	options, err := serverClient(name, state.env.lookup, state.boot.NATSCredential, append([]bus.ConnectOption{state.natsLogger()}, extra...)...)
 	if err != nil {
 		return nil, err
 	}
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
+}
+
+func (state *startupState) natsLogger() bus.DialOption {
+	return bus.WithLogger(state.natsLog)
 }
 
 func serverBus(credential natscred.Credential) ([]bus.DialOption, error) {

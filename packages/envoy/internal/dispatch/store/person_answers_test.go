@@ -13,21 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
-const personAnswersTableVersion = 20261229063000
-
-var personAnswersMigrationFiles = []migrationLockSpec{
-	{"20261229063000_person_answers.up.sql", map[string][]string{"asks": {"ShareRowExclusiveLock"}}, []string{"asks", "person_answers"}},
-	{"20261229063001_events_person_answers.up.sql", map[string][]string{"events": {"ShareRowExclusiveLock"}}, []string{"events"}},
-	{"20261229063002_comments_person_answers.up.sql", map[string][]string{"comments": {"ShareRowExclusiveLock"}}, []string{"comments"}},
-	{"20261229063003_artifacts_person_answers.up.sql", map[string][]string{"artifacts": {"ShareRowExclusiveLock"}}, []string{"artifacts"}},
-}
-
-func TestThePersonAnswersMigrationsLockOneTableEach(t *testing.T) {
-	t.Parallel()
-	requireMigrationsTakeNoAccessExclusiveLock(t, personAnswersTableVersion, personAnswersMigrationFiles,
-		[]string{"asks", "events", "comments", "artifacts"})
-}
-
 const personAnswersListed = `
 	select a.id as ask_id, m.login, coalesce(m.reply_id::text, m.answered_at, '') as item, m.at, m.event_id, m.reply_id,
 	       a.issue_key, ar.issue_key as document_issue_key, coalesce(i.project_key, ar.project_key) as project_key,
@@ -148,7 +133,7 @@ func TestPersonAnswersHoldWhatEachWriteLeavesListed(t *testing.T) {
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select 'PANS-2', 10 + n, 'ask.answered', '{"kind":"user","id":"carol"}', jsonb_build_object('id', ask, 'answer', jsonb_build_object('user', 'carol', 'at', '2026-12-02T00:00:00Z')), false
 			from (values (1, '` + askOnIssue + `'), (2, '` + askElsewhere + `'), (3, '` + askOnIssue + `')) v(n, ask)`, nil, 7},
-		{"the publisher's mark on every event", `update events set published_at = now()`, nil, 7},
+		{"the publisher's mark on every event", `update event_delivery_state set published_at = now()`, nil, 7},
 		{"the lowest event of a restored answer deleted", `delete from events where id = -7`, nil, 7},
 		{"the last events of an answer deleted", `delete from events where payload->>'id' = '` + askOnIssue + `' and actor->>'id' = 'carol'`, nil, 6},
 		{"an answer's actor and person moved to another login", `

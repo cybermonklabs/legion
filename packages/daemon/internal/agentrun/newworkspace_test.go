@@ -66,6 +66,24 @@ func TestTheNextPromptSaysOnceThatTheWorkspaceIsNew(t *testing.T) {
 	})
 }
 
+// A message that begins with a path is a plain message, so it brings the words about the new workspace. A command of the
+// program gets none: words before it would make it a prompt to the model.
+func TestAMessageThatBeginsWithAPathSaysThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r, made := onANewDisk(t)
+		r.agent.Commands = []string{"context"}
+		r.launch()
+		pass(time.Hour)
+		r.turn("m1", "/context").next()
+		pass(time.Second)
+		r.turn("m2", "/srv/app is broken. Repair it.").next()
+		pass(time.Second)
+		wantPrompts(t, r, "Earlier work.", "/context", "/srv/app is broken. Repair it.")
+		wantNewWorkspace(t, r, made, false, false, true)
+	})
+}
+
 // endsBetweenLooks plays a turn that ends before the runner looks into the conversation a second time.
 func endsBetweenLooks(turn *agentruntest.Turn) agentruntest.Outcome {
 	time.Sleep(10 * time.Millisecond)
@@ -149,6 +167,45 @@ func TestAPromptThatNeverReachedTheModelSaysAgainThatTheWorkspaceIsNew(t *testin
 		wantPrompts(t, r, "Earlier work.", "Do it.", "Do it.")
 		wantNewWorkspace(t, r, made, false, true, true)
 	})
+}
+
+func TestThePromptRightAfterOneThatNeverReachedTheModelSaysAgainThatTheWorkspaceIsNew(t *testing.T) {
+	t.Parallel()
+	for name, never := range map[string]func(r *rig){
+		"the program refuses it": func(r *rig) {
+			r.agent.Refuse = func(string) *acp.RequestError { return agentruntest.Overloaded().Error }
+			r.turn("m1", "Do it.")
+			synctest.Wait()
+			r.agent.Refuse = nil
+		},
+		"a person stops it": func(r *rig) {
+			r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Hold().WithoutRow() }
+			r.turn("m1", "Do it.").silent()
+			r.stopTurn(r.running()).next()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r, made := onANewDisk(t)
+				r.settings.NewTries = 0
+				r.launch()
+				never(r)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					time.Sleep(10 * time.Millisecond)
+					turn.Say("Done.")
+					return agentruntest.Outcome{}.WithoutRow()
+				}
+				pass(time.Second)
+				r.turn("m2", "Do it.")
+				pass(20 * time.Millisecond)
+				r.turn("m3", "Go on.")
+				pass(time.Minute)
+				wantPrompts(t, r, "Earlier work.", "Do it.", "Do it.", "Go on.")
+				wantNewWorkspace(t, r, made, false, true, true, false)
+			})
+		})
+	}
 }
 
 func TestAMessageThatTheConversationShowsBehindTheNewWorkspaceIsNotWrittenAgain(t *testing.T) {

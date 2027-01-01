@@ -85,7 +85,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   sessionAnswers: (client) => client.sessionAnswers("session-1", {}, AT),
   unsubscribeRequests: (client) => client.unsubscribeRequests("session-1", { limit: 1, offset: 0 }),
   reportUnsubscribeRequest: (client) => client.reportUnsubscribeRequest("session-1", "dispatch-1"),
-  listAgents: (client) => client.listAgents(),
+  reportHeldMessages: (client) => client.reportHeldMessages("session-1", 1, "record_unsaved"),
+  agentStates: (client) => client.agentStates(["session-1"]),
   whoami: (client) => client.whoami(),
   limits: (client) => client.limits(),
   readRoute: (client) => client.readRoute("/api/v1/issues/DSP-1/events?limit=200"),
@@ -107,7 +108,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.recordResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
@@ -115,7 +115,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
     client.dryRunResult("DSP-1", {
       actor,
       check: "k1",
-      role: "implementer",
       verdict: "pass",
       commit: "1111111111111111111111111111111111111111",
     }),
@@ -169,6 +168,10 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   mergeBotShadow: (client) => client.mergeBotShadow("acme/widgets", "2026-12-07"),
   mergeBotStaging: (client) => client.mergeBotStaging("acme/widgets", "2026-12-07"),
   issueCoverage: (client) => client.issueCoverage("DSP-1"),
+  issueCheckIn: (client) => client.issueCheckIn("DSP-1"),
+  sessionCheckIns: (client) => client.sessionCheckIns("session-1"),
+  recordCheckInReminder: (client) =>
+    client.recordCheckInReminder("session-1", "DSP-1", "check-in-1"),
   editAsk: (client) => client.editAsk("ask-1", { question: "Which one?", actor } as never),
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
   listIssueAsks: (client) => client.listIssueAsks("DSP-1", undefined, AT),
@@ -191,6 +194,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   editMessage: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
+  issueLegion: (client) => client.issueLegion("DSP-1"),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
@@ -231,6 +235,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   getIssueMentions: (client) =>
     client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
+  readLinksWithin: (client) => client.readLinksWithin("dispatch://DSP-1"),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -8,12 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 )
-
-// RowSecurityColumn is one stored protection column and its PostgreSQL type.
-type RowSecurityColumn struct {
-	Name string
-	Type string
-}
 
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 //
@@ -73,27 +69,6 @@ func (v RowSecurityViewer) seesProjects(keys string) string {
 		" and array_position(" + keys + ", null) is null)"
 }
 
-// RowSecurityColumns describes the stored protection columns from the canonical inventory.
-func RowSecurityColumns(classes RowSecurityList, name string) []RowSecurityColumn {
-	table := classes[name]
-	if len(table.CustomKeyColumns) != 0 {
-		return slices.Clone(table.CustomKeyColumns)
-	}
-	columns := classes.KeyColumns(name)
-	result := make([]RowSecurityColumn, len(columns))
-	for i, name := range columns {
-		kind := "text"
-		if name == table.PartiesColumn() || name == "target_project_keys" || name == "target_parties" {
-			kind = "text[]"
-		}
-		if name == "target_owner_required" || name == "source_rule_required" || name == "words_unread" {
-			kind = "boolean"
-		}
-		result[i] = RowSecurityColumn{Name: name, Type: kind}
-	}
-	return result
-}
-
 // RowSecurityPredicate renders the stored-key rule without parent lookups or per-row functions.
 func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer RowSecurityViewer) (string, error) {
 	table, found := classes[name]
@@ -110,7 +85,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		return "", fmt.Errorf("row security: supply projects, full membership and person parties")
 	}
 	if name == "search_records" || name == "search_opened_hits" {
-		return searchRecordPredicate(alias, viewer), nil
+		return searchRecordPredicate(name, alias, viewer), nil
 	}
 	if table.Class == RowSecurityServer {
 		return "false", nil
@@ -158,7 +133,7 @@ func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) stri
 // name items of every project that its maker saw. So it is for its maker and for a reader of every project, as each full
 // member is while nothing is private. names_project says whether it had such a filter: a number that was looked up in one
 // project is none, although that project stands in filter_project_keys.
-func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
+func searchRecordPredicate(name, alias string, viewer RowSecurityViewer) string {
 	if viewer.Anonymous {
 		return "false"
 	}
@@ -178,8 +153,12 @@ func searchRecordPredicate(alias string, viewer RowSecurityViewer) string {
 	filter, truncated, maker, makerProject := column("filter_project_keys"), column("filter_projects_truncated"), column("maker_key"), column("maker_project_key")
 	everyProject := "(select public.dispatch_projects_cover_all((" + viewer.Projects + ")::text[]))"
 	own := maker + " = 'person:' || (" + person + ") or " + maker + " = 'session:' || (" + session + ")"
+	searchedFor := column("acting_session") + " = (" + session + ")"
+	if name == "search_opened_hits" {
+		searchedFor = "exists (select from public.search_records searched where searched.id = " + column("search_id") + " and searched.acting_session = (" + session + "))"
+	}
 	return "case when " + filter + " is null or " + truncated + " is null or " + maker + " is null then (" + viewer.readsUnfinished() + ") else " +
-		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
+		"(" + viewer.seesProjects(filter) + ") and (cardinality(" + filter + ") > 0 or (" + viewer.Open + ")) and (" + column("names_project") + " or " + own + " or " + searchedFor + " or " + everyProject + ") and (not " + truncated + " or " + everyProject + ") and " +
 		"(case when (" + viewer.Open + ") then " + maker + " not like 'session:%' or " + makerProject + " is null or " + viewer.seesProject(makerProject) +
 		" or " + maker + " = 'session:' || (" + session + ") or " + makerProject + " = '" + EveryProjectTarget + "' and " + everyProject + " else " +
 		own + " end) end"
@@ -230,7 +209,7 @@ type rowSecurityStatements struct {
 	Grants  string
 }
 
-func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatements, error) {
+func rowSecuritySQL(classes RowSecurityList, tables []string, stampedLater ...string) (rowSecurityStatements, error) {
 	names := slices.Clone(tables)
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -262,7 +241,7 @@ func rowSecuritySQL(classes RowSecurityList, tables []string) (rowSecurityStatem
 			}
 			result.Columns[name] = fmt.Sprintf("alter table %s %s;\n", relation, strings.Join(additions, ", "))
 			fmt.Fprintf(&grants, "    grant select (%s) on %s to dispatch_reader;\n", strings.Join(readable, ", "), relation)
-			if !table.stampedLater && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
+			if !slices.Contains(stampedLater, name) && (len(table.Parents) != 0 || table.Owner != "" || table.Writer || table.Source || table.HasTargets()) {
 				stamp, err := classes.stampSQL(name)
 				if err != nil {
 					return result, err
@@ -293,10 +272,7 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 			RowSecurityColumn{"copied_owner_required", "boolean"}, RowSecurityColumn{"copied_parties", "text[]"})
 	}
 	if table.Writer && !table.TargetOnly {
-		columns = append(columns, RowSecurityColumn{"writer_project", "text"}, RowSecurityColumn{"writer_person", "text"},
-			RowSecurityColumn{"writer_recorded", "boolean"}, RowSecurityColumn{"writer_decides", "boolean"},
-			RowSecurityColumn{"writer_project_known", "boolean"}, RowSecurityColumn{"writer_origin", "text"},
-			RowSecurityColumn{"recipient_project", "text"})
+		columns = append(columns, writerColumns...)
 		if table.Recipient != "" {
 			columns = append(columns, recipientDecisionColumns...)
 		}
@@ -321,69 +297,24 @@ type RowSecurityMigration struct {
 
 var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "issue_sessions", "search_coverage_issues")
 
-func dropStampSQL(name string) string {
-	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
-}
-
-var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
-	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
-}
-
-// RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
+// RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
+func RowSecurityContentSQL() (string, error) {
 	classes := contentSQLRegistry()
-	for _, name := range contentStampedLater {
-		table := classes[name]
-		table.stampedLater = true
-		classes[name] = table
-	}
-	statements, err := rowSecuritySQL(classes, contentSQLTables())
+	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	goingLocks, err := rowSecurityGoingLocks(classes, false)
+	goingLocks, err := rowSecurityGoingLocks(classes)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	writerKeys, err := writerKeysSQL(classes)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	functions, triggers, alone := contentStamps(statements.Stamps + goingLocks)
-	stamps, err := classes.tableMigrations(contentStampsAlone, alone)
-	if err != nil {
-		return nil, err
-	}
-	return append([]RowSecurityMigration{
-		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
-		{Name: "20261229080210_content_row_security_functions", Up: functions},
-		{Name: "20261229080211_content_row_security", Up: triggers},
-	}, stamps...), nil
+	return writerKeys + statements.Stamps + goingLocks, nil
 }
 
-const (
-	contentFunctionsHeader = "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n"
-	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-)
-
-var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
-}
-
-func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
-	var installed strings.Builder
-	alone = map[string]string{}
-	sql = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
-		if table := installedTrigger.FindStringSubmatch(trigger)[1]; slices.Contains(contentStampedAlone, table) {
-			alone[table] += trigger
-		} else {
-			installed.WriteString(trigger)
-		}
-		return ""
-	})
-	added, rest := functionsAhead(sql, contentReplacedFunctions)
-	return contentFunctionsHeader + added, triggersAtOnce(contentStampsHeader + rest + installed.String()), alone
+func dropStampSQL(name string) string {
+	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)
 }

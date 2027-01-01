@@ -112,7 +112,7 @@ func (s *Server) readHandoffs(ctx context.Context, kept handoffSelection) ([]han
 	if kept.Body {
 		columns += ", body"
 	}
-	err := legionkit.Of(s.Server).InReadSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err

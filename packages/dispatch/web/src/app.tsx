@@ -1,4 +1,4 @@
-import { Button, CONTROL_GAP, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
+import { Button, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -28,14 +28,13 @@ import {
   useRoutes,
 } from "react-router-dom";
 
-import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
+import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
-import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
@@ -93,7 +92,6 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { isPlainClick } from "./features/refs/picture-lightbox";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -101,6 +99,7 @@ import { PageReadTogether, usePageReadsPending } from "./features/refs/reference
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
+import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -131,21 +130,30 @@ import {
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
   useCloseOnNavigation,
-  useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
+import {
+  NAV_DRAWER_WIDTH,
+  NAV_GROUPS,
+  NAV_INSET,
+  NAV_ROWS,
+  NAV_WIDTH,
+} from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { useKeyboardFit } from "./hooks/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
+import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
+import { isPlainClick } from "./lib/plain-click";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
-import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+import { doubtedNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import type { Write } from "./features/writes/write-rows";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
@@ -156,7 +164,6 @@ import { routeAt } from "./route-loaders";
 import { ROUTE_COMPONENTS } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
-  backdrop50,
   badgeBlocking,
   borderDefault,
   borderStrong,
@@ -203,10 +210,13 @@ const CloseFormerPush = lazy(() =>
   )
 );
 
-async function signOutWithDeviceCleanup(login: string): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout();
+async function signOutWithDeviceCleanup(
+  login: string,
+  bounds: Pick<WriteBounds, "sent">
+): Promise<{ ok: true }> {
+  if (!navigator.serviceWorker) return api.logout(bounds);
   let revocation: Promise<{ ok: true }> | undefined;
-  const revoke = () => (revocation ??= api.logout());
+  const revoke = () => (revocation ??= api.logout(bounds));
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {
@@ -387,7 +397,7 @@ function ShellSkeleton(): ReactNode {
       </header>
       <aside
         // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`hidden p-5 xl:block xl:min-h-dvh xl:w-80 xl:border-r ${railBorder} ${railBg} ${railText}`}
+        className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
       >
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <span className="text-lg font-semibold">Dispatch</span>
@@ -411,11 +421,14 @@ function ShellSkeleton(): ReactNode {
 }
 
 function signOutFailure(error: Error): string {
-  return error instanceof SendStoppedError
-    ? stoppedWriteNote("the sign-out", "made", {
-        anew: "Every change is still here. Retry ends your session, or finds it ended, and signs you out here.",
-      })
-    : "The sign-out did not go through. You are still signed in, with every change.";
+  return (
+    doubtedNote(
+      error,
+      "the sign-out",
+      "made",
+      "Every change is still here. Retry ends your session, or finds it ended, and signs you out here."
+    ) ?? "The sign-out did not go through. You are still signed in, with every change."
+  );
 }
 
 function NavigationContents({
@@ -445,7 +458,7 @@ function NavigationContents({
 }): ReactNode {
   return (
     <PaletteScope name="rail">
-      <div className={`flex flex-col bg-surface text-text ${CONTROL_GAP}`} data-palette="rail">
+      <div className={`bg-surface text-text ${NAV_GROUPS}`} data-palette="rail">
         <AccountMenu
           closeButtonRef={closeButtonRef}
           compact={compact}
@@ -455,25 +468,28 @@ function NavigationContents({
           pending={signOutPending}
           refusal={signOutError}
         />
-        <RailButton
-          ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
-          className="mt-4"
-          label="Search"
-          onOpen={() => {
-            onClose();
-            onSearch();
-          }}
-          shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
-        />
-        <RailButton
-          ariaKeyshortcuts="C"
-          label="New issue"
-          onOpen={() => {
-            onClose();
-            onCreateIssue();
-          }}
-          shortcut="c"
-        />
+        <div className={`${NAV_ROWS} any-pointer-coarse:mt-4`}>
+          <RailButton
+            ariaKeyshortcuts={MOD_KEY_LABEL === "⌘" ? "Meta+K" : "Control+K"}
+            icon="search"
+            label="Search"
+            onOpen={() => {
+              onClose();
+              onSearch();
+            }}
+            shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
+          />
+          <RailButton
+            ariaKeyshortcuts="C"
+            icon="plus"
+            label="New issue"
+            onOpen={() => {
+              onClose();
+              onCreateIssue();
+            }}
+            shortcut="c"
+          />
+        </div>
         <Sidebar
           onHide={compact ? undefined : onHideSidebar}
           onNavigate={onClose}
@@ -716,17 +732,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   useFloatEdges(statusCornerRef);
-  const drawer = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose: () => setNavigationOpen(false),
-    open: navigationOpen && (isCompactViewport || issueFrame),
-    restoreFocusTo: () => {
-      const opener = openedByMenu.current;
-      openedByMenu.current = null;
-      if (opener === null || opener.isConnected) return undefined;
-      return menuButton.current ?? pageMenuButton.current ?? undefined;
-    },
-  });
+  const menuThatOpened = () => {
+    const opener = openedByMenu.current;
+    openedByMenu.current = null;
+    if (opener === null || opener.isConnected) return undefined;
+    return menuButton.current ?? pageMenuButton.current ?? undefined;
+  };
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -878,8 +889,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       signIns.signedOut(signingOut);
     },
     method: "POST",
-    write: (signingOut) =>
-      signOutWithDeviceCleanup(signingOut).catch((error: unknown) =>
+    stored: false,
+    write: (signingOut, bounds) =>
+      signOutWithDeviceCleanup(signingOut, bounds).catch((error: unknown) =>
         isNoIdentity(error) ? { ok: true as const } : Promise.reject(error)
       ),
   });
@@ -963,6 +975,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         </a>
         {}
         <div
+          aria-live="off"
           // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
@@ -1038,21 +1051,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </PaletteScope>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <>
-            {}
-            <div
-              aria-hidden="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-0 z-50 ${backdrop50}`}
-              onClick={() => setNavigationOpen(false)}
-            />
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: observes activation of links by pointer or keyboard */}
-            <aside
-              aria-label="Navigation"
-              aria-modal="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b p-5 shadow-2xl ${railBorder} ${railBg} ${railText}`}
+          <PaletteScope name="rail">
+            <AppDialog
+              backdrop={50}
+              className={`flex flex-col ${NAV_INSET}`}
+              initialFocusRef={closeButtonRef}
+              label="Navigation"
               onClick={(event) => {
                 if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
                 const link = event.target instanceof Element && event.target.closest("a[href]");
@@ -1064,12 +1068,15 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                   drawerDeparture.current = pageMenuButton.current;
                 }
               }}
-              ref={drawer.containerRef}
-              role="dialog"
+              onClose={() => setNavigationOpen(false)}
+              padded={false}
+              placement="left"
+              restoreFocusTo={menuThatOpened}
+              width={NAV_DRAWER_WIDTH}
             >
               {navigation}
-            </aside>
-          </>
+            </AppDialog>
+          </PaletteScope>
         ) : null}
         {iconRailShown ? (
           <ShellIconRail
@@ -1082,7 +1089,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           sidebarHidden ? null : (
             <div
               aria-hidden="true"
-              className={`hidden order-1 w-80 xl:block ${workspace.shown ? "box-content border-r" : ""}`}
+              className={`hidden order-1 ${NAV_WIDTH} xl:block ${workspace.shown ? "box-content border-r" : ""}`}
             />
           )
         ) : sidebarHidden ? (
@@ -1104,11 +1111,14 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         ) : (
           <aside
             aria-label="Navigation"
-            className={`relative hidden order-1 w-80 max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
+            className={`relative hidden order-1 ${NAV_WIDTH} max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {}
             {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            <div className="sticky top-0 flex h-dvh flex-col overflow-y-auto p-5" tabIndex={-1}>
+            <div
+              className={`sticky top-0 flex h-dvh flex-col overflow-y-auto ${NAV_INSET}`}
+              tabIndex={-1}
+            >
               {navigation}
             </div>
           </aside>

@@ -123,6 +123,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 			}
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
+				apitest.ExpectConflict(t)
 				ctx := testwait.Context(t)
 				handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 				issue, messageID := messageDeleteDuringFill(t, handler, database)
@@ -269,40 +270,35 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 	}
 }
 
-func TestAMessageDeleteStopsAfterFiveDeadlocks(t *testing.T) {
+func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
-		for _, fault := range []struct {
-			state string
-			tries int64
-		}{{pgerrcode.DeadlockDetected, 5}, {pgerrcode.SerializationFailure, 1}} {
-			t.Run(version+"/"+fault.state, func(t *testing.T) {
+		for _, state := range []string{pgerrcode.DeadlockDetected, pgerrcode.SerializationFailure} {
+			t.Run(version+"/"+state, func(t *testing.T) {
 				t.Parallel()
+				apitest.ExpectConflict(t)
 				handler, database := testserver.NewTestHandlerWithStore(t)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Bound message deletion retries", "before")
 				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Keep this message."}, "alice")
-				apitest.SeedExec(t, database, "a nontransactional attempt counter", `create sequence message_delete_attempts maxvalue 6`)
+				apitest.SeedExec(t, database, "a nontransactional attempt counter", `create sequence message_delete_attempts`)
 				apitest.SeedExec(t, database, "a refused message update", `
 					create function message_delete_fault() returns trigger language plpgsql as $$
 					begin
 						perform nextval('message_delete_attempts');
-						raise exception using errcode = '`+fault.state+`', message = 'message delete test fault';
+						raise exception using errcode = '`+state+`', message = 'message delete test fault';
 					end;
 					$$`)
 				apitest.SeedExec(t, database, "the message update fault trigger", `
 					create trigger message_delete_fault before update of body on messages
 					for each row execute function message_delete_fault()`)
 				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/messages/"+message.ID, nil, "alice")
-				if answer.Code != http.StatusInternalServerError {
-					t.Fatalf("delete refused with %s: %d %s, want 500", fault.state, answer.Code, answer.Body.String())
-				}
-				if code, _ := testserver.RefusalOf(t, answer); code != "INTERNAL" {
-					t.Fatalf("delete refused with %s: code=%q, want INTERNAL", fault.state, code)
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "WRITE_CONFLICT" {
+					t.Fatalf("delete refused with %s: %d %s, want 503 WRITE_CONFLICT", state, answer.Code, answer.Body.String())
 				}
 				var attempts int64
 				var called bool
-				if err := database.Pool.QueryRow(t.Context(), `select last_value, is_called from message_delete_attempts`).Scan(&attempts, &called); err != nil || !called || attempts != fault.tries {
-					t.Fatalf("delete refused with %s made %d attempts (called=%t err=%v), want %d", fault.state, attempts, called, err, fault.tries)
+				if err := database.Pool.QueryRow(t.Context(), `select last_value, is_called from message_delete_attempts`).Scan(&attempts, &called); err != nil || !called || attempts != 3 {
+					t.Fatalf("delete refused with %s made %d attempts (called=%t err=%v), want 3", state, attempts, called, err)
 				}
 				if got := apitest.CountRows(t, database, `select count(*) from messages where id = $1 and body = 'Keep this message.' and deleted_at is null`, message.ID); got != 1 {
 					t.Fatal("the refused delete changed the message")

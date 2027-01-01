@@ -1,7 +1,6 @@
-import type { DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
+import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
-import type { Actor } from "../../api/types";
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
@@ -367,8 +366,6 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   references_loading: "Loading references…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
-  change_not_confirmed:
-    "Dispatch has not confirmed your change, which may have been posted, so Send posts it again as a new comment.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
   no_level_above: "This list has no level above this row.",
   saving_close: "Closing…",

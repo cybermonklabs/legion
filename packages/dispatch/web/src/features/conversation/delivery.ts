@@ -39,19 +39,29 @@ export function deliveryModesOf(capabilities: readonly string[]): MessageDeliver
   return modes;
 }
 
+export type JudgedRow = Pick<AgentStateRow, "capabilities" | "from_record"> & {
+  readonly state?: string;
+};
+
+export function deliveryCapabilities(row: JudgedRow): readonly string[] {
+  const listed = row.capabilities ?? [];
+  const recorded = row.from_record === true || row.state === "stopped";
+  return recorded && listed.length === 0 ? DELIVERY_CAPABILITIES : listed;
+}
+
 export function capabilitiesForTarget(
   target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
+  agents: readonly (JudgedRow & Pick<AgentStateRow, "roles" | "session_id">)[] | undefined
 ): readonly string[] | undefined {
   if (target === null || target === undefined || agents === undefined) return undefined;
   if (target.startsWith("session:")) {
     const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
+    return held === undefined ? undefined : deliveryCapabilities(held);
   }
   if (target.startsWith("role:")) {
     const role = target.slice("role:".length);
     const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
+    return held === undefined ? undefined : deliveryCapabilities(held);
   }
   return undefined;
 }

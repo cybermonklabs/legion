@@ -102,10 +102,6 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		}
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
-			if entry.kind == natsgrant.KindSessionWatch {
-				requireAuthorizationViolation(t, err, "the session watch with no step")
-				return
-			}
 			require.NoError(t, err)
 			account := natslayout.SourceGlobal
 			if entry.kind == natsgrant.KindConnectionCut {
@@ -194,10 +190,9 @@ func adminIn(account string) *rigStatic {
 
 // In a hold, the held operator alone stores a barrier: a fixture stream captures both barriers;
 // the operator's service user stores a publish on each under the held row, which the stream
-// acknowledges; every static user, every other callout kind that a hold lets in and that a hub with no
-// step admits, which is each but the session watch, and ClickHouse's reader, and the operator's service
-// user under a released row, is refused each by the server's permissions violation, and the stream
-// keeps the operator's two messages alone.
+// acknowledges; every static user, every other callout kind that a hold lets in and ClickHouse's
+// reader, and the operator's service user under a released row, is refused each by the server's permissions
+// violation, and the stream keeps the operator's two messages alone.
 func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -228,7 +223,7 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	}
 	t.Run(rigSessions, func(t *testing.T) { refused(t, mustConnect(t, s.url, rigSessions)) })
 	for _, entry := range rigServices {
-		if entry.kind == natsgrant.KindOperator || entry.kind == natsgrant.KindConnectionCut || entry.kind == natsgrant.KindSessionWatch {
+		if entry.kind == natsgrant.KindOperator || entry.kind == natsgrant.KindConnectionCut {
 			continue
 		}
 		t.Run(entry.kind, func(t *testing.T) {
@@ -253,10 +248,9 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	require.EqualValues(t, 2, streamMsgs(t, stream), "a barrier publish other than the held operator's was stored")
 }
 
-// The held operator reads the last message of a family by its last_by_subj STREAM.MSG.GET of the
-// notification stream in a hold, and the same request is refused released by the server's
-// permissions violation.
-func TestTheHeldOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
+// The operator reads the last message of a family by its last_by_subj STREAM.MSG.GET of the
+// notification stream, in a hold and released.
+func TestTheOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
 	admin := adminIn("")
@@ -272,24 +266,20 @@ func TestTheHeldOperatorReadsTheLastMessageOfAFamily(t *testing.T) {
 	get := "$JS.API.STREAM.MSG.GET." + bus.Stream
 	request := []byte(`{"last_by_subj":"` + family + `"}`)
 
-	held := h.startCallout(t, []string{s.url}, "held")
-	operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
-	require.NoError(t, err)
-	got := requireAPIAnswer(t, operator.Conn, get, request)
-	var answer struct {
-		Message struct {
-			Subject string `json:"subject"`
-			Data    []byte `json:"data"`
-		} `json:"message"`
+	for _, phase := range []string{"held", "released"} {
+		callout := h.startCallout(t, []string{s.url}, phase)
+		operator, err := service(t, s.url, natsgrant.KindOperator, "", "")
+		require.NoError(t, err)
+		got := requireAPIAnswer(t, operator.Conn, get, request)
+		var answer struct {
+			Message struct {
+				Subject string `json:"subject"`
+				Data    []byte `json:"data"`
+			} `json:"message"`
+		}
+		require.NoError(t, json.Unmarshal(got.Data, &answer), "%s", got.Data)
+		require.Equal(t, family, answer.Message.Subject)
+		require.Equal(t, "last", string(answer.Message.Data))
+		callout.stop(t)
 	}
-	require.NoError(t, json.Unmarshal(got.Data, &answer), "%s", got.Data)
-	require.Equal(t, family, answer.Message.Subject)
-	require.Equal(t, "last", string(answer.Message.Data))
-	held.stop(t)
-
-	released := h.startCallout(t, []string{s.url}, "released")
-	defer released.stop(t)
-	c, err := service(t, s.url, natsgrant.KindOperator, "", "")
-	require.NoError(t, err)
-	requireRefusedPublish(t, c, get, c.NewInbox(), request)
 }

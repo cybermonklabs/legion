@@ -58,20 +58,6 @@ func (t Take) waits() bool { return t.statement.Mode != Tried && !t.embedded }
 
 const liftWithClock = LiftDefaultStatementTimeout + `, clock_timestamp()`
 
-// QueueLift queues the save and the lift of a lock wait through queue, which queues one statement
-// at the end of batch, and answers end, which the caller calls once it has queued the statements
-// that wait: end queues the restore through queue and has the save carry the rewriter that
-// prepares every statement of the wait under the lift (liftedPrepare).
-func QueueLift(batch *pgx.Batch, queue func(sql string)) (end func()) {
-	from := batch.Len()
-	queue(SaveStatementTimeout)
-	queue(LiftDefaultStatementTimeout)
-	return func() {
-		queue(RestoreStatementTimeout)
-		new(liftedPrepare).arm(batch.QueuedQueries[from:])
-	}
-}
-
 type liftedPrepare struct {
 	statements []*pgx.QueuedQuery
 	argument   [1]any
@@ -87,16 +73,16 @@ func (w *liftedPrepare) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql st
 	return sql, args, prepareUnderLift(ctx, conn, w.statements)
 }
 
-// OwnRewriter answers whether arg is one of the arguments this package puts on the statements it
-// sends: the two on the statements around a lock, and the one on a statement over keys
-// (Batch.QueueKeys). Each leaves the statement and its arguments unchanged, and what a
+// OwnRewriter answers whether arg is one of the two arguments this package puts on the statements
+// it sends around a lock. Each leaves the statement and its arguments unchanged, and what a
 // liftedPrepare sends by itself it has rolled back before pgx sends the statement.
 func OwnRewriter(arg any) bool {
+	own := false
 	switch arg.(type) {
-	case *clockArm, *liftedPrepare, *keyRewriter:
-		return true
+	case *clockArm, *liftedPrepare:
+		own = true
 	}
-	return false
+	return ownKeyRewriter(arg, own)
 }
 
 const (

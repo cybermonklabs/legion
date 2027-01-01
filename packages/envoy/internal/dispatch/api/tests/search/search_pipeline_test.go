@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 )
 
 var searchPipelineBase = search.SearchPipelineInputsForTest{
@@ -96,6 +98,29 @@ func TestThePipelineInputsNameTheHedgeAndTheKeepWarmWhereTheyRun(t *testing.T) {
 	sum := sha256.Sum256(older)
 	if want := hex.EncodeToString(sum[:])[:16]; search.SearchPipelineVersionForTest(plain) != want {
 		t.Errorf("a server with no hedge and no keep-warm records %s, want %s, the version of the three older inputs", search.SearchPipelineVersionForTest(plain), want)
+	}
+}
+
+// Two reranker endpoints of one host that differ only in path can serve two models, so each gives
+// a pipeline version of its own; one endpoint, with or without its last slash, gives one version.
+func TestTheRerankerEndpointsPathChangesThePipelineVersion(t *testing.T) {
+	t.Parallel()
+	version := func(endpoint string) string {
+		t.Helper()
+		client, err := rerank.NewAzure(rerank.AzureConfig{Endpoint: endpoint, Deployment: "example-rerank", Tokens: azurefoundry.TokensForTest{Value: "t"}})
+		if err != nil {
+			t.Fatalf("NewAzure(%s): %v", endpoint, err)
+		}
+		return search.SearchPipelineVersionForTest(search.SearchPipelineInputsOfForTest(core.Deps{SearchDeps: core.SearchDeps{
+			SearchReranking: core.SearchReranking{Client: client, Timeout: time.Second},
+		}}))
+	}
+	first, again, other := version("https://gateway.example/rerank-a"), version("https://gateway.example/rerank-a/"), version("https://gateway.example/rerank-b")
+	if first != again {
+		t.Errorf("one endpoint gives the versions %s and %s, want one", first, again)
+	}
+	if first == other {
+		t.Errorf("the endpoints /rerank-a and /rerank-b of one host give the one version %s, want two", first)
 	}
 }
 

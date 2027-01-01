@@ -5,7 +5,6 @@ package issuestate_test
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -23,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -362,8 +359,6 @@ func TestAMarkedStatusWriteRefusesWhomPatchRefuses(t *testing.T) {
 	})
 }
 
-const eventWriteIDsDown = "migrations/20261207134734_event_write_ids.down.sql"
-
 type writeIDRow struct {
 	writeID  string
 	eventID  int64
@@ -471,32 +466,64 @@ func TestAMarkedStatusWriteWhoseUUIDAnEventCarriesIsRefusedAndWritesNoEvent(t *t
 	t.Run("event_write_ids holds the UUID's one row", r.requireOneRow)
 }
 
-func TestAMarkedStatusWriteReusingAUUIDIsRefusedStillAfterTheWayBackOfItsTableRefuses(t *testing.T) {
+func TestTwoMarkedStatusWritesOfOneUUIDAtOnceLeaveItOnOneEvent(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
-	r := newMarkedWriteIDRig(t, handler, database, "A write whose UUID outlives the way back")
-	r.requireOneRow(t)
-
-	down, err := fs.ReadFile(store.Migrations(), eventWriteIDsDown)
-	if err != nil {
-		t.Fatalf("read %s: %v", eventWriteIDsDown, err)
+	for _, row := range []struct{ name, index string }{
+		{"event_write_ids refuses the second", ""},
+		{"a unique index on the events refuses the second",
+			`create unique index events_write_id on events (lower(payload->>'write_id')) where payload->>'write_id' is not null`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+			apitest.CreateReferenceAPIProject(t, handler, markedStatusWriteProject)
+			if row.index != "" {
+				apitest.SeedExec(t, database, "build the index on the events", row.index)
+			}
+			id := uuid.NewString()
+			type write struct {
+				key, sent string
+				sequence  int
+			}
+			var writes []write
+			for _, sent := range []string{id, strings.ToUpper(id)} {
+				issue := markedIssue(t, handler, "An issue whose write brings "+sent)
+				writes = append(writes, write{issue.Key, sent, apitest.ReadMarkedIssueState(t, database, issue.Key).LastSeq})
+			}
+			holder, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := holder.Exec(ctx, `lock table event_write_ids in share mode`); err != nil {
+				t.Fatalf("hold both writes before either stores its UUID: %v", err)
+			}
+			answers := make(chan *httptest.ResponseRecorder, len(writes))
+			for _, write := range writes {
+				go func() {
+					answers <- sendMarkedStatusWrite(t, handler, write.key, markedStatusWriteBody("todo", write.sequence, write.sent),
+						apitest.MarkedStatusWriteKey(write.sent, write.sequence, 0))
+				}()
+			}
+			apitest.WaitForDatabaseLocks(t, holder, len(writes))
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatalf("let both writes go on: %v", err)
+			}
+			taken, refused := apitest.AwaitResponse(t, answers), apitest.AwaitResponse(t, answers)
+			if taken.Code != http.StatusOK {
+				taken, refused = refused, taken
+			}
+			if taken.Code != http.StatusOK {
+				t.Errorf("neither write of one UUID is taken: %d %s and %d %s", taken.Code, taken.Body.String(), refused.Code, refused.Body.String())
+			}
+			apitest.RequireRefused(t, refused, http.StatusConflict, apicode.WriteIDTaken.Name())
+			if carrying := apitest.CountRows(t, database, `select count(*) from events where lower(payload->>'write_id') = $1`, id); carrying != 1 {
+				t.Errorf("%d events carry the UUID of both writes, want 1", carrying)
+			}
+			if rows := readWriteIDRows(t, database); len(rows) != 1 || rows[0].writeID != id {
+				t.Errorf("event_write_ids holds %+v, want the UUID's one row", rows)
+			}
+		})
 	}
-	err = storetest.RunScript(ctx, database.Pool, string(down))
-	refusal := store.ReadSQLState(err)
-	if !refusal.Is(pgerrcode.ObjectNotInPrerequisiteState) ||
-		!strings.Contains(refusal.PgError().Message, "the events that carry them stay") || !strings.Contains(refusal.PgError().Message, "a second event") {
-		t.Fatalf("the way back over the UUID's row: %v, want SQLSTATE "+pgerrcode.ObjectNotInPrerequisiteState+" saying the events that carry the UUIDs stay and a copy would land on a second event", err)
-	}
-	r.requireOneRow(t)
-	var recorded bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select 1 from schema_migrations where version = 20261207134734)`).Scan(&recorded); err != nil {
-		t.Fatalf("read whether 20261207134734 is recorded: %v", err)
-	}
-	if !recorded {
-		t.Fatal("schema_migrations no longer records 20261207134734 after the refused way back")
-	}
-	r.requireTaken(t, r.issue.Key, r.writeID)
-	requireOneMarkedEvent(t, handler, r.issue.Key, r.before.LastSeq, r.writeID, "todo")
 }

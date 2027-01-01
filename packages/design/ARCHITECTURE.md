@@ -34,10 +34,11 @@ This package has no `AGENTS.md`.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
   `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Other sets stand beside them: the filled signs of `KindGlyph`, and in Dispatch the icons of `refs/kind-icons.tsx` in the search and the reference picker and those of `ArtifactsTab.tsx`.
-  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
+  The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
 
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
@@ -94,15 +95,22 @@ This package has no `AGENTS.md`.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
   When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
   So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
-  `EarlyDialogPopup`, which is drawn without Base UI, does the same with `holdPageModal` (`src/ui/page-modal.ts`).
-  Inside an editor it hides nothing, since an editor draws its content again when an attribute there changes.
+  A modal drawn without Base UI does the same with `holdPageModal` (`src/ui/page-modal.ts`): `EarlyDialogPopup`, and a modal that is an element of the page and not a popup.
+  It marks each part that it hides with `data-behind-modal`.
+  Such a part is still drawn and a program can still press it, so a page that asks whether a control is there passes over an `aria-hidden` with this mark.
+  Neither Base UI nor `holdPageModal` changes anything inside an editor, since an editor draws its content again when an attribute there changes.
+  They hide the editor as a whole, with the `aria-live` elements in it.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus and popovers carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
+
+- `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
+  Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.
+  Its `keys` answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
+  `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

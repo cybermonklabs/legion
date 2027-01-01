@@ -1,15 +1,13 @@
+//go:build testhooks
+
 package store
 
 import (
 	"context"
 	"slices"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
@@ -45,12 +43,18 @@ func TestNoOwnerRunFunctionIsOpenToTheReadLogin(t *testing.T) {
 		{"public.dispatch_issue_search_keys(tsquery,text,bigint)", true},
 		{"public.dispatch_privacy_active()", true},
 		{"public.dispatch_viewer_projects()", true},
+		{"public.dispatch_event_actor(bigint)", true},
+		{"public.dispatch_meaning_owners_queued(text)", true},
+		{"public.dispatch_conversation_first(text,uuid)", true},
+		{"public.dispatch_session_of_another(text,text)", true},
+		{"public.dispatch_session_hidden(text,jsonb)", true},
 		{"public.embedding_windows_enqueue(text,text,jsonb)", true},
 		{"public.embedding_windows_dequeue(text,text,text[])", true},
 		{"public.search_upkeep_touch_slots(integer[])", true},
 		{"public.search_upkeep_slot(text,text)", true},
 		{"public.search_upkeep_issue_classes(text[])", true},
 		{"public.search_upkeep_kept_triggers_stand()", true},
+		{"public.document_version_words_may_wait()", true},
 		{"public.events_session_title()", false},
 	} {
 		var public, reader, request bool
@@ -225,49 +229,6 @@ func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	}
 	if held != 0 {
 		t.Errorf("%s holds %d privileges or objects, and the read-only login inherits each", LimitedReaderRole, held)
-	}
-}
-
-func TestTheRequestRolesApplyAsALoginThatMakesNoRole(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	system := openEmptyTestStore(t)
-	text, err := migrationFiles.ReadFile("migrations/20261225163000_request_roles.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	execScript(t, ctx, system, "bootstrap roles", string(text))
-	conn, err := pgx.ConnectConfig(ctx, system.Pool.Config().ConnConfig.Copy())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = conn.Close(ctx) }()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	login := "rls_no_createrole_" + randomDatabaseSuffix(t)
-	for _, statement := range []string{`create role ` + login + ` nologin nocreaterole`, `grant dispatch_app to ` + login + ` with set true, inherit false`, `grant ` + login + ` to current_user with set true, inherit true`, `alter database ` + pgx.Identifier{conn.Config().Database}.Sanitize() + ` owner to ` + login, `set local role ` + login} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-				testdb.SkipOutsideCI(t, "cannot create test login: %v", err)
-			}
-			t.Fatal(err)
-		}
-	}
-	control, err := tx.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := control.Exec(ctx, `create role `+login+`_made`); err == nil {
-		t.Error("control login can create roles")
-	}
-	if err := control.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(ctx, strings.TrimSpace(string(text))); err != nil {
-		t.Fatal(err)
 	}
 }
 

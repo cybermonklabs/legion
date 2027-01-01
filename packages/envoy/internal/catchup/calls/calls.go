@@ -1,10 +1,13 @@
-// Package calls answers what a session asks about its mail. It knows no subject of a call, no login and no metric.
+// Package calls answers what a session asks about its mail, and what an operator asks about the mail of a session. It also
+// takes the steps that package duties asks for: through an open look (Calls.GoThrough), and through the names of a renewed
+// list (Calls.NamesStand). It knows no subject of a call, no login and no metric.
 //
 // A heartbeat reads at most 16 replaced sessions at once: there can be a thousand of them, and all calls of a replica
 // share its places.
 package calls
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -40,6 +44,10 @@ const PlaceWrong lists.Case = "place_wrong"
 // ReplacedUnread keeps the whole mail part of a heartbeat unknown, for as long as it lasts.
 const ReplacedUnread lists.Case = "replaced_unread"
 
+// LeftOutStays is a session beyond the newest ones that another keeps the names of. Its handover to that one was not
+// ended, or it still stands among the unfinished ones there.
+const LeftOutStays lists.Case = "left_out_stays"
+
 const (
 	kindList     = "list"
 	kindOwnEnd   = "session_end"
@@ -53,10 +61,23 @@ type Settings struct {
 	Private *topics.Private
 	// MayFollow holds the patterns of what a program may follow.
 	MayFollow []string
-	Found     func(c lists.Case, session string)
-	Walker    *chains.Walker
+	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
+	Renames ghrename.Renames
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
+	Found       func(c lists.Case, session string)
+	Walker      *chains.Walker
 	// Copies counts what became of n copies.
 	Copies func(what Fate, n int)
+	// Seen gives what the service's own record and the presence say of a session, and when it was last heard. That is
+	// zero where the store has forgotten the session.
+	Seen func(ctx context.Context, session string) (facts mailrules.PresenceFacts, last time.Time)
+	// Heard gives the programs of a session too, for a report. An error says that the presence was not read.
+	Heard func(ctx context.Context, session string) (Heard, error)
+	// OldSilent says for a report whether the consumer of the reader of old copies gives no answer or is not there. Only
+	// the replica that reads old copies knows it.
+	OldSilent func(ctx context.Context) (silent, known bool)
 }
 
 // Fate is what became of a copy.
@@ -72,16 +93,23 @@ const (
 	ReadLater Fate = "read_later"
 )
 
+// ErrBusy means that the session has a call of the same kind under way.
+var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+
 type Calls struct {
 	settings Settings
 
 	mu     sync.Mutex
 	taken  map[takenEntry]int64
 	hidden map[string]hiddenLate
+	asked  map[string]time.Time
+
+	searches, singles sync.Map
+	oneTurn           chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}}
+	return &Calls{settings: s, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, asked: map[string]time.Time{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.
@@ -99,7 +127,8 @@ func (e *Refused) Error() string {
 }
 
 // Wait is when the caller of a failed call may ask again, and whether the record has no room for a gap. The time is
-// drawn at random between Min and Max, and is shorter for a sign-in that waited behind others.
+// drawn at random between Min and Max. It is shorter for a sign-in that waited behind others, and shortest where the
+// list is being written, since that is soon over.
 func Wait(err error) (after time.Duration, gapsFull bool) {
 	var again *lists.TryAgain
 	if !errors.As(err, &again) {
@@ -107,6 +136,9 @@ func Wait(err error) (after time.Duration, gapsFull bool) {
 	}
 	if again.Crowded {
 		return between(SignInRetryMin, SignInRetryMax), again.GapsFull
+	}
+	if errors.Is(err, lists.ErrBeingWritten) {
+		return between(shortRetryMin, shortRetryMax), again.GapsFull
 	}
 	return between(RetryMin, RetryMax), again.GapsFull
 }

@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
@@ -49,14 +48,32 @@ func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.Op
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }
 
-func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession)) (*store.Store, error) {
-	database, err := openConfiguredStore(ctx, boot, append(storeOpenOptions(boot), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
-		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()))...)
+func openServerStore(ctx context.Context, boot bootConfig, leaseCallers *store.LeaseCallers, idleSessionEnded func(store.EndedSession), extra ...store.OpenOption) (*store.Store, error) {
+	database, err := openConfiguredStore(ctx, boot, append(append(storeOpenOptions(boot), extra...), store.WithLeaseCallers(leaseCallers), store.WithDecorator(asof.Decorate),
+		store.WithIdleSessionEnded(idleSessionEnded), store.WithIdentity(uuid.New()), store.WithSystemPart())...)
 	if err != nil {
 		return nil, err
 	}
 	database.FileSearch = boot.FileSearch
 	boot.afterPoolOpen(database.Pool)
+	return database, nil
+}
+
+const requestsRunAsOwnerLine = "dispatch: requests run as the tables' owner until this server starts again: repair what the error names, then restart it"
+
+func openRequestStore(ctx context.Context, database *store.Store) (*store.Store, error) {
+	requests, refused := store.OpenRequestStore(ctx, database)
+	if !errors.Is(refused, store.ErrRequestRolesUnusable) {
+		return requests, refused
+	}
+	var mayHide bool
+	if err := database.Pool.QueryRow(ctx, `select `+store.MayHideSQL).Scan(&mayHide); err != nil {
+		return nil, fmt.Errorf("%w; and the read whether the row policies may hide a row failed: %w", refused, err)
+	}
+	if mayHide {
+		return nil, refused
+	}
+	slog.Warn(requestsRunAsOwnerLine, "error", refused)
 	return database, nil
 }
 
@@ -75,9 +92,10 @@ func (startup *startupState) openDatabase() {
 	}
 
 	idleSessionEnded := registerIdleSessionMetric(startup.met, slog.Default())
+	acquireWaits := store.WithAcquireWaits(startup.met)
 	var database *store.Store
 	if boot.MigrateStep {
-		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded)
+		database = openStepDatabase(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
 		if database == nil {
 			startup.exitBoot()
 		}
@@ -93,7 +111,7 @@ func (startup *startupState) openDatabase() {
 			startup.exitBoot()
 		}
 	} else {
-		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded)
+		database, err = openServerStore(ctx, boot, startup.leaseCallers, idleSessionEnded, acquireWaits)
 		if err != nil {
 			slog.Error("dispatch: open database", "error", err)
 			startup.exit(1)
@@ -114,6 +132,11 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 	logSearchRanking(ranking)
+	requests, err := openRequestStore(ctx, database)
+	if err != nil {
+		slog.Error("dispatch: open the request pool; refusing to start", "error", err)
+		startup.exitBoot()
+	}
 	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
 		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
 		startup.exitBoot()
@@ -140,21 +163,16 @@ func (startup *startupState) openDatabase() {
 		startup.exitBoot()
 	}
 
-	mergeWindow, approvalCheck := boot.MergeWindowRepos, boot.MergeWindowApprovalCheck
+	mergeWindow := boot.MergeWindowRepos
 	if (appCfg == nil || appCfg.PEM == "") && boot.ResultsGitHubTokenSource == nil {
-		mergeWindow, approvalCheck = nil, mergewindow.ApprovalCheck{}
+		mergeWindow = nil
 	}
 	if err := delivery.ConfigureTaskReadinessRepositories(ctx, database.Pool, mergeWindow); err != nil {
 		slog.Error("dispatch: record the repositories GitHub readiness watches", "error", err)
 		startup.exitBoot()
 	}
-	mergeableReadSince, err := mergeBotReadSince(ctx, database.Pool, mergeWindow, boot.MergeBotModes)
-	if err != nil {
-		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
-		startup.exitBoot()
-	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).
+		WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	releaseEnv := releasePassEnv{
 		Database: database, Build: release.ReleaseBuild, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
@@ -164,8 +182,10 @@ func (startup *startupState) openDatabase() {
 			index   int
 			failure string
 		}{
+			{movedPostWritersReleasePass, "dispatch: give comments what the messages that they were made from say about their writers"},
 			{workflowStepOrderReleasePass, "dispatch: fill workflow step order for the runs stored before this release"},
 			{workflowTaskAttemptKeysReleasePass, "dispatch: fill workflow task attempt keys for the attempts stored before this release"},
+			{personNodesReleasePass, "dispatch: fill person_nodes for the ties stored before this release"},
 		} {
 			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
@@ -202,10 +222,8 @@ func (startup *startupState) openDatabase() {
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
-	startup.database = database
+	startup.database, startup.requests = database, requests
 	startup.mergeWindow = mergeWindow
-	startup.approvalCheck = approvalCheck
-	startup.mergeableReadSince = mergeableReadSince
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
 	startup.release = release

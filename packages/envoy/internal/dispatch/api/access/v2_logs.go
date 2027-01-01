@@ -8,18 +8,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
-	eventIDPosition = core.PositionFieldForAPI{Field: "id", Type: core.PositionInteger}
+	eventIDPosition = routing.PositionField{Field: "id", Type: routing.PositionInteger}
 )
 
 type eventLogV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	After          *string        `query:"after"`
-	Before         *string        `query:"before"`
-	Sort           core.QuerySort `query:"sort" enum:"id" default:"id"`
+	After          *string           `query:"after"`
+	Before         *string           `query:"before"`
+	Sort           routing.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
 func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {

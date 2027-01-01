@@ -9,6 +9,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
 // Violation is a refusal the writer wrote, or would not send, that its route's policy does not
@@ -65,7 +66,7 @@ func (h PolicyHooks) report(r *http.Request, violation Violation) bool {
 // another message, where no request exists. It records and checks nothing, and notes nothing on
 // an access-log line, since no request carries a route's policy or a line, and a code the form
 // does not answer is rendered as RenderCode renders it.
-func Render(form Form, code apicode.Code, message string) (int, []byte) {
+func Render(form refusalform.Form, code apicode.Code, message string) (int, []byte) {
 	name, status, _, _ := RenderCode(form, code, 0)
 	body, _ := json.Marshal(newBody(name, message))
 	return status, body

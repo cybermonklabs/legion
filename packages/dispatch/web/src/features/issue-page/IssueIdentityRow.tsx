@@ -35,13 +35,13 @@ export function IssueIdentityRow({
   const detailsInViewRow = useMediaQuery(DETAILS_IN_VIEW_ROW_QUERY);
   return (
     <div
-      className={`flex min-w-0 items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-1 any-pointer-coarse:max-[761px]:pb-2 ${CONTROL_CLEARANCE}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 any-pointer-coarse:max-[761px]:pt-1 ${CONTROL_CLEARANCE}`}
       data-testid="issue-identity"
     >
       <PaletteScope name="page">
         <ShellNavigationButton variant="ghost" />
       </PaletteScope>
-      <div className="grid min-w-0 flex-1 items-center">
+      <div className="grid min-w-0 flex-[1_1_5rem] items-center">
         <div
           aria-hidden={titleGone || undefined}
           className={`[grid-area:1/1] min-w-0 ${titleGone ? "invisible" : ""}`}

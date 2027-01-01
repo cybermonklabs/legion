@@ -118,6 +118,9 @@ const tables = [
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
   "people",
+  "person_nodes",
+  "person_node_hours",
+  "person_node_notes",
   "priority_tuples",
   "priority_nodes",
   "workflow_tuples",
@@ -130,13 +133,12 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_items_unwritten",
+  "search_item_lengths",
   "file_text_search_owed",
   "search_term_queue",
-  "search_coverage_issues",
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_issue_sources",
   "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
@@ -246,6 +248,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "search_coverage_issues",
+  "embedding_issue_sources",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
@@ -272,6 +276,8 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
+  "merge_bot_build_journal",
+  "merge_bot_first_readiness",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -283,6 +289,7 @@ const tablesIfPresent = [
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
+  "merge_bot_target_report_chunks",
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
@@ -292,6 +299,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "pull_request_commit_read_heads",
 ];
 
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
@@ -363,7 +371,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
+  "the search coverage counts (migration 20261124011834): until the database switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -404,7 +412,7 @@ const kept: Readonly<Record<string, Kept>> = {
   event_delivery_rollout: {
     class: "restored",
     reason:
-      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
+      "whether every event has its delivery state and whether a write of the events' old delivery columns still changes it: the migrations set both, no scenario may change them, and a trigger on the events' deletes (migration 20261229085819) can write the row",
   },
   server_processes: {
     class: "server",
@@ -474,7 +482,7 @@ const kept: Readonly<Record<string, Kept>> = {
   duty_holds: {
     class: "server",
     reason:
-      "a live process's leases, keyed by no row a scenario writes: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go)",
+      "a live process's leases: a renewal that finds no row drops the hold (internal/dispatch/duty/hold.go), and the claim on a read of GitHub, which the read deletes when it ends, and which lapses after 35 seconds if its process dies first",
   },
   duty_lease_generations: {
     class: "server",
@@ -558,7 +566,7 @@ const kept: Readonly<Record<string, Kept>> = {
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
-      "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
+      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",
@@ -578,8 +586,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
-  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
-  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   search_word_counts: { class: "restored", reason: keptWordCounts },
   search_word_projects: { class: "restored", reason: keptWordCounts },
   text_trees: {
@@ -641,6 +647,8 @@ const kept: Readonly<Record<string, Kept>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, Kept>> = {
+  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
+  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   index_build_declarations: {
     class: "server",
     reason:
@@ -651,7 +659,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
   },
   key_fills: {
     class: "server",
@@ -982,6 +990,11 @@ export function exclusiveBlock(
         END LOOP;
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
+        END IF;
+        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
+        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
+        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
+          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
         END IF;
         ${parts.prelude}
         LOOP

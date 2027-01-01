@@ -32,15 +32,7 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// TestMain lets an apply make every store in $G, the one account of these hubs. A test of the default
-// unsets the variable.
-func TestMain(m *testing.M) {
-	if err := os.Setenv(newStoresInGlobal, "all"); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	os.Exit(cmdtest.Main(m))
-}
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
 
 const (
 	listedAccount   = "system:serviceaccount:envoy:topology"
@@ -101,7 +93,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
-		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+		_, err = reconcile.Apply(testwait.Context(t), conn, rowsOn(t, topology.LogServers))
 		require.NoError(t, err)
 		_, _, err = reconcile.ApplyReaders(testwait.Context(t), conn, topology.FanoutLogReaders())
 		require.NoError(t, err)
@@ -124,20 +116,20 @@ func addNotifications(t *testing.T, js nats.JetStreamContext) {
 	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
 }
 
-func (h *commandHub) settle(t *testing.T, unmade ...string) {
+func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
 	t.Helper()
-	h.settleRows(t, unmade...)
+	h.settleRows(t, rows...)
 	for _, reader := range topology.FanoutLogReaders() {
 		testnats.AwaitConsumerCopies(t, h.admin, reader.Stream, reader.Consumer.Config.Durable, 3)
 	}
 }
 
-func (h *commandHub) settleRows(t *testing.T, unmade ...string) {
+func (h *commandHub) settleRows(t *testing.T, rows ...topology.Store) {
 	t.Helper()
-	for _, store := range topology.Declared() {
-		if slices.Contains(unmade, store.Name()) {
-			continue
-		}
+	if len(rows) == 0 {
+		rows = rowsOn(t, topology.LogServers)
+	}
+	for _, store := range rows {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
 		for _, consumer := range store.Consumers {
 			copies := consumer.Config.Replicas
@@ -159,7 +151,6 @@ func madeLines() []string {
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
-		"made stream KV_envoy_privacy_answer",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 		"made stream ENVOY_INTAKE_DELIVERIES",
@@ -169,17 +160,11 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
-		"made stream KV_envoy_session_records",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",
 		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
-	made = append(made, "made stream KV_envoy_fanout")
-	for slice := range 8 {
-		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
-	}
-	made = append(made, "made stream KV_envoy_fanout_liveness")
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
@@ -242,7 +227,7 @@ func TestTopologyApplyMakesNoLogReaderWithoutTheNotificationStream(t *testing.T)
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
 	require.Equal(t, rows, lines(stdout.String()))
 	require.Contains(t, stderr.String(), "made no reader on stream ENVOY_NOTIFICATIONS")
-	h.settleRows(t, webhookHandledStream)
+	h.settleRows(t)
 	stdout.Reset()
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
 	var missing []string
@@ -275,7 +260,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	}
 	noHandledBucket(t)
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 	require.Len(t, watch.take(t), len(madeLines()), "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
@@ -316,7 +301,7 @@ func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	require.Equal(t, madeLines(), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.NotContains(t, stdout.String()+stderr.String(), listedToken)
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 	watch := h.watchWrites(t)
 	stdout.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), &stdout, &stderr), stderr.String())
@@ -381,7 +366,7 @@ func TestTopologyReportsLinesItCannotPrint(t *testing.T) {
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Contains(t, stderr.String(), "no space left on device")
-	h.settle(t, webhookHandledStream)
+	h.settle(t)
 	stderr.Reset()
 	require.Equal(t, 0, command.Command(testwait.Context(t), h.args("apply"), brokenStdout{}, &stderr), stderr.String())
 	require.Empty(t, stderr.String(), "an apply that changed nothing has no line to print")
@@ -527,7 +512,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					}
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
-						h.settle(t, webhookHandledStream)
+						h.settle(t)
 						require.Len(t, watch.take(t), len(madeLines()))
 					} else {
 						require.Empty(t, stdout.String())
@@ -550,7 +535,7 @@ func TestTopologyApplyConnectsWithASeedFile(t *testing.T) {
 		require.Equal(t, 0, command.Command(testwait.Context(t), args, &stdout, &stderr), stderr.String())
 		if word == "apply" {
 			require.Equal(t, madeLines(), lines(stdout.String()))
-			h.settle(t, webhookHandledStream)
+			h.settle(t)
 		} else {
 			require.Empty(t, stdout.String())
 		}

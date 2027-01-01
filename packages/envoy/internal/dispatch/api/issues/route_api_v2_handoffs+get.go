@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -26,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(default %d), at most %d with include=body, which is its default there too; limit=0 answers the count alone. "+
 			"{items, total}, total the exact count of the handoffs that the filters keep. "+
 			"Without issue 400 INVALID_QUERY; 404 ISSUE_NOT_FOUND for an issue that does not exist.",
-			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, core.MaxListLimit, core.DefaultListLimit, core.IncludedPageMax),
+			contracts.HandoffBodiesMaxIDs, contracts.HandoffBodiesMaxBytes, core.MaxListLimit, core.DefaultListLimit, routing.IncludedPageMax),
 		Resource: "handoffs", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Query:       handoffListQuery{},
 		List:        handoffListBounds,

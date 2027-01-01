@@ -32,13 +32,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 )
 
 // ErrUnresolvedActor is Resolve's refusal of an actor that carries no credential: one a write
-// recorded (model.Actor.Recorded), or the person actingPerson answers. What a caller may see is
+// recorded (model.Actor.Recorded), or the person ActingPerson answers. What a caller may see is
 // read off the request's credential - its list of projects, and whether the broker proved its
 // session - so such an actor has nothing to resolve, and answering it as a credential that lists
 // nothing would quietly widen or narrow what it sees.
@@ -123,7 +125,8 @@ func ResolveArgumentSQL(parameter string) string {
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
-		'issued', credential.issued)
+		'issued', credential.issued,
+		'login', case when credential.agent then coalesce(to_jsonb(credential.listed), '[]'::jsonb) end)
 		from jsonb_to_record(` + parameter + `::jsonb)
 			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[])
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)
@@ -158,7 +161,7 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
 // in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
-// "sees", "private", "lists", "issued"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// "sees", "private", "lists", "issued", "login"}. "all" is the server's own viewer (model.ServerViewer), which passes
 // every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
@@ -180,7 +183,8 @@ func ViewerFlag(viewerParam, flag string) string {
 func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'person'" }
 
 // visibilityArgument is the visibility argument's shape: an empty person or session is null, so
-// a comparison with it is null and passes no row, and sees and lists are never null.
+// a comparison with it is null and passes no row, sees and lists are never null, and login is null for
+// a viewer that is no agent.
 type visibilityArgument struct {
 	Person  *string  `json:"person"`
 	Session *string  `json:"session"`
@@ -191,16 +195,19 @@ type visibilityArgument struct {
 	Private bool     `json:"private"`
 	Lists   []string `json:"lists"`
 	Issued  []string `json:"issued"`
+	Login   []string `json:"login"`
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
 // clause of this file: its person and session (null where it names none), whether it is a person at
 // their own sign-in, whether it is open and whether it is the server's own (all), the projects it
-// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), and
-// those that its token was issued for (Viewer.Issued, null where it lost none).
+// sees, whether any project is private, the projects its credential's list names (Viewer.Lists), those
+// that its token was issued for (Viewer.Issued, null where it lost none), and those that an agent's
+// credential lists, whatever Viewer.Lists answers of them (Viewer.LoginProjects, null for a viewer
+// that is no agent, and empty for an agent whose credential lists none).
 func VisibilityArgument(viewer model.Viewer) []byte {
 	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
-		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued}
+		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists, Issued: viewer.Issued, Login: viewer.LoginProjects}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -226,7 +233,7 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 	}
 	viewer := model.Viewer{
 		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
-		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued,
+		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists, Issued: argument.Issued, LoginProjects: argument.Login,
 	}
 	if argument.Person != nil {
 		viewer.Person = *argument.Person
@@ -285,6 +292,13 @@ func HiddenPrivateProjectClause(keyExpr, viewerParam string) string {
 		public.dispatch_project_hidden_private((`+keyExpr+`), array(select jsonb_array_elements_text(`+viewerParam+`::jsonb->'sees'))))`)
 }
 
+// HiddenProjectClause passes when keyExpr names a present project that is hidden from the viewer: a private one that an open
+// viewer does not see, and any one that a viewer that is not open does not see.
+func HiddenProjectClause(keyExpr, viewerParam string) string {
+	return clause("HiddenProjectClause", `(case when `+ViewerFlag(viewerParam, "open")+` then `+HiddenPrivateProjectClause(keyExpr, viewerParam)+`
+		else `+unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam)+` end)`)
+}
+
 // OpenClause passes an open viewer: one that is not a restricted member, whatever its credential
 // lists, which reads every row that belongs to no project and to no conversation, as every caller
 // did before a project could be private. The server's own viewer is open.
@@ -327,16 +341,16 @@ func PersonClause(loginExpr, viewerParam string) string {
 //
 // While a project is private, an open viewer is passed no session that a record of Dispatch puts in
 // a project that the viewer does not see: a project the session wrote in (session_projects) or
-// reached (session_reached_projects), one that its own row names (agent_sessions: the project that
-// the session belongs to, and each project that a credential of the session listed), or one that the
-// listener lists for it (route_roster_session_projects). Every other session that Dispatch has a
-// record of passes, and no other does: one with a pair, or one that dispatch_session_recorded finds.
-// A row that a migration made for a listed session is no such record. An id longer than
-// store.MaxSessionIDBytes has no row to say what it used, so it does not pass either.
+// reached (session_reached_projects), or one that its own row names (agent_sessions: the project
+// that the session belongs to, and each project that a credential of the session listed). Every
+// other session that Dispatch has a record of passes, and no other does: one with a pair, or one
+// that dispatch_session_recorded finds. A row that a migration made for a listed session is no such
+// record. An id longer than store.MaxSessionIDBytes has no row to say what it used, so it does not
+// pass either.
 //
-// A viewer that is not open is passed a session that acted in a project the viewer sees, and never
-// one that acted in a private project the viewer does not see. While a project is private, a session
-// with no pair passes when the listener lists a project for it and the viewer sees each one listed.
+// A viewer that is not open is passed the agents of its own person alone: a session that no credential
+// of another person used (agent_sessions.person), or whose newest tie names the person
+// (SessionOfPersonSQL). A private project that the viewer does not see hides such a session too.
 //
 // While a project is private and session_projects_filled holds no row, no session passes but the
 // viewer's own: a pair that hides a session can still be missing.
@@ -359,8 +373,9 @@ func SessionClause(sessionExpr, viewerParam string) string {
 }
 
 // RosterSessionsSQL applies SessionClause to a batch of IDs. The scalar rule
-// stays in place for indexed callers; a roster can read its project pairs
-// and unpack the listener's single JSON record once instead.
+// stays in place for indexed callers; a roster can read its project pairs once
+// instead. It reads tables that are closed to a request, so it runs as their
+// owner (store.OwnerReadsAccess), and gives back ids alone.
 //
 // It compares ids by their bytes (collate "C"). The database's own collation makes each comparison
 // slower, and a roster of thousands of ids makes several for each id and table. The indexes
@@ -370,17 +385,17 @@ func SessionClause(sessionExpr, viewerParam string) string {
 //
 // rosterIDs holds the ids as one value that PostgreSQL reads once, before the tables. The plan for
 // the ids at hand is then the plan for any others, so PostgreSQL keeps it (blockNodesAddressed in
-// refs/graph.go).
+// refs/node_loaders.go).
 var RosterSessionsSQL = Marker + "SessionClause */ " + `
 	with listed as materialized (
 		select id collate "C" as id from unnest($1::text[]) as roster(id)
 	), viewer as materialized (
-		select session, sees, open_viewer, all_sessions, has_private,
+		select session, person, sees, open_viewer, all_sessions, has_private,
 			not all_sessions and case when has_private then
 				exists (select 1 from session_projects_filled)
 			else not open_viewer end as check_projects
 		from (
-			select $2::jsonb->>'session' as session,
+			select $2::jsonb->>'session' as session, $2::jsonb->>'person' as person,
 				case when jsonb_typeof($2::jsonb->'sees') = 'array' then $2::jsonb->'sees' else '[]'::jsonb end as sees,
 				coalesce(($2::jsonb->>'open')::boolean, false) as open_viewer,
 				coalesce(($2::jsonb->>'all')::boolean, false) as all_sessions,
@@ -394,7 +409,7 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		select id, recorded,
 			case when used_keys is null then project_key in (select key from sees)
 				else (select sees from viewer) ?& (used_keys || project_key) end as seen,
-			used_keys is null and project_key in (select key from hidden_projects) as hidden
+			(select not open_viewer from viewer) and exists (select from hidden_projects unseen where unseen.key = any(used_keys || project_key)) as hidden
 		from (
 			select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
 			from public.session_projects
@@ -402,11 +417,11 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			union all
 			select id collate "C", project_key, target_project_keys, false
 			from public.agent_sessions
-			where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
 			union all
 			select session_id collate "C", project_key, null::text[], false
 			from public.session_reached_projects
-			where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
 		) facts
 	), tied as materialized (
 		select id from (
@@ -416,29 +431,42 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		) unrecorded
 		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
 			or id in (select id from placed) and public.dispatch_session_recorded(id collate "default")
-	), listener as materialized (
-		select entry.key collate "C" as id
-		from viewer
-		cross join lateral jsonb_each((
-			select case when jsonb_typeof(projects) = 'object' then projects else '{}'::jsonb end
-			from public.route_roster_session_projects where id = true
-		)) entry
-		where viewer.has_private and viewer.check_projects and case
-			when viewer.open_viewer then not entry.value <@ viewer.sees
-			else entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end
+	), own as materialized (
+		select listed.id from listed cross join viewer
+		where viewer.check_projects and not viewer.open_viewer and (
+			exists (select from public.agent_sessions used where used.id collate "C" = listed.id and used.person = viewer.person offset 0)
+			or ` + SessionOfPersonSQL(`listed.id collate "default"`, "viewer.person") + `)
 	)
 	select listed.id from listed cross join viewer
 	where viewer.all_sessions or listed.id = viewer.session
 		or (viewer.open_viewer and not viewer.has_private)
 		or (viewer.check_projects and case
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
-				and listed.id not in (select id from placed where not seen) and listed.id not in (select id from listener)
+				and listed.id not in (select id from placed where not seen)
 				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
-			when listed.id in (select id from placed where seen) then not viewer.has_private or listed.id not in (select id from placed where hidden)
-			when listed.id not in (select id from placed) then listed.id in (select id from listener)
-			else false end)`
+			else listed.id in (select id from own) and (not viewer.has_private or listed.id not in (select id from placed where hidden)) end)`
 
 const rosterIDs = `(select $1::text[])::text[]`
+
+// SeenSessions answers which of the sessions ids viewer sees, by RosterSessionsSQL. The statement runs as the tables' owner:
+// the policy of agent_sessions hides from a request the row that places an agent in a hidden project, and the policy of
+// projects hides from a limited person that the project is there, so an agent that also worked in it would show.
+func SeenSessions(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	err := store.AsOwnerIn(ctx, q, store.OwnerReadsAccess, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, RosterSessionsSQL, ids, VisibilityArgument(viewer))
+		if err != nil {
+			return err
+		}
+		var id string
+		_, err = pgx.ForEachRow(rows, []any{&id}, func() error {
+			seen[id] = true
+			return nil
+		})
+		return err
+	})
+	return seen, err
+}
 
 // SessionContentClause passes a session whose whole conversation the viewer bound at viewerParam may
 // read: the agent view's transcript, and each file and message of a conversation (PartyClause). It
@@ -449,10 +477,9 @@ const rosterIDs = `(select $1::text[])::text[]`
 //     keeps each project listed, so what the session's person sees does not count.
 //   - A viewer that is not open is passed its own session, and otherwise only one that no
 //     session_projects or session_reached_projects pair puts in a project the viewer does not see,
-//     and that is tied to the viewer's own person and to nobody else. Where a listener answer that
-//     has not expired (route_roster) lists the session's projects, the viewer must see each one.
-//     Where none does, the viewer must see every project that its person sees, since a wider
-//     credential of the same person can have served the session.
+//     and that is tied to the viewer's own person and to nobody else. The viewer must also see
+//     every project that its person sees, since a wider credential of the same person can have
+//     served the session.
 //
 // The arms that read no table are SessionClause's. Every other row asks session_content_visible
 // once, whose declared cost serves as session_clause_visible's does.
@@ -464,18 +491,24 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
+// AddressedSessionClause passes a viewer that is not open an agent that it may write to and whose answers it then reads: an
+// agent that SessionClause passes, and each other one of which a login named a project that the viewer sees, as the delivery
+// asks it (SessionLoginClause). A private project that the viewer does not see hides the agent. Like SessionContentClause it
+// passes no viewer that sees less than its person, since an answer can hold whatever the person may see. An open viewer is
+// passed nothing: SessionClause says all for it.
+func AddressedSessionClause(sessionExpr, viewerParam string) string {
+	return clause("AddressedSessionClause", `(not `+ViewerFlag(viewerParam, "open")+` and session_addressed_visible((`+sessionExpr+`), `+viewerParam+`::jsonb))`)
+}
+
 func roleProjectsSQL(roleExpr string) string {
 	keys := store.RoleProjectKeysSQL("claim.role")
 	return `(select array[` + strings.Join(keys[:], ", ") + `] from (select (` + roleExpr + `) as role) claim)`
 }
 
 // RoleProjectClause passes the project key keyExpr gives - one that a role's name gives
-// (roleProjectsSQL reads them off the name) - unless it is a private project the viewer does not
-// see (ProjectClause). A null key, a key no project holds and a public
-// project's key pass, and a deployment that holds no private project reads no project: the
-// viewer's "private" flag is false there, so the clause is true before it reads a row (R9). The
-// project is looked up as the tables' owner: to a request, a hidden project looks like a key that
-// no project holds.
+// (roleProjectsSQL reads them off the name) - unless it is a project that is hidden from the viewer
+// (HiddenProjectClause). A null key and a key no project holds pass, and for a viewer that sees every
+// row the clause is true before it reads a project (R9).
 //
 // It is the one spelling of the half of a role's rule that reads the role's name. RoleClause
 // splices it beside the role's held_by holders; the api's reads splice it where a role's holder
@@ -483,15 +516,16 @@ func roleProjectsSQL(roleExpr string) string {
 // resolve), each keeping its own holder lookup.
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause",
-		`(not (`+ViewerFlag(viewerParam, "private")+` and `+HiddenPrivateProjectClause(keyExpr, viewerParam)+`))`)
+		`(`+EveryRowSeen(viewerParam)+` or not `+HiddenProjectClause(keyExpr, viewerParam)+`)`)
 }
 
-// RoleClause passes a role, by name, to no viewer but the server's when the name gives a private
-// project the viewer does not see (RoleProjectClause over each of roleProjectsSQL), whether or not a
+// RoleClause passes a role, by name, to no viewer but the server's when the name gives a project
+// that is hidden from the viewer (RoleProjectClause over each of roleProjectsSQL), whether or not a
 // session holds it. Any other role it passes to a viewer when a session that holds
 // it now (its held_by tuple not retracted since) passes SessionClause for that viewer, and to an
 // open viewer as well when no session that holds it now fails SessionClause, a role nobody holds
-// included. So a role held only by sessions of a private project the viewer does not see reaches no
+// included. To a viewer who is not open it passes a role whose name gives a project that they see as well: that tells them
+// nothing of who holds it. So a role held only by sessions of a private project the viewer does not see reaches no
 // viewer that may not read one of them, and a role one of whose holders the viewer may read reaches
 // it, the hidden holder staying hidden wherever holders are listed. A deployment that holds no
 // private project skips the read of the role's project and the open viewer's read of the holders:
@@ -513,11 +547,12 @@ func RoleClause(roleExpr, viewerParam string) string {
 			offset 0)`
 	return clause("RoleClause", fmt.Sprintf(`(%[1]s
 		or (%[6]s
-			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s)))`,
+			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s or not %[2]s and exists (
+				select from unnest(%[7]s) named(key) where %[8]s offset 0))))`,
 		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"),
-		`public.dispatch_role_held_hidden((`+roleExpr+`), `+viewerParam+`::jsonb)`, holder, `(not (`+ViewerFlag(viewerParam, "private")+` and exists (
+		`public.dispatch_role_held_hidden((`+roleExpr+`), `+viewerParam+`::jsonb)`, holder, `(`+EveryRowSeen(viewerParam)+` or not exists (
 				select from unnest(`+roleProjectsSQL(roleExpr)+`) named(key)
-				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0)))`))
+				where not `+RoleProjectClause("named.key", viewerParam)+` offset 0))`, roleProjectsSQL(roleExpr), ProjectClause("named.key", viewerParam)))
 }
 
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
@@ -615,12 +650,12 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 }
 
 // Resolve answers what actor may see, in one read of VisibleProjectsSQL. actor is the request's
-// caller as optionalActor resolved it, with its credential: one that carries none is refused with
+// caller as OptionalActor resolved it, with its credential: one that carries none is refused with
 // ErrUnresolvedActor before any read. The person is a browser's login or the person an agent
 // credential acts for; a broker token is the credential whose session the broker proved; the list
 // is the credential's Projects. A caller is a browser when it is a person at their own sign-in: one
 // acting with no agent, or a run of the command bar started there, which no token, session or list
-// bounds. A person-scope token acting for its person (actingPerson) is a user that carries an act,
+// bounds. A person-scope token acting for its person (ActingPerson) is a user that carries an act,
 // and it sees what its own list lets it see, never everything its person sees.
 //
 // A list decides what its credential reads (CredentialCovers): for a restricted member's
@@ -658,6 +693,9 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	}
 	if held {
 		viewer.Lists = credential.Listed
+	}
+	if credential.Agent {
+		viewer.LoginProjects = append([]string{}, credential.Listed...)
 	}
 	viewer.Open = !viewer.Restricted
 	return viewer, nil

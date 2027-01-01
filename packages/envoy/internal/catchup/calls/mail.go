@@ -2,7 +2,10 @@ package calls
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -15,11 +18,15 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	rowRetryMin = time.Second
-	rowRetryMax = 2 * time.Second
+var errNamesUnread = errors.New("calls: the names of the replaced sessions were not read")
 
-	readsFor = 7 * time.Second
+const (
+	shortRetryMin = time.Second
+	shortRetryMax = 2 * time.Second
+
+	readsFor     = 7 * time.Second
+	closesWithin = time.Second
+	takenWithin  = 3 * time.Second
 )
 
 // Mail answers the call mail. A page names a gap only once it stands in the record. Nothing goes out by a judgement from
@@ -30,20 +37,28 @@ const (
 // A page has at most 64 mailboxes of replaced sessions, the newest unfinished ones. One that only waits for a copy that was
 // told as missing gets room there after all others, since it can stand for 72 hours and bring nothing.
 //
-// A session that has woken reads on from its own place, whatever others have handled since. A stretch that is given again
-// waits until fan-out's row names all of it, since a receipt for one copy settles all lower ones. A late copy that only
-// this reader may not see stays in the record until it ends, for a reader with other rights.
+// A session that has woken reads on from its own place, whatever others have handled since. A receipt for a copy of a
+// stretch that is given again settles all lower ones, so none goes out before all below it are known: where fan-out's row
+// does not reach down to them, the reader of old copies is asked, as for other mail. A late copy that only this reader may
+// not see stays in the record until it ends, for a reader with other rights.
 //
 // A copy for a session that a host has named as replaced is mail for the caller, whether or not anything proves that name.
 // What an event says of such a session goes out only once a call has followed its handovers to the caller. The caller's
 // names say so then for later calls. Where that is not written the page goes out all the same, and the next call tries it.
+//
+// What the session's last move lost on the old side is judged before the copies, by the reader and the private projects of
+// this page. Where one of these losses cannot be judged now, all of them wait for a later page, and this one goes out.
 func (c *Calls) Mail(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionMailRequest) (native.SessionMailPage, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Mail, new(bus.LeaderAsks))
 	if err != nil {
 		return native.SessionMailPage{}, err
 	}
 	call := &mailCall{Calls: c, store: store, conns: conns, caller: caller, request: request, began: c.settings.Clock.Now(), noted: map[string]string{}}
-	return readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	page, err := readAnew(func() (native.SessionMailPage, error) { return call.try(ctx) })
+	if err == nil && call.needsAnother(page) {
+		err = ErrElsewhere
+	}
+	return page, err
 }
 
 type mailCall struct {
@@ -60,6 +75,11 @@ type mailCall struct {
 	here   []string
 	copies int
 	bytes  int
+
+	reports        bool
+	asksLate       bool
+	elsewhere      atomic.Bool
+	againElsewhere atomic.Bool
 }
 
 func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
@@ -88,6 +108,9 @@ func (m *mailCall) try(ctx context.Context) (native.SessionMailPage, error) {
 	}
 	read, err := m.read(ctx, at, boxes, own)
 	if err != nil {
+		return native.SessionMailPage{}, err
+	}
+	if err := m.proves(ctx); err != nil {
 		return native.SessionMailPage{}, err
 	}
 	for _, box := range read.all() {
@@ -184,43 +207,67 @@ func (m *mailCall) pick(ctx context.Context, at lists.State) (picked []replaced,
 	if err != nil {
 		return nil, 0, err
 	}
-	onlyAsked := map[string]bool{}
-	for len(names) != 0 && len(picked)-len(onlyAsked) < replacedMax {
-		next := names[:min(len(names), replacedMax-len(picked)+len(onlyAsked))]
+	return chooses(names, func(names []string) ([]candidate[replaced], error) {
+		read, err := m.settleReplaced(ctx, m.store, at, names)
+		if err != nil {
+			return nil, err
+		}
+		m.here = append(m.here, leadingHere(read)...)
+		found := make([]candidate[replaced], len(read))
+		for i, each := range read {
+			found[i].mailbox = each
+			if found[i].finished, found[i].onlyAsked, err = each.finished(m.settings.Clock.Now().UnixMilli()); err != nil {
+				return nil, err
+			}
+		}
+		return found, nil
+	})
+}
+
+type candidate[T any] struct {
+	mailbox   T
+	finished  bool
+	onlyAsked bool
+}
+
+func chooses[T any](names []string, read func(names []string) ([]candidate[T], error)) (chosen []T, left uint64, err error) {
+	var open []candidate[T]
+	onlyAsked := 0
+	for len(names) != 0 && len(open)-onlyAsked < replacedMax {
+		next := names[:min(len(names), replacedMax-len(open)+onlyAsked)]
 		names = names[len(next):]
-		read, err := m.settleReplaced(ctx, m.store, at, next)
+		found, err := read(next)
 		if err != nil {
 			return nil, 0, err
 		}
-		m.here = append(m.here, leadingHere(read)...)
-		for _, each := range read {
-			finished, butForQuestions, err := each.finished(m.settings.Clock.Now().UnixMilli())
-			if err != nil {
-				return nil, 0, err
-			}
-			if finished {
+		for _, each := range found {
+			if each.finished {
 				continue
 			}
-			picked = append(picked, each)
-			if butForQuestions {
-				onlyAsked[each.Session] = true
+			open = append(open, each)
+			if each.onlyAsked {
+				onlyAsked++
 			}
 		}
 	}
-	for i := len(picked) - 1; len(picked) > replacedMax; i-- {
-		if onlyAsked[picked[i].Session] {
-			picked = slices.Delete(picked, i, i+1)
-			more++
+	left = uint64(len(names))
+	for i := len(open) - 1; len(open) > replacedMax; i-- {
+		if open[i].onlyAsked {
+			open = slices.Delete(open, i, i+1)
+			left++
 		}
 	}
-	return picked, more + uint64(len(names)), nil
+	for _, each := range open {
+		chosen = append(chosen, each.mailbox)
+	}
+	return chosen, left, nil
 }
 
 func (m *mailCall) replacedNames(ctx context.Context) (lists.Names, error) {
 	if m.names == nil {
 		known, err := m.settings.Keeper.Names(ctx, m.store, m.caller.Session)
 		if err != nil {
-			return known, err
+			return known, fmt.Errorf("%w: %w", errNamesUnread, err)
 		}
 		m.names = &known
 	}
@@ -262,12 +309,12 @@ func (r *reading) hasText() bool {
 			return true
 		}
 		for _, got := range box.single {
-			if got.entry.Body != nil {
+			if got.Entry.Body != nil {
 				return true
 			}
 		}
 	}
-	return slices.ContainsFunc(r.again, func(given *givenCopy) bool { return given.entry.Body != nil })
+	return slices.ContainsFunc(r.again, func(given *givenCopy) bool { return given.Entry.Body != nil })
 }
 
 func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, own *mailbox) (*reading, error) {
@@ -277,17 +324,32 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	}
 	m.copies, m.bytes = native.SessionMailPageMaxCopies, mailrules.AnswerMaxBytes
 	m.walker = *m.settings.Walker
-	m.walker.Took = m.counts
+	if !m.reports {
+		m.walker.Took = m.counts
+	}
+	m.elsewhere.Store(false)
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true) }
+	m.againElsewhere.Store(false)
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
-	one := func(ctx context.Context, session string, seq uint64) single {
-		entry, found := m.walker.One(ctx, page, session, seq)
-		return single{entry, found}
+	if ends, bounded := ctx.Deadline(); bounded {
+		var stop context.CancelFunc
+		entries, stop = context.WithDeadline(entries, ends.Add(-closesWithin))
+		defer stop()
 	}
-	late := func(ctx context.Context, session string, seq uint64) single {
-		entry, found := m.walker.Late(ctx, page, session, seq)
-		return single{entry, found}
+	reads := againReads{
+		one: func(ctx context.Context, session string, seq uint64) chains.Single {
+			return m.walker.One(ctx, page, session, seq)
+		},
+		late: func(ctx context.Context, session string, seq uint64) chains.Single {
+			return m.walker.Late(ctx, page, session, seq)
+		},
+		older: func(ctx context.Context, box *mailbox, after uint64) chains.Run {
+			return m.walker.Walk(ctx, page, chains.Start{
+				Session: box.at.Session, Began: m.began, After: after, Row: box.at.Row, Copies: native.SessionMailPageMaxGivenAgain, Bytes: m.bytes,
+			})
+		},
 	}
 	for _, box := range boxes {
 		m.walk(entries, page, box, 0)
@@ -301,22 +363,22 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	} else {
 		m.walk(entries, page, own, m.request.Reach)
 	}
+	m.asksOld(entries, page.Identity(), r.all(), r.now)
 	for _, box := range r.all() {
-		box.reads(entries, one, r.now)
+		box.reads(entries, reads.one, r.now)
 	}
 	var err error
-	if r.again, err = m.readAgain(entries, r.now, one, late, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
+	m.walker.Elsewhere = func() { m.elsewhere.Store(true); m.againElsewhere.Store(true) }
+	if r.again, err = m.readAgain(entries, r.now, reads, func() (copies.Viewer, error) { return m.viewer(ctx, at, true) }, r.all()); err != nil {
 		return nil, err
 	}
+	m.readMoves(entries, r.all())
 	closed, err := page.Close(ctx)
 	if err != nil {
 		return nil, &lists.TryAgain{Why: "the mailboxes changed under the page", Err: err}
 	}
 	r.first = closed.Info.State.FirstSeq
 	m.names = nil
-	if err := m.proves(ctx); err != nil {
-		return nil, err
-	}
 	viewer, err := m.viewer(ctx, at, r.hasText())
 	if err != nil {
 		return nil, err
@@ -360,6 +422,8 @@ func (m *mailCall) ledHere(ctx context.Context, at lists.State, boxes []*mailbox
 	open := slices.DeleteFunc(slices.Clone(boxes), func(box *mailbox) bool {
 		return box.replaced.Passed && box.run.Stop == chains.Complete && len(box.run.Entries) == 0
 	})
+	ctx, cancel := m.settings.Clock.WithTimeout(ctx, takenWithin)
+	defer cancel()
 	taken, err := gather(ctx, open, func(ctx context.Context, box *mailbox) (int64, error) {
 		return m.takenAt(ctx, m.store, at.Log, box.replaced.handover)
 	})
@@ -408,16 +472,13 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 }
 
 func (r *reading) retryAfter() time.Duration {
-	row := false
-	for _, box := range r.all() {
-		if box.stop == mailrules.StretchFetching && box.run.Why == chains.ForRow {
-			row = true
-		} else if box.stop != mailrules.StretchComplete {
-			return between(RetryMin, RetryMax)
-		}
+	short := r.ownBlocked || r.own.stop == mailrules.StretchFetching && r.own.held.why == chains.ForRow
+	for _, box := range r.boxes {
+		old := r.ownBlocked && !box.replaced.Passed && r.now-box.taken >= chains.RowWithin.Milliseconds()
+		short = short && !old && box.stop == mailrules.StretchComplete
 	}
-	if row {
-		return between(rowRetryMin, rowRetryMax)
+	if short {
+		return between(shortRetryMin, shortRetryMax)
 	}
 	return between(RetryMin, RetryMax)
 }

@@ -194,7 +194,7 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	mark := native.FanoutBehind{
 		LogID: identity, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-len(`{"a":""}`)) + `"}`),
 		ListLogSeq: seq, ListLogID: identity, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable,
-		NewSession: &native.FanoutNewSession{LogFirst: seq},
+		NewSession: &native.FanoutNewSession{LogFirst: seq}, OwesSince: native.JSONSequenceMax,
 	}
 	for i := range mark.NewSession.Counts {
 		mark.NewSession.Counts[i] = native.FanoutNameCount{Count: seq, LastSeq: seq}
@@ -202,6 +202,9 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	behindKey := key(native.FanoutBehindKey(slice, session))
 	answer, err = s.WriteBehind(ctx, slice, session, mark, owner)
 	behind := check("behind mark", behindKey, encoded(mark.Encode()), native.FanoutBehindMaxBytes, answer, err)
+	if read, _, err := s.ReadBehind(ctx, slice, session); err != nil || !reflect.DeepEqual(read, mark) {
+		t.Fatalf("behind mark read back as %+v, %v", read, err)
+	}
 	info, err := js.StreamInfo("KV_" + native.FanoutBucket)
 	if err != nil {
 		t.Fatal(err)
@@ -214,7 +217,8 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	check("end of a behind mark", behindKey, nil, 0, answer, err)
 
 	place := native.FanoutPlace{
-		LogID: identity, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: identity, LogSeq: seq}, MailboxID: identity, MailboxSeq: seq,
+		LogID: identity, LogSeq: seq, LogAt: ns, LookSum: strings.Repeat("f", 16), LookSeq: seq, LookAt: ns,
+		Began: &native.FanoutBegan{LogID: identity, LogSeq: seq}, MailboxID: identity, MailboxSeq: seq,
 		NamedSeq: seq, NamedLogID: identity, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns},
 	}
 	answer, err = s.WritePlace(ctx, slice, place, owner)
@@ -224,12 +228,25 @@ func TestTheLargestFormsReadBackUnchangedThroughOneImport(t *testing.T) {
 	}
 
 	signKey := key(native.FanoutSignKey(slice))
-	byDigest := encoded(native.FanoutSign{Store: identity, Bucket: identity, Seq: seq, PublicationDigest: digest, StoredAt: ns}.Encode())
-	answer, err = s.write(ctx, write{key: signKey, condition: ownerKey, revision: owner.Revision, body: byDigest})
-	check("sign note of a copy or a log message", signKey, byDigest, native.FanoutSignMaxBytes, answer, err)
-	byWriteID := encoded(native.FanoutSign{Store: identity, Bucket: identity, Seq: seq, WriteID: id, StoredAt: ns}.Encode())
-	answer, err = s.write(ctx, write{key: signKey, condition: ownerKey, revision: owner.Revision, body: byWriteID})
-	check("sign note of a row's entry", signKey, byWriteID, native.FanoutSignMaxBytes-len("publication_digest")-len(digest)+len("write_id")+len(id), answer, err)
+	byTime := native.FanoutSign{Store: identity, Bucket: identity, Seq: seq, StoredAt: seq}
+	byDigest, byWriteID, byLook := byTime, byTime, byTime
+	byDigest.PublicationDigest, byWriteID.WriteID = digest, id
+	byLook.LookSum, byLook.LookSeq, byLook.LookAt = place.LookSum, seq, seq
+	timeMax := native.FanoutSignMaxBytes - len(`,"look_sum":"","look_seq":"","look_at":""`) - 3*16
+	for _, sign := range []struct {
+		name string
+		note native.FanoutSign
+		max  int
+	}{
+		{"sign note of the stored place", byLook, native.FanoutSignMaxBytes},
+		{"sign note of a copy or a log message", byDigest, timeMax + len(`,"publication_digest":""`) + len(digest)},
+		{"sign note of a row's entry", byWriteID, timeMax + len(`,"write_id":""`) + len(id)},
+		{"sign note of a stored time alone", byTime, timeMax},
+	} {
+		body := encoded(sign.note.Encode())
+		answer, err = s.write(ctx, write{key: signKey, condition: ownerKey, revision: owner.Revision, body: body})
+		check(sign.name, signKey, body, sign.max, answer, err)
+	}
 
 	loss := encoded(native.FanoutLoss{Value: id, Before: id, Through: seq, At: seq, StreamID: strings.Repeat("s", native.StreamIDMaxBytes)}.Encode())
 	for _, lost := range []string{native.FanoutLossStoreLog, native.FanoutLossStoreMailboxes} {

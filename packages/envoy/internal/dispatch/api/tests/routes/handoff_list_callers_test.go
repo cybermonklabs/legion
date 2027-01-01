@@ -12,30 +12,31 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 )
 
 func TestEachCallerListsHandoffsAtBothAddressesAlike(t *testing.T) {
 	t.Parallel()
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	for _, server := range []callerServer{{}, {public: true}} {
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	for _, server := range []callerfixture.CallerServer{{}, {Public: true}} {
 		t.Run(server.String(), func(t *testing.T) {
 			t.Parallel()
-			w := newCallerWrites(t, server, service, iap, callerQuiet)
-			issue := w.tour.Issue(t)
-			w.tour.Handoff(t, issue)
+			w := callerfixture.NewCallerWrites(t, server, service, iap, callerfixture.CallerQuiet)
+			issue := w.Tour.Issue(t)
+			w.Tour.Handoff(t, issue)
 			project := core.LegionProjectOfForTest(issue.Key)
-			w.privatize(t)
-			target := callerTarget{project: project, projects: []string{project}, session: w.session}
+			w.Privatize(t)
+			target := callerfixture.CallerTarget{Project: project, Projects: []string{project}, Session: w.Session}
 			listed := map[string]bool{}
-			for _, kind := range capturedCallers {
-				if kind.only != nil {
+			for _, kind := range callerfixture.CapturedCallers() {
+				if kind.Only != nil {
 					continue
 				}
-				read := func(path string) (callerReply, string, []any) {
+				read := func(path string) (callerfixture.CallerReply, string, []any) {
 					answer := httptest.NewRecorder()
-					w.handler.ServeHTTP(answer, kind.present(t, w, callerSend{method: http.MethodGet, target: path}, target))
+					w.Handler.ServeHTTP(answer, kind.Present(t, w, callerfixture.CallerSend{Method: http.MethodGet, Target: path}, target))
 					text := answer.Body.String()
-					reply := callerReplyOf(t, "GET "+path, answer.Code, answer.Result().Header, answer.Body, "")
+					reply := callerfixture.CallerReplyOf(t, "GET "+path, answer.Code, answer.Result().Header, answer.Body, "")
 					if answer.Code >= http.StatusBadRequest {
 						return reply, text, nil
 					}
@@ -43,7 +44,7 @@ func TestEachCallerListsHandoffsAtBothAddressesAlike(t *testing.T) {
 						Items []any `json:"items"`
 					}
 					if err := json.Unmarshal([]byte(text), &page); err != nil {
-						t.Fatalf("%s: decode %s: %v", kind.id, text, err)
+						t.Fatalf("%s: decode %s: %v", kind.Id, text, err)
 					}
 					return reply, "", page.Items
 				}
@@ -51,14 +52,14 @@ func TestEachCallerListsHandoffsAtBothAddressesAlike(t *testing.T) {
 				reply, said, items := read("/api/v2/handoffs?include=body&issue=" + issue.Key)
 				oldSaid = strings.ReplaceAll(oldSaid, "GET /api/v2/issues/{key}/handoffs", "GET /api/v2/handoffs")
 				if reply != oldReply || said != oldSaid {
-					t.Errorf("%s: /handoffs answers %s\n\t%s\nwant the answer of the issue's address, %s\n\t%s", kind.id, reply, said, oldReply, oldSaid)
+					t.Errorf("%s: /handoffs answers %s\n\t%s\nwant the answer of the issue's address, %s\n\t%s", kind.Id, reply, said, oldReply, oldSaid)
 				}
 				if !reflect.DeepEqual(items, oldItems) {
-					t.Errorf("%s: /handoffs lists %v, want what the issue's address lists, %v", kind.id, items, oldItems)
+					t.Errorf("%s: /handoffs lists %v, want what the issue's address lists, %v", kind.Id, items, oldItems)
 				}
-				listed[kind.id] = len(items) == 1
+				listed[kind.Id] = len(items) == 1
 			}
-			for caller, want := range map[string]bool{"cookie": true, "daemon": true, "session-own": true, "none": false, "outsider": server.public, "daemon-other": server.public, "restricted": false} {
+			for caller, want := range map[string]bool{"cookie": true, "daemon": true, "session-own": true, "none": false, "outsider": server.Public, "daemon-other": server.Public, "restricted": false} {
 				if listed[caller] != want {
 					t.Errorf("%s reads the handoff: %t, want %t", caller, listed[caller], want)
 				}

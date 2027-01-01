@@ -786,7 +786,7 @@ func TestAnUploadTheListDoesNotShowNeverReplacesADocument(t *testing.T) {
 		refusal   string
 	}{
 		{name: "its own document, whose reply was lost", document: "own-list", row: 42, loseReply: true, uploads: 2},
-		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 400 and code PRECONDITION_REQUIRED"},
+		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 428 and code PRECONDITION_REQUIRED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.others {
