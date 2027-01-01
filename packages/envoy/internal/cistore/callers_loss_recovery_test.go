@@ -172,15 +172,15 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("a read of the verify request after its deletes answered %v, want nats.ErrKeyNotFound", err)
 			}
 		}},
-		{"Writer.CarriesHead", func(t *testing.T, r *ciLossRig) {
+		{"Writer.ReadHeadFromLeader", func(t *testing.T, r *ciLossRig) {
 			recorded(t, r.store)
 			w := dispatchWriter(t, r.conn)
 			requireLost(t, "a record read from the stream's leader whose reply the drop lost", r.lose(t, ciLeaderRead, func() error {
-				_, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha)
+				_, err := w.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
 				return err
 			}))
-			if carriage, err := w.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
-				t.Fatalf("the record read made again once the connection was back answered %+v (%v), want the head carried", carriage, err)
+			if record, err := w.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha); err != nil || !record.Carried {
+				t.Fatalf("the record read made again once the connection was back answered %+v (%v), want the head carried", record.Carriage, err)
 			}
 		}},
 		{"Writer.DoneReading", func(t *testing.T, r *ciLossRig) {
@@ -214,18 +214,6 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			requireLost(t, "a verify request delete whose reply the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", done))
 			if err := done(); err != nil {
 				t.Fatalf("the delete made again once the connection was back: %v", err)
-			}
-		}},
-		{"Writer.ReadMarks", func(t *testing.T, r *ciLossRig) {
-			w := dispatchWriter(t, r.conn)
-			now := time.Now()
-			read := func() error {
-				_, err := w.ReadMarks(r.ctx, now, now.Add(-time.Hour), MarksCursor{})
-				return err
-			}
-			requireLost(t, "a marks read whose stream read the drop lost", r.lose(t, ciStreamRead, read))
-			if err := read(); err != nil {
-				t.Fatalf("the marks read made again once the connection was back: %v", err)
 			}
 		}},
 		{"Writer.checkStream under Writer.MarkVerified", func(t *testing.T, r *ciLossRig) {
@@ -273,26 +261,6 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 				t.Fatalf("the retirement made again once the connection was back answered %v (%v), want the episode the lost stop ended", outcome, err)
 			}
 		}},
-		{"Writer.ClearVerifyStop's write", func(t *testing.T, r *ciLossRig) {
-			putRecord(t, r.store, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "caller loss", 1 })
-			w := dispatchWriter(t, r.conn)
-			read, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
-			if err != nil || !read.Carriage.Stopped {
-				t.Fatalf("read the stopped record: %+v (%v)", read.Carriage, err)
-			}
-			head := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-			clearStop := func() error {
-				_, err := w.ClearVerifyStop(r.ctx, head, read.Carriage.Stop, read.Carriage.Stream)
-				return err
-			}
-			requireLost(t, "a clear whose write the drop lost", r.lose(t, ciWrites+h.key(), clearStop))
-			if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || record.Carriage.Stopped {
-				t.Fatalf("the record once the connection was back reads %+v (%v), want the stop the lost clear landed gone", record.Carriage, err)
-			}
-			if cleared, err := w.ClearVerifyStop(r.ctx, head, read.Carriage.Stop, read.Carriage.Stream); cleared || err != nil {
-				t.Fatalf("the clear made again once the connection was back answered %v (%v), want refused over the landed clear", cleared, err)
-			}
-		}},
 		{"Writer.ReadRequests' read of the newest revision", func(t *testing.T, r *ciLossRig) {
 			w := dispatchWriter(t, r.conn)
 			if _, err := w.store.requestRead(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()); err != nil {
@@ -322,69 +290,36 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 func TestACIWriteWhoseLookupFailedSaysSoAndALaterCallDoesIt(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "45", "8888888888888888888888888888888888888888"}
-	ciHead := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-	failing := func(t *testing.T, subject string) (*Store, *Writer, *testnats.FailedLookups) {
-		t.Helper()
-		direct, closeDirect := connectNATS(t)
-		t.Cleanup(closeDirect)
-		store := openStore(t, direct)
-		lookups := testnats.StartFailedLookups(t, testnats.URL(t), subject)
-		conn := bustest.Connect(t, lookups.URL())
-		t.Cleanup(conn.Close)
-		return store, dispatchWriter(t, conn), lookups
+	key := verifyKey(h.owner, h.repo, h.number, h.sha)
+	direct, closeDirect := connectNATS(t)
+	t.Cleanup(closeDirect)
+	openStore(t, direct)
+	lookups := testnats.StartFailedLookups(t, testnats.URL(t), ciWrites+key)
+	conn := bustest.Connect(t, lookups.URL())
+	t.Cleanup(conn.Close)
+	w, ctx := dispatchWriter(t, conn), testwait.Context(t)
+	revision, err := w.store.requestVerify(ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1, "")
+	if err != nil {
+		t.Fatalf("write the verify request: %v", err)
 	}
-	t.Run("the listener's delete of its verify request, which Dispatch then deletes", func(t *testing.T) {
-		t.Parallel()
-		key := verifyKey(h.owner, h.repo, h.number, h.sha)
-		_, w, lookups := failing(t, ciWrites+key)
-		ctx := testwait.Context(t)
-		revision, err := w.store.requestVerify(ctx, ciHead, 1, "")
-		if err != nil {
-			t.Fatalf("write the verify request: %v", err)
-		}
-		request := listedRequest(t, w, revision)
-		logs := &logtest.Buffer{}
-		w.store.logger = logging.NewWithWriter("test", logs)
+	request := listedRequest(t, w, revision)
+	logs := &logtest.Buffer{}
+	w.store.logger = logging.NewWithWriter("test", logs)
 
-		lookups.Fail()
-		w.store.dropRequest(ctx, h.key(), revision)
-		lookups.Mend(t)
+	lookups.Fail()
+	w.store.dropRequest(ctx, h.key(), revision)
+	lookups.Mend(t)
 
-		if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, h.key()) || !strings.Contains(lines, testnats.LookupFailed) {
-			t.Fatalf("a verify request delete whose lookup failed logged %q, want a WARN naming the head and %q", logs.String(), testnats.LookupFailed)
-		}
-		if entry, err := w.store.kv().Get(key); err != nil || entry.Revision() != revision {
-			t.Fatalf("after the delete whose lookup failed the bucket holds %v (%v), want the request at revision %d", entry, err, revision)
-		}
-		if err := w.DoneVerifying(ctx, request); err != nil {
-			t.Fatalf("Dispatch's delete of the request the listener left: %v", err)
-		}
-		if _, err := w.store.kv().Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
-			t.Fatalf("a read of the verify request after Dispatch's delete answered %v, want nats.ErrKeyNotFound", err)
-		}
-	})
-	t.Run("Dispatch's clear of a verify stop", func(t *testing.T) {
-		t.Parallel()
-		store, w, lookups := failing(t, ciWrites+h.key())
-		ctx := testwait.Context(t)
-		putRecord(t, store, h, func(st *State) { st.VerifyStopped, st.VerifyStops = "a failed lookup", 1 })
-		read, err := w.ReadHead(h.owner, h.repo, h.number, h.sha)
-		if err != nil || !read.Carriage.Stopped {
-			t.Fatalf("read the stopped record: %+v (%v)", read.Carriage, err)
-		}
-
-		lookups.Fail()
-		cleared, err := w.ClearVerifyStop(ctx, ciHead, read.Carriage.Stop, read.Carriage.Stream)
-		lookups.Mend(t)
-
-		if cleared || err == nil || !strings.Contains(err.Error(), testnats.LookupFailed) {
-			t.Fatalf("a clear whose lookup failed answered %v (%v), want an error naming %q", cleared, err, testnats.LookupFailed)
-		}
-		if record, err := w.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || !record.Carriage.Stopped {
-			t.Fatalf("the record after the clear whose lookup failed reads %+v (%v), want its stop kept", record.Carriage, err)
-		}
-		if cleared, err := w.ClearVerifyStop(ctx, ciHead, read.Carriage.Stop, read.Carriage.Stream); err != nil || !cleared {
-			t.Fatalf("the clear made again answered %v (%v), want the stop cleared", cleared, err)
-		}
-	})
+	if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, h.key()) || !strings.Contains(lines, testnats.LookupFailed) {
+		t.Fatalf("a verify request delete whose lookup failed logged %q, want a WARN naming the head and %q", logs.String(), testnats.LookupFailed)
+	}
+	if entry, err := w.store.kv().Get(key); err != nil || entry.Revision() != revision {
+		t.Fatalf("after the delete whose lookup failed the bucket holds %v (%v), want the request at revision %d", entry, err, revision)
+	}
+	if err := w.DoneVerifying(ctx, request); err != nil {
+		t.Fatalf("Dispatch's delete of the request the listener left: %v", err)
+	}
+	if _, err := w.store.kv().Get(key); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("a read of the verify request after Dispatch's delete answered %v, want nats.ErrKeyNotFound", err)
+	}
 }

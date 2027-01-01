@@ -75,6 +75,9 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if !slices.Equal(prior.Payload.Results, []string{"ci-run:901"}) {
 		t.Fatalf("the first completed CI run published results %v, want ci-run:901", prior.Payload.Results)
 	}
+	expiryMarks := apitest.MarksHeld(t, rig.Database, rig.Issue)
+	apitest.WantExpiryMark(t, "the first completed CI run", expiryMarks,
+		listener.ExpiresAt(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1))
 	listener.Webhook(apitest.CiSettlementOwner, apitest.CiSettlementName, 70, apitest.EachHeadH1, apitest.CheckStatesJob, 902, "completed", "success",
 		apitest.CiTime(t, apitest.CiRunCompletedAt).Add(5*time.Minute).Format(time.RFC3339))
 	rig.Owe(t, rig.Issue)
@@ -98,7 +101,7 @@ func TestASettleWhoseCIRecordReadLostItsConnectionIsSettledAgainAtItsRetryMark(t
 	if err := testwait.Receive(t, "the error of the settle's read of the CI record", records.failed); !errors.Is(err, envoybustest.ErrRequestLostWithConnection) {
 		t.Fatalf("the settle's read of the CI record whose MaxAge read the drop lost answered %v, want bus.ErrRequestLostWithConnection", err)
 	}
-	retryMarks := apitest.MarksHeld(t, rig.Database, rig.Issue)
+	retryMarks := slices.DeleteFunc(apitest.MarksHeld(t, rig.Database, rig.Issue), func(mark apitest.CheckStateMark) bool { return mark.Id == expiryMarks[0].Id })
 	apitest.WantRetryDuring(t, retryMarks, began, ended, (*core.CheckStatesScheduleRetryForTest(&schedule)))
 	retryMark := retryMarks[0].Id
 	apitest.WantEvents(t, "the settle whose MaxAge read the drop lost", eventsOfK3(apitest.CheckStateEventsAfter(t, rig.Database, after)))

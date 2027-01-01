@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -75,7 +74,7 @@ func TestNoReadOfAHeadsRecordsMakesAConsumer(t *testing.T) {
 // TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound: the bucket's stream still
 // holds the marker of a deleted and of a purged record, so its leader lists the key; no read takes
 // that key for a record, nor the record of another repository's pull request with the same number and
-// commit. The control is a HasRecord that answers by the listed keys alone.
+// commit.
 func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "72", "7777777777777777777777777777777777777772"}
@@ -112,12 +111,6 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || held {
 				t.Fatalf("Reader.Head = %+v, held %t (%v), want no record", state, held, err)
 			}
-			if exists, created, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha); err != nil || exists || !created.IsZero() {
-				t.Fatalf("HasRecord = %t at %s (%v), want no record", exists, created, err)
-			}
-			if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage != (Carriage{}) {
-				t.Fatalf("CarriesHead = %+v (%v), want nothing carried", carriage, err)
-			}
 			if row.expiresEachPut {
 				return
 			}
@@ -129,9 +122,6 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || held {
 				t.Fatalf("Reader.Head beside %s = %+v, held %t (%v), want no record", elsewhere.key(), state, held, err)
 			}
-			if exists, _, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha); err != nil || exists {
-				t.Fatalf("HasRecord beside %s = %t (%v), want no record", elsewhere.key(), exists, err)
-			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
 			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), HeadListing{}); err != nil {
@@ -140,15 +130,8 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
 				t.Fatalf("record %s: %v", other.key(), err)
 			}
-			entry, err := store.kv().WatchHandle().Get(ctx, other.key())
-			if err != nil {
-				t.Fatalf("read %s: %v", other.key(), err)
-			}
 			if state, held, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha); err != nil || !held || len(state.HeadRecords) != 1 || state.Checks["lint"].CheckRunID != 903 {
 				t.Fatalf("Reader.Head beside the record of %s = %+v, held %t (%v), want that record alone", other.key(), state, held, err)
-			}
-			if exists, created, err := writer.HasRecord(ctx, h.owner, h.repo, h.number, h.sha); err != nil || !exists || !created.Equal(entry.Created()) {
-				t.Fatalf("HasRecord beside the record of %s = %t at %s (%v), want one put at %s", other.key(), exists, created, err, entry.Created())
 			}
 		})
 	}
@@ -225,10 +208,10 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	}
 }
 
-// TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark: the first watch that a read makes
+// TestAWatchThatEndsBeforeAKeyHidesNoRecordAndNoReadRequest: the first watch that a read makes
 // delivers its end marker before the key the bucket holds, as a watch does that is made while a write
 // replaces a message (TestARecordRewrittenWithoutPauseIsNeverReadAsMissing). Reader.Head makes none.
-func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.T) {
+func TestAWatchThatEndsBeforeAKeyHidesNoRecordAndNoReadRequest(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
@@ -245,7 +228,7 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.
 	base := writer.store.kv()
 	watches := &kvwatchtest.EarlyWatches{KeyValue: base.WatchHandle()}
 	writer.store.kv = func() bus.KeyValue { return bus.NewKeyValue(base.Legacy(), watches, base.Streams()) }
-	ctx, now := testwait.Context(t), time.Now()
+	ctx := testwait.Context(t)
 
 	reader := settlerReader(t, conn)
 	reader.bucket = bus.NewKeyValue(base.Legacy(), watches, base.Streams())
@@ -259,12 +242,5 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.
 	}
 	if watches.Made() == 0 {
 		t.Error("ReadRequests made no watch, so none ended early")
-	}
-	watches.End(0)
-	if marks, err := writer.ReadMarks(ctx, now, now.Add(-time.Hour), MarksCursor{At: now}); err != nil || marks.Newest.IsZero() {
-		t.Errorf("ReadMarks = %+v (%v), want the mark of %s", marks, err, h.key())
-	}
-	if watches.Made() == 0 {
-		t.Error("ReadMarks made no watch, so none ended early")
 	}
 }

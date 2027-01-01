@@ -1556,7 +1556,7 @@ func TestAnIncompleteRunCensusPublishesUnresolvedRunsUntilHeadRecovery(t *testin
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
 			writer := dispatchWriter(t, conn, WithWriterClock(r.fake))
-			if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried || !carriage.Created.IsZero() || carriage.Overflowed {
+			if carriage, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried || !carriage.Created.IsZero() || carriage.Overflowed {
 				t.Fatalf("incomplete marked census remained carried: %+v, %v", carriage, err)
 			}
 			before, _ := recordRunsStored(t, r.store)
@@ -2131,7 +2131,7 @@ func TestAListAnEarlierBuildCalledWholeStillShowsTheResultItLacks(t *testing.T) 
 			writer := &Writer{store: r.store}
 			carried := func() bool {
 				t.Helper()
-				carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha)
+				carriage, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha)
 				if err != nil {
 					t.Fatal(err)
 				}

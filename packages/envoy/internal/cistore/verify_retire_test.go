@@ -91,6 +91,7 @@ func (h *retiring) giveUpClaim(t *testing.T) (State, time.Time) {
 	}
 	return stopped, at
 }
+
 func (h *retiring) deleteRequest(t *testing.T) {
 	t.Helper()
 	if err := h.writer.DoneVerifying(t.Context(), h.request); err != nil {
@@ -326,7 +327,7 @@ func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
 	requireNoErrorLogged(t, "the listener", h.logs)
 }
 
-func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
+func TestReadHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -376,348 +377,71 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 				tc.after(t, h, stopped)
 			}
 			st, rev := recordRunsStored(t, h.s)
-			carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			record, err := h.writer.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 			if err != nil {
-				t.Fatalf("CarriesHead: %v", err)
+				t.Fatalf("ReadHead: %v", err)
 			}
 			want := Carriage{Carried: true, Overflowed: st.Overflowed, Created: recordRunsPut(t, h.s)}
 			if tc.stopped {
 				want = Carriage{Overflowed: st.Overflowed, Stopped: true, Stop: VerifyStop{Revision: rev, Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt},
 					Stream: streamOf(t, h.writer)}
 			}
-			if carriage != want {
-				t.Fatalf("CarriesHead of %+v at %v = %+v, want %+v", st, h.fake.Now(), carriage, want)
+			if record.Carriage != want {
+				t.Fatalf("ReadHead of %+v at %v = %+v, want %+v", st, h.fake.Now(), record.Carriage, want)
 			}
 		})
 	}
 }
 
-func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
+// If this test fails because it is brittle, delete it.
+func TestReadHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
-	h.retire(t)
+	newer, _ := h.retire(t)
 	h.deleteRequest(t)
-	waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
-	stopped, revision := recordRunsStored(t, h.s)
-	carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-	if err != nil || !carriage.Stopped {
-		t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", carriage, err)
-	}
-	if cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream); err != nil || !cleared {
-		t.Fatalf("clear the stop read as %+v = %v, %v; want cleared", carriage.Stop, cleared, err)
-	}
-	after, afterRevision := recordRunsStored(t, h.s)
-	want := stopped
-	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
-	if afterRevision <= revision || !reflect.DeepEqual(after, want) {
-		t.Fatalf("the clear left %+v at revision %d, want %+v past revision %d", after, afterRevision, want, revision)
-	}
-	if carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA); err != nil || carriage != (Carriage{Carried: true, Created: recordRunsPut(t, h.s)}) {
-		t.Fatalf("CarriesHead of the cleared record = %+v (%v), want carried", carriage, err)
-	}
-
-	waitHeadCached(t, func(st State) bool { return st.VerifyStopped == "" }, h.s)
-	h.claim(t)
-	if h.claimed.Generation != after.Generation {
-		t.Fatalf("the listener claimed generation %d; want the cleared record's generation %d", h.claimed.Generation, after.Generation)
-	}
-	answer(t, h.writer, h.request.Revision, h.s)
-	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
-	if h.pub.count() != 1 {
-		t.Fatalf("the new episode's answer published %d settlements, want 1", h.pub.count())
-	}
-	requireNoErrorLogged(t, "the listener", h.logs)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
-	t.Parallel()
-	h := retiringHead(t, time.Hour, 0)
-	stopped, _ := h.retire(t)
-	stopped.Schema = 0
-	value, err := json.Marshal(stopped)
+	base := h.writer.store.kv()
+	oldStream := streamOf(t, h.writer)
+	newer.Overflowed = true
+	body, err := json.Marshal(newer)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("encode the new stream's stopped record: %v", err)
 	}
-	if _, err := h.writer.store.kv().Put(verifyRecordKey, value); err != nil {
-		t.Fatalf("write the stop with its schema stamp dropped: %v", err)
+	js, err := h.conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("bind JetStream: %v", err)
 	}
-	read, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-	if err != nil || !read.Stopped {
-		t.Fatalf("read the stop with no schema stamp: %+v, %v", read, err)
-	}
-	if cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, read.Stop, read.Stream); err != nil || !cleared {
-		t.Fatalf("clear the stop with no schema stamp: %v, %v", cleared, err)
-	}
-	want := stopped
-	want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = "", 0, 0
-	after, _ := recordRunsStored(t, h.s)
-	if !reflect.DeepEqual(after, want) {
-		t.Fatalf("the clear changed more than the three stop fields: got %+v, want %+v", after, want)
-	}
-}
-
-func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
-	t.Parallel()
-	stoppedHead := func(t *testing.T, idle time.Duration, giveUp bool) (*retiring, Carriage) {
-		t.Helper()
-		h := retiringHead(t, time.Hour, idle)
-		if giveUp {
-			h.giveUpClaim(t)
-		} else {
-			h.retire(t)
+	recreated := false
+	wrapped := &interleavingKV{KeyValue: base.Legacy(), afterGet: func(key string) {
+		if key != verifyRecordKey || recreated {
+			return
 		}
-		h.deleteRequest(t)
-		carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-		if err != nil || !carriage.Stopped {
-			t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", carriage, err)
+		recreated = true
+		if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
+			t.Fatalf("delete the bucket between the record and stream reads: %v", err)
 		}
-		return h, carriage
-	}
-	refused := func(t *testing.T, h *retiring, stop VerifyStop, stream int64, wantErr error) {
-		t.Helper()
-		before, beforeRevision, held := heldRecord(t, h.s)
-		cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, stop, stream)
-		if cleared || !errors.Is(err, wantErr) {
-			t.Fatalf("the clear of %+v in stream %d = %v, %v; want refused with error %v", stop, stream, cleared, err, wantErr)
-		}
-		after, afterRevision, heldAfter := heldRecord(t, h.s)
-		if heldAfter != held || afterRevision != beforeRevision || !reflect.DeepEqual(after, before) {
-			t.Fatalf("the refused clear wrote the record: revision %d (held %v) became %d (held %v), %+v became %+v",
-				beforeRevision, held, afterRevision, heldAfter, before, after)
-		}
-	}
-
-	t.Run("each guard value", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, false)
-		for name, change := range map[string]func(*VerifyStop){
-			"Revision":      func(stop *VerifyStop) { stop.Revision++ },
-			"zero Revision": func(stop *VerifyStop) { stop.Revision = 0 },
-			"Generation":    func(stop *VerifyStop) { stop.Generation++ },
-			"VerifyStopped": func(stop *VerifyStop) { stop.VerifyStopped = foreignSnapshot },
-			"VerifyStops":   func(stop *VerifyStop) { stop.VerifyStops++ },
-			"VerifyRetryAt": func(stop *VerifyStop) { stop.VerifyRetryAt++ },
-		} {
-			stop := read.Stop
-			change(&stop)
-			t.Run(name, func(t *testing.T) { refused(t, h, stop, read.Stream, nil) })
-		}
-	})
-
-	t.Run("any write between read and clear", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, false)
-		changeRecord(t, h.s, "move an unrelated field", func(st *State) { st.LastEventAt++ })
-		newer, revision := recordRunsStored(t, h.s)
-		if revision == read.Stop.Revision || stopOf(newer, read.Stop.Revision) != read.Stop ||
-			newer.Claim != nil || newer.SettledEmitted {
-			t.Fatalf("the unrelated write left %+v at revision %d; want the stop %+v unchanged at a newer revision",
-				newer, revision, read.Stop)
-		}
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-
-	t.Run("a claim taken since", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, true)
-		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
-		h.claim(t)
-		if stop := stopOf(h.claimed, read.Stop.Revision); stop != read.Stop {
-			t.Fatalf("the claim left the stop %+v; the row needs the stop read, %+v", stop, read.Stop)
-		}
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-
-	t.Run("settled since", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, false)
-		changeRecord(t, h.s, "mark the record settled", func(st *State) { st.SettledEmitted = true })
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-
-	t.Run("a newer stop", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, true)
-		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
-		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
-		h.claim(t)
-		newer, _ := h.retire(t)
-		if newer.Generation == read.Stop.Generation || newer.VerifyStops != read.Stop.VerifyStops+1 {
-			t.Fatalf("the newer stop wrote %+v; the row needs a stop past %+v", newer, read.Stop)
-		}
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-
-	t.Run("a stop that repeats the three values", func(t *testing.T) {
-		h, read := stoppedHead(t, time.Hour, false)
-		if read.Stop.VerifyStops != 1 || read.Stop.VerifyRetryAt != 0 {
-			t.Fatalf("the stop read is %+v; the row needs a first stop for good", read.Stop)
-		}
-		if cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, read.Stop, read.Stream); err != nil || !cleared {
-			t.Fatalf("another clear of the stop = %v, %v; want cleared", cleared, err)
-		}
-		waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStopped == "" }, h.s)
-		h.claim(t)
-		repeated, _ := h.retire(t)
-		if repeated.VerifyStopped != read.Stop.VerifyStopped || repeated.VerifyStops != read.Stop.VerifyStops ||
-			repeated.VerifyRetryAt != read.Stop.VerifyRetryAt || repeated.Generation == read.Stop.Generation {
-			t.Fatalf("the stop after the clear wrote %+v; the row needs the three values of %+v under another generation", repeated, read.Stop)
-		}
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-
-	t.Run("another stream", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, false)
-		refused(t, h, read.Stop, read.Stream+1, errStreamChanged)
-	})
-
-	t.Run("record gone", func(t *testing.T) {
-		h, read := stoppedHead(t, 0, false)
-		deleteRecord(t, h.s)
-		refused(t, h, read.Stop, read.Stream, nil)
-	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
-	t.Parallel()
-	for _, reader := range []struct {
-		name      string
-		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
-		read      func(w *Writer) (Carriage, error)
-		plainGets bool
-	}{
-		{"ReadHead, after its record Get", func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue {
-			return &interleavingKV{KeyValue: base.Legacy(), afterGet: func(key string) { got(key); replace(key) }}
-		}, func(w *Writer) (Carriage, error) {
-			record, err := w.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-			return record.Carriage, err
-		}, true},
-		{"CarriesHead, before its leader read of the record", func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue {
-			return &afterLeaderKV{KeyValue: &interleavingKV{KeyValue: base.Legacy(), afterGet: got}, leader: base, before: replace}
-		}, func(w *Writer) (Carriage, error) {
-			return w.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-		}, false},
-	} {
-		t.Run(reader.name, func(t *testing.T) {
-			h := retiringHead(t, time.Hour, 0)
-			stopped, _ := h.retire(t)
-			h.deleteRequest(t)
-			base := h.writer.store.kv()
-			oldStream := streamOf(t, h.writer)
-			newer := stopped
-			newer.Overflowed = true
-			body, err := json.Marshal(newer)
-			if err != nil {
-				t.Fatalf("encode the new stream's stopped record: %v", err)
-			}
-			js, err := h.conn.JetStream(testnats.MaxWait(t))
-			if err != nil {
-				t.Fatalf("bind JetStream: %v", err)
-			}
-			recreated := false
-			var madeRevision uint64
-			plainGets := 0
-			wrapped := reader.wrap(base, func(key string) {
-				if key != verifyRecordKey || recreated {
-					return
-				}
-				recreated = true
-				if err := js.DeleteKeyValue(bus.CIStateBucket); err != nil {
-					t.Fatalf("delete the bucket between the record and stream reads: %v", err)
-				}
-				testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
-					Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
-				})
-				kv, err := js.KeyValue(bus.CIStateBucket)
-				if err != nil {
-					t.Fatalf("bind the recreated bucket: %v", err)
-				}
-				madeRevision, err = kv.Put(verifyRecordKey, body)
-				if err != nil {
-					t.Fatalf("store the new stream's matching stop: %v", err)
-				}
-			}, func(key string) {
-				if key == verifyRecordKey {
-					plainGets++
-				}
-			})
-			h.writer.store.kv = func() bus.KeyValue {
-				return bus.NewKeyValue(wrapped, base.WatchHandle(), base.Streams())
-			}
-
-			carriage, readErr := reader.read(h.writer)
-
-			if !recreated {
-				t.Fatal("the schedule never replaced the bucket between record and stream reads")
-			}
-			if !reader.plainGets && plainGets != 0 {
-				t.Fatalf("the reader made %d plain Gets of the record, want none: it reads each record from the stream's leader", plainGets)
-			}
-			h.writer.store.kv = func() bus.KeyValue { return base }
-			stream, err := base.ReadStreamState(testnats.Context(t))
-			if err != nil || stream.Created.UnixNano() == oldStream {
-				t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
-			}
-			freshPair := readErr == nil && carriage.Stopped && carriage.Stream == stream.Created.UnixNano() && carriage.Overflowed
-			if readErr == nil && !freshPair {
-				cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
-				if err == nil && cleared {
-					t.Fatalf("the reader paired the record (overflowed %v) with stream %d and cleared that stream's newer stop; old stream %d, new record %+v",
-						carriage.Overflowed, carriage.Stream, oldStream, newer)
-				}
-			}
-			after, revision, held := heldRecord(t, h.s)
-			if !held || revision != madeRevision || !reflect.DeepEqual(after, newer) {
-				t.Fatalf("the mixed read changed the new stream's stop: %+v at %d (held %v), want %+v at %d",
-					after, revision, held, newer, madeRevision)
-			}
+		kv := testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{
+			Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour,
 		})
+		if _, err := kv.Put(verifyRecordKey, body); err != nil {
+			t.Fatalf("store the new stream's stop: %v", err)
+		}
+	}}
+	h.writer.store.kv = func() bus.KeyValue {
+		return bus.NewKeyValue(wrapped, base.WatchHandle(), base.Streams())
 	}
-}
 
-func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		idle time.Duration
-	}{
-		{"first stops for good an hour apart", time.Hour},
-		{"first stops at one clock millisecond", 0},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := retiringHead(t, time.Hour, tc.idle)
-			h.retire(t)
-			h.deleteRequest(t)
-			read, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
-			if err != nil || !read.Stopped {
-				t.Fatalf("CarriesHead of the stopped record = %+v (%v), want it stopped", read, err)
-			}
-			waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
-			h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
+	record, readErr := h.writer.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 
-			firstClaim := h.claimed.Claim.ID
-			deleteRecord(t, h.s)
-			readyHead(t, h.s)
-			waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStopped == "" }, h.s)
-			h.fake.Advance(tc.idle)
-			h.claim(t)
-			newer, _ := h.retire(t)
-			h.deleteRequest(t)
-			_, newerRevision := recordRunsStored(t, h.s)
-			if h.claimed.Claim.ID == firstClaim || newer.Generation != read.Stop.Generation ||
-				newer.VerifyStopped != read.Stop.VerifyStopped || newer.VerifyStops != read.Stop.VerifyStops ||
-				newer.VerifyRetryAt != read.Stop.VerifyRetryAt || read.Stop.Revision == 0 ||
-				newerRevision == read.Stop.Revision || streamOf(t, h.writer) != read.Stream {
-				t.Fatalf("the row needs a new claim (%q, was %q) whose stop %+v repeats the stop read, %+v, in stream %d",
-					h.claimed.Claim.ID, firstClaim, stopOf(newer, newerRevision), read.Stop, read.Stream)
-			}
-
-			cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, read.Stop, read.Stream)
-			after, afterRevision := recordRunsStored(t, h.s)
-			if err != nil || cleared || afterRevision != newerRevision || !reflect.DeepEqual(after, newer) {
-				t.Fatalf("the clear of the stop read before the record was created again = %v (%v) and left revision %d %+v; want refused, the newer stop at revision %d %+v",
-					cleared, err, afterRevision, stopOf(after, afterRevision), newerRevision, stopOf(newer, newerRevision))
-			}
-		})
+	if !recreated {
+		t.Fatal("the schedule never replaced the bucket between record and stream reads")
+	}
+	stream, err := base.ReadStreamState(testnats.Context(t))
+	if err != nil || stream.Created.UnixNano() == oldStream {
+		t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
+	}
+	ofNewStream := record.Stream == stream.Created.UnixNano()
+	if readErr == nil && (!record.Stopped || record.Overflowed != ofNewStream) {
+		t.Fatalf("ReadHead = %+v, want the new stream's stop, which alone is overflowed, labelled with stream %d, or the old one with %d",
+			record.Carriage, stream.Created.UnixNano(), oldStream)
 	}
 }

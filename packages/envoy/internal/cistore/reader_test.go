@@ -313,19 +313,19 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 		want     string
 		webhook  bool
 		statuses int
-		multiKey bool
+		records  int
 	}{
 		{"a webhook's record under GitHub's case alone", "71", spellings, func(n string) {
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", true, 0, 1},
 		{"a commit status alone under the lower-cased name beside a webhook's record", "72", spellings, func(n string) {
 			r.status(lower(n))
 			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 1, true},
+		}, "run 7 completed/success", true, 1, 2},
 		{"a commit status alone under the lower-cased name beside a read's record", "73", spellings, func(n string) {
 			r.status(lower(n))
 			r.read(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", false, 1, true},
+		}, "run 7 completed/success", false, 1, 2},
 		{"an older success settled after a newer failure", "74", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
 			r.webhook(upper(n).run("build", 8, "completed", "failure", "2026-12-01T09:05:00Z"))
@@ -335,21 +335,25 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 			if success <= failure {
 				t.Fatalf("the settled success of #%s is at revision %d, not past the failure's %d", n, success, failure)
 			}
-		}, "run 8 completed/failure", true, 0, true},
+		}, "run 8 completed/failure", true, 0, 2},
 		{"one run with no time, completed at the lower revision", "75", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 100, "completed", "success", ""))
 			r.webhook(upper(n).run("build", 100, "in_progress", "", ""))
-		}, "run 100 completed/success", true, 0, true},
+		}, "run 100 completed/success", true, 0, 2},
 		{"one run with no time, completed at the higher revision", "76", spellings, func(n string) {
 			r.webhook(lower(n).run("build", 100, "in_progress", "", ""))
 			r.webhook(upper(n).run("build", 100, "completed", "success", ""))
-		}, "run 100 completed/success", true, 0, true},
+		}, "run 100 completed/success", true, 0, 2},
 		{"a dotted name", "77", [][2]string{{"acme", "example.repo"}, {"Acme", "example.repo"}}, func(n string) {
 			r.webhook(readerHead{"Acme", "example.repo", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", true, 0, 1},
 		{"a name that begins with a dot", "78", [][2]string{{"acme", ".github"}, {"Acme", ".github"}}, func(n string) {
 			r.webhook(readerHead{"Acme", ".github", n}.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		}, "run 7 completed/success", true, 0, false},
+		}, "run 7 completed/success", true, 0, 1},
+		{"a newer run still running in a read's record beside a webhook's success", "79", spellings, func(n string) {
+			r.webhook(upper(n).run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+			r.read(lower(n).run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
+		}, "run 8 in_progress/", true, 0, 2},
 	} {
 		row.write(row.number)
 		for _, asked := range row.asked {
@@ -357,16 +361,9 @@ func TestAReaderFindsARecordUnderGitHubsCaseWithoutCallingGitHub(t *testing.T) {
 			if err != nil || !held {
 				t.Fatalf("%s: the settler's reader asked under %s/%s answered held %t (%v), want the record", row.name, asked[0], asked[1], held, err)
 			}
-			if got := runOf(st, "build"); got != row.want || st.Webhook != row.webhook || len(st.Statuses) != row.statuses || st.MultiKey != row.multiKey {
-				t.Fatalf("%s: asked under %s/%s, the record holds %s, webhook %t, %d statuses, several keys %t; want %s, webhook %t, %d statuses, several keys %t",
-					row.name, asked[0], asked[1], got, st.Webhook, len(st.Statuses), st.MultiKey, row.want, row.webhook, row.statuses, row.multiKey)
-			}
-			wantKeys := 1
-			if row.multiKey {
-				wantKeys++
-			}
-			if len(st.HeadRecords) != wantKeys {
-				t.Errorf("%s: pre-fold listener records = %d, want %d", row.name, len(st.HeadRecords), wantKeys)
+			if got := runOf(st, "build"); got != row.want || st.Webhook != row.webhook || len(st.Statuses) != row.statuses || len(st.HeadRecords) != row.records {
+				t.Fatalf("%s: asked under %s/%s, the record holds %s, webhook %t, %d statuses, folded from %d records; want %s, webhook %t, %d statuses, from %d",
+					row.name, asked[0], asked[1], got, st.Webhook, len(st.Statuses), len(st.HeadRecords), row.want, row.webhook, row.statuses, row.records)
 			}
 		}
 	}
@@ -400,10 +397,9 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 		name                 string
 		number               string
 		expires, lastExpires time.Time
-		multiKey             bool
 	}{
-		{"an overflowed record alone", "80", alone.Add(time.Hour), alone.Add(time.Hour), false},
-		{"an overflowed record beside a later success", "81", older.Add(time.Hour), newer.Add(time.Hour), true},
+		{"an overflowed record alone", "80", alone.Add(time.Hour), alone.Add(time.Hour)},
+		{"an overflowed record beside a later success", "81", older.Add(time.Hour), newer.Add(time.Hour)},
 	} {
 		for _, asked := range spellings {
 			_, held, err := r.head(settler, asked[0], asked[1], readerHead{number: row.number})
@@ -411,9 +407,9 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 			if held || !errors.Is(err, cistore.ErrRecordOverflowed) || !errors.As(err, &overflow) {
 				t.Fatalf("%s: asked under %s/%s the reader answered held %t (%v), want an overflow", row.name, asked[0], asked[1], held, err)
 			}
-			if !overflow.ExpiresAt.Equal(row.expires) || !overflow.LastExpiresAt.Equal(row.lastExpires) || overflow.MultiKey != row.multiKey {
-				t.Fatalf("%s: asked under %s/%s the overflow expires at %s and last at %s, several keys %t; want %s, %s and %t",
-					row.name, asked[0], asked[1], overflow.ExpiresAt, overflow.LastExpiresAt, overflow.MultiKey, row.expires, row.lastExpires, row.multiKey)
+			if !overflow.ExpiresAt.Equal(row.expires) || !overflow.LastExpiresAt.Equal(row.lastExpires) {
+				t.Fatalf("%s: asked under %s/%s the overflow expires at %s and last at %s; want %s and %s",
+					row.name, asked[0], asked[1], overflow.ExpiresAt, overflow.LastExpiresAt, row.expires, row.lastExpires)
 			}
 		}
 	}
@@ -434,121 +430,26 @@ func TestAReaderTellsAnOverflowedRecordFromOneOfAnotherHead(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
+func TestTheSettlersReaderAnswersTheFirstAndTheLastExpiryOfAHeadsRecords(t *testing.T) {
 	t.Parallel()
 	r := newReaderRig(t)
 	settler := r.reader(cistore.WithSettlerLookup())
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-	if maxAge, err := r.writer.MaxAge(); err != nil || maxAge != time.Hour {
-		t.Fatalf("the writer's MaxAge = %s (%v), want the bucket's hour", maxAge, err)
-	}
-
-	r.webhook(lower("90").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, older := r.stored(lower("90"))
-	r.webhook(upper("90").run("lint", 9, "completed", "success", "2026-12-01T09:01:00Z"))
-	_, newer := r.stored(upper("90"))
-	r.webhook(lower("91").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, carried := r.stored(lower("91"))
-	r.status(upper("91"))
-	_, statusOnly := r.stored(upper("91"))
-	if !newer.After(older) || !statusOnly.After(carried) {
-		t.Fatalf("the later puts (%s, %s) are not after the earlier ones (%s, %s)", newer, statusOnly, older, carried)
-	}
-	for _, row := range []struct {
-		name             string
-		number           string
-		carried, created time.Time
-	}{
-		{"an older record beside a newer one", "90", newer, newer},
-		{"a record beside a newer one that carries nothing", "91", carried, statusOnly},
-	} {
-		for _, asked := range spellings {
-			carriage, err := r.writer.CarriesHead(asked[0], asked[1], row.number, readerHead{number: row.number}.sha())
-			if err != nil || !carriage.Carried || !carriage.Created.Equal(row.carried) {
-				t.Fatalf("%s: CarriesHead under %s/%s = %+v (%v), want carried, put at %s", row.name, asked[0], asked[1], carriage, err, row.carried)
-			}
-			exists, created, err := r.writer.HasRecord(testnats.Context(t), asked[0], asked[1], row.number, readerHead{number: row.number}.sha())
-			if err != nil || !exists || !created.Equal(row.created) {
-				t.Fatalf("%s: HasRecord under %s/%s = %t at %s (%v), want a record put at %s", row.name, asked[0], asked[1], exists, created, err, row.created)
-			}
-		}
+	lower, upper := readerHead{"acme", "widgets", "90"}, readerHead{"Acme", "Widgets", "90"}
+	r.webhook(lower.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+	_, older := r.stored(lower)
+	r.webhook(upper.run("lint", 9, "completed", "success", "2026-12-01T09:01:00Z"))
+	_, newer := r.stored(upper)
+	if !newer.After(older) {
+		t.Fatalf("the later put, at %s, is not after the earlier one, at %s", newer, older)
 	}
 	for _, asked := range spellings {
-		st, held, err := r.head(settler, asked[0], asked[1], lower("90"))
-		if err != nil || !held || !st.ExpiresAt.Equal(older.Add(time.Hour)) || !st.LastExpiresAt.Equal(newer.Add(time.Hour)) || !st.MultiKey {
-			t.Fatalf("the settler's reader under %s/%s answered held %t (%v), expiring at %s and last at %s, several keys %t; want %s, %s and several",
-				asked[0], asked[1], held, err, st.ExpiresAt, st.LastExpiresAt, st.MultiKey, older.Add(time.Hour), newer.Add(time.Hour))
+		st, held, err := r.head(settler, asked[0], asked[1], lower)
+		if err != nil || !held || !st.ExpiresAt.Equal(older.Add(time.Hour)) || !st.LastExpiresAt.Equal(newer.Add(time.Hour)) {
+			t.Fatalf("the settler's reader under %s/%s answered held %t (%v), expiring at %s and last at %s; want %s and %s",
+				asked[0], asked[1], held, err, st.ExpiresAt, st.LastExpiresAt, older.Add(time.Hour), newer.Add(time.Hour))
 		}
 		if runOf(st, "build") != "run 7 completed/success" || runOf(st, "lint") != "run 9 completed/success" {
 			t.Fatalf("the settler's reader under %s/%s holds %s and %s, want both runs", asked[0], asked[1], runOf(st, "build"), runOf(st, "lint"))
-		}
-	}
-
-	for _, h := range []readerHead{{"Acme", "example.repo", "92"}, {"Acme", ".github", "93"}} {
-		r.webhook(h.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-		_, put := r.stored(h)
-		carriage, err := r.writer.CarriesHead("acme", h.repo, h.number, h.sha())
-		if err != nil || !carriage.Carried || !carriage.Created.Equal(put) {
-			t.Fatalf("CarriesHead under acme/%s = %+v (%v), want carried, put at %s", h.repo, carriage, err, put)
-		}
-		if st, held, err := r.head(settler, "acme", h.repo, h); err != nil || !held || runOf(st, "build") != "run 7 completed/success" {
-			t.Fatalf("the settler's reader under acme/%s answered %s, held %t (%v), want the success", h.repo, runOf(st, "build"), held, err)
-		}
-	}
-
-	if carriage, err := r.writer.CarriesHead("acme", "widgets", "94", lower("94").sha()); err != nil || carriage != (cistore.Carriage{}) {
-		t.Fatalf("CarriesHead of a head with no record = %+v (%v), want nothing carried", carriage, err)
-	}
-	if exists, created, err := r.writer.HasRecord(testnats.Context(t), "acme", "widgets", "94", lower("94").sha()); err != nil || exists || !created.IsZero() {
-		t.Fatalf("HasRecord of a head with no record = %t at %s (%v), want none", exists, created, err)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestCarriesHeadLeavesAHeadUncarriedWhileItsFoldedRunRunsInARecordNoListenerReads(t *testing.T) {
-	t.Parallel()
-	r := newReaderRig(t)
-	settler := r.reader(cistore.WithSettlerLookup())
-	upper := func(number string) readerHead { return readerHead{"Acme", "Widgets", number} }
-	lower := func(number string) readerHead { return readerHead{"acme", "widgets", number} }
-
-	r.webhook(upper("120").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	_, carrierPut := r.stored(upper("120"))
-	r.read(lower("120").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	_, runningPut := r.stored(lower("120"))
-	for _, asked := range spellings {
-		if st, held, err := r.head(settler, asked[0], asked[1], upper("120")); err != nil || !held || runOf(st, "build") != "run 8 in_progress/" {
-			t.Fatalf("the settler's reader under %s/%s answered %s, held %t (%v), want the newer run still running",
-				asked[0], asked[1], runOf(st, "build"), held, err)
-		}
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "120", upper("120").sha()); err != nil || carriage != (cistore.Carriage{}) {
-			t.Fatalf("CarriesHead under %s/%s while the newer run runs in the unmarked record = %+v (%v), want nothing carried, no time and no overflow",
-				asked[0], asked[1], carriage, err)
-		}
-		if exists, created, err := r.writer.HasRecord(testnats.Context(t), asked[0], asked[1], "120", upper("120").sha()); err != nil || !exists || !created.Equal(runningPut) {
-			t.Fatalf("HasRecord under %s/%s = %t at %s (%v), want a record put at %s", asked[0], asked[1], exists, created, err, runningPut)
-		}
-	}
-
-	r.read(lower("120").run("build", 8, "completed", "success", "2026-12-01T09:10:00Z"))
-	if _, completedPut := r.stored(lower("120")); !completedPut.After(carrierPut) {
-		t.Fatalf("the read of the completed run was put at %s, not after the marked record's put at %s", completedPut, carrierPut)
-	}
-	for _, asked := range spellings {
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "120", upper("120").sha()); err != nil || !carriage.Carried || carriage.Overflowed || !carriage.Created.Equal(carrierPut) {
-			t.Fatalf("CarriesHead under %s/%s once the newer run completed = %+v (%v), want carried at the marked record's put, %s",
-				asked[0], asked[1], carriage, err, carrierPut)
-		}
-	}
-
-	r.webhook(upper("121").run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
-	r.webhook(lower("121").run("build", 8, "in_progress", "", "2026-12-01T09:05:00Z"))
-	_, waitingPut := r.stored(lower("121"))
-	for _, asked := range spellings {
-		if carriage, err := r.writer.CarriesHead(asked[0], asked[1], "121", upper("121").sha()); err != nil || !carriage.Carried || !carriage.Created.Equal(waitingPut) {
-			t.Fatalf("CarriesHead under %s/%s while the newer run runs in a marked record = %+v (%v), want carried at that record's put, %s",
-				asked[0], asked[1], carriage, err, waitingPut)
 		}
 	}
 }

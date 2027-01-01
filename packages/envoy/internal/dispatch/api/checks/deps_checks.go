@@ -12,8 +12,7 @@ type ChecksDepsInput struct {
 	CIEvidence cievents.HeadsReader
 	StagedCI   bool
 	// CIRecords is the reader of the listener's CI record; see Deps.CIRecords.
-	CIRecords                    delivery.CIRecords
-	CheckStatesCurrentHeadExpiry bool
+	CIRecords delivery.CIRecords
 	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
 	DispatchChecks cievents.DispatchChecks
 	// ForwardMergeManualResults is DISPATCH_FORWARD_MERGE_MANUAL_RESULTS; see Deps.ForwardMergeManualResults.

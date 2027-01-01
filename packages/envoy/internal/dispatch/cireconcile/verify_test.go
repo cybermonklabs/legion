@@ -1462,19 +1462,42 @@ func TestAFormerHeadThatReturnedBeforeRetirementKeepsItsClaim(t *testing.T) {
 
 func TestANamedPullReadCannotRetireAHeadRestoredDuringTheRead(t *testing.T) {
 	t.Parallel()
-	h, _, _ := runningSuiteHarness(t)
-	request := h.waitForRequest(0)
-	h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
-	h.duringProofRead(namedPullPath, h.verifyPass, func() {
-		h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
-		h.requireFormerHead(gitHubRepository, 7, headSHA)
-		h.writeHeadAtSameSecond("", headSHA, false)
-		h.requireHeadAtSameSecond(headSHA)
-	})
-	state, _, _ := h.record()
-	if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
-		!h.listing().holds(request.Head, request.Revision) {
-		t.Fatalf("the stale named-pull answer retired a head restored during the read: record %+v", state)
+	for _, row := range []struct {
+		name            string
+		before, restore func(h *harness)
+	}{
+		{name: "after a push away", restore: func(h *harness) {
+			h.writeHeadAtSameSecond(headSHA, head(8).sha, false)
+			h.requireFormerHead(gitHubRepository, 7, headSHA)
+			h.writeHeadAtSameSecond("", headSHA, false)
+		}},
+		{name: "after a push away that Dispatch missed", restore: func(h *harness) {
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+		}},
+		{name: "after a second missed push away to one commit", before: func(h *harness) {
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+		}, restore: func(h *harness) {
+			h.writeHeadAtSameSecond(head(8).sha, headSHA, false)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h, _, _ := runningSuiteHarness(t)
+			request := h.waitForRequest(0)
+			if row.before != nil {
+				row.before(h)
+			}
+			h.github.setPull(gitHubRepository, 7, "open", head(8).sha)
+			h.duringProofRead(namedPullPath, h.verifyPass, func() {
+				row.restore(h)
+				h.requireHeadAtSameSecond(headSHA)
+			})
+			state, _, _ := h.record()
+			if state.Claim == nil || state.Claim.ID != request.ClaimID || state.VerifyStopped != "" ||
+				!h.listing().holds(request.Head, request.Revision) {
+				t.Fatalf("the stale named-pull answer retired a head restored during the read: record %+v", state)
+			}
+		})
 	}
 }
 

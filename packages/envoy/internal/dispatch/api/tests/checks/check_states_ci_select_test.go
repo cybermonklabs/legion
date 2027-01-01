@@ -333,7 +333,8 @@ func TestTheSettlerReadsTheMapItsHeadsRepositoryNamesInLegacyMode(t *testing.T) 
 	apitest.WantEvents(t, "the map does not decode", testserver.SettleOwed(t, rig))
 	wantPublished(t, "the map does not decode", rig, "k3", apitest.CiJobRepository, apitest.EachHeadH1, stateAt{state: "yes", ciCase: "success", roles: []string{core.CiResultRoleForTest}})
 	left := apitest.MarksHeld(t, rig.Database, rig.Issue)
-	if len(left) != 1 || slices.Contains(read, left[0].Id) {
-		t.Fatalf("the settle left the marks %+v of the read ones %v, want one new mark to read the map again", left, read)
+	apitest.WantExpiryMark(t, "the map does not decode", left[:min(1, len(left))], rig.Listener.ExpiresAt(owner, name, 70, apitest.EachHeadH1))
+	if retry := left[1:]; len(retry) != 1 || retry[0].Failures != 1 || slices.Contains(read, retry[0].Id) {
+		t.Fatalf("the settle left the marks %+v of the read ones %v, want one new mark to read the map again", retry, read)
 	}
 }

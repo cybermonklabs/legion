@@ -2277,7 +2277,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Only the merge window's readiness sweep asks GitHub for checks every 5 minutes, those of its merge candidates, in both serving modes.
   While `ci-lane legacy` serves, Dispatch decides by the listener's record, and a result whose event was lost can stay wrong there until a later event, a listener's request or a CI backfill has its commit read.
   A record that has ended, 7 days after its last write (`bus.CIStateBucketMaxAge`), comes back only with a new CI run at the commit, because the listener folds a backfill's answers only into records that it holds.
-  A change of the serving mode still sends the notice `dispatch_ci_serving`, and the table `ci_reconcile_passes` with its route and the columns of a whole read stay, because a Dispatch of the release before, which a rolling deploy or a rollback runs on the same database, reads them.
+  A change of the serving mode still sends the notice `dispatch_ci_serving`, and the table `ci_reconcile_passes` with its route, the columns of a whole read and the column `pull_request_heads.ci_record_expires_at` stay, because a Dispatch of the release before, which a rolling deploy or a rollback runs on the same database, reads them.
 
 - The loss recovery asks GitHub for commit statuses 20 to a query (`internal/dispatch/cievents/repair_groups.go`), because a pass has a hundred requests and an outage of hours loses more statuses than that many single reads can fetch.
   A page of statuses is claimed, stored and freed with one statement each, because a round trip to the database for each of 20 objects would take longer than GitHub's answer.
@@ -2853,7 +2853,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A member of a stream's several copies whose Raft node does not run yet names itself as the leader, gives no time since when, and can hold less than the stream, so its answer is not the leader's (`bus.AnsweredByLeader`).
   A server whose copy had a write error stays in the stream's group, knows no leader and answers at once, beside the leader, until it is restarted.
   A client takes the first answer to a request.
-  So a key list, the read of a listed key, the state that a listing of the private projects or a read of the webhook marks starts from, each request of the reader of the private list (`internal/privatelist`) and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
+  So a key list, the read of a listed key, the state that a listing of the private projects starts from, each request of the reader of the private list (`internal/privatelist`) and each read of session mail's stores (`internal/catchup/stores`) are asked again where the first answer is not the leader's, for up to a second.
   A watcher's catch-up read, the identity of the CI copies stream, that of the known-session stream in a registration's answer, each question that the stores of the role service put to a leader (`bus.AskLeader`) and each question of `presence.ReadSession`, for a page of its key list or for a presence, follow the same rule.
   Once one read of a caller has used up its second, the caller's later reads take the first answer (`bus.LeaderAsks`).
   That reaches the leader from a client whose server is not nearer to the broken one than to the leader; from there, and from the broken server itself, the broken one answers first each time.
@@ -3312,9 +3312,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A webhook naming its pull requests needs neither, since it knows the key of each record.
   Beside an unread record, a copy that starts may not complete its read, so on that path too the healthy records take the event before the unread error is returned.
   Where the request to the leader fails otherwise, the webhook answers 503 without CI-record writes, and tells no session; redelivery can apply it.
-  The scan of the webhook marks goes on past each message that the leader lists and cannot read, and reports their revisions (`kvwatch.ScanWritesSince`).
-  A record that is written again during the scan moves behind the scan's place, so the scan goes on until the leader holds nothing newer; three watches past the newest write at its start it ends all the same, so writes that never pause do not keep it going, and the next read starts after its last one.
-  Every other scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
+  A scan of a bucket leaves an unread key that its watch went past out with no error (`kvwatch.ScanExistingKeys`, `kvwatch.ScanFilteredKeys`), because it reads many rows for one answer: the role claims that a starting listener scans, and each list of agents, merge states and redelivery records.
   A watch does not go past a block that the server cannot open, so beside one such a scan fails once its watch has delivered nothing for its time limit (`kvwatch.ErrScanTimedOut`), a starting listener's among them.
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
   A read of a listener's copy waits for each key that the leader lists, and asks the leader once for the record of a key that its watch did not deliver.

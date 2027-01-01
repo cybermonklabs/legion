@@ -4,10 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -43,9 +42,7 @@ func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
 		t.Fatalf("store the listener's verify request of #8: %v", err)
 	}
 
-	var mu sync.Mutex
-	headReads := map[string][]string{}
-	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+	github := githubtest.NewCounter(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		answer := func(status int, payload any) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(status)
@@ -53,10 +50,6 @@ func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
 		}
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/repos/"+noPollingRepository+"/commits/"):
-			head, _, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/repos/"+noPollingRepository+"/commits/"), "/")
-			mu.Lock()
-			headReads[head] = append(headReads[head], r.Method+" "+r.URL.Path)
-			mu.Unlock()
 			answer(http.StatusOK, map[string]any{"total_count": 0, "check_runs": []any{}, "check_suites": []any{}, "statuses": []any{}})
 		case r.URL.Path == "/app/hook/deliveries":
 			answer(http.StatusOK, []any{})
@@ -71,38 +64,34 @@ func TestADispatchProcessReadsNoHeadsCIFromGitHubOfItsOwn(t *testing.T) {
 		}
 	}})
 
-	env := githubAppEnv(t, github.URL)
+	env := githubAppEnv(t, github.URL())
 	env["DISPATCH_TEST_HOOKS"] = "1"
-	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	env["DISPATCH_TEST_LEASE_INTERVAL"] = "500ms"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 	process.waitHealthy(t)
 
-	reconcileRan := logLine("dispatch duty: leased pass ran", "lease", "delivery-reconcile")
-	testwait.Until(t, "the delivery reconcile to run 8 passes, 1 s apart, a span longer than the verify loop's 5 s", func() (fmt.Stringer, bool) {
-		return process.Output, len(process.linesMatching(reconcileRan)) >= 8
+	ciJobs := slices.DeleteFunc(process.startedJobs(t), func(job string) bool { return !strings.Contains(job, "CI") })
+	slices.Sort(ciJobs)
+	if want := []string{jobs[jobCIIntake].name, jobs[jobCIVerify].name}; !slices.Equal(ciJobs, want) {
+		t.Errorf("Dispatch started the CI loops %q, want %q", ciJobs, want)
+	}
+
+	ofTheRequest := func(read githubtest.Request) bool {
+		return read.Kind != githubtest.Other && strings.Contains(read.Path+"?"+read.Query, requestedHead)
+	}
+	testwait.Until(t, "Dispatch to read the CI of the head that the listener's request names", func() (string, bool) {
+		return github.Summary(), slices.ContainsFunc(github.Requests(), ofTheRequest)
 	})
+	process.awaitLoggedLine(t, logLine("dispatch duty: leased pass ran", "lease", "delivery-reconcile"))
+	for _, read := range github.Requests() {
+		if read.Kind != githubtest.Other && !ofTheRequest(read) {
+			t.Errorf("Dispatch read CI that no request names: %s %s?%s (%s)", read.Method, read.Path, read.Query, read.Kind)
+		}
+	}
 
 	answer := process.readHealthz(t, testwait.Context(t))
 	if _, listed := answer.reads["ci_reconcile"]; listed || len(answer.reads) == 0 {
 		t.Errorf("/healthz's github = %s, want its reads with no ci_reconcile entry", answer.GitHub)
-	}
-	mu.Lock()
-	reads := maps.Clone(headReads)
-	mu.Unlock()
-	if len(reads[requestedHead]) == 0 {
-		t.Errorf("Dispatch did not read the head that the listener's request names; it read %q", reads)
-	}
-	delete(reads, requestedHead)
-	if len(reads) != 0 {
-		t.Errorf("Dispatch read the CI of a head that no request names: %q", reads)
-	}
-	for _, loop := range []lineWant{
-		logLineStarting("", "lease", "ci-reconcile"),
-		logLineStarting("ci reconcile pass"),
-	} {
-		if lines := process.linesMatching(loop); len(lines) > 0 {
-			t.Errorf("the CI polling pass ran: Dispatch logged %d lines of %s, the first %s", len(lines), loop, lines[0].Raw)
-		}
 	}
 }

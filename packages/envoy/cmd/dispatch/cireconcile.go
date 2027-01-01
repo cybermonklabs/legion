@@ -34,7 +34,7 @@ func ciReconciler(natsClient *bus.Client, database *store.Store, app *auth.AppCo
 	if err != nil || github == nil {
 		return nil, err
 	}
-	logger := ciReconcileLogger()
+	logger := ciVerifyLogger()
 	windowApp := ""
 	if app.ID > 0 {
 		windowApp = strconv.FormatInt(app.ID, 10)
@@ -87,11 +87,11 @@ func (s ciRecordStamps) Stamp(ctx context.Context, owner, repo, number, sha stri
 const ciVerifyWatchEnd = 5 * time.Second
 
 func newCIVerifyWatch() *cistore.VerifyWatch {
-	return cistore.NewVerifyWatch(ciReconcileLogger())
+	return cistore.NewVerifyWatch(ciVerifyLogger())
 }
 
-func ciReconcileLogger() *logging.Logger {
-	return logging.NewWithHandler("ci-reconcile", slog.Default().Handler())
+func ciVerifyLogger() *logging.Logger {
+	return logging.NewWithHandler("ci-verify", slog.Default().Handler())
 }
 
 func endCIVerifyWatch(clk clock.Clock, end func(context.Context), exitDeadline time.Time) {

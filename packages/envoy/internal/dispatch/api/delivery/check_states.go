@@ -51,22 +51,21 @@ var CheckStatesProduction = core.CheckStatesSchedule{
 }
 
 type checkStatesSettler struct {
-	pool              *store.Pool
-	events            *events.Broker
-	docs              docs.API
-	evidence          cievents.Reader
-	stagedCI          bool
-	ciRecords         delivery.CIRecords
-	currentHeadExpiry bool
-	dispatch          cievents.DispatchChecks
-	heads             *delivery.Attributor
-	taskGate          *GateReader
-	leases            duty.Leases
-	schedule          core.CheckStatesSchedule
-	hooks             core.CheckStatesHooks
-	refused           refusedIssues
-	workflowContext   func(context.Context) context.Context
-	offCI             map[string]checksVersion
+	pool            *store.Pool
+	events          *events.Broker
+	docs            docs.API
+	evidence        cievents.Reader
+	stagedCI        bool
+	ciRecords       delivery.CIRecords
+	dispatch        cievents.DispatchChecks
+	heads           *delivery.Attributor
+	taskGate        *GateReader
+	leases          duty.Leases
+	schedule        core.CheckStatesSchedule
+	hooks           core.CheckStatesHooks
+	refused         refusedIssues
+	workflowContext func(context.Context) context.Context
+	offCI           map[string]checksVersion
 }
 
 type refusedIssues struct {
@@ -109,8 +108,7 @@ func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.Che
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
-		currentHeadExpiry: deps.CheckStatesCurrentHeadExpiry,
-		schedule:          schedule, hooks: hooks, offCI: map[string]checksVersion{},
+		schedule: schedule, hooks: hooks, offCI: map[string]checksVersion{},
 		workflowContext: deps.WorkflowContext,
 	}
 	if deps.GitHub != nil {
@@ -802,20 +800,17 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
 	for _, subject := range computed.expiries {
 		for row, pr := range subject.byPR {
-			givenUp := false
 			if !pr.isFormer && !pr.latest.IsZero() {
-				answers, err := duty.CollectFenced(ctx, c.pool, pgx.RowTo[bool], `
+				if _, err := duty.ExecFenced(ctx, c.pool, `
 					update pull_request_heads
 					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
 						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'
-					returning coalesce(ci_gave_up_sha = head_sha, false)`, row.repo, row.number, pr.latest, subject.head)
-				if err != nil {
+					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'`,
+					row.repo, row.number, pr.latest, subject.head); err != nil {
 					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
 				}
-				givenUp = slices.Contains(answers, true)
 			}
-			if pr.earliest.IsZero() || (!pr.isFormer && !pr.multiKey && !givenUp && !c.currentHeadExpiry) {
+			if pr.earliest.IsZero() {
 				continue
 			}
 			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {

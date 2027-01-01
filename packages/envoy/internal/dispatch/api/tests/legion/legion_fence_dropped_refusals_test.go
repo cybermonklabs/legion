@@ -135,41 +135,61 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	}
 }
 
-// TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal: a keyed verified close by FENCEA's
-// daemon at FENCEA/2 reads the checks of the issue's Verification document, and GitHub answers the
-// listing of the runs at an open pull request's head with a rate limit, which the read records in a
-// transaction of its own. A raise to 3 overtakes that transaction while GitHub answers. The close
-// then finds the record that the daemon at FENCEA/3 left under the same request_id once the pull
-// requests had merged. It answers 409 STALE_EPOCH, not 200 with nothing committed, and keeps no
+// TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal: a keyed close by FENCEA's daemon at
+// FENCEA/2 reads the checks of the issue's Verification document, and GitHub answers the listing of
+// the runs at an open pull request's head with a rate limit, which the read records in a
+// transaction of its own. A raise to 3 overtakes that transaction while GitHub answers. A status
+// write then has no answer of its checks. A verified close finds the record that the daemon at
+// FENCEA/3 left under the same request_id once the pull requests had merged. Each answers 409
+// STALE_EPOCH, not 503 ISSUE_CHECKS_UNREADABLE and not 200 with nothing committed, and keeps no
 // answer under its key.
 func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
-	ci := newFenceCIRig(t)
-	ci.approveChecks(t)
-	requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
-	method, path := http.MethodPost, "/api/v2/issues/"+ci.issue+"/close"
-	body := map[string]any{"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, ci.Database, ci.issue)}
-	ci.runs.Set(ci.head, ci.passed, apitest.CompletedRun(32, apitest.CiCheckRun, "success"))
-	reached := make(chan struct{})
-	released, release := apitest.HeldUntilReleased(t)
-	ci.onList(func(w http.ResponseWriter, _ *http.Request) {
-		close(reached)
-		<-released
-		apitest.DiscoveryRateLimited.Write(w)
-	})
-	const key = "a-close-a-raise-overtook"
-	request := ci.daemonWrite(t, method, path, 2, body)
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	checks := ci.checkCounts(t)
-	answered := ci.sent(request)
-	testwait.Receive(t, "GitHub to be asked for the runs", reached)
-	requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
-	ci.runs.Set(ci.head, ci.passed)
-	ci.mergePulls(t)
-	apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
-	release()
-	ci.requireOvertaken(t, "the close whose read of CI the fence refused", testwait.Receive(t, "the close", answered), checks, key)
-	ci.requireDone(t, ci.issue, true)
+	for _, row := range []struct {
+		name   string
+		closed bool
+		write  func(issue string, sequence int) (method, path string, body map[string]any)
+	}{
+		{name: "a status write", write: func(issue string, sequence int) (string, string, map[string]any) {
+			return http.MethodPatch, "/api/v1/issues/" + issue, map[string]any{
+				"status": "done", "expected_sequence": sequence, "actor": apitest.DaemonSessionOf(fenceTestProject),
+			}
+		}},
+		{name: "a verified close that the daemon at the new epoch made too", closed: true, write: func(issue string, sequence int) (string, string, map[string]any) {
+			return http.MethodPost, "/api/v2/issues/" + issue + "/close", map[string]any{"request_id": uuid.NewString(), "expected_revision": sequence}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ci := newFenceCIRig(t)
+			if row.closed {
+				ci.approveChecks(t)
+			}
+			requireFenceAnswer(t, "the raise to 2", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
+			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
+			reached := make(chan struct{})
+			released, release := apitest.HeldUntilReleased(t)
+			ci.onList(func(w http.ResponseWriter, _ *http.Request) {
+				close(reached)
+				<-released
+				apitest.DiscoveryRateLimited.Write(w)
+			})
+			const key = "a-close-a-raise-overtook"
+			request := ci.daemonWrite(t, method, path, 2, body)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			checks := ci.checkCounts(t)
+			answered := ci.sent(request)
+			testwait.Receive(t, "GitHub to be asked for the runs", reached)
+			requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+			if row.closed {
+				ci.mergePulls(t)
+				apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
+			}
+			release()
+			ci.requireOvertaken(t, "the close whose read of CI the fence refused", testwait.Receive(t, "the close", answered), checks, key)
+			ci.requireDone(t, ci.issue, row.closed)
+		})
+	}
 }
 
 // TestARateLimitedCloseLeavesItsKeyForTheRetry: the record of a GitHub rate limit is no part of the

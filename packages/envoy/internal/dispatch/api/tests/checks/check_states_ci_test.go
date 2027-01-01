@@ -1916,7 +1916,7 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 			r.Overflow("Acme", "Widgets", 6, sha)
 			r.Webhook(owner, repo, 6, sha, "acme-unit", 60, "completed", "success", at)
 		}, want: map[string]ciStateWant{"k3": readFailed}, failed: true, settles: true, expiry: func(sha string) map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest {
-			return map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest{*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Number: 6}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: r.ExpiresAt("Acme", "Widgets", 6, sha), Latest: r.ExpiresAt(owner, repo, 6, sha), MultiKey: true})}
+			return map[apidelivery.CheckStatePRRowForTest]apidelivery.PrExpiryForTest{*apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Number: 6}): *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: r.ExpiresAt("Acme", "Widgets", 6, sha), Latest: r.ExpiresAt(owner, repo, 6, sha)})}
 		}},
 		{name: "no record at a current head", prs: current(7), write: func(string) {},
 			want: map[string]ciStateWant{"k3": readFailed}, settles: true, expiry: none, detail: "holds no record of"},
@@ -2070,7 +2070,7 @@ func TestEachCIRecordCaseGivesItsStateInLegacyMode(t *testing.T) {
 			}
 			for _, pr := range row.prs {
 				key := *apidelivery.NewCheckStatePRRowForTest(apidelivery.CheckStatePRRowFieldsForTest{Repo: checkkit.CheckStatePullRequestRowRepoForTest(&pr), Number: checkkit.CheckStatePullRequestNumberForTest(&pr)})
-				want := *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: overflow.ExpiresAt, Latest: overflow.LastExpiresAt, MultiKey: overflow.MultiKey, IsFormer: checkkit.CheckStatePullRequestIsFormerForTest(&pr)})
+				want := *apidelivery.NewPrExpiryForTest(apidelivery.PrExpiryFieldsForTest{Earliest: overflow.ExpiresAt, Latest: overflow.LastExpiresAt, IsFormer: checkkit.CheckStatePullRequestIsFormerForTest(&pr)})
 				if got, held := apidelivery.CiExpiryByPRForTest(&expiry)[key]; !held || got != want {
 					t.Fatalf("%s: the read's expiry of %s#%d is %+v (held %t), want the overflow's %+v", row.name, checkkit.CheckStatePullRequestRowRepoForTest(&pr), checkkit.CheckStatePullRequestNumberForTest(&pr), got, held, want)
 				}
@@ -2114,22 +2114,21 @@ func sameExpiry(got, want map[apidelivery.CheckStatePRRowForTest]apidelivery.PrE
 	}
 	for key, w := range want {
 		g, held := got[key]
-		if !held || !apidelivery.PrExpiryEarliestForTest(&g).Equal(apidelivery.PrExpiryEarliestForTest(&w)) || !apidelivery.PrExpiryLatestForTest(&g).Equal(apidelivery.PrExpiryLatestForTest(&w)) || apidelivery.PrExpiryMultiKeyForTest(&g) != apidelivery.PrExpiryMultiKeyForTest(&w) || apidelivery.PrExpiryIsFormerForTest(&g) != apidelivery.PrExpiryIsFormerForTest(&w) {
+		if !held || !apidelivery.PrExpiryEarliestForTest(&g).Equal(apidelivery.PrExpiryEarliestForTest(&w)) || !apidelivery.PrExpiryLatestForTest(&g).Equal(apidelivery.PrExpiryLatestForTest(&w)) || apidelivery.PrExpiryIsFormerForTest(&g) != apidelivery.PrExpiryIsFormerForTest(&w) {
 			return false
 		}
 	}
 	return true
 }
 
-// TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings is the settler's half of cistore's
-// test of the same name: #90 is open at H1 under acme/widgets, and the record of its run is under
-// acme/widgets, put first, and under Acme/Widgets, put later. The first settle stores the later
-// key's expiry, its put and the bucket's hour, as the pull request's ci_record_expires_at, and,
-// the head's records being under two keys, of which the first can go while the second stays,
-// leaves one mark due a second after the first key's expiry. It fails at a settler that appends no
-// check.state_changed: the states it waits for never come.
+// TestTheSettlerStoresTheLatestExpiryAcrossSpellings: #90 is open at H1 under acme/widgets, and the
+// record of its run is under acme/widgets, put first, and under Acme/Widgets, put later. The first
+// settle stores the later key's expiry, its put and the bucket's hour, as the pull request's
+// ci_record_expires_at, and, the head's records being under two keys, of which the first can go
+// while the second stays, leaves one mark due a second after the first key's expiry. It fails at a
+// settler that appends no check.state_changed: the states it waits for never come.
 // If this test fails because it is brittle, delete it.
-func TestCarriesHeadAndSettlerUseLatestCreatedAcrossSpellings(t *testing.T) {
+func TestTheSettlerStoresTheLatestExpiryAcrossSpellings(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{})
 	rig.Listener.Webhook("acme", "widgets", 90, apitest.EachHeadH1, apitest.CheckStatesJob, 7, "completed", "success", "2026-12-01T09:00:00Z")
@@ -2192,12 +2191,11 @@ func listenerCIRecordCasesSettle(t *testing.T) {
 					t.Fatalf("%s: the settle kept the mark %d it read, want each mark it read deleted", row.name, mark.Id)
 				}
 			}
-			switch {
-			case !row.retry && len(left) != 0:
-				t.Fatalf("%s: the settle left the marks %+v, want none", row.name, left)
-			case row.retry:
+			if row.retry {
 				apitest.WantRetryDuring(t, left, began, ended, (*core.CheckStatesScheduleRetryForTest(apidelivery.CheckStatesSettlerScheduleForTest(rig.Settler))))
+				return
 			}
+			apitest.WantExpiryMark(t, row.name, left, rig.Listener.ExpiresAt(owner, name, 70, apitest.EachHeadH1))
 		})
 	}
 }
@@ -2898,7 +2896,7 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 	})
 	t.Run("4g(i) a success after the start, then its quiet expiry", func(t *testing.T) {
 		t.Parallel()
-		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{CurrentHeadExpiry: true, NoSummaryLoop: true})
+		rig := newCISettlementRigWith(t, apitest.CheckStatesWithCI, apitest.CheckStatesRigOptions{NoSummaryLoop: true})
 		apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, settledH6, "open", rig.Issue)
 		testserver.SettleOwed(t, rig.CheckStatesRig)
 		if marks := rig.CountRows(t, `select count(*) from check_states_owed`); marks != 0 {
@@ -3550,10 +3548,9 @@ func (p *ciSummaryPasses) awaitRecord(t *testing.T, fake *clocktest.Fake, ci *ap
 // and reads as the commit of the fork it was learned through (read_via, the rig's repository) is
 // settled by the row's own key, while its CI record is the fork's, under the commit's repository:
 //
-//   - a: a head the CI reconcile gave up for good (ci_gave_up_sha): the fork's webhook success at it
-//     settles (the listener's settlement marks the issue, through read_via), the settle stores when
-//     its record expires on the parent's row (ci_record_expires_at), and schedules the mark a second
-//     after that expiry that case 4h schedules for a given-up head of the issue's own repository;
+//   - a: the fork's webhook success at the head settles (the listener's settlement marks the issue,
+//     through read_via), the settle stores when its record expires on the parent's row
+//     (ci_record_expires_at), and schedules the mark a second after that expiry;
 //   - b: the former heads of an open parent pull request are read by the row's own key, and their
 //     subject is the commit of the fork, carrying the row's key beside its number.
 //
@@ -3566,11 +3563,11 @@ func TestAParentHeadsSettleReadsItsRowByItsOwnKeyInLegacyMode(t *testing.T) {
 	const parent = "acme-upstream/widgets"
 	rig := newCISettlementRig(t, apitest.CheckStatesWithCI)
 	apitest.WriteHead(t, rig.Database, parent, 70, settledH6, "open", rig.Issue)
-	rig.Exec(t, `update pull_request_heads set read_via = $2, ci_gave_up_sha = $3, event_at = now() - interval '1 hour'
-		where repo = $1 and number = 70`, parent, apitest.CiJobRepository, settledH6)
+	rig.Exec(t, `update pull_request_heads set read_via = $2, event_at = now() - interval '1 hour'
+		where repo = $1 and number = 70`, parent, apitest.CiJobRepository)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 99, settledH7, "open", "")
 
-	t.Run("a the expiry of a given-up parent head", func(t *testing.T) {
+	t.Run("a the expiry of a parent head", func(t *testing.T) {
 		rig.startIntake(t, rig.Issue)
 		rig.Record(70, settledH6, apitest.CheckStatesJob, 961, "completed", "success")
 		rig.awaitSettlement(t, 70, 1)

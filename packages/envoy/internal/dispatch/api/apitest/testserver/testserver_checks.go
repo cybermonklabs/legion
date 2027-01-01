@@ -15,14 +15,13 @@ import (
 )
 
 type checksTestOptions struct {
-	CiStamps                     core.CIStamps
-	ProcessLiveWindow            time.Duration
-	CiRecords                    delivery.CIRecords
-	checkStatesCurrentHeadExpiry bool
-	CiRecord                     *apitest.CiRecordRig
-	CiEvidence                   cievents.HeadsReader
-	DispatchChecks               cievents.DispatchChecks
-	StagedCI                     bool
+	CiStamps          core.CIStamps
+	ProcessLiveWindow time.Duration
+	CiRecords         delivery.CIRecords
+	CiRecord          *apitest.CiRecordRig
+	CiEvidence        cievents.HeadsReader
+	DispatchChecks    cievents.DispatchChecks
+	StagedCI          bool
 }
 
 func checksTestCIRecord(options checksTestOptions, database *store.Store) {
@@ -33,12 +32,11 @@ func checksTestCIRecord(options checksTestOptions, database *store.Store) {
 
 func checksTestInput(options checksTestOptions) checks.ChecksDepsInput {
 	return checks.ChecksDepsInput{
-		CIStamps:                     options.CiStamps,
-		CIEvidence:                   options.CiEvidence,
-		StagedCI:                     options.StagedCI,
-		CIRecords:                    options.CiRecords,
-		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
-		DispatchChecks:               options.DispatchChecks,
+		CIStamps:       options.CiStamps,
+		CIEvidence:     options.CiEvidence,
+		StagedCI:       options.StagedCI,
+		CIRecords:      options.CiRecords,
+		DispatchChecks: options.DispatchChecks,
 	}
 }
 

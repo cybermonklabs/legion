@@ -331,8 +331,8 @@ func TestAHeadReadFromTheLeaderIsNotAnsweredByACopyBehind(t *testing.T) {
 			if err != nil || !record.Found {
 				t.Fatalf("the read answered %+v (%v), want the head's record", record.Carriage, err)
 			}
-			if record.WaitsOnAnEnd() != tc.behind {
-				t.Fatalf("the record read waits on an end: %t, want %t (the bucket holds the run ended, the copy behind holds it in progress)", record.WaitsOnAnEnd(), tc.behind)
+			if waitsOnAnEnd(record.state) != tc.behind {
+				t.Fatalf("the record read waits on an end: %t, want %t (the bucket holds the run ended, the copy behind holds it in progress)", waitsOnAnEnd(record.state), tc.behind)
 			}
 			if want := map[bool]int{true: 1, false: 0}[tc.behind]; copyBehind.staleReads() != want {
 				t.Fatalf("the copy behind answered %d reads, want %d", copyBehind.staleReads(), want)

@@ -3,8 +3,6 @@ package cistore
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"reflect"
 	"testing"
 	"time"
 
@@ -15,22 +13,17 @@ import (
 
 type afterLeaderKV struct {
 	natsgo.KeyValue
-	leader        bus.KeyValue
-	before, after func(key string)
+	leader bus.KeyValue
+	after  func(key string)
 }
 
 func (kv *afterLeaderKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
-	if kv.before != nil {
-		kv.before(key)
-	}
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
-	if kv.after != nil {
-		kv.after(key)
-	}
+	kv.after(key)
 	return entry, err
 }
 
-func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing.T) {
+func TestReadHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing.T) {
 	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
@@ -75,7 +68,7 @@ func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing
 		return bus.NewKeyValue(wrapped, base.WatchHandle(), base.Streams())
 	}
 
-	carriage, readErr := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+	record, readErr := h.writer.ReadHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 
 	if !recreated {
 		t.Fatal("the schedule never replaced the bucket after the leader read: the case tested nothing")
@@ -88,19 +81,8 @@ func TestCarriesHeadLabelsItsStopWithTheStreamReadBeforeTheLeaderRead(t *testing
 	if err != nil || stream.Created.UnixNano() == oldStream {
 		t.Fatalf("the schedule did not establish a new stream: %+v, %v", stream, err)
 	}
-	if readErr != nil || !carriage.Stopped {
-		t.Fatalf("CarriesHead answered %+v, %v, want a stopped carriage and no error: the case tested no clear", carriage, readErr)
-	}
-	cleared, err := h.writer.ClearVerifyStop(t.Context(), verifyHead, carriage.Stop, carriage.Stream)
-	if cleared {
-		t.Fatalf("the stop read before the recreation cleared the new stream's stop: stream %d (old %d, new %d), stop %+v",
-			carriage.Stream, oldStream, stream.Created.UnixNano(), carriage.Stop)
-	}
-	if err != nil && !errors.Is(err, errStreamChanged) {
-		t.Fatalf("the clear failed with %v, want a refusal", err)
-	}
-	after, revision, held := heldRecord(t, h.s)
-	if !held || revision != madeRevision || !reflect.DeepEqual(after, stopped) {
-		t.Fatalf("the new stream's stop changed: %+v at %d (held %v), want %+v at %d", after, revision, held, stopped, madeRevision)
+	if readErr != nil || !record.Stopped || record.Stream != oldStream {
+		t.Fatalf("ReadHead = %+v (%v), want the old stream's stop labelled with stream %d, not with the new one, %d",
+			record.Carriage, readErr, oldStream, stream.Created.UnixNano())
 	}
 }

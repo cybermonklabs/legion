@@ -88,16 +88,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
-	t.Run("HasRecord", func(t *testing.T) {
-		r := newBoundRig(t)
-		r.put(h, nil)
-		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, `"last_by_subj":`)
-		r.bound("HasRecord", held, func() error {
-			_, _, err := r.writer.HasRecord(context.Background(), h.owner, h.repo, h.number, h.sha)
-			return err
-		})
-	})
-
 	t.Run("askOwedReads", func(t *testing.T) {
 		r := newBoundRig(t)
 		now := r.fake.Now().UnixMilli()

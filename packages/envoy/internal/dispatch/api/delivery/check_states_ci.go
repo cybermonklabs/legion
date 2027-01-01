@@ -33,8 +33,8 @@ type checkStatePRRow struct {
 }
 
 type prExpiry struct {
-	earliest, latest   time.Time
-	multiKey, isFormer bool
+	earliest, latest time.Time
+	isFormer         bool
 }
 
 type checkStatesRead struct {
@@ -154,12 +154,12 @@ func checkStatesListenerCIAt(ctx context.Context, records delivery.CIRecords, he
 	for _, recordRead := range reads {
 		switch {
 		case recordRead.Overflow != nil:
-			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.Overflow.ExpiresAt, latest: recordRead.Overflow.LastExpiresAt, multiKey: recordRead.Overflow.MultiKey}
+			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.Overflow.ExpiresAt, latest: recordRead.Overflow.LastExpiresAt}
 			if overflowed == nil {
 				overflowed = recordRead.Overflow
 			}
 		case recordRead.Held:
-			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.State.ExpiresAt, latest: recordRead.State.LastExpiresAt, multiKey: recordRead.State.MultiKey}
+			deadlines[recordRead.Number] = prExpiry{earliest: recordRead.State.ExpiresAt, latest: recordRead.State.LastExpiresAt}
 			held[recordRead.Number] = recordRead.State
 		}
 	}

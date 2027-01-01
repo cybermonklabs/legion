@@ -38,8 +38,6 @@ type (
 	ConcludedRun    = cistore.ConcludedRun
 	CIOKRun         = cistore.CIOKRun
 	AppRun          = cistore.AppRun
-	Marks           = cistore.Marks
-	MarksCursor     = cistore.MarksCursor
 	OverflowError   = cistore.OverflowError
 	VerifyStop      = cistore.VerifyStop
 	VerifyPlace     = cistore.VerifyPlace
