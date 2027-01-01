@@ -267,10 +267,18 @@ type AdmissionOp string
 
 // AdmissionOpClose and AdmissionOpOpen change the gate, and AdmissionOpStatus only reads it. Each is
 // answered with the status after it. A close and an open can be repeated.
+//
+// AdmissionOpRelease takes a closed gate only: the programs that run beside the agent, such as envoy-agent,
+// give back the agent's roles and registration and leave, and the agent program itself runs on. The daemon
+// sends it before it suspends the actor. The next open starts those programs again, as after a resume, and
+// they register the agent again and ask for its roles. A release of an open gate breaks the protocol
+// (OrderMalformed). A release whose programs did not confirm that they gave everything back is OrderNotKnown,
+// and the daemon then opens the gate and calls the suspend off. A release can be repeated.
 const (
-	AdmissionOpClose  AdmissionOp = "close"
-	AdmissionOpOpen   AdmissionOp = "open"
-	AdmissionOpStatus AdmissionOp = "status"
+	AdmissionOpClose   AdmissionOp = "close"
+	AdmissionOpOpen    AdmissionOp = "open"
+	AdmissionOpStatus  AdmissionOp = "status"
+	AdmissionOpRelease AdmissionOp = "release"
 )
 
 // LauncherAdmissionAnswer has exactly one of Status, Unsupported and Error. Unsupported says that the
@@ -286,14 +294,21 @@ type LauncherAdmissionAnswer struct {
 
 // LauncherAdmissionStatus is the turn admission of the runner, and what the agent has to do. TurnOpen says
 // that a turn runs or waits for the journal, also one that the program started by itself, which the launcher
-// can stop but not refuse. JobsRunning says that a background job of the program runs; Claude Code's background
-// jobs do not count yet, as agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
+// can stop but not refuse. JobsRunning says that a background job of the program runs, also one of a program
+// that died, until the runner tells of it; Claude Code's background jobs do not count yet, as
+// agentrun.Admission says. ResultWaiting says that the end of a job waits to go into
 // the conversation; the jobs that a person's stop ended do not count, a result that waits after a person's
 // stop counts for now, and a result that only the program has stops counting once the model has read what the
-// runner told of its job, as agentrun.Admission says. WorkOwed says that a new try or interrupted work waits.
+// runner told of its job, as agentrun.Admission says. WorkOwed says that a new try, interrupted work or a turn
+// for a message that the model did not read waits.
 // InputSinceClose says that since the close something asked for a turn: a new message, the end of a job that
 // goes in as its result, the death of the program, a new try, interrupted work, a compaction, or a turn of the
 // program's own.
+//
+// EndsUnsent, WaitsUnsent and ReportsUnsent say what the agent still has to send out of its actor: the end of a
+// turn that the daemon has not confirmed, and a declared wait or a report saved on the disk that Dispatch has not
+// answered. The daemon does not suspend an actor while one of them holds. Released says that the programs beside
+// the agent gave back its roles and registration at a release, and stays until the open starts them again.
 type LauncherAdmissionStatus struct {
 	Closed          bool `json:"closed"`
 	TurnOpen        bool `json:"turnOpen"`
@@ -301,6 +316,10 @@ type LauncherAdmissionStatus struct {
 	ResultWaiting   bool `json:"resultWaiting"`
 	WorkOwed        bool `json:"workOwed"`
 	InputSinceClose bool `json:"inputSinceClose"`
+	EndsUnsent      bool `json:"endsUnsent"`
+	WaitsUnsent     bool `json:"waitsUnsent"`
+	ReportsUnsent   bool `json:"reportsUnsent"`
+	Released        bool `json:"released"`
 }
 
 type LauncherOrderError struct {
@@ -519,7 +538,7 @@ func (f LauncherAdmission) Validate() error {
 		return fmt.Errorf("%w: launcher_admission carries no id", ErrMalformedFrame)
 	case f.Generation == 0:
 		return fmt.Errorf("%w: launcher_admission carries no generation", ErrMalformedFrame)
-	case f.Op != AdmissionOpClose && f.Op != AdmissionOpOpen && f.Op != AdmissionOpStatus:
+	case f.Op != AdmissionOpClose && f.Op != AdmissionOpOpen && f.Op != AdmissionOpStatus && f.Op != AdmissionOpRelease:
 		return fmt.Errorf("%w: launcher_admission op is %q", ErrMalformedFrame, f.Op)
 	}
 	return nil

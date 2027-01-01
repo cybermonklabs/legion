@@ -15,10 +15,11 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 //
 // TurnOpen says that a turn runs or waits for the journal: one that the runner started, or one that the
 // program started by itself (journal.KindProgram), which the runner cannot refuse, only stop. JobsRunning
-// says that a background job of the program runs, as Program.Background gives the jobs. Claude Code's
-// Background gives no jobs yet, so its background jobs do not count here. ResultWaiting says that the end of
-// a job waits to go into the conversation; the jobs that a person's stop ended, which go in only before the
-// next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
+// says that a background job of the program runs, as Program.Background gives the jobs, and also that the
+// program died with jobs whose end the runner has not yet turned into an item: between the death and that
+// item the jobs are in neither. Claude Code's Background gives no jobs yet, so its background jobs do not
+// count here. ResultWaiting says that the end of a job waits to go into the conversation; the jobs that a
+// person's stop ended, which go in only before the next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
 // person's stop from the controller's cancel; then such a result will not hold the actor. A result that only
 // the program has (Job.Untold, as Codex gives the end of a subagent) counts until the model has read what the
 // runner told of its job: the conversation has that text, and a turn that the model completed came after it.
@@ -26,10 +27,19 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // input. A suspend that keeps the program's memory loses nothing of it; one that ends the program, as with
 // Codex, loses that text, and the agent then gets one turn that names the job. The end of a command that such
 // a subagent left running is an ordinary result, and counts until it goes in. WorkOwed says that the runner
-// owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
+// owes a turn: a new try or the rest of the work after a turn that failed or was interrupted, or a turn for a
+// message that went in and that the model has not read (Journal.Unread), which Envoy has already settled, so
+// that nothing else wakes the agent for it.
 // InputSinceClose says that since the close something asked for a turn: a client's new message, a request
 // on the agent's socket, the end of a job that goes in as its result, the death of the program behind the
 // adapter, a new try, interrupted work, a compaction, or a turn of the program's own.
+//
+// EndsUnsent, WaitsUnsent and ReportsUnsent say what the runner still has to send out of the actor, which
+// nothing sends while the actor is suspended: the end of a turn that the daemon has not confirmed, and a
+// declared wait or a report saved on the disk that Dispatch has not answered. A saved wait that no longer
+// counts (its time passed, a later request of its launch is saved, or its launch is not the agent's) and a
+// report of an earlier launch do not count. When the runner cannot read every saved request, it says that
+// both may wait.
 type Admission struct {
 	Closed          bool
 	TurnOpen        bool
@@ -37,6 +47,9 @@ type Admission struct {
 	ResultWaiting   bool
 	WorkOwed        bool
 	InputSinceClose bool
+	EndsUnsent      bool
+	WaitsUnsent     bool
+	ReportsUnsent   bool
 }
 
 // TurnAdmission is the gate of the turns of a running agent. Legion's daemon closes it before it suspends
@@ -79,16 +92,23 @@ func (r *runner) AdmissionStatus() Admission {
 }
 
 func (r *runner) admission(change func()) Admission {
+	requests, all := r.savedRequests()
+	waits := !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.wait() && s.unsent() })
+	reports := !all || slices.ContainsFunc(requests, func(s savedRequest) bool { return s.report() && s.unsent() })
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	change()
+	_, unread := r.journal.Unread()
 	return Admission{
 		Closed:          r.gate.closed,
 		TurnOpen:        !r.free(),
-		JobsRunning:     len(r.running) > 0,
+		JobsRunning:     len(r.running) > 0 || r.dead,
 		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
-		WorkOwed:        r.owes() || r.triesAgain(),
+		WorkOwed:        r.owes() || r.triesAgain() || unread,
 		InputSinceClose: r.gate.input,
+		EndsUnsent:      len(r.journal.Unconfirmed()) > 0,
+		WaitsUnsent:     waits,
+		ReportsUnsent:   reports,
 	}
 }
 

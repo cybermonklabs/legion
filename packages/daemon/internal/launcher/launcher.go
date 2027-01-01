@@ -844,6 +844,7 @@ type child struct {
 	runOrdered   <-chan struct{}
 	forcedExit   *int
 	beside       *besidePrograms
+	released     bool // a release gave back the agent's roles and registration, and no open has come since
 	waited       func() error
 	cmd          *exec.Cmd
 	process      *os.Process
@@ -976,6 +977,10 @@ type manager struct {
 	endOwed   bool
 	reporting *child
 	sender    *reportSender
+
+	// admitting is held while an admission order changes the gate or the programs beside the agent, and by the
+	// end of an order line, so that no order of a line that has ended applies after one of the next line.
+	admitting sync.Mutex
 }
 
 func (m *manager) applyAck(writer *shimwire.Writer, conn io.Closer, ack shimwire.LauncherHelloAck) *agentCalls {
