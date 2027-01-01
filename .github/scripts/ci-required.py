@@ -87,6 +87,7 @@ DISPATCH = 'packages/envoy/internal/dispatch'
 DISPATCH_API = DISPATCH + '/api'
 CENSUS = DISPATCH_API + '/tests/issues'
 CENSUS_INPUTS = DISPATCH_API + '/testdata/issue_key_census_inputs.txt'
+SIGHT_WALK = DISPATCH_API + '/tests/access'
 CLIENT = 'packages/daemon/internal/dispatch'
 CLIENT_INPUTS = {'packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord'}
 CLIENT_INPUT_TREES = ('packages/daemon', 'packages/envoy/dispatchwire')
@@ -149,6 +150,13 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+# legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
+# it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
+# package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
+# change to either runs the check before the merge.
+STORE = 'packages/daemon/internal/store'
+STORE_INPUTS = {STORE, STORE + '/migrations'}
+STORE_CHECK = 'packages/daemon/cmd/legion-store-check'
 BROKER_REFERENCE_SOURCES = 'packages/envoy'
 BROKER_REFERENCE_PACKAGE = 'docs/site'
 GRANT = 'packages/envoy/natsgrant'
@@ -171,7 +179,7 @@ API_DOCUMENT_READERS = {
     'scripts/search-measure': {'unittest_measure_test'},
 }
 MIGRATION = re.compile(DISPATCH + '/store/migrations/.+')
-MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}}
+MIGRATION_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_previous_schema_test'}, CENSUS: {'source_guards_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS}
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 RELATED_TESTS = {
@@ -184,7 +192,8 @@ RELATED_TESTS = {
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
     'packages/envoy/infra/gcp': {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'},
-    CENSUS: {'issue_key_census_test'},
+    CENSUS: {'issue_key_census_test'} | MIGRATION_READERS[CENSUS],
+    SIGHT_WALK: {f'sight_walk_{part}_test' for part in range(1, 13)},
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **API_DOCUMENT_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
@@ -192,6 +201,7 @@ RELATED_TESTS = {
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
+    STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
 }
 NAMED_LABELS = {f'//{package}:{name}' for package, names in RELATED_TESTS.items() for name in names}
@@ -478,11 +488,12 @@ def census_inputs(base):
     return {line.strip() for line in lines if line.strip() and not line.startswith('#')}
 
 
+def changes_api(changed):
+    return any(within(name, DISPATCH_API) and not name.startswith(DISPATCH_API + '/tests/') for name in changed)
+
+
 def census_wanted(changed, census):
-    return bool(changed & census) or any(
-        name == CENSUS or name == DISPATCH_API
-        or (name.startswith(DISPATCH_API + '/') and not name.startswith(DISPATCH_API + '/tests/'))
-        for name in changed)
+    return bool(changed & (census | {CENSUS})) or changes_api(changed)
 
 
 def related_targets(changed, definitions, script_tests, census):
@@ -503,12 +514,16 @@ def related_targets(changed, definitions, script_tests, census):
         for package in ('packages/envoy/infra/core', 'packages/envoy/infra/gcp'):
             targets[package] = RELATED_TESTS[package]
     if census:
-        targets[CENSUS] = RELATED_TESTS[CENSUS]
+        targets[CENSUS] = {'issue_key_census_test'}
+    if changes_api(changed):
+        targets[SIGHT_WALK] = RELATED_TESTS[SIGHT_WALK]
     if any(name == BROKER_REFERENCE_SOURCES or name.startswith(BROKER_REFERENCE_SOURCES + '/') for name in changed):
         targets[BROKER_REFERENCE_PACKAGE] = RELATED_TESTS[BROKER_REFERENCE_PACKAGE]
     if changed & CLIENT_INPUTS or any(
             name == tree or name.startswith(tree + '/') for name in changed for tree in CLIENT_INPUT_TREES):
         targets[CLIENT] = RELATED_TESTS[CLIENT]
+    if changed & STORE_INPUTS:
+        targets[STORE_CHECK] = RELATED_TESTS[STORE_CHECK]
     return labels_in(targets, definitions)
 
 
@@ -665,6 +680,13 @@ def route_tests(commit, definitions):
     return {entry['rule']['name'] for _, entry in rows}
 
 
+def public_test(label):
+    """The label of the test that label is a shard of, or label itself. A go_test with shards is <name>, which runs
+    shard 1, and <name>_shard_<n> from n = 2 (bazel/go/defs.bzl), so a selection that takes the test takes each
+    of its shards."""
+    return re.sub(r'_shard_(?:[2-9]|[1-9][0-9]+)$', '', label)
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
@@ -699,7 +721,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
                     for tag in attr.get('stringListValue', [])}
-            if (package in changed or label in related or extra) and 'manual' not in tags:
+            named = label in related or public_test(label) in related
+            if (package in changed or named or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -1378,7 +1401,8 @@ def select(base, head, mode='required'):
         unlisted = related - labels - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        labels.difference_update(guarded)
+        shards = {label for label in labels if public_test(label) in guarded} - related - reached
+        labels.difference_update(guarded, shards)
         if removed:
             labels.update(route_tests(head, new_tree))
         vet_native_modules(native, paths, status_pipe)
