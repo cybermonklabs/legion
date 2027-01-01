@@ -132,6 +132,68 @@ func TestAnAgentsOrdinaryCloseOfAnIssueWithNoPostMergeWorkCloses(t *testing.T) {
 	}
 }
 
+// TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedWaitsForTheProductionTasksReport is the red of the edge
+// where the workflow holds the input task's delivered merge while no merged head is attributed to the issue
+// (detachMergedHead). An ordinary close then reads no check of the Verification (envoy issuekit
+// closeCheckInputsFor), but the production task still has no report at a merge that exists, and the verified
+// close still waits for it. An agent's ordinary close is refused as in the red above, and the daemon keeps the
+// task and its launch.
+func TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedWaitsForTheProductionTasksReport(t *testing.T) {
+	t.Parallel()
+	rig := newHoldRig(t, holdAfterMergeVerification, true)
+	rig.recordCheckPass()
+	rig.detachMergedHead()
+	before := rig.snapshot()
+	if a, found := taskAttemptOf(before, rig.attempt); !found || !a.Current || a.Report != nil {
+		t.Fatalf("setup: the production attempt %s is %+v (found %t), want it current with no report", rig.attempt, a, found)
+	}
+	record, err := rig.client.RequestClose(rig.ctx, rig.issue, dispatch.CloseRequest{RequestID: uuid.NewString(), ExpectedRevision: before.Revision})
+	var refused *dispatch.Error
+	t.Logf("with no merged head attributed, the daemon's verified close answered %+v, %v", record, err)
+	if !errors.As(err, &refused) || refused.Code != "CLOSE_CHECK_PENDING" || !strings.Contains(refused.Error(), rig.key) {
+		t.Fatalf("setup: with no merged head attributed to %s, its verified close answered %+v, %v; want CLOSE_CHECK_PENDING naming "+
+			"the production task %s, which shows that the workflow still holds the delivered merge", rig.issue, record, err, rig.key)
+	}
+	status, answer := rig.closeAs(asSession)
+	closed := rig.snapshot()
+	attempt, _ := taskAttemptOf(closed, rig.attempt)
+	t.Logf("with no merged head attributed, the agent's status write to done while the production attempt has no report answered %d %s; "+
+		"Dispatch shows the issue open=%t status %q with the last close %q, and the production attempt current=%t with report %v",
+		status, answer, closed.Open, closed.Status, rig.closeDisposition(), attempt.Current, attempt.Report)
+	if status != http.StatusConflict || !strings.Contains(string(answer), "ISSUE_CHECKS_NOT_PASSING") ||
+		!strings.Contains(string(answer), rig.key) || !strings.Contains(string(answer), "report at the merge") {
+		t.Errorf("with no merged head attributed, an agent's ordinary close of %s while the production task %s has no report answered "+
+			"%d %s; want 409 ISSUE_CHECKS_NOT_PASSING that names the task and its report at the merge", rig.issue, rig.key, status, answer)
+	}
+	if !closed.Open || closed.Status == "done" {
+		t.Errorf("with no merged head attributed, Dispatch took an agent's ordinary close (%q) of %s while the production task %s's "+
+			"current attempt %s has no report at the delivered merge (PATCH status done answered %d)",
+			rig.closeDisposition(), rig.issue, rig.key, rig.attempt, status)
+	}
+	rig.requireProductionHeld(rig.reconcileAfter(before.Revision))
+}
+
+// TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedOfAnIssueWithNoPostMergeWorkCloses is control (c) with no
+// merged head attributed (detachMergedHead): the Verification configures no work after the merge, so its
+// generated production task holds no close, and an agent's ordinary close passes as on main. The production
+// slot exists and has no report, so a refusal that does not read the Verification fails this control.
+func TestAnAgentsOrdinaryCloseWithNoMergedHeadAttributedOfAnIssueWithNoPostMergeWorkCloses(t *testing.T) {
+	t.Parallel()
+	rig := newHoldRig(t, holdNoPostMergeVerification, false)
+	rig.detachMergedHead()
+	if _, found := holdProductionSlot(rig.snapshot(), rig.taskKey("input")); !found {
+		t.Fatalf("setup: the merged input yielded no production slot:\n%s", holdShow(rig.snapshot()))
+	}
+	status, answer := rig.closeAs(asSession)
+	closed := rig.snapshot()
+	t.Logf("with no merged head attributed, the agent's status write to done of an issue with no post-merge work answered %d %s; "+
+		"Dispatch shows the issue open=%t status %q with the last close %q", status, answer, closed.Open, closed.Status, rig.closeDisposition())
+	if status != http.StatusOK || closed.Open || closed.Status != "done" || rig.closeDisposition() != "ordinary" {
+		t.Errorf("with no merged head attributed, an agent's ordinary close of %s, whose Verification configures no work after the "+
+			"merge, answered %d %s, and Dispatch shows open=%t status %q; want it closed done", rig.issue, status, answer, closed.Open, closed.Status)
+	}
+}
+
 // TestAVerifiedCloseWaitsForTheProductionTasksPass is control (d): the daemon's verified close behaves as on
 // main. It is refused CLOSE_CHECK_PENDING naming the production task while the task has no report, and it closes
 // the issue verified once the task's pass at the merge stands.
@@ -605,6 +667,20 @@ func (rig *holdRig) seedMerge() {
 		attribution_rule = $5, checked_at = clock_timestamp() where repo = $1 and number = $2`,
 		holdRepo, holdPull, holdMerge, time.Date(2026, time.November, 20, 12, 0, 0, 0, time.UTC), holdRule)
 	rig.verifyPull()
+}
+
+// detachMergedHead takes the issue off its merged pull's head row, as a provider read that shows another pull
+// request than the one the row credits to the issue does (envoy delivery.RecordObservedTaskPullHead). The
+// workflow still reads the pull that the input task reported by its repository and number (envoy workflowstore
+// taskPullEvidenceQuery), so it keeps the delivered merge, while no head is attributed to the issue.
+func (rig *holdRig) detachMergedHead() {
+	rig.t.Helper()
+	rig.dispatchExecOne("take the issue off the merged head", `update pull_request_heads set issue_key = null
+		where repo = $1 and number = $2`, holdRepo, holdPull)
+	var attributed int
+	if err := rig.dispatchQuery(`select count(*) from pull_request_heads where issue_key = $1`, []any{rig.issue}, &attributed); err != nil || attributed != 0 {
+		rig.t.Fatalf("setup: %d heads stay attributed to %s (%v), want none", attributed, rig.issue, err)
+	}
 }
 
 func (rig *holdRig) writeHead(state string, mergedAt *time.Time, rule int) {
