@@ -13,8 +13,10 @@ import {
 import {
   ApiError,
   createApiClient,
+  dismissalsLeft,
   type FetchImplementation,
   isNoRoute,
+  markItemsRequest,
   type UploadImplementation,
 } from "./client";
 import { dispatchNow } from "./dispatch-clock";
@@ -622,4 +624,89 @@ test("the read of an agent's stored messages tells the page Dispatch's time by i
   const read = dispatchNow() ?? Number.NaN;
   expect(read - served).toBeGreaterThanOrEqual(0);
   expect(read - served).toBeLessThan(1_000);
+});
+
+interface MarksSent {
+  readonly ids: readonly string[];
+  readonly key: string | null;
+}
+
+/** A server that refuses a list of marks whole, as Dispatch does, for a thread that is gone. */
+function marksServer(refused: Readonly<Record<string, 404 | 500>>) {
+  const sent: MarksSent[] = [];
+  const bodies: unknown[] = [];
+  let out = 0;
+  let mostOut = 0;
+  const fetch: FetchImplementation = async (_input, init) => {
+    const body = JSON.parse(String(init?.body)) as { items: { id: string }[] };
+    const ids = body.items.map(({ id }) => id);
+    sent.push({ ids, key: new Headers(init?.headers).get("Idempotency-Key") });
+    bodies.push(body);
+    out += 1;
+    mostOut = Math.max(mostOut, out);
+    await nextTask();
+    out -= 1;
+    const status = ids.map((id) => refused[id]).find((found) => found !== undefined);
+    if (status === undefined) return Response.json({ updated: ids.length });
+    return status === 404
+      ? Response.json({ code: "THREAD_NOT_FOUND", error: "no such thread" }, { status })
+      : Response.json({ code: "INTERNAL", error: "a fault" }, { status });
+  };
+  return { bodies, client: createApiClient(fetch), mostOut: () => mostOut, refused, sent };
+}
+
+const threadsPutAway = (ids: readonly string[]) =>
+  markItemsRequest(ids.map((id) => ({ dismissed: true, id, kind: "message", newest_reply: `${id}-newest`, unread_replies: [`${id}-unread`] })));
+
+const putBack = (ids: readonly string[]) =>
+  markItemsRequest(ids.map((id) => ({ dismissed: false, id, kind: "thread" })));
+
+test.each([
+  ["one of three is gone", threadsPutAway, ["a", "b", "c"], ["b"], 2],
+  ["two of three are gone", threadsPutAway, ["a", "b", "c"], ["a", "c"], 1],
+  ["all are gone", threadsPutAway, ["a", "b"], ["a", "b"], 0],
+  ["one of three put back is gone", putBack, ["a", "b", "c"], ["b"], 2],
+] as const)("dismissals of which %s are sent each alone, and the others are written", async (_case, requestOf, ids, gone, updated) => {
+  const { bodies, client, sent } = marksServer(Object.fromEntries(gone.map((id) => [id, 404])));
+  const request = requestOf(ids);
+  expect(await client.send(request, { key: "key" })).toEqual({ updated });
+  expect(sent).toEqual([{ ids, key: "key" }, ...ids.map((id) => ({ ids: [id], key: `key.${id}` }))]);
+  expect(bodies.slice(1)).toEqual(ids.map((id) => requestOf([id]).body));
+});
+
+test("one dismissal of a thread that is gone ends with nothing written and no second request", async () => {
+  const { client, sent } = marksServer({ a: 404 });
+  expect(await client.send(threadsPutAway(["a"]), { key: "key" })).toEqual({ updated: 0 });
+  expect(sent).toHaveLength(1);
+});
+
+test("a list of dismissals that is refused for another reason is not sent apart", async () => {
+  const { client, sent } = marksServer({ b: 500 });
+  await expect(client.send(threadsPutAway(["a", "b"]), { key: "key" })).rejects.toThrow("a fault");
+  expect(sent).toHaveLength(1);
+});
+
+test("dismissals of nine threads, one of them gone, are sent apart four at a time", async () => {
+  const ids = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+  const { client, mostOut, sent } = marksServer({ e: 404 });
+  expect(await client.send(threadsPutAway(ids), { key: "key" })).toEqual({ updated: 8 });
+  expect(sent).toHaveLength(10);
+  expect(mostOut()).toBe(4);
+});
+
+test("a second send of dismissals names only the thread that was not written, under the same key", async () => {
+  const refused: Record<string, 404 | 500> = { b: 404, c: 500 };
+  const { client, sent } = marksServer(refused);
+  const request = threadsPutAway(["a", "b", "c"]);
+  const told: unknown[] = [];
+  const bounds = { key: "key", sent: (one: { body?: unknown }) => void told.push(one.body) };
+  await expect(client.send(request, bounds)).rejects.toThrow("a fault");
+  const { items } = request.body as { items: Parameters<typeof dismissalsLeft>[0] };
+  expect(dismissalsLeft(items).map(({ id }) => id)).toEqual(["c"]);
+
+  delete refused.c;
+  sent.length = 0;
+  expect(await client.send(request, bounds)).toEqual({ updated: 1 });
+  expect(sent).toEqual([{ ids: ["c"], key: "key.c" }]);
+  expect(told).toEqual([request.body, request.body]);
 });

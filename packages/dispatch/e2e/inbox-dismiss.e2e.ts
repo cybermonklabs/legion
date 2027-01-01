@@ -9,8 +9,11 @@ import {
   createComment,
   createIssue,
   createProject,
+  deleteComment,
+  deleteProjectAccessPerson,
   listMyReplies,
   patchIssue,
+  putProjectAccessPerson,
 } from "./api";
 import { isDismissedPage } from "./dismissed-seed";
 import { row } from "./dismissed-view";
@@ -39,7 +42,8 @@ import {
 } from "./inbox-threads";
 import { distinctKeys, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
-import { dismissedRows, dismisses, MARKS_ROUTE } from "./mark-requests";
+import { dismissedRows, dismisses, MARKS_ROUTE, writtenIds } from "./mark-requests";
+import { sql } from "./psql";
 import { refusePosts, WRITE_REFUSED } from "./sends";
 import { type BrowserContext, expect, type Page, type Request, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -379,6 +383,86 @@ test("three thread rows picked with x go out together in one bulk Dismiss", asyn
     expect(distinctKeys(posted)).toEqual([expect.any(String)]);
   } finally {
     await alice.close();
+  }
+});
+
+test("a bulk Dismiss puts every thread away when another person deletes one and takes one out of the reader's sight before it arrives, and Done brings back what was put away", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OTHER", name: "Other", default_assignee: "alice" });
+  const reader = "bob@example.com";
+  const issue = await createIssue({ project: "CORE", title: "Replay budget" });
+  const closed = await createIssue({ project: "OTHER", title: "Lease handover" });
+  const threadOn = async (key: string, question: string, author = reader) => {
+    const root = await createComment(key, { body: question }, { login: author });
+    if (author !== reader) {
+      await createComment(key, { body: "I ask this too.", reply_to: root.id }, { login: reader });
+    }
+    await createComment(key, { body: `About: ${question}`, reply_to: root.id }, asSession());
+    return root.id;
+  };
+  const kept = [
+    await threadOn(issue.key, "How far back does a replay go?"),
+    await threadOn(issue.key, "What stops a replay early?"),
+  ];
+  const deleted = await threadOn(issue.key, "Who widens the replay window?", "alice");
+  const hidden = await threadOn(closed.key, "Who holds the lease?");
+  await sql("update projects set visibility = 'private' where key = 'OTHER'");
+  await putProjectAccessPerson("OTHER", reader);
+
+  const bob = await asUser(browser, reader);
+  try {
+    const page = await inboxPage(bob);
+    const rows = page.locator("[data-inbox-row]");
+    await expect(rows).toHaveCount(4);
+    const pickEveryRow = async () => {
+      const count = await rows.count();
+      await selectRow(page, (await rows.first().getAttribute("data-inbox-row")) ?? "");
+      await page.mouse.move(0, 0);
+      await selectedRow(page).focus();
+      for (let index = 0; index < count; index += 1) {
+        if (index > 0) await page.keyboard.press("j");
+        await page.keyboard.press("x");
+      }
+      const bar = page.getByRole("toolbar", { name: "Selected rows" });
+      await expect(bar).toContainText(`${count} selected`);
+      return bar;
+    };
+
+    const posted: string[][] = [];
+    let between: Promise<unknown> | undefined;
+    await page.route(MARKS_ROUTE, async (route) => {
+      if (!dismisses(route.request())) return route.fallback();
+      posted.push(writtenIds(route.request()).sort());
+      between ??= deleteComment(deleted, { login: "alice" }).then(() => deleteProjectAccessPerson("OTHER", reader));
+      await between;
+      return route.fallback();
+    });
+    const bar = await pickEveryRow();
+    await bar.getByRole("button", { name: "Dismiss selected threads" }).click();
+    await expect(rows).toHaveCount(0);
+    const all = [...kept, deleted, hidden].sort();
+    await expect.poll(() => posted.length).toBe(1 + all.length);
+    expect(posted[0]).toEqual(all);
+    expect(posted.slice(1).flat().sort()).toEqual(all);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+    await page.reload();
+    await expect(inboxList(page)).toBeVisible();
+    await expect(rows).toHaveCount(0);
+
+    await pressDone(page, "done");
+    await expect(rows).toHaveCount(3);
+    posted.length = 0;
+    const doneBar = await pickEveryRow();
+    await doneBar.getByRole("button", { name: "Move to Inbox selected threads" }).click();
+    await expect(rows).toHaveCount(0);
+    expect(posted).toEqual([[...kept, deleted].sort()]);
+    await pressDone(page, "inbox");
+    await expect(rows).toHaveCount(3);
+  } finally {
+    await bob.close();
   }
 });
 

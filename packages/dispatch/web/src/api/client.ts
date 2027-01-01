@@ -52,6 +52,8 @@ import type {
   InboxThreadFilters,
   IssueMarkV2Input,
   MarkItemV2,
+  MarksPatchV2Input,
+  MarkUpdatesV2,
   MarkSetV2,
   MarkV2,
   MeInbox,
@@ -121,7 +123,7 @@ import type {
   UserIssueState,
   UserState,
 } from "./types";
-import { wholeList } from "./whole-list";
+import { pageSlots, wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -709,6 +711,27 @@ export function markItemsRequest(items: MarkItemV2[]) {
   if (nameless !== undefined)
     throw new Error(`${marksPath} has no id for the ${nameless.kind} mark`);
   return writeRequest("patch", marksPath, {}, { items });
+}
+
+type MarkItems = NonNullable<MarksPatchV2Input["items"]>;
+
+function dismissalsIn({ body, path }: WriteRequest): MarkItems | undefined {
+  const items = path === marksPath ? (body as MarksPatchV2Input).items : undefined;
+  return items?.every((item) => "dismissed" in item) === true ? items : undefined;
+}
+
+function threadIsGone(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === "THREAD_NOT_FOUND" || error.code === "MESSAGE_NOT_FOUND")
+  );
+}
+
+const unwrittenDismissals = new WeakMap<MarkItems, MarkItems>();
+
+/** The dismissals of a request's body that are neither written nor of a thread that is gone. */
+export function dismissalsLeft(items: MarkItems): MarkItems {
+  return unwrittenDismissals.get(items) ?? items;
 }
 
 function repeatableMarkRequest(item: MarkItemV2) {
@@ -1398,6 +1421,71 @@ export class DispatchApiClient {
   }
 
   send<T>(
+    request: WriteRequest<T>,
+    bounds: WriteBounds,
+    timingRoute?: WritePressRoute
+  ): Promise<T> {
+    const dismissals = dismissalsIn(request);
+    return dismissals === undefined
+      ? this.#sendOnce(request, bounds, timingRoute)
+      : (this.#sendDismissals(
+          request as WriteRequest<MarkUpdatesV2>,
+          dismissals,
+          bounds,
+          timingRoute
+        ) as Promise<T>);
+  }
+
+  /** The server refuses a list of marks whole when one thread of it is gone, and the code of that
+   *  refusal does not say which. The answer to a request of one thread is about that thread. */
+  async #sendDismissals(
+    request: WriteRequest<MarkUpdatesV2>,
+    items: MarkItems,
+    { sent, ...bounds }: WriteBounds,
+    timingRoute?: WritePressRoute
+  ): Promise<MarkUpdatesV2> {
+    if (unwrittenDismissals.has(items)) {
+      sent?.(request);
+    } else {
+      try {
+        return await this.#sendOnce(
+          request,
+          sent === undefined ? bounds : { ...bounds, sent },
+          timingRoute
+        );
+      } catch (error) {
+        if (!threadIsGone(error)) throw error;
+        if (items.length === 1) return { updated: 0 };
+      }
+    }
+    const inSlot = pageSlots();
+    const failed = new Map<MarkItemV2, unknown>();
+    let updated = 0;
+    await Promise.all(
+      dismissalsLeft(items).map((item) =>
+        inSlot(async () => {
+          try {
+            const answer = await this.#sendOnce(
+              { ...request, body: { items: [item] } },
+              { ...bounds, key: `${bounds.key}.${item.id}` }
+            );
+            updated += answer.updated;
+          } catch (error) {
+            if (isKeyCommitted(error) || error instanceof AnswerNotKeptError) updated += 1;
+            else if (!threadIsGone(error)) failed.set(item, error);
+          }
+        })
+      )
+    );
+    unwrittenDismissals.set(
+      items,
+      items.filter((item) => failed.has(item))
+    );
+    for (const error of failed.values()) throw error;
+    return { updated };
+  }
+
+  #sendOnce<T>(
     request: WriteRequest<T>,
     { deadlineMs, key, login, progress, sent }: WriteBounds,
     timingRoute?: WritePressRoute

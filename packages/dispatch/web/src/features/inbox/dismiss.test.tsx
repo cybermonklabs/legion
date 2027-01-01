@@ -406,36 +406,83 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
-test("a Dismiss of three threads, one of them gone, says so, drops the gone row and keeps the other two selected for one more press", async () => {
-  const user = userEvent.setup();
-  const dismissed = answerInboxDismisses()
-    .mockRejectedValueOnce(
-      new ApiError(404, { code: "THREAD_NOT_FOUND", error: "no thread has the id c5" })
-    )
-    .mockResolvedValue({ updated: 2 });
-  const rows = ["c1", "c5", "c9"].map((id) => replyRow(id, { subject: `Thread ${id}` }));
-  renderInbox(seeded(rows));
-  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
-  spyOn(api, "listMyReplies").mockResolvedValue(
-    threadsRead(rows.filter(({ thread_id }) => thread_id !== "c5"))
+/** Answers each write of marks at the network, by the ids that it names, and the sends so far. */
+function answerMarksAtTheNetwork(answer: (ids: readonly string[]) => Response): string[][] {
+  const sent: string[][] = [];
+  const real = globalThis.fetch;
+  restores.push(
+    spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+      if (init?.method !== "PATCH" || !String(input).endsWith("/api/v2/me/marks")) {
+        return real(input, init);
+      }
+      const { items } = JSON.parse(String(init.body)) as { items: { id: string }[] };
+      const ids = items.map(({ id }) => id);
+      sent.push(ids);
+      return answer(ids);
+    }) as typeof fetch)
   );
+  return sent;
+}
+
+const THREAD_GONE = { code: "THREAD_NOT_FOUND", error: "no such thread" };
+
+async function dismissAllOf(rows: readonly MyReplyRow[]): Promise<void> {
+  const user = userEvent.setup();
   for (const { subject } of rows) {
     await user.click(screen.getByRole("checkbox", { name: `Select ${subject}` }));
   }
   await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
+}
+
+test("a Dismiss of three threads, one of them gone, takes all three out of the list and says nothing", async () => {
+  const sent = answerMarksAtTheNetwork((ids) =>
+    ids.includes("c5")
+      ? Response.json(THREAD_GONE, { status: 404 })
+      : Response.json({ updated: ids.length })
+  );
+  const rows = ["c1", "c5", "c9"].map((id) => replyRow(id, { subject: `Thread ${id}` }));
+  renderInbox(seeded(rows));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
+  const listed = spyOn(api, "listMyReplies").mockResolvedValue(threadsRead([]));
+  restores.push(listed);
+  await dismissAllOf(rows);
+
+  await waitFor(() => expect(sent).toEqual([["c1", "c5", "c9"], ["c1"], ["c5"], ["c9"]]));
+  await waitFor(() => expect(listed).toHaveBeenCalled());
+  expect(rowIds()).toEqual([]);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a Dismiss whose threads are all gone takes them out of the list, reads it again at once and says nothing", async () => {
+  answerMarksAtTheNetwork(() => Response.json(THREAD_GONE, { status: 404 }));
+  const rows = ["c1", "c5"].map((id) => replyRow(id, { subject: `Thread ${id}` }));
+  renderInbox(seeded(rows));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5"]));
+  const listed = spyOn(api, "listMyReplies").mockResolvedValue(threadsRead([replyRow("c9")]));
+  restores.push(listed);
+  await dismissAllOf(rows);
+
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a Dismiss of three threads, one gone and one refused, puts back and names the refused one alone", async () => {
+  const sent = answerMarksAtTheNetwork((ids) => {
+    if (ids.includes("c5")) return Response.json(THREAD_GONE, { status: 404 });
+    if (ids.includes("c9")) return Response.json({ code: "FORBIDDEN", error: "not now" }, { status: 403 });
+    return Response.json({ updated: 1 });
+  });
+  const rows = ["c1", "c5", "c9"].map((id) => replyRow(id, { subject: `Thread ${id}` }));
+  renderInbox(seeded(rows));
+  await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c5", "reply:c9"]));
+  restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows.slice(2))));
+  await dismissAllOf(rows);
 
   expect((await screen.findByRole("alert")).textContent).toBe(
-    "Could not dismiss 3 threads: one of them is gone, or you can no longer read it. Press Dismiss again for the rest."
+    "Could not dismiss 1 thread: not now."
   );
-  await screen.findByText("2 selected");
-  expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
-
-  await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
-  await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(2));
-  expect(dismissed.mock.calls.map(([body]) => body)).toEqual([
-    { items: [dismissal("c1"), dismissal("c5"), dismissal("c9")] },
-    { items: [dismissal("c1"), dismissal("c9")] },
-  ]);
+  expect(rowIds()).toEqual(["reply:c9"]);
+  expect(sent).toHaveLength(4);
 });
 
 test("below the split width a dismiss refused from the reading view's head is said where the reader is", async () => {

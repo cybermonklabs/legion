@@ -73,6 +73,8 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
   readonly endsWithSession?: boolean;
   readonly issue?: string;
   readonly holds?: (variables: TVariables) => ReadHold;
+  /** Whether an answer wrote nothing, so that no event comes for the held reads to wait for. */
+  readonly wroteNothing?: (data: TData) => boolean;
   readonly refreshesUnanswered?: (variables: TVariables) => boolean;
   readonly onSuccess?: (
     data: TData | null,
@@ -205,8 +207,8 @@ export function takeAwayRefused(
 
 const pressHolds = new WeakMap<MutationFunctionContext, EndReadHold>();
 
-function endHold(context: MutationFunctionContext, refused = false): void {
-  pressHolds.get(context)?.(refused ? 1 : 0);
+function endHold(context: MutationFunctionContext, noEvent = false): void {
+  pressHolds.get(context)?.(noEvent ? 1 : 0);
   pressHolds.delete(context);
 }
 
@@ -410,6 +412,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   subject,
   target,
   write,
+  wroteNothing,
   ...options
 }: KeyedWriteOptions<TData, TVariables, TContext, D, K>): KeyedWriteResult<
   TData,
@@ -559,7 +562,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
                 onSuccess?.(data, press.variables, result, context)
               );
             } finally {
-              endHold(context);
+              endHold(context, data !== null && wroteNothing?.(data) === true);
             }
           },
           onError: (
