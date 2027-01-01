@@ -352,6 +352,19 @@ class EarlyBaseGraphTest(TestCase):
         self.assertFalse(Path(self.marks, "removed-a-worktree").exists(),
                          "the inventory's shell removed its scratch while a worktree was in it")
 
+    def test_a_signal_to_the_shell_alone_ends_the_early_query_too(self):
+        inventory = subprocess.Popen(["bash", "bazel/test-inventory.sh", "--rules", "rules.jsonl"], cwd=self.root,
+                                     env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                                     start_new_session=True)
+        deadline = time.monotonic() + 60
+        while not alive(self.marks / "base.pid") and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(alive(self.marks / "base.pid"))
+        os.kill(inventory.pid, signal.SIGTERM)
+        stderr = inventory.communicate(timeout=30)[1]
+        self.assertEqual(inventory.returncode, -signal.SIGTERM, stderr[-2000:])
+        self.assert_nothing_left([self.marks / "base.pid"], 10)
+
 
 class InventoryTest(TestCase):
     def test_the_inventory_names_the_target_of_a_command_it_cannot_judge(self):

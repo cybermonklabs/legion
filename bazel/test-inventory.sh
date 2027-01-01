@@ -57,9 +57,15 @@ excluded() {
 }
 
 scratch=$(mktemp -d)
+reader=
 trap 'rm -rf -- "$scratch"' EXIT
 end_by() {
-  rm -rf -- "$scratch"
+  trap '' TERM INT HUP
+  if [[ -n $reader ]]; then
+    kill -s TERM "$reader" 2> /dev/null || true
+    wait "$reader" || true
+  fi
+  rm -rf -- "$scratch" || true
   trap - EXIT "$1"
   kill -s "$1" "$$"
 }
@@ -555,7 +561,10 @@ if result is not None and result.caps is not None:
 report_errors(problems)
 PY
 
-BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" || exit 1
+BAZEL=$bazel PYTHONDONTWRITEBYTECODE=1 python3 -c "$READ_GRAPH" "$scratch" "${rules:-$scratch/rules.jsonl}" "$base_rules" &
+reader=$!
+wait "$reader" || exit 1
+reader=
 cut -f 1 "$scratch/holders" | LC_ALL=C sort -u > "$scratch/other-held"
 
 LC_ALL=C sort -u -o "$scratch/go" "$scratch/go"
