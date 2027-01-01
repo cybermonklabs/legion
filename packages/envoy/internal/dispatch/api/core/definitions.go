@@ -313,9 +313,35 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // controller where the writer session holds a controller role, each of which settles it unsent as
 // this release's forward path does, under Rule; unproven where the listener took it and the writer
 // session's roles after the send show, or could not show, that it holds no controller role; and owed
-// where the send failed otherwise and the question stays owed. Error is that send's failure.
+// where the send failed otherwise, or where the definition names no answer route, and the question
+// stays owed. Error is that send's failure. Route is the route on which the earlier release takes the
+// answer: the comment route of the definition's document, or of the ask's issue where the ask has no
+// document.
 type CarriedSideQuestion struct {
-	Definition, Session, Answer, Error, Rule string
+	Definition, Session, Answer, Error, Rule, Route string
+}
+
+type answerRoute struct {
+	artifact, issue string
+}
+
+func (r answerRoute) String() string {
+	switch {
+	case r.artifact != "":
+		return "POST /api/v2/artifacts/" + r.artifact + "/comments"
+	case r.issue != "":
+		return "POST /api/v2/issues/" + r.issue + "/comments"
+	}
+	return ""
+}
+
+func carriedQuestionText(id, question string, route answerRoute) string {
+	subject := "document " + route.artifact
+	if route.artifact == "" {
+		subject = "issue " + route.issue
+	}
+	return question + "\n\nThe Dispatch release that serves now takes an answer on the reply route only in the first 60 seconds after the question. " +
+		"Post your answer as a comment on " + subject + " (" + route.String() + "). Start the comment with \"Answer to definition " + id + ":\"."
 }
 
 // ForwardPathGoneRule is the rule of this release's forward path that a gone outcome follows: its
@@ -382,27 +408,36 @@ func (s *Server) CarryOwedSideQuestions(ctx context.Context) ([]CarriedSideQuest
 
 func (s *Server) carrySideQuestion(ctx context.Context, id string) (CarriedSideQuestion, error) {
 	claim := SideQuestionClaim{id: id}
+	var route answerRoute
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp(),
 			writer = side_question_writer, agent_question = side_question_text
 		where id = $1::uuid and `+carriedSideQuestion("$2::interval")+`
-		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at`,
-		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at)
+		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
+			coalesce(artifact_id::text, (select a.artifact_id::text from asks a where a.id = definitions.ask_id), ''),
+			coalesce((select a.issue_key from asks a where a.id = definitions.ask_id), '')`,
+		id, IntervalOf(SideQuestionClaimBound)).Scan(&claim.writer, &claim.question, &claim.at, &route.artifact, &route.issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CarriedSideQuestion{}, nil
 	}
 	if err != nil {
 		return CarriedSideQuestion{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
 	}
-	carried, err := s.carryClaimedSideQuestion(ctx, claim)
+	carried, err := s.carryClaimedSideQuestion(ctx, claim, route)
 	if err != nil {
 		return carried, fmt.Errorf("settle definition %s's side question after its send: %w", id, err)
 	}
 	return carried, nil
 }
 
-func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim) (CarriedSideQuestion, error) {
-	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer}
+func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestionClaim, route answerRoute) (CarriedSideQuestion, error) {
+	carried := CarriedSideQuestion{Definition: claim.id, Session: claim.writer, Route: route.String()}
+	if carried.Route == "" {
+		carried.Answer, carried.Error = "owed", "no answer route: the definition names no document, and its ask names neither a document nor an issue"
+		slog.Warn("dispatch: send a definition's side question", "definition", claim.id, "session", claim.writer,
+			"route", "earlier release", "error", carried.Error)
+		return carried, s.leaveSideQuestionOwed(claim)
+	}
 	role, err := s.controllerRoleOf(ctx, claim.writer)
 	if err == nil && role != "" {
 		carried.Answer, carried.Error, carried.Rule = "controller", "the recipient holds the controller role "+role, ForwardPathControllerRule
@@ -412,7 +447,7 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 	}
 	var sent dispatchenvoy.SendResult
 	if err == nil {
-		frame := sideQuestionFrame(claim.id, claim.writer, claim.question)
+		frame := sideQuestionFrame(claim.id, claim.writer, carriedQuestionText(claim.id, claim.question, route))
 		frame.earlierRelease = true
 		send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
 		sent, err = s.sendSystemFrame(send, frame)
