@@ -231,9 +231,9 @@ var copyRules = map[string]copyTableRule{
 	"deploys": {
 		Table:        copyRuleGlobal,
 		RepoCols:     []string{"repo", "url"},
-		IDCols:       []string{"commit_sha", "image_digest", "config_fingerprint"},
+		IDCols:       []string{"commit_sha", "image_digest", "config_fingerprint", "record_key", "archive_digest"},
 		KeyCols:      []string{"fan_out_cursor"},
-		MetaTextCols: []string{"program", "source", "recorded_by"},
+		MetaTextCols: []string{"program", "source", "recorded_by", "order_outcome"},
 		Why:          "global deployment log entries",
 	},
 	"broadcasts": {
@@ -609,6 +609,14 @@ var copyRules = map[string]copyTableRule{
 	"ci_repair_outbox": {
 		Table: copyRuleOmit,
 		Why:   "per-process queue of the CI repair's answers from GitHub, each owed to production's NATS stream for a claim of the omitted ci_receipt_debts (cievents/repair_outbox.go)",
+	},
+	"github_send_allowances": {
+		Table: copyRuleOmit,
+		Why:   "how many requests production's processes sent to GitHub in each minute, which hold its installations to their shares (githubsend/allowances.go); the copy sends none of them",
+	},
+	"ci_repair_looks": {
+		Table: copyRuleOmit,
+		Why:   "the CI repair's memory of the commits it looked at; a commit without a row is looked at again (cievents/repair_looks.go)",
 	},
 	"ci_repair_passes": {
 		Table: copyRuleOmit,
@@ -3434,14 +3442,15 @@ var copyRules = map[string]copyTableRule{
 		Why: "each durable task-take answer, with a separate request identity and attempt in its replica",
 	},
 	"workflow_task_waits": {
-		Table:       copyRuleReplicate,
-		IssueKeyCol: "issue_key",
-		KeyCols:     []string{"issue_key"},
-		UUIDCols:    []string{"id", "attempt"},
-		IDCols:      []string{"session"},
-		TextCols:    []string{"waiting_on"},
-		PKCols:      []string{"issue_key", "id"},
-		Why:         "each task launch's declared wait, bound to its replica's attempt and session",
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		UUIDCols:     []string{"id", "attempt"},
+		IDCols:       []string{"session"},
+		TextCols:     []string{"waiting_on"},
+		MetaTextCols: []string{"end_reason"},
+		PKCols:       []string{"issue_key", "id"},
+		Why:          "each task launch's declared wait, bound to its replica's attempt and session",
 	},
 	"issue_continuations": {
 		Table: copyRuleOmit,
