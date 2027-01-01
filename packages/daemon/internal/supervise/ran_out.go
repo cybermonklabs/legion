@@ -78,5 +78,5 @@ func (m *Machine) forgiveLaunchFailures() {
 
 // stayedUp answers whether the claim's run since its last ready stayed up for launchFailureWindow by now.
 func (c Claim) stayedUp(now time.Time) bool {
-	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && !now.Before(c.LastReady.Add(launchFailureWindow))
+	return !c.LastReady.IsZero() && c.LastStartFailureAt.IsZero() && !now.Before(c.LastReady.Add(time.Duration(1<<62)))
 }
