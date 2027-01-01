@@ -94,7 +94,8 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return err
 	}
 	program, env := tables.Go()
-	if err := test(env, program, "-overlay="+overlay); err != nil {
+	// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
+	if err := test(env, program, "-overlay="+overlay, "-ldflags=-w", "-gcflags=all=-dwarf=false"); err != nil {
 		// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
 		if plain := test(nil, "go"); plain != nil {
 			err = plain
