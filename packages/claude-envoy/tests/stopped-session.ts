@@ -880,7 +880,7 @@ export async function claudeProcess(
     },
   })
   const configPath = join(directories(), "envoy.json")
-  (globalThis as { step?: (n: string) => void }).step?.("start 1: await writeFile(")
+  ;(globalThis as { step?: (n: string) => void }).step?.("start 1: await writeFile(")
   await writeFile(
     configPath,
     JSON.stringify({ dispatch: { serverUrl: service.url.origin, token } }),
@@ -917,7 +917,7 @@ export async function claudeProcess(
     options.plugin?.(around) ?? (host === "a terminal" ? terminal(around) : await bridge(around))
   let turn = claude.startTurn()
   const handoff = sessionHandoffFile(machine.stateDirectory, HANDOFF_PID)
-  (globalThis as { step?: (n: string) => void }).step?.("start 2: await writeSessionHandoff(handoff, SESSION)")
+  ;(globalThis as { step?: (n: string) => void }).step?.("start 2: await writeSessionHandoff(handoff, SESSION)")
   await writeSessionHandoff(handoff, SESSION)
   const nats = new FakeNats()
   const openings: Opening[] = []
@@ -958,7 +958,7 @@ export async function claudeProcess(
       ? {}
       : { native: options.native(claudeMailHarness(claude.mod)), connection: NO_CONNECTION }),
   }
-  (globalThis as { step?: (n: string) => void }).step?.("start 3: const session = await startChannelSession(")
+  ;(globalThis as { step?: (n: string) => void }).step?.("start 3: const session = await startChannelSession(")
   const session = await startChannelSession(
     options.keepsRecords === false
       ? optionsWithoutRecords(identity, machine.stateDirectory, shared)
@@ -1003,7 +1003,7 @@ export async function claudeProcess(
     claudeTurnStopParts,
   )
   claude.refreshStopState?.()
-  (globalThis as { step?: (n: string) => void }).step?.("start 4: await nextTurn()")
+  ;(globalThis as { step?: (n: string) => void }).step?.("start 4: await nextTurn()")
   await nextTurn()
   let relayed = 0
   const switchTo = async (next: string): Promise<void> => {
@@ -1197,9 +1197,9 @@ export async function claudeProcess(
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
       claude.end(part)
-      (globalThis as { step?: (n: string) => void }).step?.("kill: service stops")
+      ;(globalThis as { step?: (n: string) => void }).step?.("kill: service stops")
       await service.stop(true)
-      (globalThis as { step?: (n: string) => void }).step?.("kill: turns")
+      ;(globalThis as { step?: (n: string) => void }).step?.("kill: turns")
       jest.useFakeTimers()
       try {
         let hasEnded = false
@@ -1211,7 +1211,6 @@ export async function claudeProcess(
           () => hasEnded && stores.every(({ areOver }) => areOver()),
           { each: store.passTime(100) },
         )
-      (globalThis as { step?: (n: string) => void }).step?.("kill: ending")
         await ending
       } finally {
         jest.useRealTimers()

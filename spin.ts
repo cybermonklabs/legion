@@ -10,20 +10,7 @@ setInterval(() => {
   Atomics.add(beat, 0, 1);
 }, 50).unref();
 let isOver = false;
-(globalThis as { spin?: unknown }).spin = (name: string, detail?: () => unknown): void => {
-  counts.set(name, (counts.get(name) ?? 0) + 1);
-  if (isOver || performance.now() - at < 5000) return;
-  isOver = true;
-  const said = ((): string => {
-    try {
-      return JSON.stringify(detail?.(), (_, v) => (typeof v === "bigint" ? `${v}n` : v instanceof Map ? [...v] : v instanceof Set ? [...v] : v));
-    } catch (error) {
-      return String(error);
-    }
-  })();
-  writeSync(2, `\nSPIN ${name} counts ${JSON.stringify([...counts])}\nSPIN detail ${said?.slice(0, 6000)}\nSPIN ${new Error("here").stack}\nSPIN END\n`);
-  process.exit(99);
-};
+void isOver;
 const watch = new Worker(
   `const { workerData } = require("node:worker_threads"); const { readFileSync, writeSync } = require("node:fs");
    let last = -1, same = 0;
@@ -48,7 +35,20 @@ const realClear = clearTimeout;
     writeSync(2, `\nSPIN waits after ${last}\nSPIN steps ${steps.join(" | ")}\n`);
     const lines = (globalThis as { lines?: { told(): string }[] }).lines ?? [];
     for (const line of lines.slice(-2)) writeSync(2, `SPIN timers\n${line.told().slice(0, 12000)}\n`);
+    writeSync(2, `SPIN held ${[...held.values()].join("\n--\n").slice(0, 5000)}\n`);
+    writeSync(2, `SPIN lock waits ${[...waits].map(([p, w]) => `${p} ${w.n}\n${w.stack}`).join("\n").slice(0, 5000)}\n`);
     writeSync(2, "SPIN END\n");
     process.exit(98);
   }, 15000);
 };
+
+const held = new Map<object, string>();
+const waits = new Map<string, { n: number; stack: string }>();
+Object.assign(globalThis, {
+  lockWait: (path: string) => {
+    const old = waits.get(path);
+    waits.set(path, { n: (old?.n ?? 0) + 1, stack: `${new Error("wait").stack}` });
+  },
+  lockHeld: (path: string, by: object) => void held.set(by, `${path} ${new Error("held").stack}`),
+  lockFree: (by: object) => void held.delete(by),
+});

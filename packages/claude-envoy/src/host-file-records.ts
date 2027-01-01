@@ -173,6 +173,7 @@ async function lockedStep<T>(
       const errno = system.errno()
       if (errno !== 4 && errno !== 11 && !(process.platform === "darwin" && errno === 35))
         throw new Error(`Host record advisory lock failed with errno ${errno}`)
+      ;(globalThis as { lockWait?: (p: string) => void }).lockWait?.(path)
       await delay(5)
     }
     if (created) {
@@ -180,8 +181,10 @@ async function lockedStep<T>(
       await syncDirectory(dirname(path))
     }
     check()
+    ;(globalThis as { lockHeld?: (p: string, by: object) => void }).lockHeld?.(path, lock)
     return await operation(lock)
   } finally {
+    ;(globalThis as { lockFree?: (by: object) => void }).lockFree?.(lock)
     await lock.close()
   }
 }
