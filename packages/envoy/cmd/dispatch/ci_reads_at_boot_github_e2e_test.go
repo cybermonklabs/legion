@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,6 +50,8 @@ var bootReadsH3 = strings.Repeat("c3", 20)
 const bootReadsMarked = "ci/marked"
 const bootReadsGapped = "ci/gapped"
 const bootReadsRequired = "ci/required"
+
+const bootReadsRequiredID = 9301
 
 var bootReadsMergeGroupHead = strings.Repeat("e5", 20)
 
@@ -130,6 +133,7 @@ type bootReadsGitHub struct {
 	queries       []string
 	created       map[int64]map[string]any
 	nextRun       int64
+	suitesOf      func(sha string) []any
 }
 
 func newBootReadsGitHub(t *testing.T) *bootReadsGitHub {
@@ -203,6 +207,28 @@ func bootReadsJSON(t *testing.T, value any) string {
 		t.Fatalf("encode an answer: %v", err)
 	}
 	return string(body)
+}
+
+func bootReadsQuestion(r githubtest.Request) bool {
+	return r.Kind == githubtest.GraphQLCheckSuites && r.UserAgent == ciRepairUserAgent
+}
+
+var (
+	bootReadsAskedCommit     = regexp.MustCompile(`(h\d+):object\(oid:\$(h\d+)\)`)
+	bootReadsAskedRepository = regexp.MustCompile(`(r\d+):repository\(`)
+)
+
+func (g *bootReadsGitHub) suitesOfCommits(w http.ResponseWriter, query string, variables map[string]any) {
+	commits := map[string]any{}
+	for _, asked := range bootReadsAskedCommit.FindAllStringSubmatch(query, -1) {
+		sha, _ := variables[asked[2]].(string)
+		commits[asked[1]] = map[string]any{"checkSuites": map[string]any{"nodes": g.suitesOf(sha), "pageInfo": map[string]any{"hasNextPage": false, "endCursor": ""}}}
+	}
+	data := map[string]any{"rateLimit": map[string]any{"cost": 1}}
+	for _, repository := range bootReadsAskedRepository.FindAllStringSubmatch(query, -1) {
+		data[repository[1]] = commits
+	}
+	bootReadsWrite(w, http.StatusOK, map[string]any{"data": data})
 }
 
 func (g *bootReadsGitHub) approvalQueries() (lists, suites int) {
@@ -422,6 +448,10 @@ func (g *bootReadsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		g.t.Errorf("decode a GraphQL request: %v", err)
+	}
+	if r.UserAgent() == ciRepairUserAgent && strings.Contains(body.Query, "checkSuites(") {
+		g.suitesOfCommits(w, body.Query, body.Variables)
+		return
 	}
 	g.mu.Lock()
 	g.queries = append(g.queries, body.Query)

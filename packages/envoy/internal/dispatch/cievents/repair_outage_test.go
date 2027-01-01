@@ -187,7 +187,7 @@ func outageTimes(copies int) (*lostObjects, error) {
 		h := &heads[r.head]
 		for copied := range copies {
 			o := lostObject{head: int32(r.head*copies + copied), run: int32(len(l.runs)), account: uint8(h.account), stored: int32(r.stored)}
-			l.runs = append(l.runs, lostRun{number: made[h.repository], firstJob: int32(r.firstJob), object: -1, startedAgain: r.attempts > 1,
+			l.runs = append(l.runs, lostRun{number: made[h.repository], firstJob: int32(r.firstJob), object: -1, startedAgain: r.attempts > 1, unnamed: true,
 				unlisted: r.place < len(h.runs)-suitesInAList})
 			made[h.repository]++
 			put := func(kind objectKind, run int32, place int) {
@@ -280,7 +280,7 @@ func (d *lossDraw) ofTheOutage(account int, lossRange int32) bool {
 			if !known {
 				run = int32(len(d.runs))
 				made := d.from.runs[o.run]
-				made.object, made.jobs = -1, nil
+				made.object, made.jobs, made.unnamed = -1, nil, d.rng.IntN(2) == 0
 				d.runs = append(d.runs, made)
 				d.runOf[o.run] = run
 			}
@@ -303,7 +303,7 @@ func (d *lossDraw) onItsOwnHead(account int, kind objectKind, lossRange int32) {
 	if kind == workflowRun || kind == workflowJob {
 		d.each += objectsPerPage
 		o.run, o.late = int32(len(d.runs)), kind == workflowJob
-		d.runs = append(d.runs, lostRun{number: runsBetweenEach + d.each, firstJob: o.place, object: -1})
+		d.runs = append(d.runs, lostRun{number: runsBetweenEach + d.each, firstJob: o.place, object: -1, unnamed: d.rng.IntN(2) == 0})
 	}
 	d.add(o)
 }

@@ -53,7 +53,8 @@ func readingOf(t *testing.T, in contracts.RepairInput) answerReading {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := answerReading{matches: receiptAnswerMatches(in.Kind, in.ObjectID, in.Attempt, in.ObjectName, in.HeadSHA, in.Body)}
+	var got answerReading
+	got.matches, _, _ = receiptAnswerMatches(in.Kind, in.ObjectID, in.Attempt, in.ObjectName, in.HeadSHA, in.Body)
 	var object githubObject
 	if err := json.Unmarshal(in.Body, &object); err != nil {
 		t.Fatal(err)

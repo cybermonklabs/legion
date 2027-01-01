@@ -115,7 +115,7 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 	t.Run("successful retirement", func(t *testing.T) {
 		store := openTestStore(t)
 		ctx := t.Context()
-		wantDropped := withNarrowInboxIndexes(retiredGraph)
+		wantDropped := withNarrowIndexes(retiredGraph)
 		covering := []string{"public.user_threads_unread_covering", "public.user_threads_dismissed_covering"}
 		checkInboxIndexes := func(wantNarrow bool) {
 			t.Helper()
@@ -167,9 +167,9 @@ func TestRetireIndexesDropsTheGraphMigration0072BuiltAndKeepsThePerKindGraphs(t 
 		dropped, retryDrops                                      []string
 	}{
 		{"unread", "public.user_threads_unread", "user_threads_unread_covering", "public.user_threads_dismissed", "public.user_threads_dismissed_covering",
-			[]string{retiredGraph}, narrowInboxIndexes},
+			[]string{retiredGraph}, narrowIndexes},
 		{"dismissed", "public.user_threads_dismissed", "user_threads_dismissed_covering", "public.user_threads_unread", "public.user_threads_unread_covering",
-			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed"}},
+			[]string{retiredGraph, "public.user_threads_unread"}, []string{"public.user_threads_dismissed", "public.ci_check_runs_head"}},
 	} {
 		t.Run(pair.name, func(t *testing.T) {
 			for _, failure := range []struct {
@@ -295,7 +295,7 @@ func TestRetireIndexesReadsTheBuildsAgainBeforeEachDrop(t *testing.T) {
 	}
 	build.release(t, ctx, store)
 	store.locking.IndexBuildTimeout = 0
-	want := withNarrowInboxIndexes("public.embeddings_cosine_ccnew")
+	want := withNarrowIndexes("public.embeddings_cosine_ccnew")
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -329,7 +329,7 @@ func TestRetireIndexesPicksEachDropFromAFreshReadOfTheCatalog(t *testing.T) {
 	if !changed {
 		t.Fatalf("RetireIndexes answered %q, %v without dropping the graph first, so the catalog never changed between its drops", dropped, err)
 	}
-	if want := withNarrowInboxIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
+	if want := withNarrowIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with the catalog changed between its drops answered %q, %v; want %q", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)
@@ -368,7 +368,7 @@ func TestRetireIndexesDefersALeftoverThatStandsAgainAfterItsDrop(t *testing.T) {
 		t.Fatal("the leftover made again is gone; want it left for the next call")
 	}
 	store.retirementHooks.afterDrop = nil
-	want := withNarrowInboxIndexes("public.embeddings_cosine_ccnew")
+	want := withNarrowIndexes("public.embeddings_cosine_ccnew")
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("the next RetireIndexes answered %q, %v; want %q", dropped, err, want)
 	}
@@ -396,7 +396,7 @@ func TestRetireIndexesChecksForBuildsOnTheDropsSessionJustBeforeTheDrop(t *testi
 	build.release(t, ctx, store)
 	store.retirementHooks.beforeCheck = nil
 	store.locking.IndexBuildTimeout = 0
-	want := withNarrowInboxIndexes(retiredGraph)
+	want := withNarrowIndexes(retiredGraph)
 	if dropped, err := store.RetireIndexes(ctx); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes once the build was cancelled answered %q, %v; want %q", dropped, err, want)
 	}
@@ -428,7 +428,7 @@ func TestRetireIndexesSkipsAnIndexItsLastCheckFindsNoLongerOwed(t *testing.T) {
 	if !finished {
 		t.Fatalf("RetireIndexes answered %q, %v without reaching the leftover's last check", dropped, err)
 	}
-	if want := withNarrowInboxIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
+	if want := withNarrowIndexes(retiredGraph, "public.embeddings_cosine_ccold"); err != nil || !slices.Equal(dropped, want) {
 		t.Fatalf("RetireIndexes with a leftover finished before its drop answered %q, %v; want %q and no error", dropped, err, want)
 	}
 	indexes := embeddingsIndexes(t, store)

@@ -1,4 +1,4 @@
-package main
+package cirepairs
 
 import (
 	"context"
@@ -31,13 +31,14 @@ type ciRepairsClient interface {
 
 type ciRepairsStore interface {
 	RecordHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
+	RecordListedSuiteHeld(context.Context, contracts.CIObservation) ([]cistore.HeldRecord, error)
 	RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cistore.HeldRecord, error)
 	RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cistore.HeldRecord, error)
 	NoteDroppedRun(context.Context, contracts.CIObservation) (cistore.Decision, error)
 	NoteJobAttempt(context.Context, contracts.JobAttempt) (cistore.Decision, error)
 }
 
-type ciRepairs struct {
+type Repairs struct {
 	client       ciRepairsClient
 	store        ciRepairsStore
 	verdictAppID string
@@ -45,8 +46,12 @@ type ciRepairs struct {
 	retry        time.Duration
 }
 
-func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
-	r := &ciRepairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry}
+func New(client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) *Repairs {
+	return &Repairs{client: client, store: store, verdictAppID: verdictAppID, logger: logger, retry: ciRepairsRetry}
+}
+
+func Start(ctx context.Context, client ciRepairsClient, store ciRepairsStore, verdictAppID string, logger *slog.Logger) <-chan struct{} {
+	r := New(client, store, verdictAppID, logger)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -55,7 +60,7 @@ func startCIRepairs(ctx context.Context, client ciRepairsClient, store ciRepairs
 	return done
 }
 
-func (r *ciRepairs) run(ctx context.Context) {
+func (r *Repairs) run(ctx context.Context) {
 	for ctx.Err() == nil {
 		pause := r.retry
 		err := r.bind(ctx)
@@ -80,7 +85,7 @@ func (r *ciRepairs) run(ctx context.Context) {
 
 var errNoNotificationStream = errors.New("the hub holds no " + bus.Stream + " stream")
 
-func (r *ciRepairs) bind(ctx context.Context) error {
+func (r *Repairs) bind(ctx context.Context) error {
 	call, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer cancel()
 	want := bus.ListenerCIRepairsDurableConfig()
@@ -107,11 +112,11 @@ func (r *ciRepairs) bind(ctx context.Context) error {
 	return nil
 }
 
-func (r *ciRepairs) pull(ctx context.Context) {
+func (r *Repairs) pull(ctx context.Context) {
 	for ctx.Err() == nil {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		for _, msg := range messages {
-			outcome := r.fold(ctx, msg.Subject, msg.Data)
+			outcome := r.Fold(ctx, msg.Subject, msg.Data)
 			if r.settle(msg, outcome) {
 				metadata := &nats.MsgMetadata{
 					Sequence:     nats.SequencePair{Consumer: msg.ConsumerSeq, Stream: msg.StreamSeq},
@@ -134,7 +139,7 @@ type ciRepairMessage interface {
 	NakWithDelay(time.Duration) error
 }
 
-func (r *ciRepairs) settle(msg ciRepairMessage, outcome eventline.AckOutcome) bool {
+func (r *Repairs) settle(msg ciRepairMessage, outcome eventline.AckOutcome) bool {
 	var err error
 	if outcome == eventline.AckNak {
 		err = msg.NakWithDelay(r.retry)
@@ -152,7 +157,7 @@ type ciAnswer struct {
 	*contracts.CIRepair
 }
 
-func (r *ciRepairs) fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
+func (r *Repairs) Fold(ctx context.Context, subject string, data []byte) eventline.AckOutcome {
 	var envelope contracts.Envelope
 	err := json.Unmarshal(data, &envelope)
 	answer := ciAnswer{topic: subject, eventID: envelope.EventID}
@@ -224,7 +229,7 @@ func laneControl(subject string, envelope contracts.Envelope) bool {
 	return err == nil
 }
 
-func (r *ciRepairs) foldStatuses(ctx context.Context, answer ciAnswer, owner, repo string, statuses []contracts.StatusObservation) eventline.AckOutcome {
+func (r *Repairs) foldStatuses(ctx context.Context, answer ciAnswer, owner, repo string, statuses []contracts.StatusObservation) eventline.AckOutcome {
 	if len(statuses) == 0 || !contracts.TerminalStatusState(statuses[0].State) {
 		r.unread("the answer's newest status is in no state the record keeps", answer, nil)
 		return eventline.AckAck
@@ -240,13 +245,17 @@ func (r *ciRepairs) foldStatuses(ctx context.Context, answer ciAnswer, owner, re
 	return r.written(answer, changedRecords(records), err)
 }
 
-func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation contracts.CIObservation) eventline.AckOutcome {
+func (r *Repairs) foldCheck(ctx context.Context, answer ciAnswer, observation contracts.CIObservation) eventline.AckOutcome {
 	if observation.CheckName == "" {
 		if observation.Status != "completed" || !contracts.GithubSuiteCanHold(observation.AppID) || contracts.VerdictAppsOwnSuite(observation, r.verdictAppID) {
 			r.unread("the record takes no such suite", answer, nil)
 			return eventline.AckAck
 		}
-		records, err := r.store.RecordHeld(ctx, observation)
+		record := r.store.RecordHeld
+		if answer.Reason == contracts.RepairColdStart {
+			record = r.store.RecordListedSuiteHeld
+		}
+		records, err := record(ctx, observation)
 		return r.written(answer, changedRecords(records), err)
 	}
 	switch contracts.ReviewerVerdictDecision(observation.CheckName, observation.AppID, r.verdictAppID) {
@@ -255,7 +264,7 @@ func (r *ciRepairs) foldCheck(ctx context.Context, answer ciAnswer, observation 
 		if (err == nil || errors.Is(err, contracts.ErrCIRecordBound) || errors.Is(err, bus.ErrUnreadableSubject)) && answer.Attempt > 0 {
 			_, attemptErr := r.store.NoteJobAttempt(ctx, contracts.JobAttempt{
 				Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA,
-				SuiteID: observation.SuiteID, JobID: observation.CheckRunID, Attempt: answer.Attempt,
+				JobID: observation.CheckRunID, Attempt: answer.Attempt,
 			})
 			if attemptErr != nil && (err == nil || !errors.Is(attemptErr, contracts.ErrCIRecordBound)) {
 				err = attemptErr
@@ -278,7 +287,7 @@ func changedRecords(records []cistore.HeldRecord) int {
 	return changed
 }
 
-func (r *ciRepairs) written(answer ciAnswer, records int, err error) eventline.AckOutcome {
+func (r *Repairs) written(answer ciAnswer, records int, err error) eventline.AckOutcome {
 	attributes := append(answer.attributes(), "records", records)
 	switch {
 	case errors.Is(err, bus.ErrTooLarge):
@@ -292,7 +301,7 @@ func (r *ciRepairs) written(answer ciAnswer, records int, err error) eventline.A
 	return eventline.AckAck
 }
 
-func (r *ciRepairs) unread(why string, answer ciAnswer, err error) {
+func (r *Repairs) unread(why string, answer ciAnswer, err error) {
 	attributes := append([]any{"why", why}, answer.attributes()...)
 	if err != nil {
 		attributes = append(attributes, "error", err.Error())

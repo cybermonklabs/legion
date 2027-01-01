@@ -449,8 +449,9 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // marking of repeats, which can have deleted its queue rows before, only try it; a merge bot
 // staging's start, the snippet
 // cache's publication, the write of a merged head's kept CI runs, a session move's reservation,
-// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the push waits'
-// comparison and an enrollment's seed of them (pushstore.LockWaits), a storetest binary's claim of
+// consumption and assignment, a CI lane control's apply, a receipt debt's claim, the count of the CI
+// repair's requests, the push waits' comparison and an enrollment's seed of them
+// (pushstore.LockWaits), a storetest binary's claim of
 // its run and a sweep's try of an ended run's key (storetest's claimRun, sweepOrphans), the display
 // tree partitions' ensure and repair, the index retirement, the
 // owed index job, the migration run's shared-key session, the index builds of a release before that
@@ -555,6 +556,7 @@ var Order = []string{
 	SessionMoves.Name,
 	CILaneControls.Name,
 	CILoss.Name,
+	CIRepairPasses.Name,
 	MergeWindowBase.Name,
 	MergeWindowReadinessPolicy.Name,
 	MergeWindowReadinessCheck.Name,

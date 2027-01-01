@@ -968,6 +968,7 @@ With the read first, the fill would miss what another session commits between th
 
 Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
+An index can be retired in the release that adds its replacement where that replacement also serves each read of the release before, as an index that begins with the same columns does.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
 Find it by its partition's name and not by a pattern, because in `LIKE` an underscore matches any character, so `meaning_vectors_p_%_hnsw` matches the graph of one kind too.
@@ -988,6 +989,7 @@ Only retirement takes a marked build's index out of the set that can be owed (`S
 `store.RetiredIndexes` lists, beside `embeddings_cosine`, the four indexes of marked builds that landed migrations drop, each with the migration that drops it (`droppedBy`): `issues_in_flight` (built by `20261206010103`, dropped by `20261207080201`), `delivery_run_jobs_failed` (`20261126203311`, dropped by `20261211125128`), `embeddings_window_embedded` (`20261118011208`, dropped by `20261124011837`) and `embeddings_window_unembedded` (`20261118011258`, dropped by `20261124011838`).
 So the background job builds none of them again.
 It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_dismissed`, which no marked build makes: each names its covering replacement, and the retirement drops it only once that replacement matches its definition and is valid, ready and live ([Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes)).
+It lists `ci_check_runs_head` in the release that adds its replacement, `ci_check_runs_head_suite_created`, which begins with the same two columns; a rollback does not need the old index.
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.

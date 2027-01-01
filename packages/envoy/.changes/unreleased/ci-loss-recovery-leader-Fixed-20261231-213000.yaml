@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's repair of lost CI messages no longer gives up a range of lost messages because a NATS server that sees no leader answered from an old copy of a stream. The log then said `dispatch ci loss recovery: unknown`, or that the receipts of the range are incomplete, although the stream had lost nothing more. In rare cases the repair ended the range as done instead. In both cases a check run or a commit status whose message was lost was never read from GitHub again. The repair now refuses such an answer and asks again in its next pass.
+time: 2026-12-31T21:30:00Z
+custom:
+  Issue: ci-held-commits

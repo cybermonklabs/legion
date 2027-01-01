@@ -20,45 +20,54 @@ func wholeSuite(t *testing.T, pool *store.Pool, seq *sequence, id, run int64, sh
 
 // A gap touches the names of its own suite and every name the record does not hold at the head,
 // never a name of another suite (plan D5): (a) a run of suite S with no S stored; (b) a GitHub
-// Actions suite with no workflow run; (c) attempts 1 and 3 with no 2; (d) all held, whole; with S
-// not stored, (e) its newest attempt running reads suite_running and (f) its newest attempt
-// completed reads suite_missing (D15's running count). Mutants: a gap touching every name of the
+// Actions suite with no workflow run; (c) attempts 1 and 3 with no 2, and the suite's completion is
+// older than the end of attempt 3, so the completion by attempt 3 is missing too; (d) all held,
+// whole; with S not stored, (e) its newest attempt running reads suite_running and (f) its newest
+// attempt completed reads suite_missing (D15's running count); (g) as (c), with that completion
+// stored. Mutants: a gap touching every name of the
 // head (lint, of a whole suite, is touched; fails); any completed attempt read as the newest (fails
 // (e)).
 func TestAGapTouchesOnlyTheNamesOfItsSuite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		feed   func(t *testing.T, pool *store.Pool, seq *sequence, sha string)
-		reason string
+		name    string
+		feed    func(t *testing.T, pool *store.Pool, seq *sequence, sha string)
+		reasons []string
 	}{
 		{"(a) a run's suite not stored", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()))
-		}, GapSuiteRunning},
+		}, []string{GapSuiteRunning}},
 		{"(b) an Actions suite with no workflow run", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()),
 				newTestSuite(8001, sha, 1, stamp(40)).delivery(t, seq.take()))
-		}, GapNoWorkflowRun},
+		}, []string{GapNoWorkflowRun}},
 		{"(c) attempts 1 and 3", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, newTestAttempt(9011, 1, 8001, sha, stamp(10)).delivery(t, seq.take()),
 				newTestAttempt(9011, 3, 8001, sha, stamp(11)).delivery(t, seq.take()),
 				runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()),
 				newTestSuite(8001, sha, 1, stamp(40)).delivery(t, seq.take()))
 			insertJob(t, pool, 80011, 9011, 3, sha)
-		}, GapAttemptMissing},
+		}, []string{GapAttemptMissing, GapSuiteMissing}},
+		{"(g) attempts 1 and 3, the suite completed after attempt 3", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
+			three := newTestAttempt(9011, 3, 8001, sha, stamp(11))
+			applyEach(t, pool, newTestAttempt(9011, 1, 8001, sha, stamp(10)).delivery(t, seq.take()), three.delivery(t, seq.take()),
+				runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()),
+				newTestSuite(8001, sha, 1, three.updated).delivery(t, seq.take()))
+			insertJob(t, pool, 80011, 9011, 3, sha)
+		}, []string{GapAttemptMissing}},
 		{"(d) all held", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			wholeSuite(t, pool, seq, 8001, 9011, sha, "build")
-		}, ""},
+		}, nil},
 		{"(e) a run's suite not stored, its newest attempt running", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			two := newTestAttempt(9011, 2, 8001, sha, stamp(12))
 			two.status, two.conclusion = "in_progress", nil
 			applyEach(t, pool, newTestAttempt(9011, 1, 8001, sha, stamp(10)).delivery(t, seq.take()), two.delivery(t, seq.take()),
 				runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()))
-		}, GapSuiteRunning},
+		}, []string{GapSuiteRunning}},
 		{"(f) a run's suite not stored, its newest attempt completed", func(t *testing.T, pool *store.Pool, seq *sequence, sha string) {
 			applyEach(t, pool, newTestAttempt(9011, 1, 8001, sha, stamp(10)).delivery(t, seq.take()),
 				runDelivery(t, 80011, 8001, sha, "build", stamp(20), stamp(30), seq.take()))
-		}, GapSuiteMissing},
+		}, []string{GapSuiteMissing}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,14 +77,18 @@ func TestAGapTouchesOnlyTheNamesOfItsSuite(t *testing.T) {
 			wholeSuite(t, pool, &seq, 8002, 9012, sha, "lint")
 			row.feed(t, pool, &seq, sha)
 			head := readHead(t, pool, testRepo, sha)
-			if row.reason == "" {
+			if row.reasons == nil {
 				if !head.Whole() {
 					t.Fatalf("the head = %s, want whole", gapText(head))
 				}
 				return
 			}
-			if len(head.Missing) != 1 || head.Missing[0].Reason != row.reason || head.Missing[0].SuiteID != 8001 {
-				t.Fatalf("the head's gaps = %s, want one %s of suite 8001", gapText(head), row.reason)
+			var want []Gap
+			for _, reason := range row.reasons {
+				want = append(want, Gap{SuiteID: 8001, Reason: reason})
+			}
+			if !slices.Equal(head.Missing, want) {
+				t.Fatalf("the head's gaps = %s, want %v of suite 8001 and no other", gapText(head), row.reasons)
 			}
 			for name, touched := range map[string]bool{"build": true, "never-held": true, "lint": false} {
 				if _, got := head.Touched(name); got != touched {
@@ -348,38 +361,38 @@ func TestASuiteCompletedByAnOlderAttemptReadsAsRunning(t *testing.T) {
 	}
 }
 
-// A completion in the second the re-run started is ordered by the lane (red team round 5, V7-5 (a)):
-// attempt 1's completion stored at updated_at S, then attempt 2's workflow_run with run_started_at
-// S: the suite reads as running; a need-2 answer then stored with updated_at S is current
-// (completed_attempt 2) and counted. Mutant: updated_at at or after run_started_at alone (the earlier
-// completion reads current; fails).
-func TestACompletionInTheSecondTheReRunStartedIsOrderedByTheLane(t *testing.T) {
+// A completion in the second the re-run started is attempt 1's (red team round 5, V7-5 (a)): attempt
+// 1's completion stored at updated_at S, then attempt 2's workflow_run with run_started_at S, which
+// ends a minute later: the suite does not read as completed; a need-2 answer with the updated_at of
+// attempt 2's end is current (completed_attempt 2) and counted. Mutant: updated_at at or after
+// run_started_at alone (the earlier completion reads current; fails).
+func TestACompletionInTheSecondTheReRunStartedIsTheEarlierAttempts(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
 	sha := strings.Repeat("6", 40)
 	s := stamp(100)
+	two := newTestAttempt(9050, 2, 8050, sha, s)
 	applyEach(t, pool, newTestAttempt(9050, 1, 8050, sha, stamp(10)).delivery(t, seq.take()),
-		newTestSuite(8050, sha, 2, s).delivery(t, seq.take()),
-		newTestAttempt(9050, 2, 8050, sha, s).delivery(t, seq.take()))
+		newTestSuite(8050, sha, 2, s).delivery(t, seq.take()), two.delivery(t, seq.take()))
 	placedRuns(t, pool, &seq, 8050, 9050, 805000, 2, 2, sha, s, s)
 	head := readHead(t, pool, testRepo, sha)
 	if suite := mustSuite(t, head, 8050); suite.Current || suite.CompletedAttempt != 1 {
 		t.Fatalf("attempt 1's completion at attempt 2's start = current %t, completed attempt %d; want running, 1", suite.Current, suite.CompletedAttempt)
 	}
-	applyEach(t, pool, newTestSuite(8050, sha, 2, s).answer(t, "2", stamp(150), seq.take()))
+	applyEach(t, pool, newTestSuite(8050, sha, 2, two.updated).answer(t, "2", stamp(170), seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if suite := mustSuite(t, head, 8050); !suite.Current || suite.CompletedAttempt != 2 || !head.Whole() {
-		t.Errorf("the need-2 answer at S = current %t, completed attempt %d, gaps %s; want current, 2, whole",
+		t.Errorf("the need-2 answer at attempt 2's end = current %t, completed attempt %d, gaps %s; want current, 2, whole",
 			suite.Current, suite.CompletedAttempt, gapText(head))
 	}
 }
 
-// A null run start is ordered by the lane (V7-5 (b)): attempt 1's completion (count 45) stored, then
-// attempt 2 with no run_started_at, 45 of its 46 jobs placed and completed: the suite reads as
-// running, never whole against 45; attempt 2's completion (count 46) stored after: short until the
-// 46th run. Mutant: a null start counted as current (whole with a run missing; fails).
-func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
+// An attempt with no run_started_at (V7-5 (b)): attempt 1's completion (count 45) stored, then attempt
+// 2 without a start, 45 of its 46 jobs placed and completed: the suite reads as running, never whole
+// against 45; the end of attempt 2 and its completion (count 46) stored after: short until the 46th
+// run. Mutant: a null start counted as current (whole with a run missing; fails).
+func TestASuiteRunsUntilAnAttemptWithoutAStartEnds(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	var seq sequence
@@ -399,7 +412,8 @@ func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 	if _, touched := head.Touched("job 806000"); !touched {
 		t.Error("a running suite leaves its names untouched")
 	}
-	applyEach(t, pool, newTestSuite(8060, sha, 46, stamp(400)).delivery(t, seq.take()))
+	two.updated, two.status, two.conclusion = stamp(400), "completed", "success"
+	applyEach(t, pool, two.delivery(t, seq.take()), newTestSuite(8060, sha, 46, stamp(400)).delivery(t, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if suite := mustSuite(t, head, 8060); !suite.Current || !suite.Short {
 		t.Fatalf("attempt 2's completion with 45 of 46 = current %t, short %t; want current and short", suite.Current, suite.Short)
@@ -413,7 +427,8 @@ func TestANullRunStartIsOrderedByTheLane(t *testing.T) {
 // An ordinary reorder within one second is not a current completion (red team round 6): attempt 2's
 // workflow_run (run_started_at S) is delivered before attempt 1's check_suite completed (updated_at
 // S), so completed_attempt is 2, but attempt 2's runs, placed, start at S+1: the completion is not
-// current and the suite reads as running; attempt 2's completion (updated_at S+40) then is current.
+// current and the suite reads as running; attempt 2's end and its completion (both updated_at S+40)
+// then make it current.
 // Mutant: lane order alone (counted against attempt 1's count; fails).
 func TestAnOrdinaryReorderInOneSecondIsNotACurrentCompletion(t *testing.T) {
 	t.Parallel()
@@ -422,7 +437,7 @@ func TestAnOrdinaryReorderInOneSecondIsNotACurrentCompletion(t *testing.T) {
 	sha := strings.Repeat("8", 40)
 	s := stamp(100)
 	two := newTestAttempt(9070, 2, 8070, sha, s)
-	two.status, two.conclusion = "in_progress", nil
+	two.status, two.conclusion, two.updated = "in_progress", nil, s
 	applyEach(t, pool, newTestAttempt(9070, 1, 8070, sha, stamp(10)).delivery(t, seq.take()), two.delivery(t, seq.take()),
 		newTestSuite(8070, sha, 3, s).delivery(t, seq.take()))
 	placedRuns(t, pool, &seq, 8070, 9070, 807000, 3, 2, sha, s.Add(time.Second), s.Add(30*time.Second))
@@ -430,7 +445,8 @@ func TestAnOrdinaryReorderInOneSecondIsNotACurrentCompletion(t *testing.T) {
 	if suite := mustSuite(t, head, 8070); suite.CompletedAttempt != 2 || suite.Current {
 		t.Fatalf("attempt 1's completion stored after attempt 2 = completed attempt %d, current %t; want 2 and not current", suite.CompletedAttempt, suite.Current)
 	}
-	applyEach(t, pool, newTestSuite(8070, sha, 3, s.Add(40*time.Second)).delivery(t, seq.take()))
+	two.updated, two.status, two.conclusion = s.Add(40*time.Second), "completed", "success"
+	applyEach(t, pool, two.delivery(t, seq.take()), newTestSuite(8070, sha, 3, two.updated).delivery(t, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if suite := mustSuite(t, head, 8070); !suite.Current || !head.Whole() {
 		t.Errorf("attempt 2's completion = current %t, gaps %s; want current and whole", suite.Current, gapText(head))

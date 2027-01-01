@@ -47,11 +47,11 @@ type rulesListenerEvent struct {
 	ciStream string
 }
 
-func startRulesListenerFromEvent(t *testing.T, natsURL, binary, machineID string) *rulesListenerEvent {
-	return startRulesListenerOnEvent(t, natsURL, binary, machineID, cievidence.CopiesStream)
+func startRulesListenerFromEvent(t *testing.T, natsURL, binary, machineID string, env ...string) *rulesListenerEvent {
+	return startRulesListenerOnEvent(t, natsURL, binary, machineID, cievidence.CopiesStream, env...)
 }
 
-func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream string) *rulesListenerEvent {
+func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream string, env ...string) *rulesListenerEvent {
 	t.Helper()
 	if binary == "" {
 		binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-listener", Dir: "../listener"})
@@ -75,6 +75,7 @@ func startRulesListenerOnEvent(t *testing.T, natsURL, binary, machineID, stream 
 		"ENVOY_GITHUB_CI_COPIES=on", "ENVOY_MERGE_WINDOW_APP_ID=" + rulesDispatchAppID,
 		"ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL=true",
 	}
+	cmd.Env = append(cmd.Env, env...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &rulesListenerEvent{process: cmdtest.Start(t, "the listener "+machineID, cmd), port: held.Port, ci: ci, ciStream: stream}
 	t.Cleanup(func() {

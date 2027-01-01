@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -57,6 +58,37 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *envoybustest.Client, da
 	}
 }
 
+func (c *ciRepairCensus) lookAtASilentCommit(t *testing.T, natsClient *envoybustest.Client, database *store.Store, app *auth.AppConfig, apiBase string,
+	counted *githubrate.Counter, runsEnded bool) {
+	sha, number, at := strings.Repeat("d", 40), 7, time.Now().Add(-time.Hour)
+	if runsEnded {
+		sha, number = strings.Repeat("c", 40), 8
+		if _, err := database.Pool.Exec(t.Context(), `insert into ci_silent_commits (repo, head_sha, message_at, counts_from, held, generation, judged_through,
+			first_asked_at, asked_at, ended_at) values ($1, $2, $3, $3, true, 1, $3, $3, $3, $3)`, ciRepairCensusRepo, sha, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, statement := range []string{
+		`insert into pull_request_heads (repo, number, head_sha, state, event_at) values ($1, ` + strconv.Itoa(number) + `, $2, 'open', $3)`,
+		`insert into ci_check_runs (check_run_id, repository_id, repo, head_sha, name, app_id, app_slug, check_suite_id, status, conclusion, html_url, started_at,
+			first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+			values (` + strconv.Itoa(9700+number) + `, 1, $1, $2, 'test', 15368, 'github-actions', ` + strconv.Itoa(9600+number) + `, 'in_progress', '', 'https://github.com/acme/repaired/runs/9701', $3, $3, $3, $3, $3, 1, 1, 'silent')`,
+		`insert into ci_head_evidence (repo, head_sha, generation, moved_at) values ($1, $2, 1, $3)`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement, ciRepairCensusRepo, sha, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update ci_event_positions set last_commit_at = now(), fetched_published_at = now() where durable = $1`, envoybustest.DispatchCIDurable); err != nil {
+		t.Fatal(err)
+	}
+	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil, cievents.DefaultWaits, metrics.New())
+	if err != nil || step == nil {
+		t.Fatalf("build the CI repair step: %v, %v", step, err)
+	}
+	step.Run(t.Context(), time.Now().Add(time.Minute))
+}
+
 func seedCIRepairReceipts(t *testing.T, client *envoybustest.Client, pool *store.Pool, sha string) {
 	t.Helper()
 	for range 5 {
@@ -91,6 +123,7 @@ func seedCIRepairReceipts(t *testing.T, client *envoybustest.Client, pool *store
 		values ($1,1,5,$2,$3,$3,'ready')`, stream.Epoch, int64(stream.LastSeq), stream.Now); err != nil {
 		t.Fatal(err)
 	}
+	dueForAnyKind := stream.Now.Add(-30 * time.Minute)
 	for i, x := range []struct {
 		kind    string
 		id      int64
@@ -106,7 +139,7 @@ func seedCIRepairReceipts(t *testing.T, client *envoybustest.Client, pool *store
 		if _, err := pool.Exec(t.Context(), `insert into ci_receipt_debts
 			(repo,repository_id,head_sha,kind,object_id,context,attempt,delivery_guid,stream_epoch,raw_seq,received_at,raw_stream)
 			values ($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, ciRepairCensusRepo, sha, x.kind, x.id,
-			x.name, x.attempt, fmt.Sprintf("repair-census-debt-%d", i), stream.Epoch, i+1, stream.Now, cievidence.CopiesStream); err != nil {
+			x.name, x.attempt, fmt.Sprintf("repair-census-debt-%d", i), stream.Epoch, i+1, dueForAnyKind, cievidence.CopiesStream); err != nil {
 			t.Fatal(err)
 		}
 	}

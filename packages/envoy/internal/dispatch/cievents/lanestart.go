@@ -97,9 +97,13 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	if err != nil {
 		return Applied{}, fmt.Errorf("%w: %w", ErrPoison, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values ($1, $2, $3, $4, clock_timestamp(), $5, $6, $7, $8)`,
-		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
+	var published *time.Time
+	if !msg.PublishedAt.IsZero() {
+		published = &msg.PublishedAt
+	}
+	if _, err := tx.Exec(ctx, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		values ($1, $2, $3, $4, clock_timestamp(), $5, $6, $7, $8, $9)`,
+		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical, published); err != nil {
 		return Applied{}, err
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, ServingChannel); err != nil {
@@ -208,6 +212,8 @@ func madeAfter(source *time.Time, cutoff time.Time) bool {
 //     the answer back to come again later (RetryLater), before any write; one that was parked
 //     (undecodable, no handler, poison) was never applied, so the answer covers nothing.
 //
+// The cover also proves the head after each gap that ended before the read began.
+//
 // The cover is of the activation the answer names alone: a read that began before a later
 // activation covers none of it, on the same epoch too.
 func LaneStartCoverHandler() Handler {
@@ -254,6 +260,12 @@ func applyLaneStartCover(ctx context.Context, tx pgx.Tx, msg Message) (Applied, 
 		return applied, err
 	}
 	applied.Changed = tag.RowsAffected() > 0
+	if _, err := tx.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation, proved_at)
+		select k.repo, $2, 0, $3::timestamptz from (select lower($1::text) as repo) q cross join lateral `+namesOfRepository+` k(repo)
+		where k.repo is not null order by k.repo
+		on conflict (repo, head_sha) do update set proved_at = greatest(ci_head_evidence.proved_at, excluded.proved_at)`, r.Repo, r.HeadSHA, r.ReadAt); err != nil {
+		return applied, fmt.Errorf("prove the covered commit after a gap: %w", err)
+	}
 	return applied, nil
 }
 

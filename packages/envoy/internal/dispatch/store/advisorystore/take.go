@@ -542,6 +542,12 @@ func LockCILaneControls() Take {
 	return take(&CILaneControls, Exclusive, Transaction, "")
 }
 
+// TryCILaneControls tries the lock of the CI lane's controls for its transaction, as the start of
+// event serving does, which refuses while another holds it.
+func TryCILaneControls() Take {
+	return take(&CILaneControls, Tried, Transaction, "")
+}
+
 // LockCILoss takes the lock of one receipt debt, receipt being its copy stream, its stream epoch
 // and the receipted object's key, joined by colons.
 func LockCILoss(receipt string) Take {
@@ -560,6 +566,12 @@ func LockCILosses(receipts []string) Take {
 // batch.
 func TryCILosses(receipts []string) Take {
 	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
+// LockCIRepairPasses takes the lock of the count of the CI repair's requests, as a pass and the loop
+// for re-runs do before they count, in the transaction that records them.
+func LockCIRepairPasses() Take {
+	return take(&CIRepairPasses, Exclusive, Transaction, "")
 }
 
 // LockMergeWindowBase takes the lock of repo's merge-window base.

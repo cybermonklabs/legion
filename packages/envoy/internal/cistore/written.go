@@ -32,9 +32,10 @@ type writtenRecord struct {
 //
 // The state is the one decoding the bytes gives: the store encodes every field of State but the
 // ones a reader sets (ExpiresAt, LastExpiresAt, MultiKey, HeadRecords), which it clears, and
-// applies decodeWire's one rule on the decoded state (settledCount). encoding/json replaces each
-// invalid UTF-8 byte of a string with U+FFFD, so bytes that hold U+FFFD may decode to a state with
-// strings other than the ones encoded, and such a record is not kept.
+// applies decodeWire's rules on the decoded state (settledCount, and restoreRuns as
+// readBackRunMarks gives it). encoding/json replaces each invalid UTF-8 byte of a string with
+// U+FFFD, so bytes that hold U+FFFD may decode to a state with strings other than the ones encoded,
+// and such a record is not kept, nor is one whose marks of its runs a decode may change.
 type writtenRecords struct {
 	mu   sync.Mutex
 	keys map[string]*writtenRecord
@@ -50,7 +51,7 @@ var utf8Replacement = []byte(string(utf8.RuneError))
 
 // wrote keeps the record a write of key put at revision.
 func (w *writtenRecords) wrote(key string, revision uint64, buf []byte, st State, verdictApp string) {
-	if bytes.Contains(buf, utf8Replacement) {
+	if bytes.Contains(buf, utf8Replacement) || !st.readBackRunMarks() {
 		w.forget(key)
 		return
 	}

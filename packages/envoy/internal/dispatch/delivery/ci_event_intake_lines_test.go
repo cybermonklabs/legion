@@ -220,15 +220,6 @@ func ciLinesRegistry(answer func(context.Context, pgx.Tx, cievents.Message) erro
 
 const ciOutsideKind = "deployment"
 
-func (r *ciRig) publishRaw(subject, msgID string, data []byte) uint64 {
-	r.t.Helper()
-	ack, err := r.js.PublishMsg(&natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{natsgo.MsgIdHdr: []string{msgID}}})
-	if err != nil {
-		r.t.Fatalf("publish %s: %v", subject, err)
-	}
-	return ack.Sequence
-}
-
 func (r *ciRig) publishBatch(name string, n int) []uint64 {
 	r.t.Helper()
 	seqs := make([]uint64, n)

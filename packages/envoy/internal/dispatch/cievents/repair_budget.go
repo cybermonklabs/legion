@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,8 +51,8 @@ func repairRoom(m repairMoment) int {
 type needMoment struct {
 	sent, passesBegun int
 	needs, queries    int
-	silent            bool
-	silentNeeds       int
+	question          bool
+	questions         int
 	graphQL, lostOwed bool
 	published, most   int
 }
@@ -67,8 +68,8 @@ func needRoom(m needMoment) int {
 	if m.graphQL {
 		room = min(room, NeedGraphQLReadsPerPass-m.queries)
 	}
-	if m.silent {
-		room = min(room, SilentRunReadsPerPass-m.silentNeeds)
+	if m.question {
+		room = min(room, QuestionsPerPass-m.questions)
 	}
 	return max(room, 0)
 }
@@ -209,12 +210,13 @@ type limitTurns struct {
 }
 
 type readMoment struct {
-	turns     limitTurns
-	takes     [3][2]int
-	silent    [2]int
-	room      [2]int
-	needs     needMoment
-	openOfSix int
+	turns         limitTurns
+	takes         [3][2]int
+	question      int
+	questionFirst bool
+	room          [2]int
+	needs         needMoment
+	openOfSix     int
 }
 
 func fitsIn(requests, room int) bool {
@@ -230,35 +232,33 @@ func (m readMoment) lostOwed() bool {
 	return false
 }
 
-func (m readMoment) needRoom(limit repairLimit, silent bool) int {
+func (m readMoment) needRoom(limit repairLimit, question bool) int {
 	needs := m.needs
-	needs.graphQL, needs.silent, needs.lostOwed = limit == onGraphQL, silent, m.lostOwed()
+	needs.graphQL, needs.question, needs.lostOwed = limit == onGraphQL, question, m.lostOwed()
 	return min(m.room[limit], needRoom(needs))
 }
 
-func (m readMoment) needsThatFit() (fit [2]bool, silent bool) {
+func (m readMoment) needsThatFit() (fit [2]bool, question bool) {
 	for limit, requests := range m.takes[forNeed] {
 		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), false))
 	}
-	if fit != [2]bool{} {
-		return fit, false
+	if !fit[onGraphQL] || m.questionFirst {
+		question = fitsIn(m.question, m.needRoom(onGraphQL, true))
+		fit[onGraphQL] = fit[onGraphQL] || question
 	}
-	for limit, requests := range m.silent {
-		fit[limit] = fitsIn(requests, m.needRoom(repairLimit(limit), true))
-	}
-	return fit, true
+	return fit, question
 }
 
 type chosenRead struct {
-	turn   repairTurn
-	limit  repairLimit
-	silent bool
-	step   turnStep
+	turn     repairTurn
+	limit    repairLimit
+	question bool
+	step     turnStep
 }
 
 func nextRead(m readMoment) (read chosenRead, ok bool) {
 	var offers [2]turnOffer
-	needs, silent := m.needsThatFit()
+	needs, question := m.needsThatFit()
 	for limit, room := range m.room {
 		offers[limit] = turnOffer{openHead: fitsIn(m.takes[forOpenHead][limit], room), oldest: fitsIn(m.takes[forOldest][limit], room),
 			need: needs[limit]}
@@ -268,7 +268,7 @@ func nextRead(m readMoment) (read chosenRead, ok bool) {
 		read.limit = onREST
 	}
 	read.turn, read.step, ok = m.turns.on[read.limit].choose(offers[read.limit], m.openOfSix)
-	read.silent = silent && read.turn == forNeed
+	read.question = question && read.turn == forNeed && read.limit == onGraphQL
 	return read, ok
 }
 
@@ -294,7 +294,7 @@ type gitHubLimits struct {
 }
 
 func limitOf(kind string) string {
-	if kind == contracts.GithubStatusKind {
+	if kind == contracts.GithubStatusKind || kind == commitSuites {
 		return githubrate.GraphQL
 	}
 	return githubrate.Core
@@ -343,6 +343,7 @@ func (h *staleHolds) admitted(limit installationLimit) {
 }
 
 type installationReads struct {
+	uninstalled   []string
 	account       string
 	installation  int64
 	window        githubrate.Window
@@ -362,7 +363,7 @@ type installationReads struct {
 	unnamed       passPlaces
 	drawn         [2]int
 	needs         bool
-	silent        bool
+	question      bool
 	lostOwed      bool
 	counts        *passCounts
 	last          time.Time
@@ -446,7 +447,7 @@ func (r *installationReads) taken() needMoment {
 	r.pass.mu.Lock()
 	defer r.pass.mu.Unlock()
 	places := r.placesTaken()
-	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, silentNeeds: places.silent}
+	taken := needMoment{sent: places.requests, needs: places.needs, queries: places.queries, questions: places.questions}
 	if r.counts != nil {
 		taken.published, taken.most = int(r.counts.needBytes.Load()), r.mostNeedBytes
 	}
@@ -627,8 +628,9 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 	}
 	place := passPlaces{requests: 1}
 	if r.needs {
-		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries, silent: r.silent,
-			silentNeeds: before.silent, lostOwed: r.lostOwed, graphQL: limit.resource == githubrate.GraphQL}
+		need := needMoment{sent: moment.sent, passesBegun: moment.passesBegun, needs: before.needs, queries: before.queries,
+			question: r.question && limit.resource == githubrate.GraphQL, questions: before.questions, lostOwed: r.lostOwed,
+			graphQL: limit.resource == githubrate.GraphQL}
 		if needRoom(need) == 0 {
 			return nil, res, errPassSpent
 		}
@@ -636,8 +638,8 @@ func (r *installationReads) takePlace(now time.Time, limit installationLimit, gu
 		if need.graphQL {
 			place.queries = 1
 		}
-		if need.silent {
-			place.silent = 1
+		if need.question {
+			place.questions = 1
 		}
 	}
 	if guarded {
@@ -705,6 +707,15 @@ func (r *installationReads) giveBack(before passPlaces, ofNoInstallation bool) {
 	r.unnamed, r.pass.unnamed = r.unnamed.less(back), r.pass.unnamed.less(back)
 }
 
+func (r *installationReads) keepToItself(before passPlaces) {
+	r.pass.mu.Lock()
+	defer r.pass.mu.Unlock()
+	if r.counts == nil {
+		taken := r.own.less(before)
+		r.unnamed, r.pass.unnamed = r.unnamed.less(taken), r.pass.unnamed.less(taken)
+	}
+}
+
 func (r *installationReads) guards(attempt githubapp.RequestAttempt) bool {
 	return attempt.Installation != 0 && r.admit != nil &&
 		(attempt.Resource == githubrate.Core || attempt.Resource == githubrate.GraphQL)
@@ -767,8 +778,9 @@ type repairPass struct {
 	counts   map[int64]*passCounts
 	turns    map[int64]*installationTurns
 	due      []owed
+	silent   *silentWork
 
-	lostStop, needsStop streamStop
+	lostStop, needsStop, outboxStop streamStop
 
 	beginOnce   sync.Once
 	passesBegun int
@@ -784,9 +796,9 @@ type passQuota struct {
 
 func newRepairPass(start time.Time, interval time.Duration) *repairPass {
 	return &repairPass{start: start, interval: interval, reads: map[string]*installationReads{}, quotas: map[int64]*passQuota{},
-		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{},
+		counts: map[int64]*passCounts{}, turns: map[int64]*installationTurns{}, silent: &silentWork{},
 		lostStop:  streamStop{reads: "lost", percent: CIRepairStreamCeiling},
-		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}}
+		needsStop: streamStop{reads: "owed", percent: CIRepairNeedsStreamCeiling}, outboxStop: streamStop{reads: "lost_stored"}}
 }
 
 func (p *repairPass) quota(id int64, read func() (quotaReading, error)) (quotaReading, error) {
@@ -969,9 +981,12 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 			return 0, 0, true
 		case errors.Is(err, githubapp.ErrNoInstallation), errors.Is(err, githubapp.ErrInstallationSuspended):
 			r.repos[repo] = repoUnreadable
+			r.uninstalled = append(r.uninstalled, repo)
 			s.log().Warn(r.unread("dispatch ci loss recovery: receipts of a repository remain unread"), "account", r.account,
 				"repo", repo, "error", err)
-			if !r.listsFailed {
+			if r.listsFailed {
+				r.keepToItself(before)
+			} else {
 				r.giveBack(before, true)
 			}
 			if r.needs && !r.coverageAsked {
@@ -1001,7 +1016,7 @@ func (s *RepairStep) installationNamed(p *repairPass, r *installationReads, repo
 }
 
 func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed bool) {
-	covered, err := s.coveredRepositories(p, r)
+	uncovered, err := s.uncoveredRepositories(p, r)
 	if err != nil {
 		if !r.deferred(err) {
 			s.log().Warn("dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for",
@@ -1009,15 +1024,8 @@ func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed
 		}
 		return false
 	}
-	var uncovered []string
-	for _, n := range p.due {
-		owner, name, _ := strings.Cut(n.object.Repo, "/")
-		_, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
-		if !strings.EqualFold(owner, r.account) || known || r.repos[n.object.Repo] != 0 || covered[strings.ToLower(n.object.Repo)] {
-			continue
-		}
-		r.repos[n.object.Repo] = repoUnreadable
-		uncovered = append(uncovered, n.object.Repo)
+	for _, repo := range uncovered {
+		r.repos[repo] = repoUnreadable
 	}
 	if len(uncovered) != 0 {
 		s.log().Warn("dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread",
@@ -1026,12 +1034,44 @@ func (s *RepairStep) leaveUncovered(p *repairPass, r *installationReads) (listed
 	return true
 }
 
-func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (map[string]bool, error) {
+const repositoriesNotCovered = `select repo from unnest($1::text[]) as missing(repo)
+	where (coalesce(ci_evidence_repository_id(repo), (
+		select repository_id from ci_commit_statuses s where lower(s.repo) = lower(missing.repo) and repository_id <> 0
+		order by lower(s.repo), head_sha limit 1)) = any($2::bigint[])) is not true`
+
+func (s *RepairStep) uncoveredRepositories(p *repairPass, r *installationReads) ([]string, error) {
+	covered, err := s.coveredRepositories(p, r)
+	if err != nil {
+		return nil, err
+	}
+	names, ids := map[string]bool{}, make([]int64, len(covered))
+	for i, repository := range covered {
+		names[strings.ToLower(repository.FullName)], ids[i] = true, repository.ID
+	}
+	var missing []string
+	for _, n := range p.due {
+		repo := n.object.Repo
+		owner, name, _ := strings.Cut(repo, "/")
+		_, known := s.Publisher.GitHub.KnownRepositoryInstallation(owner, name)
+		if strings.EqualFold(owner, r.account) && !known && r.repos[repo] == 0 && !names[strings.ToLower(repo)] && !slices.Contains(missing, repo) {
+			missing = append(missing, repo)
+		}
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	uncovered, err := collect(r.ctx, s.Pool, repositoriesNotCovered, func(repo *string) []any { return []any{repo} }, missing, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored ids of %d repositories: %w", len(missing), err)
+	}
+	return uncovered, nil
+}
+
+func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (covered []githubapp.InstallationRepository, err error) {
 	installations, err := s.Publisher.GitHub.ListInstallations(r.ctx)
 	if err != nil {
 		return nil, err
 	}
-	covered := map[string]bool{}
 	for _, installation := range installations {
 		if !installation.Live() || !strings.EqualFold(installation.AccountLogin, r.account) {
 			continue
@@ -1039,13 +1079,11 @@ func (s *RepairStep) coveredRepositories(p *repairPass, r *installationReads) (m
 		if r.installation == 0 {
 			s.settle(p, r, installation.ID)
 		}
-		repositories, err := s.Publisher.GitHub.ListInstallationRepositoriesByID(r.ctx, installation.ID)
+		repositories, err := s.Publisher.GitHub.InstallationRepositories(r.ctx, installation.ID)
 		if err != nil {
 			return nil, err
 		}
-		for _, repository := range repositories {
-			covered[strings.ToLower(repository)] = true
-		}
+		covered = append(covered, repositories...)
 	}
 	return covered, nil
 }
@@ -1097,21 +1135,21 @@ type owedReport struct {
 	until    time.Time
 }
 
-const unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_checked
+var unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_checked
 	and not exists (select 1 from ci_event_parked x where x.delivery = u.delivery_guid and x.kind = u.kind and x.reason in ('no_handler', 'lock_conflict'))
 	and not exists (select 1 from ci_receipt_debts prior
 		where prior.stream_epoch = u.stream_epoch and prior.raw_stream = u.raw_stream and prior.repo = u.repo and prior.kind = u.kind
 			and (u.kind <> 'status' or prior.head_sha = u.head_sha) and prior.object_id = u.object_id
-			and prior.context = u.context and prior.attempt = u.attempt
+			and prior.context = u.context and prior.attempt = u.attempt and ` + claimCovers("prior", "u") + `
 			and prior.claimed_through > 0 and prior.claimed_through >= u.raw_seq)`
 
-const owedObjects = `select o.account, min(o.repo), count(*) from (
+var owedObjects = `select o.account, min(o.repo), count(*) from (
 		select distinct split_part(u.repo, '/', 1) as account, u.repo, u.kind, u.object_id, u.context, u.attempt,
 			case when u.kind = 'status' then u.head_sha else '' end as head
-		from ci_loss_recovery l join ci_receipt_uncovered u
-			on u.stream_epoch = l.stream_epoch and u.raw_seq between l.first_seq and l.last_seq
+		from ci_loss_recovery l join ci_receipt_debts u
+			on u.stream_epoch = l.stream_epoch and ` + inLossRange("u", "l") + `
 		where l.phase in ('waiting', 'ready') and u.raw_stream = $1
-			and ` + unclaimedReceipt + `
+			and ` + unclaimedReceipt + ` and ` + uncoveredReceipt + `
 	) o group by o.account order by o.account`
 
 func (s *RepairStep) reportOwed(stop context.Context, p *repairPass) {

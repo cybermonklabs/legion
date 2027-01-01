@@ -227,6 +227,11 @@ func (s *installationScan) readREST(object int32, at time.Duration) {
 			s.goesAlone[shows] = int32(s.pass.index) + 1
 			continue
 		}
+		if request == listChecks && s.history.objects[shows].kind == workflowJob {
+			if s.named[shows] = int32(s.pass.index) + 1; !s.listAnswers(shows) {
+				continue
+			}
+		}
 		s.apply(shows, ended)
 		if request == listRuns {
 			process := processOf(s.pass.index)
@@ -253,7 +258,7 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 	if o.run >= 0 {
 		run = &h.runs[o.run]
 		beside.startedAgain = run.startedAgain
-		beside.attemptUnproved = o.kind == workflowJob && (run.unlisted || !s.mayComeFromTheHead(object))
+		beside.attemptUnproved = o.kind == workflowJob && (run.unlisted && s.names(object) || !s.mayComeFromTheHead(object))
 	}
 	switch {
 	case o.kind == workflowRun && !run.startedAgain:
@@ -277,7 +282,7 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 			}
 			of := &h.runs[c.run]
 			switch {
-			case !s.mayComeFromTheHead(object) || of.object >= 0 && s.state[of.object] == claimed:
+			case s.names(object) && !s.listAnswers(object):
 				return true
 			case of.object >= 0 && s.state[of.object] == owedNow && (unread < 0 || of.object < unread):
 				unread = of.object
@@ -294,14 +299,24 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 
 func (s *installationScan) mayComeFromTheHead(job int32) bool {
 	of := s.history.objects[job].run
-	run, first := &s.history.runs[of], s.first[of]
-	if run.startedAgain || run.object >= 0 && s.state[run.object] != answered {
-		return !run.startedAgain
+	run, first := &s.history.runs[of], firstAttempt{}
+	if !run.startedAgain {
+		first = s.first[of]
+		if at, listed := s.listed[processOf(s.pass.index)][of]; listed {
+			first = first.listed(modelStart.Add(at), DefaultWaits.G)
+		}
 	}
-	if at, listed := s.listed[processOf(s.pass.index)][of]; listed {
-		first = first.listed(modelStart.Add(at), DefaultWaits.G)
-	}
-	return first.has(s.history.jobSince(job))
+	unread := !run.startedAgain && run.object >= 0 && s.state[run.object] != answered
+	return mayComeFromTheHead(s.names(job), unread, first, s.history.jobSince(job))
+}
+
+func (s *installationScan) names(job int32) bool {
+	return !s.history.runs[s.history.objects[job].run].unnamed || s.named[job] == int32(s.pass.index)+1
+}
+
+func (s *installationScan) listAnswers(job int32) bool {
+	run := s.history.runs[s.history.objects[job].run].object
+	return s.mayComeFromTheHead(job) && (run < 0 || s.state[run] != claimed)
 }
 
 func (s *installationScan) readsAlone(object int32) bool {

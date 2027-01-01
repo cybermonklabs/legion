@@ -89,6 +89,7 @@ var (
 	ErrNoStreamID                = bus.ErrNoStreamID
 	ErrNotAcknowledged           = bus.ErrNotAcknowledged
 	ErrNotCaptured               = bus.ErrNotCaptured
+	ErrNotFromLeader             = bus.ErrNotFromLeader
 	ErrPublishDenied             = bus.ErrPublishDenied
 	ErrPublishUnconfirmed        = bus.ErrPublishUnconfirmed
 	ErrReconnecting              = bus.ErrReconnecting

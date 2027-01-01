@@ -89,6 +89,7 @@ type accountScan struct {
 	known        map[lossHead]*knownHead
 	runs         map[runsWindow][]owedRun
 	due          []owed
+	questions    questionQueue
 	statusesWait bool
 	moved        bool
 	failed       []lanerepair.Object
@@ -140,8 +141,9 @@ func (sc *accountScan) ended(j *readJob) {
 
 type readOffers struct {
 	readMoment
-	lost           [2][2]*readJob
-	due, silentDue [2]int
+	lost  [2][2]*readJob
+	due   [2]int
+	asked *askedCommit
 }
 
 func (s *RepairStep) offersOf(ctx context.Context, sc *accountScan) readOffers {
@@ -184,19 +186,18 @@ func (s *RepairStep) offerLost(ctx context.Context, sc *accountScan, o *readOffe
 func (o *readOffers) offerNeeds(sc *accountScan) {
 	for limit := range o.room {
 		of := repairLimit(limit)
-		room, roomForSilent := o.needRoom(of, false), o.needRoom(of, true)
+		room := o.needRoom(of, false)
 		for i, n := range sc.due {
 			if limitOf(n.object.Kind) != of.resource() || sc.reads.repos[n.object.Repo] == repoUnreadable {
 				continue
 			}
-			if n.need == silentRun {
-				if o.silent[limit] == 0 && n.requests <= roomForSilent {
-					o.silentDue[limit], o.silent[limit] = i, n.requests
-				}
-			} else if o.takes[forNeed][limit] == 0 && n.requests <= room {
+			if o.takes[forNeed][limit] == 0 && n.requests <= room {
 				o.due[limit], o.takes[forNeed][limit] = i, n.requests
 			}
 		}
+	}
+	if lead, ok := sc.questions.lead(sc.reads); ok {
+		o.asked, o.question, o.questionFirst = lead, 1, lead.class == approvedHead
 	}
 }
 
@@ -219,16 +220,15 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 		if !ok {
 			break
 		}
-		r.needs, r.silent, r.lostOwed = next.turn == forNeed, next.silent, offers.lostOwed()
+		r.needs, r.question, r.lostOwed = next.turn == forNeed, next.question, offers.lostOwed()
 		var job *readJob
 		var object lanerepair.Object
-		need := offers.due[next.limit]
-		if next.silent {
-			need = offers.silentDue[next.limit]
-		}
-		if r.needs {
+		switch need := offers.due[next.limit]; {
+		case r.question:
+			object = offers.asked.object()
+		case r.needs:
 			object = sc.due[need].object
-		} else {
+		default:
 			job = offers.lost[next.turn][next.limit]
 			object = job.debt.object
 		}
@@ -238,8 +238,10 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 		}
 		before := r.drawnOn(next.limit)
 		switch {
+		case r.question:
+			s.askGroup(ctx, p, sc)
 		case r.needs:
-			if s.readDue(sc, need) {
+			if s.readDue(sc, offers.due[next.limit]) {
 				read++
 			}
 		case next.limit == onGraphQL:
@@ -251,6 +253,15 @@ func (s *RepairStep) readInTurns(ctx context.Context, p *repairPass, sc *account
 			}
 		}
 		turns.took(next, r.drawnOn(next.limit)-before)
+	}
+	var unasked []HeadRef
+	for ref := range p.silent.compared {
+		if slices.Contains(r.uninstalled, ref.Repo) {
+			unasked = append(unasked, ref)
+		}
+	}
+	if err := s.endComparisons(ctx, unasked); err != nil {
+		sc.err = errors.Join(sc.err, err)
 	}
 	if owing != 0 {
 		s.log().Info("dispatch ci repair: owed objects", "account", r.account, "installation", r.installation, "due", owing,

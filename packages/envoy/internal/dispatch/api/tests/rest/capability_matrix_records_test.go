@@ -501,7 +501,7 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 			ci.Attach(twin.Database.Pool)
 			ci.W().Head(cieventstest.Run{Repo: matrixCIRepo, SHA: apitest.HeadCommit, Name: apitest.CiCheckRun, ID: 31, SuiteID: 301,
 				Conclusion: "failure", StartedAt: apitest.CiTime(t, apitest.CiRunStartedAt), CompletedAt: apitest.CiTime(t, apitest.CiRunCompletedAt)})
-			if err := cievents.SetServing(t.Context(), twin.Database.Pool, 1, false); err != nil {
+			if err := cievents.SetServing(t.Context(), twin.Database.Pool, nil, 1, false); err != nil {
 				t.Fatalf("select listener CI serving: %v", err)
 			}
 		}
@@ -540,7 +540,7 @@ func TestCapabilityResultCIAbsenceByAnotherReader(t *testing.T) {
 			api.ServerDepsForTest(twin.Served).CIRecords = nil
 			ci := apitest.NewCIRecordRig(t)
 			ci.Attach(twin.Database.Pool)
-			if err := cievents.SetServing(t.Context(), twin.Database.Pool, 1, false); err != nil {
+			if err := cievents.SetServing(t.Context(), twin.Database.Pool, nil, 1, false); err != nil {
 				t.Fatalf("select listener CI serving without a bucket: %v", err)
 			}
 		}

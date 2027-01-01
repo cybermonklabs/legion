@@ -116,10 +116,14 @@ going-runs|tried|transaction|login=alice|advisory|2142091799|3004485781|1|Exclus
 session-moves|exclusive|transaction|session=fixture-session|advisory|4215476706|3245853277|1|ExclusiveLock
 # captured at 27881922 (internal/dispatch/cievents/lanestart.go:60)
 ci-lane-controls|exclusive|transaction||advisory|0|1748386486|1|ExclusiveLock
+# captured at 27881922 (source: internal/dispatch/cievents/lanestart.go:60, which waits for the key; standalone SQL capture on an isolated database)
+ci-lane-controls|tried|transaction||advisory|0|1748386486|1|ExclusiveLock
 # captured at 27881922 (internal/dispatch/cievents/repair_receipts.go:193)
 ci-loss|exclusive|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock
 # captured at 27881922 (source: internal/dispatch/cievents/repair_receipts.go:193, which waits for the key; standalone SQL capture on an isolated database)
 ci-loss|tried|transaction|receipt=1:fixture-receipt|advisory|896038643|1530843069|1|ExclusiveLock
+# captured at d4feba47f3 (standalone SQL capture on an isolated database)
+ci-repair-passes|exclusive|transaction||advisory|3952090915|1290258916|1|ExclusiveLock
 # captured at d53d2670 (internal/dispatch/delivery/window_facts.go:551)
 merge-window-base|exclusive|transaction|repo=example/acme|advisory|1962471318|3770894692|1|ExclusiveLock
 # captured at 5deaf867 (internal/dispatch/push/pushstore/subscriptions.go:25)

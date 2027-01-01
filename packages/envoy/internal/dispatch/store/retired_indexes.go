@@ -75,6 +75,14 @@ var retiredIndexes = []retiredIndex{{
 	replacementDefinition: "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) INCLUDE (project_key, issue_key, artifact_id) WHERE (dismissed_at IS NOT NULL)",
 	definition:            "CREATE INDEX %I ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL)",
 	build:                 "(login, dismissed_at desc, thread_id desc) where dismissed_at is not null",
+}, {
+	schema:                "public",
+	table:                 "ci_check_runs",
+	name:                  "ci_check_runs_head",
+	replacement:           "ci_check_runs_head_suite_created",
+	replacementDefinition: "CREATE INDEX %I ON public.ci_check_runs USING btree (lower(repo), head_sha, check_suite_created_at)",
+	definition:            "CREATE INDEX %I ON public.ci_check_runs USING btree (lower(repo), head_sha)",
+	build:                 "(lower(repo), head_sha)",
 }}
 
 type retiredPartitionIndex struct {

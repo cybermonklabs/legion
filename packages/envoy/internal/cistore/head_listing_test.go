@@ -134,7 +134,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
-			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), nil); err != nil {
+			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), HeadListing{}); err != nil {
 				t.Fatalf("recordOtherSpellings of %s beside the marker of %s: %v", other.key(), h.key(), err)
 			}
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {
@@ -207,8 +207,8 @@ func TestReadRequestsAnswersTheRequestsInTheOrderOfTheirWrites(t *testing.T) {
 	var asked []contracts.CIHead
 	for _, number := range []string{"83", "81", "82"} {
 		request := State{Owner: "example-org", Repo: "example-repo", Number: number, SHA: "7777777777777777777777777777777777777781"}.head()
-		if written, err := store.requestRead(t.Context(), request); err != nil || !written {
-			t.Fatalf("write the read request of #%s: %t (%v)", number, written, err)
+		if _, _, err := store.requestRead(t.Context(), request, 0); err != nil {
+			t.Fatalf("write the read request of #%s: %v", number, err)
 		}
 		asked = append(asked, request)
 	}
@@ -238,7 +238,7 @@ func TestAWatchThatEndsBeforeAKeyHidesNoRecordNoReadRequestAndNoMark(t *testing.
 		t.Fatalf("record %s: %v", h.key(), err)
 	}
 	asked := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head()
-	if _, err := store.requestRead(t.Context(), asked); err != nil {
+	if _, _, err := store.requestRead(t.Context(), asked, 0); err != nil {
 		t.Fatalf("write the read request: %v", err)
 	}
 	writer := dispatchWriter(t, conn)

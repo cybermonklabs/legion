@@ -123,31 +123,6 @@ func newReadWatch(t *testing.T) *ReadWatch {
 	return reads
 }
 
-func askRead(t *testing.T, s *Store, h head) contracts.CIReadRequest {
-	t.Helper()
-	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
-	if written, err := s.requestRead(t.Context(), ciHead); err != nil || !written {
-		t.Fatalf("write the read request of %s: %t, %v", h.key(), written, err)
-	}
-	entry, held := readRequestOf(t, s, h)
-	if !held {
-		t.Fatalf("the bucket holds no read request of %s after its write", h.key())
-	}
-	return contracts.CIReadRequest{Head: ciHead, Revision: entry.Revision(), Created: entry.Created()}
-}
-
-func sameReads(got, want []contracts.CIReadRequest) bool {
-	if len(got) != len(want) {
-		return false
-	}
-	for i := range got {
-		if got[i].Head != want[i].Head || got[i].Revision != want[i].Revision || !got[i].Created.Equal(want[i].Created) {
-			return false
-		}
-	}
-	return true
-}
-
 func TestALaterReadListingAnswersTheBucketWithoutOpeningAnotherWatch(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

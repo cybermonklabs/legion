@@ -4,7 +4,7 @@ title: CI repair
 
 Dispatch repairs its CI record by reading from GitHub each object that it knows to be missing or incomplete.
 It asks for lost commit statuses 20 to a query, and for the other lost objects of a commit with GitHub's lists.
-Two things name such an object: the record itself, where a later event proves the object owed, and a retained receipt, where the broker no longer retains the object's copy.
+Three things name such an object: the record itself, where a later event proves the object owed, a retained receipt, where the broker no longer retains the object's copy, and GitHub's answer about a commit whose CI messages stopped while something there is still open.
 Dispatch publishes GitHub's answer on the CI lane for the intake to apply.
 The published answer is short: it holds only the members of GitHub's object that the CI record or the listener reads, and a check run's title and summary with at most 2,000 characters together.
 It publishes only what is owed, also where a list shows more, and it reads nothing of a head whose record is whole.
@@ -18,9 +18,7 @@ Six things start a read:
   A run is not completed though its suite or its newest workflow run attempt is, or is missing or not completed though its workflow job is.
   A suite is missing or not completed though its workflow run is completed.
   A workflow run attempt is missing below a newer one, or for a completed suite.
-  At a head that has been quiet for 10 minutes, which can also be a merge group's or the default branch's, an object is still open.
-  No event proves that such an object should have ended, and most of them still run.
-  So they go after all other owed objects, at most 10 in a pass for each installation and at most one of each head.
+  Where nothing proves that an open object should have ended, the repair asks GitHub about its commit first ([Commits whose messages stopped](#commits-whose-messages-stopped)).
 
 - **An unresolved run**, whose deliveries disagree.
 
@@ -33,7 +31,7 @@ Six things start a read:
 - **A marker**, which the listener sends in place of an object that is too large for the hub.
   A commit status is read by its context at the commit.
 
-- **A recorded gap in the CI lane**, which holds each commit status from before it at the current head of an open pull request.
+- **A recorded gap in the CI lane that no covered loss range holds** ([below](#what-a-covered-range-proves)), which holds each commit status from before it at the current head of an open pull request.
   A newer status may have been lost in the gap, so the record counts the old one for nothing until something newer than the gap proves it.
   The repair reads each such status by its context, with the number `12` as its `need`; the recovery's own reads carry `11`.
   These reads wait while the gap can still grow and until the receipts of its range are matched.
@@ -58,11 +56,120 @@ So one lost copy starts one read, not two, and no head waits longer for that, be
 An answer such as a 404 settles no receipt: the objects then wait 10 minutes from the start of that read (`Waits.W`), and longer while the answer is still in `ci_repair_outbox` or the intake has not taken every answer of that time.
 A receipt that the recovery will never read holds nothing back.
 A pass decides all this before it publishes the stored answers.
-It reads the view with three statements: for the objects that are due, for the reads after a recorded gap, and for the objects that the repair gave up on.
-PostgreSQL ends each of them after 20 seconds (`cievents.CIRepairNeedsReadLimit`), and the pass goes on without that answer, so a slow view does not stop the publish of the stored answers or the reads of the lost objects.
 
 An owed object has no claim and its answer is not stored in `ci_repair_outbox`.
 Where the process stops between the read and the publish, or the intake has not applied the answer when the next pass starts, the next pass reads the object again.
+
+## How a pass finds the owed objects
+
+The whole view takes minutes once the record is full, so a pass reads it only for the commits that can owe something new.
+What makes an object owed changes a row of its commit, and each such change raises the commit's generation in the same transaction.
+Time alone only makes an owed object due.
+
+- The table `ci_repair_looks` holds, for each commit that a pass looked at, the generation, the repository's id and the rules that it read by, and whether it found anything owed.
+  The rules are a hash over the definitions of the view and of each function and view that it reaches, so a migration that changes one of them makes every look old.
+
+- A pass compares every commit in the repair's scope with its look.
+  It reads the view again for a commit that has none, for one that changed since, and for one that owed something.
+  It reads 500 commits with one statement.
+
+- The first 1,000 of them are commits that no pass looked at, those of open pull requests first.
+  Then come the commits that changed or owed something, the one looked at longest ago first, and then the others without a look.
+  No group starts later than 15 seconds after the first one, and what is left waits for the next pass.
+
+- Owed objects of two kinds are read for all commits at once: a workflow run attempt that its suite's end leaves open, which can stand at any commit, and a commit status that a gap in the lane holds, which no change of its commit shows.
+
+A look can be deleted at any time: the commit is then read once more.
+A pass deletes the looks that are 30 days old and whose commit left the scope.
+
+PostgreSQL ends each of these reads after 20 seconds (`cievents.CIRepairNeedsReadLimit`), and the pass goes on without that answer, so a slow view does not stop the publish of the stored answers or the reads of the lost objects.
+
+## Commits whose messages stopped
+
+A lost message can leave a run open in the CI record, or in the webhook listener's own, with nothing that proves it ended.
+Most open runs still run, so the repair asks before it reads.
+
+- **Which commits.**
+  A commit is silent when its newest CI message is 10 minutes old.
+  A pass judges each commit in the scope that fell silent since the pass before, and each one that the listener asks Dispatch to read again.
+  It keeps a row in `ci_silent_commits` for each, and goes on with those that the record or the listener holds open.
+  A commit whose lost message the loss recovery still owes, or that has another owed object that was not read yet, waits for that read first.
+
+- **The question.**
+  One GraphQL query asks for the check suites of up to 50 silent commits.
+  A pass sends at most 8 of them for an installation (`cievents.QuestionsPerPass`), after the other GraphQL reads of what the record proves owed, and they count in that limit.
+  A suite of an App other than GitHub Actions that is still queued counts only where the record holds an open run of it, because GitHub makes such a suite for each App at every push.
+  While GitHub says that something runs, the repair asks again after as long as the commit has been silent, at least 10 minutes and at most 6 hours, until 24 hours after the first question.
+  A query that fails is sent again as two halves, and a commit that fails alone counts as asked.
+
+- **The read of the whole commit.**
+  Where GitHub says that every suite has ended, the pass reads the commit's workflow runs, check suites and check runs from GitHub's lists and publishes all of them.
+  GitHub's list of the workflow runs decides: where it names a run that goes on, the read ends there and the commit goes back to the question.
+  The read takes 3 requests for most commits and at most 20.
+  Where the commit is still held afterwards, the repair reads it again 20 minutes after the first read and 40 minutes after the second, and then no more.
+
+So a commit whose last message was lost waits 10 to 15 minutes for the question and is read whole in the next pass after GitHub says that its runs ended.
+It waits longer where the repair has reached a limit of its own or of GitHub.
+A commit that is still held at the end gets the WARN line `dispatch ci repair: a silent commit is still held`, once.
+
+### After a gap that no receipt names
+
+A gap in the lane can lose a new check run or a whole re-run, and then nothing in the record says that an old result no longer counts.
+Where receipts do not name everything that the gap lost, the repair compares commits with GitHub after it, and until then none of them permits a merge.
+
+- It compares the current head of each open pull request that got a CI message before the gap ended.
+  It asks about their suites with the same questions, those of approved pull requests first.
+  One query of the eight stays for the other open heads while silent commits wait too.
+
+- The questions start 2 minutes after the gap's end, once the gap can no longer grow and no lost range waits for its receipts.
+
+- A commit is proved where the record knows each suite that GitHub names.
+  It knows a suite that has ended where it holds the same end or a newer one, and nothing of the suite open.
+  It knows a suite that goes on, or one that it holds open itself, only after the pass read all three lists of the commit and the intake applied the answers: the lost message can be the failed end of a run that the record still holds open.
+  That read must have begun 2 minutes or more after the gap's end.
+
+- Where the record does not know a suite, the pass reads the commit whole at once, also while a run goes on, and asks again.
+  So a commit whose CI runs costs one whole read of 3 to 5 requests, also where nothing was lost.
+  A full backfill that reads the commit after the gap proves it too.
+
+- The suites of Dispatch's own two Apps do not count: the App that Dispatch signs as, which writes the merge window's check, and the App of the reviewers' verdicts.
+  A queued suite counts only where its App has reported a check run in the repository before.
+  GitHub makes a queued suite for each App at every push, but it calls a suite queued also while some of its runs have ended.
+
+- With free places in its queries, a pass also asks about the other commits in the scope that had a message in the 24 hours before the gap's end.
+  None of these holds a merge.
+
+At a few thousand open pull requests the comparison takes 10 to 15 minutes, and at ten times as many up to 90.
+24 hours after a commit's first question the repair stops asking and writes the WARN line of a commit that is still held, with `held_after_gap`.
+The commit still permits no merge: a new push, or a full backfill, ends that.
+
+### How long the search takes
+
+The search for the silent commits takes longest in the first 24 hours after this release, and after a full backfill the judging needs some passes to catch up, the oldest commit first.
+Both end by themselves.
+
+## Re-runs of only the failed jobs
+
+When only the failed jobs of a workflow run again, GitHub gives the jobs that it keeps new ids and sends no message for them.
+So the record of the new attempt is short of these jobs although no message was lost, and the webhook listener holds the commit's CI event back and asks Dispatch to read the commit.
+
+A loop of its own answers these requests, because the next pass can start up to 5 minutes later.
+It runs in each Dispatch process with the role `worker`, and only while the lane serves.
+
+- It looks at a commit once the commit's newest CI message is 10 seconds old and the intake has applied what arrived before.
+  It then lists the runs of each suite there that is short of its newest attempt's runs, where that attempt is not the first.
+
+- Without a lost message, such a commit gets its event less than a minute after the last message of the re-run.
+
+- One process at a time sends these lists, under the lease `ci-held-reads`.
+  It keeps the lease until the intake has applied the answers, for at most 5 seconds.
+
+- A process asks for the runs of an attempt once.
+  Where the list fails, or a bound leaves no room for it, the next pass that finds it due reads the suite, 2 minutes after the event that proved it short at the earliest.
+
+The loop sends at most 40 requests in any 5 minutes (`cievents.HeldReadsPerFiveMinutes`) and 300 in any 65 (`cievents.HeldReadsPerPassWindow`), for all installations together.
+Before its first request it writes the most that its lists may send to `ci_repair_passes`, and sends nothing where that write fails.
+A list goes only while GitHub's limit and the stream of the answers have the room that a pass needs for an owed object ([How it reads](#how-it-reads), [How full the stream of the answers may get](#how-full-the-stream-of-the-answers-may-get)).
 
 ## How full the stream of the answers may get
 
@@ -95,6 +202,87 @@ Recovery waits for the receipt intake to catch up to the retained boundary.
 A retained copy or a gap in numbering alone does not authorize a read.
 A stream identity change or insufficient receipt coverage leaves the record unknown; older receipts cannot authorize recovery in a replacement stream.
 
+## What a covered range proves
+
+The webhook listener stores each delivery's receipt in `ENVOY_CI_RECEIPTS` before it stores the copy in `ENVOY_CI_COPIES`, and answers GitHub with success only once both are stored.
+A delivery it answered 5xx is asked again by Dispatch's [webhook redelivery sweep](/legion/dispatch/server/webhook-redelivery/), for the GitHub App's webhook only.
+No copy is stored without a receipt before it.
+Before the receipt, the listener reads the copy stream's last sequence and identity: the receipt names the next sequence, and a delivery whose stream answers another identity than the listener holds is answered 5xx with nothing stored.
+Each attempt at a delivery stores one receipt of its own before its copy, with no `Nats-Msg-Id`, so the receipt stream remembers no id for it and a receipt precedes its copy by no more than the length of one request.
+A receipt names a lower bound of its copy's sequence: the copy stream's last sequence as that attempt read it, plus one, so the copy takes that sequence or a later one when another copy lands first, and an attempt that finds the copy stored already names a sequence after it.
+Dispatch keeps the lowest sequence any receipt of the delivery names, whatever order the receipts are applied in, also while the repair has claimed a read of the delivery's object or answered it, so a claim given back without a read leaves the lowest bound; a lower bound cannot open an answered debt again, and a receipt of an answered delivery into a replaced copy stream adds nothing.
+A listener of an earlier release stores its receipt after the copy, naming the copy's own sequence.
+Since the receipt's sequence is past every copy stored before the listener took the delivery, a GitHub read whose boundary reaches it was made after the delivery.
+A loss range reads the object of every delivery that no copy or answer has covered and whose receipt names a sequence at or before the range's last copy, since a receipt named just before the range may have lost its copy in it; where the stream retained copies past the range when the range was recorded, it reads them once the copy intake has applied through those copies or the stream holds none of them any more, so a copy that landed just after the range has covered its delivery by then or is lost itself.
+The intake's committed position is the highest copy it committed, which can pass a copy it handed back for a retry, so the repair also needs the copy durable's acknowledgement floor at or past those copies, from the durable the position records, delivering every copy with explicit acknowledgements and no delivery limit as the topology declares it.
+A receipt whose copy was never stored names an object the repair reads once where a covered loss range reaches the sequence the receipt names; until it does, its context reads `ci_copy_not_applied`.
+Before it reads, the repair checks the copies the stream retains up to the read's boundary, past the copy durable's acknowledgement floor and the receipt's lower bound, under the object's repository and kind.
+Where one of them is the receipt's own delivery, or more than 256 are there to check, the copy intake can still apply that copy, so the repair claims and reads nothing for the receipt in that pass, and reads it once its copy is gone.
+GitHub matches status contexts without case, so an unanswered status receipt also withholds a stored status whose context matches the receipt's without case.
+A receipt of a commit status names that status's `created_at` and GitHub id (`status_created_at`, `status_id`), and a read settles it only where its answer holds a status of that context, spelled as the receipt spells it, that GitHub created at or after that time: a read whose boundary reaches the receipt began after the listener took the delivery, but GitHub's list can still answer the status held before it.
+A status of the receipt's own second settles it only with an id at or above the receipt's, or, where the answer names no id, from a read that began at least 30 minutes after that second.
+The repair asks for the named context with GraphQL.
+The answer contains the current status's creation time and lacks its numeric status ID, and GitHub documents no order of a context's statuses within one second.
+GitHub creates no status of a second once that second is over, so an answer whose read began at least 30 minutes after the second it names holds the last status of that second, and an answer from an earlier read may not.
+A late answer settles every receipt of its second within the read's copy boundary, and it replaces a stored status of that second that differs, whatever id the stored one has.
+No delivery of that second then replaces what the late answer stored or confirmed, since it can only be of the same status or an earlier one; a later read that names ids, as a backfill's does, still can.
+An early answer settles the receipts of earlier seconds alone, replaces no stored status of its own second, and confirms the stored status only where its read began at or after the context's last message and it gives the same state, description and target.
+So the repair reads the context of a status receipt no earlier than 30 minutes after the `created_at` that the receipt names, or after the receipt's own storing where it names none.
+It reads at once where the record holds a status of that context from a later second than the receipt's, since the answer then names a later second too.
+Until its read the receipt stays owed, and the place of its loss range stays before it.
+A body-omitted marker dropped its status's time and id, so GitHub's answer can name the stored status while it does not show the marker's newer one yet.
+So an id-less answer of the stored status's second clears a marker only where its read began at least 30 minutes after the marker was stored.
+A read that names the stored status by its id as the context's newest, a newer status, or a later delivery clears it at once, and until then the stored status is not served.
+No read or delivery of a status older than the stored one clears a marker.
+A read the pass's request budget refuses before it is sent gives its claim back and counts as no read.
+A read claims every receipt of its context within its copy boundary that is due.
+An answer that names the context keeps those claims, including when it leaves a receipt unsettled, so none of them triggers another read.
+After an answer without the context, or a server error, they lapse after 30 minutes, and the context is read again.
+A receipt that is not due yet is not claimed and gets a read of its own, and so does one that Dispatch applies after the read, unless it names a status that the read claimed.
+Two receipts that name no status each get a read of their own, since each is due at its own time; only a claim that an earlier release made covers both.
+An unsettled status receipt keeps the context incomplete until an applied answer or delivery settles it.
+A receipt of an earlier release names no creation time and settles as before.
+A delivery receipted by a listener of this release and one of the release before takes the version from whichever receipt names it.
+An answer applied before the row named a version proved nothing about it, so learning the version opens the debt again, to the loss scan as well; the coverage an applied copy gives is not a debt and stays.
+The database moves the answer of a receipt row that names a status version only in a transaction that says it settles by the status version, which this release's settle and prune do; a Dispatch rolled back past this release leaves such a row unanswered, its context reading `ci_copy_not_applied`, until this release reads it again.
+Such a Dispatch can still claim the row, and its claim would keep the row out of every loss scan, so a claim written outside such a transaction is marked as not this release's (`claim_versioned` false), and each loss pass takes such claims back from rows that name a status version and reads them again.
+A `ci-backfill --statuses-only` answer can settle a same-second receipt when it names a sufficient status ID and its copy boundary reaches the receipt in the same copy stream incarnation.
+A read that settles a receipt records the delivery's GUID, object, and context.
+Matching receipt rows use that record across copy stream incarnations, including when GitHub redelivers after `ENVOY_CI_COPIES` is replaced.
+A status receipt stays owed until an answer proves its status version.
+A newer answer can extend that proof at the same copy boundary.
+Each row of a settled delivery keeps the answered sequence it had, so a later delivery's receipt into that incarnation takes no answer from one of them, and no other delivery reads the record.
+
+A loss range is covered once Dispatch has applied every receipt stored up to a time at or after it observed the range (phase `ready` or `finished`, with a receipt stream incarnation).
+Dispatch takes that proof only from the receipt durable `dispatch-ci-receipts` as the topology declares it, delivering every retained receipt (`DeliverAll`) with explicit acknowledgements and no delivery limit; a durable re-created with `DeliverNew`, another acknowledgement policy or a delivery limit can show a floor past receipts it never delivered or that Dispatch never applied, so no range covers until it is created as declared.
+The intake records each receipt it commits and marks the acknowledgement floor unproved (`ack_unproved_at`) if it passes a receipt without a commit.
+This includes a refused receipt and a receipt that expired before the intake read it.
+Recreate the durable to start a new ledger.
+If a retained receipt would be refused again, resolve the cause or wait until it expires before you recreate the durable.
+Each proof records the stream incarnation, the durable's creation time, and the acknowledgement floor the watcher checked.
+Only commit markers from an intake that distinguishes committed receipts from refused receipts count toward that proof.
+The watcher starts a ledger at the floor it observes on first bind, after durable replacement, or when it takes over from an intake that lacks this proof (`ledger_from`).
+Coverage requires the first retained receipt to be past the start of that ledger.
+After an upgrade, recreate `dispatch-ci-receipts` from the topology or wait for the stream's 72-hour retention to advance past the start.
+Every copy the range lost was stored before that time, so its receipt was stored and applied too.
+A receipt is stored up to a minute before its copy, and each hub server's clock may be up to the 5-minute margin off the database's, so the receipt stream's clock may run ten minutes behind the copy stream's: the first proof of a range also needs `ENVOY_CI_RECEIPTS` to hold every receipt it stored from eleven minutes before the range's earliest copy, counted from the copy stream's creation for a range that starts at its first sequence; a stream that dropped a receipt stored before that time (its first retained receipt is later) leaves the range unknown, and a stream that dropped none proves it however short its age limit.
+A listener of an earlier release could store a copy and stop before its receipt, so a range covers only under the CI lane's latest activation, when that activation's generation is above the highest one at the release's migration, its control was published more than 5 minutes after that migration, and the range's earliest copy came more than 5 minutes after the activation, the margin a fact needs to count as after an activation.
+A control published before that, or applied by a build before the migration, never qualifies, however late it is applied.
+A range that starts at a copy stream's first sequence counts its earliest copy from the stream's creation, since Dispatch may first observe the stream long after its first copies.
+A listener that stores each receipt before its copy marks every receipt of `ENVOY_CI_RECEIPTS` `receipt_first`; Dispatch records the latest receipt of any kind without that mark, and while one was stored from 5 minutes before the latest activation on, no range covers under that activation.
+Dispatch then logs that a listener that stores copies before their receipts wrote under the latest activation, and no lane gap clears until the lane is suspended and activated again more than 5 minutes after every such listener has gone.
+Activate the lane only once every listener that stores copies, and every Dispatch process, runs this release or later, and more than 5 minutes after the last listener of an earlier release stored anything; before rolling either back past it, switch the lane to legacy, suspend it and drain the copy writers ([CI lane](/legion/dispatch/server/ci-lane/), "A planned shutdown of the copies").
+Roll Dispatch before the listener: a Dispatch of an earlier release decodes `receipt_first` but keeps its own rules, which keep a delivery's first receipt and take a receipt's sequence for its copy's.
+The gate compares the activation's database time with the copy stream's time of the range's earliest copy, so activate after the roll has finished, not while it runs.
+While the roll runs, a Dispatch process of an earlier release reads a status's freshness from its last message, so it could project a merge-window pass on a status GitHub created before a lane gap, at the same gap end this release reads; this release marks its own views (`lane_gap_rule`) and refuses an unmarked view while the head holds a status known before the live gap end, so no such pass is served and this release's views are never refused for it, at the cost of one re-read of a head for each earlier-release view of it that an earlier process wrote.
+A receipt stored in `ENVOY_CI_RECEIPTS` before an operator replaces that stream is gone, and a copy stored while `ENVOY_CI_COPIES` is replaced can land with only a receipt that names the stream it replaced, so turn the copies off and suspend the lane before replacing either stream, and activate it again afterwards ([CI lane](/legion/dispatch/server/ci-lane/), "The evidence record").
+A lane gap that a covered range holds whole stops marking statuses `status_before_lane_gap`:
+a context with no receipt in it had no delivery, so its stored status is current, and a context with a receipt the repair has not answered reads `ci_copy_not_applied` until it does.
+A gap that no covered range holds still marks every status stored before its end: one whose range is waiting, unknown or on the legacy stream, one of copies stored before the activation, and one whose extent is unknown.
+The intake records a gap's extent when it measures a lost prefix, and the purge command records the extent of what it removes; a gap recorded for a message left unworked past the stream's age limit, for a consumer or a stream re-created under it, and every gap row a build before this one wrote other than an operator purge's, has an unknown extent.
+A gap recorded for a copy left unworked past the age limit names the first copy the copy durable had not acknowledged (`unapplied_from`), and a lost prefix measured later that holds that copy proves it lost, so the gap takes that copy as its extent and the range that covers the prefix clears it; a prefix that does not hold that copy, as after a copy handed back below the applied position, leaves the gap's extent unknown.
+The merge window's view of a head stops being current when a covered range moves the gap end back, as when a new gap moves it forward.
+The intake keeps two measured losses with an applied copy between them as two gap rows, so the loss range of each can clear its own.
 
 ## How it reads
 
@@ -107,7 +295,7 @@ Five numbers bound what it sends GitHub for one installation:
 
 - **40 of them at most for the objects that the record proves owed** (`cievents.NeedReadsPerPass`), and at most 10 of those by GraphQL (`cievents.NeedGraphQLReadsPerPass`).
   The 40 hold only while a lost object is owed that the pass can read; with nothing lost they may take the whole pass.
-  At most 10 of them ask about an object of a quiet head (`cievents.SilentRunReadsPerPass`), and only where no other owed object of the installation can go.
+  At most 8 of the GraphQL queries ask about silent commits (`cievents.QuestionsPerPass`), and only where no other owed object can go by GraphQL.
   Objects that were never read go before those that were, the earliest due first.
   A list of a suite's runs that takes several requests starts only where the pass and GitHub's limit have room for all of them; until then the objects after it go.
 
@@ -116,6 +304,7 @@ Five numbers bound what it sends GitHub for one installation:
 
 - **17 passes in 65 minutes** (`cievents.CIRepairPassesPerHour`) that send a request.
   A pass writes its start to the table `ci_repair_passes` once, right before its first request, and deletes the rows that are 65 minutes old.
+  The requests of the loop for re-runs count too, each hundred that they begin as one pass ([Re-runs of only the failed jobs](#re-runs-of-only-the-failed-jobs)).
   Where 17 rows are left, it sends nothing, leaves every object and receipt owed, and logs that.
   Where the write fails, it sends nothing either.
 
@@ -166,6 +355,17 @@ At 55% of GraphQL the pass reads no more statuses and goes on with the REST obje
 The pass leaves the receipts of a full limit out, and does not count them against the rows it may scan.
 The range's cursor stays before the first of them, so once the limit has room they are read first, and none waits for the range to start again.
 A range that holds only such receipts is not finished, however old it is.
+
+### Known limits
+
+- The repair is made for up to 3,900 repositories in one installation.
+  Above that, the lookups of uncovered repositories can take more than 40 places of a pass, and from about 9,700 repositories on the App's own list takes the whole hundred in every pass.
+
+- An account whose installation is not known yet sends nothing in a pass in which another installation has already sent its hundred.
+
+- After the App was installed again, the new installation can get one request more than a hundred in a pass.
+
+- After a start, two owner names of one installation can send their first requests less than 100 ms apart.
 
 ### Lost commit statuses
 
@@ -221,7 +421,7 @@ Each object keeps its own receipt, claim and answer, and the answer is the one o
   The next list still goes out.
 
 The loop mints a repository's token, when it must, before its first read there.
-A read of one object may send up to 11 requests, more than the GitHub client's redirect limit lets one read send, and each of them takes its own place of the hundred.
+A read of one object may send up to 10 requests, where Go's HTTP client stops following redirects, and each of them takes its own place of the hundred.
 Each request of the read, a redirect's follow-up included, waits its turn and passes its own checks, so the pass's deadline, the check against the ceiling just before it goes out, or a recorded rate-limit hold can refuse a follow-up.
 A query for several statuses takes one of the pass's requests, and so does a page of a list.
 A redirect's follow-up that is refused leaves the read's object unrequested, so the read counts as not sent.
@@ -297,10 +497,17 @@ A read whose object request never went out, its first request refused or a redir
 A claim records when its write ran (`claimed_at`, the database's `clock_timestamp()`, so a claim that waited on the object's lock starts its lease when it took the lock) and the boundary of the claim that time belongs to (`lease_through`).
 It also records the earliest time the claim's read answer can have been stored (`answer_after`): for a claim this release takes, the same clock reading as `claimed_at`, and none where that time is unknown.
 A receipt that inherits a claim takes its boundary, its time, `lease_through` and `answer_after` together from one receipt of the object, the one with the greatest boundary, so a claim's boundary never meets another claim's time.
-The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; it deletes the row once the broker has stored the answer.
+The read stores GitHub's answer in `ci_repair_outbox`, unless GitHub answered with a server error, in the transaction that ends the claim's lease (`claimed_at` becomes `infinity`), and only then publishes it; the row stays until the CI intake has applied or parked the answer.
 The claim then stays for as long as the receipt is kept, so an object that GitHub answers with 404, or with more than the client reads, is not read again.
-Each pass first publishes the answers the outbox still holds, oldest first, until none is left or a quarter of the pass's time is over, which it checks after every 50, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
+Each pass first deletes the rows whose answer the intake has applied or parked.
+Then it publishes the stored answers that no pass published yet, oldest first, until none is left or a quarter of the pass's time is over, which it checks after every 50, under the message ids they were stored with, which the notification stream's 72-hour duplicate window keeps to one copy, and logs `dispatch ci loss recovery: published a stored answer` for each.
 A publish that fails ends that turn, and the answers left stay stored for the next pass.
+The stream can lose an answer that it confirmed.
+Where the intake is 10 minutes (`Waits.W`) past an answer's publish and has not applied it, the pass publishes it once more under the same id, which costs no request to GitHub.
+After a second loss the pass deletes the row and gives its claim back, so the object is read again.
+An intake that is slow causes neither: the wait counts from what the intake has taken, not from the clock.
+A range is not finished while one of its answers is stored.
+From 1 GB of stored answers on (`CIRepairOutboxBytes`) a pass reads no lost object, but it still publishes and deletes answers.
 So a process that stops after its read's answer is stored, before or after the broker stores it, costs no second GitHub read of the object.
 A read whose answer proves neither its boundary nor its object stores nothing and keeps its lease, so its object is read again once the lease lapses.
 An answer GitHub gave with a server error (5xx) goes to the broker without the outbox, settles no receipt and keeps its lease, so its object is read again once the lease lapses.
@@ -310,6 +517,7 @@ The claims of a query or a list are written as if their 30 minutes were over, so
 A pass does not look for an answer in the stream: an answer is stored together with the end of its claim, before it is published, so a claim that still has a lease has none there that settles it.
 A pass gives claims back for a quarter of the time that it has left at most, its search for them included, and the rest waits for the next pass.
 An answer through a boundary settles each receipt of its object at or before that boundary, whatever claim the receipt holds when the CI intake applies it: none, its read's own, or a later read's.
+The receipt of a commit status also needs an answer that proves its status ([above](#what-a-covered-range-proves)).
 Where the pass does not get the locks of 100 claims within 10 seconds, those claims stay for the next pass.
 The release of a lapsed claim moves each range's cursor that has passed a released receipt back to just before the earliest of them, so its object is read again when it is the oldest one owed.
 The release takes the object's lock.
@@ -319,13 +527,16 @@ The ready ranges go in the order of their stream sequences, the oldest first, an
 A pass reads objects of at most 8 ranges for each installation (`lossRangesPerPass`), and only a range that it sent a request for counts, so a range with nothing to send hides none behind it.
 The objects that a list or a query takes along do not count: they can come from any ready range, and they take no request.
 A range ends once it was found 72 hours ago, holds no owed receipt, and no read of it is without an answer.
+A range that has ended never starts again, so a pass refuses an answer about the stream of the copies or of the receipts that names no leader, and the next pass asks again.
 After the reads the pass counts and reports what each installation still owes, within 30 seconds.
 
 The repository's App authorizes the read.
-Check runs, suites and workflow jobs are read by object ID; workflow runs by ID and attempt; commit statuses by repository, commit and context.
+The repair reads check runs, suites and workflow jobs by object ID and workflow runs by ID and attempt.
+It reads commit statuses by repository, commit and context.
 A query for commit statuses asks for its own cost (`rateLimit` `cost`), so it is priced in points from its own answer, not from the change in the installation's observed total, which another caller's queries move too.
 Duplicate receipts do not repeat a read that may have reached GitHub.
-Denied, rate-limited or unusable answers leave the receipt unread.
+A read the request budget refuses before it is sent is tried again in a later pass.
+A read whose answer names the object keeps its claim, also where it leaves the receipt unsettled.
 A receipt stays for as long as nothing covers it.
 Once its own message is applied, the next delivery reconcile pass deletes it, with three exceptions.
 A receipt whose message is still held in part stays until the rest is applied.
@@ -346,12 +557,15 @@ A secondary limit that a query sent with an installation token meets also holds 
 Each further strike within an hour of the last doubles that minute, up to 64 minutes, and a strike never shortens a hold already recorded.
 A status query GitHub answers with its data while asking for a wait before the next query, as it answers the query that spends the last point, is read, and the wait holds the next query.
 
-A rollback of Dispatch to a release without `ci_repair_outbox` runs the down files of three migrations, in this order, once no process of the newer release serves:
+A rollback of Dispatch to a release without `ci_repair_outbox` runs the down files of four migrations, in this order, once no process of the newer release serves:
+
+- `20261231034500_ci_status_gap_rules`: the view `ci_repair_needs` and the merge window stop asking the joined rule of a status after a gap, which calls a function that a later file drops.
 
 - `20261230123000_ci_repair_gap_reads`: the view `ci_repair_needs` stops reading the columns that the next file drops.
 
 - `20261230050800_ci_status_gap_proof`: without it, a commit status that the older release stores is held once a gap is recorded.
   With it, the older release judges a status by the time of its last message again, so it can take as passed a status that the newer release held after a gap.
+  The merge window still takes no view of the older release while a gap holds a status of the head, until the down file of `20261228151437_ci_lane_gap_cover` has run too.
 
 - `20261230040354_ci_repair_outbox`: it frees each claim that no published answer settles: one whose answer the outbox still holds, and one that still has its lease because its read stored no answer or got a server error.
   It also opens each finished range again that holds such a claim.
@@ -365,6 +579,12 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 ## Logs and metrics
 
 - `dispatch ci repair: owed objects`: for each installation's account with owed objects due in the pass, how many were `due`, how many it `read`, the `requests` that took, and how many are `left` for a later pass.
+
+- `dispatch ci repair: listed the runs of suites that ran again`: one read of the loop for re-runs, with the `suites` that were short, the `lists` and `requests` that it sent, the `most` requests that it had recorded for them, and how many suites it `left_to_the_pass`.
+  These requests count under the caller `ci_repair`.
+
+- `dispatch ci repair: the loop for re-runs cannot look at the commits that the listener asks for; it tries again` (WARNING): the database or NATS did not answer.
+  The loop tries again after a minute (`after`), and until then only the passes read these suites.
 
 - `dispatch ci repair: an owed object remains unread`: the read got no answer, or its answer was not published, so the next pass reads the object again.
   The line names the object and the `need` that started the read.
@@ -384,19 +604,55 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: list the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
 
+- `dispatch ci repair: end the gaps that the intake is past` (ERROR): the statement that closes those gaps failed.
+  They stay open, this pass starts nothing that waits for the end of a gap, and the next one tries again.
+
 - `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARNING): a statement on the view `ci_repair_needs` or on the gaps reached its limit (`limit_seconds`), and the next pass tries again.
   Where `read` is `gap_ends`, a gap that the intake is past stays open, so this pass reads no status that a gap holds.
-  Where it is `due`, the pass reads no object that the record proves owed and does not look at the reads after a gap.
+  Where it is `comparison`, the pass does not know which commits changed, so it reads no owed object but those that are read for all commits at once.
+  Where it is `all_commits`, those are the ones that it leaves out.
+  Where it is `group`, it leaves out the 500 commits of that statement, and the next pass reads them after the others.
   Where it is `gap_reads`, the pass reads no status that a gap holds.
-  Where it is `gave_up`, the gauge of the objects that gave up keeps its last value, and a new give-up is not logged and owes no check states until a later pass reads it.
+  Where it is `silent_waits`, it asks about no silent commit and reads none whole.
+  Where it is `gap_commits`, it asks about no commit after a gap but the heads of open pull requests.
+  An object that gave up at a commit that the pass could not read keeps its place in the gauge.
 
 - `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}`: how often that line was written, for each `read`.
-  While it rises for `due` in every pass, no object that the record proves owed is read, and heads that lack one stay not whole.
+  While it rises for `comparison` or `group` in every pass, the owed objects of some or all commits are not read, and heads that lack one stay not whole.
   The lost objects are still read and the stored answers are still published.
-  Run no full CI backfill on this release ([needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits)): it gives every commit in the repair's scope rows, and the reads of the view then take longer.
+
+- `dispatch ci repair: searched the needs`: how many `commits` the pass had to look at and how many are `left` for a later one, with the time of the comparison (`comparison_ms`) and of the looks (`looks_ms`).
+  After this release, and after each migration that changes the rules, every commit needs a first look, so `left` starts high and falls from pass to pass.
+  What those commits owe is not read before their look.
+
+- `dispatch ci repair: silent commits`: how many commits the pass `judged`, how many it `asked` about in how many `queries`, its `whole_reads` and the `whole_requests` that they took, the commits that the listener asks for (`requests_of_listener`), and the time of the search (`search_ms`) and of the judging (`judging_ms`).
+  `held` has the counts of the gauge `dispatch_ci_held_commits`.
+
+- `dispatch ci repair: the search for silent commits ran out of time, so the pass judges none` (WARN): the search may take 90 seconds, the pass does everything else, and the next one goes on from the same place, so no commit is passed over.
+  While each pass writes it, no silent commit is judged, asked about or read.
+
+- `dispatch ci repair: a silent commit is still held` (WARN), once for each commit: the repair does no more for it by itself.
+  `held_by_record` and `held_by_listener` say who holds it, `held_after_gap` says that it could not be compared with GitHub after a gap, `gaps` names what the record still lacks, `whole_reads` counts the reads of the whole commit, and `refused_status` is GitHub's status where it refused the last one.
+  With `refused_status` 404, GitHub does not know the commit, or the App may not read the repository: check the App's installation there.
+  With a `runs_ended_at`, compare the commit's checks at GitHub with `gaps`; a new push, or a re-run of the workflow at GitHub, brings new messages.
+  Without one, GitHub still called a run running 24 hours after the first question: cancel or re-run it at GitHub.
+
+- `dispatch ci repair: GitHub refused to show an owed object` (WARN): a read got a 403, 404 or 410 that is no rate limit.
+  The line names the object, its `need` and the status, once for each new status, so an object that is refused again and again has one line.
+
+- `dispatch ci repair: GitHub gave no whole answer for a commit` and `dispatch ci repair: a question about the suites of commits failed; its halves go next` (WARN): a request about a silent commit failed; the commit stays held and is asked about again.
+
+- `dispatch_ci_held_commits{state}`: the silent commits that the record or the listener holds open.
+  `waiting` ones wait for the loss recovery or for a place in a pass, `running` ones have a run that GitHub calls running, `read` ones are read whole, and for `held` ones the repair does nothing more.
+  `comparison` counts the heads of open pull requests that permit no merge until they are compared with GitHub after a gap; it falls to 0 by itself.
+  Look into `held` where it grows; each such commit has its WARN line.
 
 - `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARNING): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
   The gauge `envoy_dispatch_ci_repair_stream_stop` is 1 for each `reads` that the last pass stopped, else 0.
+  Its third value of `reads`, `lost_stored`, has the next line.
+
+- `dispatch ci repair: the stored answers take too many bytes, so the pass reads no lost object` (WARN): the answers that the intake has not applied take `answer_bytes` bytes in `ci_repair_outbox`, `limit_bytes` or more.
+  Look at the intake: it applies no answers, or too few.
 
 - `dispatch ci repair: the pass cannot ask how full the stream of the answers is, so these reads stop` (ERROR): NATS gave no answer; the gauge is 1 here too.
 
@@ -408,7 +664,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `dispatch ci repair: the reads after a gap started`: a recorded gap can no longer grow and holds a commit status at the head of an open pull request; `heads` counts those heads.
   While the gap can still grow the repair reads nothing for it and writes no line, so only the gap's own ERROR line shows that time.
 
-- `dispatch ci repair: the reads after a gap ended`: no such status is owed a read any more; `heads` counts the heads of open pull requests that the gap still holds, and the line is an ERROR where any is left.
+- `dispatch ci repair: the reads after a gap ended`: no such status is owed a read any more; `heads` counts the heads of open pull requests that the gap still holds, those that are not compared with GitHub among them, and the line is an ERROR where any is left: look at these first.
   For those, GitHub gave no answer for 24 hours, or the recovery cannot read the receipt.
   Each start has one such line, whichever process writes it.
   A merge group's head is in neither number.
@@ -440,7 +696,10 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the pass's reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row in which this limit was unknown.
   A full limit writes no such line.
 
-- `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two.
+- `dispatch ci loss recovery: published a stored answer`: a pass published an answer that a read stored and did not see the broker store, as after a process that stopped between the two, or one that the stream lost.
+
+- `dispatch ci loss recovery: the stream lost an answer twice, so its object is read again` (WARN): it names the commit (`repo`, `head_sha`) and the object.
+  Nothing is to do for one line; where they go on, the stream loses messages.
 
 - `dispatch ci loss recovery: a stored answer does not decode and stays unpublished` (ERROR): a row of `ci_repair_outbox` does not decode, so no pass publishes it, and its claim holds no lease, so no pass reads its object again.
   An operator deletes the row and sets `claimed_at` to `now()` on the receipts whose claim it names (its object, `stream_epoch`, `raw_stream` and `claimed_through`); the first pass 30 minutes later releases the claim and reads the object again.
@@ -470,5 +729,6 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `envoy_dispatch_ci_repair_gave_up_objects{can_hold, head_open}`: the objects whose repair gave up, by whether they can hold the listener's settlement and whether their head is an open pull request's.
 
 - `envoy_dispatch_ci_repair_answers_total{need, result}`: the answers applied by the CI intake, and a listing whose answers could not be published, as `failed`.
-  Owed objects use the needs `1` to `10` and `12` of `ci_repair_needs`, and receipt recovery uses need `11`.
-  Both send the `envoy-dispatch-ci-repair` user agent and count under the caller `ci_repair`.
+  Owed objects use the needs `1` to `8`, `10` and `12` of `ci_repair_needs`, receipt recovery uses need `11`, and the read of a whole commit uses `whole`.
+  All send the `envoy-dispatch-ci-repair` user agent.
+  The first two count under the caller `ci_repair`, the read of a whole commit under `ci_repair_whole`, and the questions about silent commits under `ci_repair_question`.

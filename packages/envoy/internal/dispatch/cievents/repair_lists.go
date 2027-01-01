@@ -146,8 +146,13 @@ func (k knownRuns) isOfFirstAttempt(job int64) bool {
 	return k.first[k.ofJob[job]].has(k.jobSince[job])
 }
 
-func (k knownRuns) mayComeFromTheHead(job int64) bool {
-	return k.ofJob[job] == 0 || k.isOfFirstAttempt(job)
+func mayComeFromTheHead(named, firstUnread bool, first firstAttempt, since time.Time) bool {
+	return !named || firstUnread || first.has(since)
+}
+
+func (k knownRuns) mayComeFromTheHead(job int64, firstUnread bool) bool {
+	run := k.ofJob[job]
+	return mayComeFromTheHead(run != 0, firstUnread, k.first[run], k.jobSince[job])
 }
 
 func (r *installationReads) noteAttempt(run int64, attempt int) {
@@ -179,16 +184,16 @@ type objectList struct {
 	shows    []receiptDebt
 }
 
-const owedFrom = `from ci_receipt_debts r
+var owedFrom = `from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_stream = $2 and r.repo = $3
 		and r.raw_seq > r.claimed_through and r.raw_seq > r.answered_through and not r.recovery_checked
-		and exists (select 1 from ci_loss_recovery l where l.id = any($4) and r.raw_seq between l.first_seq and l.last_seq)
+		and exists (select 1 from ci_loss_recovery l where l.id = any($4) and ` + inLossRange("r", "l") + `)
 		and exists (select 1 from ci_receipt_uncovered u where
 			(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 			(r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid))
 		and not exists (select 1 from ci_event_parked x where x.delivery = r.delivery_guid and x.kind = r.kind and x.reason in ('no_handler', 'lock_conflict'))`
 
-const owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+var owedAtHead = `select distinct on (r.kind, r.object_id, r.attempt) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0)
 	` + owedFrom + ` and r.head_sha = $5 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
@@ -217,7 +222,7 @@ const knownAtHead = `select
 const headsOwingNoJob = `select h.repo, h.sha from unnest($1::text[], $2::text[]) h (repo, sha)
 	where not exists (select 1 from ci_receipt_uncovered d where d.repo = h.repo and d.head_sha = h.sha and d.kind = 'workflow_job')`
 
-const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
+var owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt,
 		r.stream_epoch, r.raw_seq, r.delivery_guid, coalesce(r.receipt_seq, 0),
 		least(r.received_at, (select w.run_started_at from ci_workflow_runs w where w.run_id = r.object_id and w.run_attempt = 1))
 	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and r.raw_seq between $5 and $6
@@ -391,9 +396,9 @@ func (sc *accountScan) unreadRun(known *knownHead, is func(run lanerepair.Object
 }
 
 func (sc *accountScan) mayComeFromTheHead(known *knownHead, job int64) bool {
-	return sc.reads.runs.mayComeFromTheHead(job) || sc.unreadRun(known, func(run lanerepair.Object) bool {
+	return sc.reads.runs.mayComeFromTheHead(job, sc.unreadRun(known, func(run lanerepair.Object) bool {
 		return run.ID == sc.reads.runs.ofJob[job] && run.Attempt == 1
-	}) != nil
+	}) != nil)
 }
 
 func (s *RepairStep) readREST(ctx context.Context, sc *accountScan, lead *readJob) error {
@@ -436,7 +441,7 @@ func (s *RepairStep) readList(ctx context.Context, sc *accountScan, list objectL
 	for _, j := range jobs {
 		o := j.debt.object
 		sc.reads.alone[receiptObjectKey(o)] = failed || list.request != listChecks || o.Kind != contracts.GithubWorkflowJob ||
-			sc.reads.runs.mayComeFromTheHead(o.ID)
+			sc.reads.runs.mayComeFromTheHead(o.ID, false)
 	}
 	if slices.Contains(jobs, lead) {
 		s.setAloneNext(lead.debt.object, true)
@@ -490,7 +495,7 @@ func (r *installationReads) readerOf(list objectList, more *bool) lanerepair.Gro
 					continue
 				}
 			}
-			if entry != nil && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, entry) {
+			if entry != nil && answersReceipt(o, entry) {
 				answers[i] = []lanerepair.Answer{{Kind: o.Kind, ID: o.ID, Status: http.StatusOK, Body: entry}}
 			}
 		}

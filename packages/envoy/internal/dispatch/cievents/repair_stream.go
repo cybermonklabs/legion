@@ -64,7 +64,7 @@ type streamStops struct {
 
 func (s *RepairStep) noteStreamStops(p *repairPass) {
 	stops := streamStops{until: p.start.Add(2 * p.interval)}
-	for _, stop := range []*streamStop{&p.lostStop, &p.needsStop} {
+	for _, stop := range []*streamStop{&p.lostStop, &p.needsStop, &p.outboxStop} {
 		sample := metrics.GaugeSample{Labels: [][2]string{{"reads", stop.reads}}}
 		stop.mu.Lock()
 		if stop.held != nil {
@@ -80,7 +80,7 @@ func (s *RepairStep) noteStreamStops(p *repairPass) {
 
 func (s *RepairStep) registerStreamStops(registry *metrics.Registry) {
 	registry.NewGaugeSetFunc("envoy_dispatch_ci_repair_stream_stop",
-		"1 where the last pass of the CI repair stopped these reads because the stream of the answers was too full or did not answer, else 0",
+		"1 where the last pass of the CI repair stopped these reads, else 0: the stream of the answers was too full or did not answer, or, for lost_stored, the stored answers took too many bytes",
 		func() []metrics.GaugeSample {
 			s.mu.Lock()
 			defer s.mu.Unlock()

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -217,7 +216,7 @@ func TestDedicatedCICopyOutageReadsEachMissedObjectOnce(t *testing.T) {
 	for _, delivery := range []string{"missed-before-reconnect", "missed-before-reconnect-redelivery"} {
 		input, raw, seq := copies(delivery, missed)
 		lastCopy = seq
-		item, err := contracts.GitHubCIReceiptForCopy(input, seq, epoch)
+		item, err := contracts.GitHubCIReceiptFirstForCopy(input, seq, epoch)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -291,6 +290,9 @@ func TestStepFPrefixRecoveryReadsCanonicalObjectsOnce(t *testing.T) {
 	r.awaitReceipts(tail)
 	if held, answered := r.debts(); held != len(receipts) || answered != 0 {
 		t.Fatalf("retained broker receipts must be committed and initially unread: got %d/%d", held, answered)
+	}
+	if _, err := r.pool.Exec(t.Context(), `update ci_receipt_debts set received_at = received_at - interval '30 minutes' where kind = 'status'`); err != nil {
+		t.Fatal(err)
 	}
 	r.pass(r.stream().Now)
 	got := r.paths()
@@ -595,9 +597,8 @@ func TestStepFLargePrefixResumesWithoutRetryingAClaim(t *testing.T) {
 	got := r.paths()
 	slices.Sort(want)
 	slices.Sort(got)
-	if !slices.Equal(got, want) || peak.Load() < 1 || peak.Load() > min(budget, cievents.CIRepairReadsAtOnce) {
-		t.Errorf("bounded recovery must resume durably and send each request once, at most %d at a time: reads %v, peak %d",
-			min(budget, cievents.CIRepairReadsAtOnce), got, peak.Load())
+	if !slices.Equal(got, want) || peak.Load() != 1 {
+		t.Errorf("bounded recovery must resume durably and send each request once, one at a time: reads %v, peak %d", got, peak.Load())
 	}
 	if got := r.answers(); !slices.Equal(got, checkRunAnswers(ids...)) {
 		t.Errorf("bounded recovery must answer each lost check run once: got %v", got)

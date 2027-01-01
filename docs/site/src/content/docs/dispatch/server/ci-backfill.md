@@ -12,13 +12,21 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
+- again in full after an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
-- with `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
-  This is no routine step, since the repair reads those statuses by itself ([CI repair](/legion/dispatch/server/ci-repair/)); it is for the heads that the repair left held, which its ERROR line `dispatch ci repair: the reads after a gap ended` counts.
-  The run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
-  A head whose record holds no row is left to the full run:
-  a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
+- again in full for the commits that the repair left held after a recorded lane gap that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"): the gap's last line, `dispatch ci repair: the reads after a gap ended`, is then an ERROR.
+  The repair compares the commits with GitHub by itself after such a gap ([CI lane](/legion/dispatch/server/ci-lane/#after-a-gap-in-the-lane)), so this is no routine step.
+  A full run reads a head that is still held by the gap once that comparison has ended, also where its record reads whole, so a statuses-only run before it hides no such head.
+  A covered gap leaves no status marked `status_before_lane_gap`, and needs no run.
+
+- with `--statuses-only`, to repair by hand the commit statuses that such a gap still holds.
+  This is no routine step, since the repair reads those statuses by itself; it is for the heads that the repair left held, which its ERROR line `dispatch ci repair: the reads after a gap ended` counts.
+
+With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
+A status it reads settles a receipt of that context whose copy sequence its copy boundary reaches in the same copy stream incarnation.
+The statuses-only run skips a head whose only evidence is an unanswered receipt or whose record is empty.
+The full run can still read that head.
+Such a head can also have check runs, suites, or workflow runs that a status read would miss.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 
@@ -57,7 +65,7 @@ What follows `--args --` is the run's own arguments, the only values to fill in:
 
 - `--hours <HH-HH>`, or nothing to send in every hour ([The window](#the-window));
 
-- `--statuses-only`, to repair by hand after a recorded lane gap whose loss the repair could name.
+- `--statuses-only`, to repair by hand the commit statuses that a recorded lane gap still holds, where no covered loss range holds the gap.
 
 `kubectl create` prints the Job's name, `job.batch/dispatch-ci-backfill-<suffix>`.
 Read the run's output, its last line among it, with `kubectl -n <namespace> logs job/dispatch-ci-backfill-<suffix> -c ci-backfill`.

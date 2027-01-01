@@ -10,7 +10,7 @@ import (
 
 // ListenerCIRepairsDurable is the notification stream's durable pull consumer through which the
 // listener that receives GitHub's webhook folds Dispatch's CI repair and backfill answers onto the
-// CI records it holds (cmd/listener, ci_repairs.go): every repository's repair subject
+// CI records it holds (internal/cirepairs): every repository's repair subject
 // (contracts.GithubCIRepairFilter). The listener creates it at its start where the stream holds
 // none (CreateCIDurable) and binds one the hub holds as it stands; every replica pulls from it, so
 // each answer reaches one of them.

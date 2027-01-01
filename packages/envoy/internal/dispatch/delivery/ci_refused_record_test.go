@@ -217,11 +217,13 @@ func TestACommitsOwedSuiteIsReadThoughA404WasTheLastAnswer(t *testing.T) {
 	}
 }
 
-// A status of an open head is older than a loss of copies, and copies of another commit come without end: no fetch of
-// the copies is ever empty, as each waits a minute. While the intake has applied only copies from before the loss was
-// seen, two losses are one gap and the status is not read. After a copy from later it is read once and the gap is
-// closed. The next loss is a gap of its own, and the status is read once more. Mutants: only an empty fetch closes a gap;
-// a copy with a number after the last lost one closes it.
+// A status of an open head is older than each loss of copies, and copies of another commit come without end: no fetch
+// of the copies is ever empty, as each waits a minute. The first lost copy left its receipt, which names what was
+// lost, so its gap closes and no read of the status is owed. The receipts of the others are lost with them. While the
+// intake has applied only copies from before a loss was seen, its gap is open and the status is not read. The third
+// loss does not touch the second, so each has a gap of its own; after a copy from later both are closed and the status
+// is read once. The fourth loss brings one more read. Mutants: only an empty fetch closes a gap; a copy with a number
+// after the last lost one closes it; the receipts of the later losses stay.
 func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
 	t.Parallel()
 	r := newHeardRig(t)
@@ -259,11 +261,14 @@ func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
 			runSeed{id: 71100 + heard, suite: suite, sha: repairSHA(135), status: "completed", conclusion: "success", at: at}.delivery("completed"), suite, at), http.StatusOK)
 		return r.lastSequence(cievidence.CopiesStream)
 	}
-	lose := func() (lost uint64, stop func()) {
+	lose := func(from ...string) (lost uint64, stop func()) {
 		t.Helper()
 		lost = arrive()
-		if err := r.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: arrive()}); err != nil {
-			t.Fatal(err)
+		arrive()
+		for _, stream := range from {
+			if err := r.js.PurgeStream(stream, &natsgo.StreamPurgeRequest{Sequence: r.lastSequence(stream)}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		lane := -1
 		stop = r.startDedicatedWith(func() *ciIntakeTuning {
@@ -311,20 +316,34 @@ func TestAGapEndsWhileCopiesKeepComing(t *testing.T) {
 	r.awaitCopiesAndReceipts()
 	stop()
 
-	first, stop := lose()
+	state := func(lost uint64, state string) string { return fmt.Sprintf("%d-%d %s", lost, lost, state) }
+	named, stop := lose(cievidence.CopiesStream)
 	passesWithoutANewCopy()
-	want("behind the first loss", 0, fmt.Sprintf("%d-%d open", first, first))
+	want("behind the loss that a receipt names", 0, state(named, "open"))
+	testwait.Until(t, "the gap to close while copies come", func() (string, bool) {
+		arrive()
+		r.runRepair()
+		return fmt.Sprintf("gaps %q\n%s", gaps(), r.stepLogs.String()), slices.Equal(gaps(), []string{state(named, "closed")})
+	})
+	r.awaitCopiesAndReceipts()
+	r.runRepair()
+	want("past the loss that a receipt names", 0, state(named, "closed"))
 	stop()
-	second, stop := lose()
+
+	both := []string{cievidence.CopiesStream, cievidence.ReceiptsStream}
+	first, stop := lose(both...)
 	passesWithoutANewCopy()
-	want("behind the second loss", 0, fmt.Sprintf("%d-%d open", first, second))
+	want("behind the first loss without a receipt", 0, state(named, "closed"), state(first, "open"))
+	stop()
+	second, stop := lose(both...)
+	passesWithoutANewCopy()
+	want("behind the second loss without a receipt", 0, state(named, "closed"), state(first, "closed"), state(second, "open"))
 	passesUntilRead(1)
-	ended := fmt.Sprintf("%d-%d closed", first, second)
-	want("past the second loss", 1, ended)
+	want("past the second loss without a receipt", 1, state(named, "closed"), state(first, "closed"), state(second, "closed"))
 	stop()
-	third, _ := lose()
+	third, _ := lose(both...)
 	passesWithoutANewCopy()
-	want("behind the third loss", 1, ended, fmt.Sprintf("%d-%d open", third, third))
+	want("behind the third loss without a receipt", 1, state(named, "closed"), state(first, "closed"), state(second, "closed"), state(third, "open"))
 	passesUntilRead(2)
-	want("past the third loss", 2, ended, fmt.Sprintf("%d-%d closed", third, third))
+	want("past the third loss without a receipt", 2, state(named, "closed"), state(first, "closed"), state(second, "closed"), state(third, "closed"))
 }

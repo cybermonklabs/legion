@@ -68,6 +68,13 @@ func askedStatuses(t *testing.T, body []byte) []askedStatus {
 }
 
 func statusesAnswer(asked []askedStatus, refused func(askedStatus) string) []byte {
+	return statusesAnswerOf(asked, func(of askedStatus) (any, string) {
+		return map[string]any{"context": of.context, "state": "SUCCESS", "description": of.repo + " " + of.sha,
+			"targetUrl": "https://ci.example/1", "createdAt": "2026-12-19T10:00:00Z"}, refused(of)
+	})
+}
+
+func statusesAnswerOf(asked []askedStatus, statusOf func(askedStatus) (status any, refused string)) []byte {
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1}}
 	var errors []any
 	child := func(of map[string]any, key string) map[string]any {
@@ -78,10 +85,9 @@ func statusesAnswer(asked []askedStatus, refused func(askedStatus) string) []byt
 	}
 	for _, of := range asked {
 		status := child(child(child(data, of.path[0]), of.path[1]), "status")
-		switch reason := refused(of); reason {
+		switch held, reason := statusOf(of); reason {
 		case "":
-			status[of.path[2]] = map[string]any{"context": of.context, "state": "SUCCESS", "description": of.repo + " " + of.sha,
-				"targetUrl": "https://ci.example/1", "createdAt": "2026-12-19T10:00:00Z"}
+			status[of.path[2]] = held
 		case noStatusHeld:
 			status[of.path[2]] = nil
 		default:

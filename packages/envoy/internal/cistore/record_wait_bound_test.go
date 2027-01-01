@@ -124,6 +124,15 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
+	t.Run("dropReadRequest", func(t *testing.T) {
+		r := newBoundRig(t)
+		held := r.withhold(kvSubject(readKey(h.owner, h.repo, h.number, h.sha)), "")
+		r.bound("dropReadRequest", held, func() error {
+			r.store().dropReadRequest(t.Context(), h.key(), 1)
+			return loggedError(r.logs, "checks read request not deleted")
+		})
+	})
+
 	t.Run("VerifyRequests", func(t *testing.T) {
 		r := newBoundRig(t)
 		held := r.withhold(streamInfo, "")
@@ -223,7 +232,7 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 
 	t.Run("DoneReading", func(t *testing.T) {
 		r := newBoundRig(t)
-		if _, err := r.writer.store.requestRead(t.Context(), ciHead); err != nil {
+		if _, _, err := r.writer.store.requestRead(t.Context(), ciHead, 0); err != nil {
 			t.Fatalf("write the read request: %v", err)
 		}
 		requests, err := r.writer.ReadRequests(testnats.Context(t))
@@ -322,12 +331,12 @@ func (r *boundRig) store() *Store { return r.writer.store }
 func (r *boundRig) put(h head, edit func(st *State)) (State, uint64) {
 	r.t.Helper()
 	st := State{
-		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha,
+		Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: true,
 		Checks: map[string]Check{
 			"build": {Name: "build", CheckRunID: 801, URL: "https://example-host/runs/801", Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
 		},
 		Suites: map[string]Suite{
-			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z"},
+			"100": {ID: "100", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", ObservedAt: "2026-11-22T01:00:00Z", LatestRuns: countedNoRuns},
 		},
 		Generation: 1,
 		Schema:     recordSchema,

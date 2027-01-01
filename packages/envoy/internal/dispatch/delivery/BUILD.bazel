@@ -395,6 +395,7 @@ go_test(
         "window_facts_test.go",
         "window_file_choose_test.go",
         "window_file_recovery_publication_test.go",
+        "window_gap_proof_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
@@ -444,6 +445,7 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//bazel/tools:duckdb",  # keep
+        "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
