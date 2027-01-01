@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   A task worker that the task roster admitted itself, and that holds an operator's task, is now started again once after it is retired for prompt failures, after its process dies, and after a stale-plugin relaunch. Its tree admits it first on each of these launches. A tree whose cleanup is reserved refuses it, as it refuses any other worker.
-  Before, each of these launches failed with an "unbound lifecycle epoch" error, and the worker was not started again.
+  Before, the launch after a prompt retirement and the stale-plugin relaunch failed with an "unbound lifecycle epoch" error, and the worker was not started again. After a death, the worker stayed queued with its task, and no process started.
 time: 2026-12-31T05:51:17Z
 custom:
   Issue: INFRA-10393
