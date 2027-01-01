@@ -2,10 +2,12 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,24 +86,35 @@ func childArchitectOfAClosedRoot(t *testing.T, at phase.Phase) (*harness, liveCl
 // The request reads the issue once, before its transaction, and picks its locks from that read. A root architect's start
 // needs the lock of admission, which a child's request does not take, so a promotion that commits between the two must
 // leave that start to the next request. A root owes its architect a start only while it holds a slot (workflow
-// architectWeighed), so only a promoted child that keeps a slot can show this. Here a person's todo promotes the child
-// of the closed root. A child that carries its run keeps its slot and its slot binding (the carry path of readmit), and
-// that row holds the check. A child with no run to carry gives back the slot it held in the finished tree and waits in
-// the line for a new one (giveBackFinishedTreeSlot). Neither request then starts its architect, and that row fails if
-// the slot of the finished tree stays.
+// architectWeighed). A child that carries its run keeps the slot of its finished tree (the carry path of readmit). A
+// child with no run to carry gives that slot back (giveBackFinishedTreeSlot), and the case gives the new root a new slot
+// in the promotion's transaction.
 func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		at    phase.Phase
-		keeps bool
+		name      string
+		at        phase.Phase
+		givesBack bool
 	}{
-		{name: "a child that carries its run keeps its slot", at: phase.Implementing, keeps: true},
-		{name: "a child with no run to carry gives back the slot of its finished tree", at: phase.Admitted},
+		{name: "a child that carries its run keeps its slot", at: phase.Implementing},
+		{name: "a child with no run to carry gives back its slot and gets a new one", at: phase.Admitted, givesBack: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, architect, handlers := childArchitectOfAClosedRoot(t, tc.at)
 			answered := make(chan *httptest.ResponseRecorder, 1)
-			ask := applyFunc(func(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+			ask := applyFunc(func(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+				if tc.givesBack {
+					records := record.NewStore()
+					slots, err := records.Slots(ctx, tx)
+					if err != nil {
+						return intake.Result{}, err
+					}
+					if slices.ContainsFunc(slots, func(slot record.Slot) bool { return slot.Issue == architect.issue }) {
+						return intake.Result{}, errors.New("the promoted root still holds its closed tree's slot")
+					}
+					if err := records.PutSlot(ctx, tx, record.Slot{Issue: architect.issue, Index: 1, AdmittedAt: time.Now()}); err != nil {
+						return intake.Result{}, err
+					}
+				}
 				go func() {
 					answered <- h.requestUnsettled(http.MethodPost, "/legion/v1/claims/task",
 						map[string]string{"claimToken": string(architect.token), "sessionId": architect.session, "secret": architect.secret}, nil)
@@ -120,15 +133,9 @@ func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testin
 				t.Fatalf("the request was answered %d %s, want 200", got.Code, strings.TrimSpace(got.Body.String()))
 			}
 			entry, slots := architectEntryAndSlots(t, h)
-			if promoted, held := recordedChild(t, h, "LEGION-208"), architect.claimNow(t); promoted.Tree != "LEGION-208" || promoted.Generation != 2 || held.State != supervise.StateReady {
-				t.Fatalf("after its todo LEGION-208 is in tree %s at generation %d and its architect %s, want its own root at generation 2 and a ready architect: the case's own premise",
-					promoted.Tree, promoted.Generation, held.State)
-			}
-			if tc.keeps && slots != 1 {
-				t.Fatalf("after its todo LEGION-208 holds %d slots, want the one it held in its finished tree: it carries its run there", slots)
-			}
-			if !tc.keeps && slots != 0 {
-				t.Fatalf("after its todo LEGION-208 holds %d slots, want none: it gives back the slot it held in its finished tree and waits in the line for a new one", slots)
+			if promoted, held := recordedChild(t, h, "LEGION-208"), architect.claimNow(t); promoted.Tree != "LEGION-208" || promoted.Generation != 2 || slots != 1 || held.State != supervise.StateReady {
+				t.Fatalf("after promotion LEGION-208 is in tree %s at generation %d with %d slots and its architect %s, want its own root at generation 2 with a slot and a ready architect",
+					promoted.Tree, promoted.Generation, slots, held.State)
 			}
 			if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 0 || entry != 0 {
 				t.Fatalf("the request that read LEGION-208 as a child left %d architect starts queued and the row at entry %d, want none: it did not take the lock of admission", starts, entry)
@@ -137,16 +144,10 @@ func TestClaimTaskOfAChildArchitectWhoseIssueBecomesARootQueuesNoStart(t *testin
 			if got := architect.task(t); got != (taskAnswer{}) {
 				t.Fatalf("the new root's architect was answered %+v, want no task: its first entry's start comes as a delivery", got)
 			}
-			raised, _ := architectEntryAndSlots(t, h)
-			if !tc.keeps {
-				if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 0 || raised != 0 {
-					t.Fatalf("the next request left %d architect starts queued and the row at entry %d, want none: LEGION-208 waits in the line for a slot", starts, raised)
-				}
-				return
-			}
 			if starts := owedEntryStarts(t, h, claim.RoleArchitect); starts != 1 {
 				t.Fatalf("the next request left %d architect starts queued, want one", starts)
 			}
+			raised, _ := architectEntryAndSlots(t, h)
 			if _, start := queuedStart(t, h, "LEGION-208", claim.RoleArchitect); raised == 0 || start.Entry != raised || start.Generation != 2 {
 				t.Fatalf("the next request raised the row to entry %d and queued %+v, want the row's first entry and that entry's start at generation 2", raised, start)
 			}

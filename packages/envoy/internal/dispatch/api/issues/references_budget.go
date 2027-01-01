@@ -66,6 +66,15 @@ func (s *Server) closureSummary(ctx context.Context, who model.Actor, issueKey s
 	return out, in, err
 }
 
+func (s *Server) closureDeliberate(ctx context.Context, who model.Actor, issueKey string) (out, in []refs.SummaryLink, err error) {
+	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
+		var err error
+		out, in, err = refs.ClosureDeliberate(ctx, q, who, issueKey, projectSeen(ctx), s.Deps.Origins)
+		return err
+	})
+	return out, in, err
+}
+
 func (s *Server) closureMentions(ctx context.Context, who model.Actor, issueKey string, incoming bool, page core.PageQuery) (links []refs.SummaryLink, total int, err error) {
 	err = s.inClosureSnapshot(ctx, who, issueKey, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 		var err error

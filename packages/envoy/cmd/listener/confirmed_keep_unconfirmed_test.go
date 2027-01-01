@@ -21,40 +21,45 @@ import (
 func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 	t.Parallel()
 	denied := fmt.Errorf("%w: nats: Permissions Violation for Publish", bus.ErrPublishDenied)
+	var notKnown bus.StoredAck
+	copyEnded, noSequence := bus.StoredAck{Duplicate: true, Sequence: 1 << 40}, bus.StoredAck{Duplicate: true}
 	for _, row := range []struct {
-		name      string
-		duplicate bool
-		err       error
-		status    int
-		code      string
+		name   string
+		first  bus.StoredAck
+		keeps  int
+		err    error
+		status int
+		code   string
 	}{
-		{"the keep's publish went out and was never acknowledged: 503 maybe_stored", false,
+		{"the keep's publish went out and was never acknowledged: 503 maybe_stored", notKnown, 1,
 			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, errors.New("nats: connection closed")), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
-		{"an earlier attempt of the keep is still in process: 503 maybe_stored", false,
+		{"an earlier attempt of the keep is still in process: 503 maybe_stored", notKnown, 1,
 			fmt.Errorf("keep the message: %w", errEarlierAttemptInProcess), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
-		{"a keep denied after a try that was never acknowledged: 503 maybe_stored", false,
+		{"a keep denied after a try that was never acknowledged: 503 maybe_stored", notKnown, 1,
 			fmt.Errorf("%w: %w", bus.ErrUnacknowledged, denied), http.StatusServiceUnavailable, listenerwire.CodeMaybeStored},
-		{"a keep that failed and does not say that nothing was stored: 503 bus_unanswered", false,
+		{"a keep that failed and does not say that nothing was stored: 503 bus_unanswered", notKnown, 1,
 			errors.New("nats: an answer nobody expected"), http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered},
-		{"the stream knows the message, its copy has ended, and the next keep is denied: 503 stored_copy_unread", true,
+		{"the stream knows the message, its copy has ended, and the next keep is denied: 503 stored_copy_unread", copyEnded, 2,
 			denied, http.StatusServiceUnavailable, listenerwire.CodeStoredCopyUnread},
-		{"a keep that no stream answered while the connection began to reconnect: 503 bus_unanswered", false,
+		{"the stream knows the message and names no sequence for it: 503 stored_copy_unread after one keep", noSequence, 1,
+			denied, http.StatusServiceUnavailable, listenerwire.CodeStoredCopyUnread},
+		{"a keep that no stream answered while the connection began to reconnect: 503 bus_unanswered", notKnown, 1,
 			fmt.Errorf("%w: %w", bus.ErrReconnecting, natsgo.ErrNoStreamResponse), http.StatusServiceUnavailable, listenerwire.CodeBusUnanswered},
-		{"control: a keep denied at once: 404", false,
+		{"control: a keep denied at once: 404", notKnown, 1,
 			denied, http.StatusNotFound, ""},
-		{"control: a keep the bus refused: 404", false,
+		{"control: a keep the bus refused: 404", notKnown, 1,
 			fmt.Errorf("%w: a b", bus.ErrInvalidSubject), http.StatusNotFound, ""},
-		{"control: a keep a full stream refused: 404", false,
+		{"control: a keep a full stream refused: 404", notKnown, 1,
 			fmt.Errorf("%w: %w", bus.ErrStreamFull, &natsgo.APIError{Code: 503, ErrorCode: 10077, Description: "maximum bytes exceeded"}), http.StatusNotFound, ""},
-		{"control: a keep that never left, without a NATS connection: 404", false,
+		{"control: a keep that never left, without a NATS connection: 404", notKnown, 1,
 			fmt.Errorf("bus: %w", bus.ErrReconnecting), http.StatusNotFound, ""},
-		{"control: a role no claim can name: 404", false,
+		{"control: a role no claim can name: 404", notKnown, 1,
 			errRoleNotKeepable, http.StatusNotFound, ""},
-		{"control: an edge listener, which keeps nothing: 404", false,
+		{"control: an edge listener, which keeps nothing: 404", notKnown, 1,
 			errEdgeKeepsNothing, http.StatusNotFound, ""},
-		{"control: a keep too large at once with its origin: 413", false,
+		{"control: a keep too large at once with its origin: 413", notKnown, 1,
 			&bus.OriginTooLargeError{MessageTooLargeError: bus.MessageTooLargeError{Size: 2, MaxPayload: 1}, Origin: contracts.RoleTopicPrefix + "keep-unconfirmed"}, http.StatusRequestEntityTooLarge, ""},
-		{"control: a keep too large at once: 413", false,
+		{"control: a keep too large at once: 413", notKnown, 1,
 			fmt.Errorf("%w: past the server's max payload", bus.ErrTooLarge), http.StatusRequestEntityTooLarge, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -63,8 +68,8 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			calls := 0
 			cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
 				calls++
-				if row.duplicate && calls == 1 {
-					return bus.StoredAck{Duplicate: true}, nil
+				if row.first.Duplicate && calls == 1 {
+					return row.first, nil
 				}
 				return bus.StoredAck{}, row.err
 			}
@@ -72,8 +77,8 @@ func TestAPublishWhoseKeepFailedSaysWhetherItMayBeStored(t *testing.T) {
 			deps.delivery = &cfg
 			role := "keep-unconfirmed"
 			recorder, _ := publishThrough(deps, `{"topic":"`+contracts.RoleTopicPrefix+role+`","source":"agent","source_session":"ses_keep_unconfirmed_sender","message":"for whoever holds the role next"}`)
-			if want := map[bool]int{false: 1, true: 2}[row.duplicate]; calls != want {
-				t.Fatalf("control: the publish made %d keeps, want %d; answered %d %s", calls, want, recorder.Code, recorder.Body.String())
+			if calls != row.keeps {
+				t.Fatalf("control: the publish made %d keeps, want %d; answered %d %s", calls, row.keeps, recorder.Code, recorder.Body.String())
 			}
 			var body listenerwire.APIError
 			_ = json.Unmarshal(recorder.Body.Bytes(), &body)

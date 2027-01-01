@@ -46,6 +46,11 @@ func from(origin string, copied Copy) Copy {
 	return copied
 }
 
+func originUnknown(copied Copy) Copy {
+	copied.OriginUnknown = true
+	return copied
+}
+
 func of(copied Copy, projects ...string) Copy {
 	copied.Projects = projects
 	return copied
@@ -169,7 +174,7 @@ func rightsUnread() Reader {
 
 func successor(projects ...string) Reader {
 	reader := full(projects...)
-	reader.Replaced = []string{replaced}
+	reader.Addressed, reader.Replaced = []string{replaced}, []string{replaced}
 	return reader
 }
 
@@ -228,7 +233,8 @@ func TestJudge(t *testing.T) {
 	scopeWithoutMail := full("INFRA")
 	scopeWithoutMail.ScopeOpensMail = false
 	limitedSuccessor := limited("INFRA")
-	limitedSuccessor.Replaced = []string{replaced}
+	limitedSuccessor.Addressed = []string{replaced}
+	handedOn := from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other)))
 	limitedRightsUnread := limited("INFRA")
 	limitedRightsUnread.RightsKnown = false
 
@@ -441,6 +447,22 @@ func TestJudge(t *testing.T) {
 			copied: on(contracts.LegacyAgentSubject(replaced), envelope(t, contracts.LegacyAgentSubject(replaced), "dispatch", issueEvent("PRIV", "issue.updated", nothing))), want: Withheld},
 		{name: "handed-on-direct-message", reader: full("INFRA"), list: listed,
 			copied: from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), want: Whole},
+		{name: "direct-message-handed-on-to-a-replaced-session", reader: successor("INFRA"), list: listed, copied: handedOn, want: Whole},
+		{name: "limited-direct-message-handed-on-to-a-replaced-session", reader: limitedSuccessor, list: listed, copied: handedOn, want: Whole},
+		{name: "direct-message-under-the-name-of-a-session-not-known", reader: successor("INFRA"), list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+		{name: "limited-direct-message-under-the-name-of-a-session-not-known", reader: limitedSuccessor, list: listed,
+			copied: on(contracts.LegacyAgentSubject(other), directMessage(t, other)), want: Withheld, err: frameprojects.ErrDispatchProjectUnread},
+
+		{name: "origin-unknown", reader: full("INFRA"), list: listed, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-all-in-the-rights", reader: full("INFRA", "PRIV"), list: listed, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-no-project-private", reader: full("INFRA"), list: allPublic, copied: originUnknown(sent), want: Whole},
+		{name: "origin-unknown-limited", reader: limited("INFRA"), list: allPublic, copied: originUnknown(sent), want: Withheld},
+		{name: "origin-unknown-list-unread", reader: full("INFRA", "PRIV"), list: unlisted, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-list-partial", reader: full("INFRA", "PRIV"), list: partial, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-rights-unread", reader: rightsUnread(), list: listed, copied: originUnknown(sent), want: NotNow},
+		{name: "origin-unknown-names-another-session", reader: full("INFRA", "PRIV"), list: listed,
+			copied: originUnknown(issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`)), want: Cut, keeps: "one", lacks: other},
 		{name: "instruction-to-the-replaced-session", reader: successor("INFRA"), list: listed, copied: instruction(replaced), want: AnotherSession},
 		{name: "instruction-to-the-replaced-session-handed-on", reader: successor("INFRA"), list: listed,
 			copied: from(instruction(replaced).frame.Subject(), sent), want: AnotherSession},
@@ -701,6 +723,10 @@ func TestRecordedFactsDoNotCarryAConditionalCutFailure(t *testing.T) {
 
 func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 	t.Parallel()
+	underItsOwnTopic := func(subject string) Copy {
+		text := bytes.Replace(directMessage(t, other), []byte(contracts.LegacyAgentSubject(other)), []byte(subject), 1)
+		return from(contracts.LegacyAgentSubject(other), on(subject, text))
+	}
 	for _, row := range []struct {
 		name   string
 		reader Reader
@@ -715,6 +741,10 @@ func TestDirectToRequiresTheReadersOwnLane(t *testing.T) {
 		{"role", full(), on(roleLane, directMessage(t, reads)), false},
 		{"inherited-agent", successor(), on(contracts.LegacyAgentSubject(replaced), directMessage(t, replaced)), true},
 		{"handed-on", full(), from(contracts.LegacyAgentSubject(replaced), on(ownSubject, directMessage(t, replaced))), true},
+		{"handed-on-to-a-replaced-session", successor(), from(contracts.LegacyAgentSubject(other), on(contracts.LegacyAgentSubject(replaced), directMessage(t, other))), true},
+		{"under-the-name-of-a-session-not-known", successor(), on(contracts.LegacyAgentSubject(other), directMessage(t, other)), false},
+		{"first-name-on-a-longer-agent-subject", successor(), underItsOwnTopic(contracts.LegacyAgentSubject(replaced) + ".x"), false},
+		{"first-name-on-the-agent-subject-of-a-project", successor(), underItsOwnTopic(contracts.AgentSubject("INFRA", replaced)), false},
 		{"another-target", full(), on(ownSubject, directMessage(t, other)), false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -853,6 +883,103 @@ func TestOneStoredCopyIsJudgedByTheRightsOfEachMoment(t *testing.T) {
 	}
 }
 
+func protectedBy(t *testing.T, data []byte, list string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(data, &item); err != nil {
+		t.Fatal(err)
+	}
+	before, event, targeted := strings.Cut(item.Payload, `"event":{`)
+	if !targeted {
+		t.Fatalf("the payload %s holds no event beside a delivery", item.Payload)
+	}
+	return envelope(t, item.Topic, item.Source, before+`"event":{"`+contracts.ProtectedProjectsField+`":`+list+`,`+event)
+}
+
+func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *testing.T) {
+	t.Parallel()
+	private := PrivateList{State: ListWhole, Projects: []string{"HIDE", "PRIV", "SEAL"}}
+	unread := frameprojects.ErrProtectedProjectsUnread
+	const two, one, public, broken = `["HIDE","PRIV"]`, `["PRIV"]`, `["PUB"]`, `"HIDE"`
+	for _, form := range []struct {
+		name string
+		data []byte
+	}{
+		{"message", directMessage(t, reads)},
+		{"post", directPost(t, reads, nil)},
+	} {
+		for _, row := range []struct {
+			name      string
+			reader    Reader
+			list      PrivateList
+			protected string
+			want      Answer
+			err       error
+		}{
+			{"no-list-to-an-agent-of-a-hidden-project", full("HIDE"), private, "", Whole, nil},
+			{"each-project-in-the-rights", full("HIDE", "PRIV"), private, two, Cut, nil},
+			{"only-the-first-in-the-rights", full("HIDE"), private, two, Withheld, nil},
+			{"only-the-second-in-the-rights", full("PRIV"), private, two, Withheld, nil},
+			{"one-project-that-is-not-in-the-rights", full("HIDE"), private, one, Withheld, nil},
+			{"a-project-that-is-not-private-yet", full("HIDE"), private, public, Cut, nil},
+			{"private-projects-not-read", full("HIDE"), listNotRead, two, NotNow, nil},
+			{"private-projects-not-read-each-in-the-rights", full("HIDE", "PRIV"), listNotRead, two, Cut, nil},
+			{"rights-not-read", rightsUnread(), private, two, NotNow, nil},
+			{"limited-each-project-in-the-rights", limited("HIDE", "PRIV"), private, two, Cut, nil},
+			{"limited-a-project-that-is-not-private-yet", limited("HIDE"), private, public, Withheld, nil},
+			{"unreadable-list", full("HIDE", "PRIV"), private, broken, Withheld, unread},
+			{"unreadable-list-every-private-project-in-the-rights", full("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-while-no-project-is-private", full("HIDE"), PrivateList{State: ListWhole}, broken, Withheld, unread},
+			{"unreadable-list-rights-not-read", rightsUnread(), private, broken, Withheld, unread},
+			{"unreadable-list-limited", limited("HIDE", "PRIV", "SEAL"), private, broken, Withheld, unread},
+			{"unreadable-list-private-projects-not-read", full("HIDE", "PRIV", "SEAL"), listNotRead, broken, Withheld, unread},
+		} {
+			t.Run(form.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				data := form.data
+				if row.protected != "" {
+					data = protectedBy(t, data, row.protected)
+				}
+				copied := on(ownSubject, data)
+				got := Judge(row.reader, row.list, copied)
+				requireShown(t, got, row.want, row.err, nil, []string{contracts.ProtectedProjectsField})
+				if got.Data != nil && !bytes.Equal(got.Data, form.data) {
+					t.Errorf("the text is %s, want the message without the list: %s", got.Data, form.data)
+				}
+				facts := RecordedFacts{OriginFamily: copied.OriginFamily()}
+				facts.Projects, facts.ProjectErr = copied.ProjectFacts(row.reader)
+				want := row.want
+				if want == Cut {
+					want = Whole
+				}
+				if row.protected == broken {
+					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, unread) {
+						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, unread)
+					}
+				}
+				if recorded, err := JudgeRecorded(row.reader, row.list, facts); recorded != want || !errors.Is(err, row.err) {
+					t.Errorf("the record %+v gives answer %d, error %v, want %d, %v", facts, recorded, err, want, row.err)
+				}
+			})
+		}
+	}
+}
+
+func TestEachHolderOfARoleIsJudgedByTheProjectsThatProtectItsCopy(t *testing.T) {
+	t.Parallel()
+	event := issueEvent("PUB", "comment.created", `{"id":"c1","body":"a plain reply"}`)
+	listing := strings.Replace(event, `{`, `{"`+contracts.ProtectedProjectsField+`":["PRIV"],`, 1)
+	copied := on(roleLane, envelope(t, roleLane, "dispatch", listing))
+	first := Judge(full("PUB", "PRIV"), privListed, copied)
+	requireShown(t, first, Cut, nil, []string{"a plain reply"}, []string{contracts.ProtectedProjectsField})
+	if want := envelope(t, roleLane, "dispatch", event); !bytes.Equal(first.Data, want) {
+		t.Errorf("the first holder gets %s, want %s", first.Data, want)
+	}
+	requireShown(t, Judge(full("PUB"), privListed, copied), Withheld, nil, nil, nil)
+	unread := on(roleLane, envelope(t, roleLane, "dispatch", strings.Replace(listing, `["PRIV"]`, `{"projects":["PRIV"]}`, 1)))
+	requireShown(t, Judge(full("PUB", "PRIV"), PrivateList{State: ListWhole}, unread), Withheld, frameprojects.ErrProtectedProjectsUnread, nil, nil)
+}
+
 func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 	t.Parallel()
 	private := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
@@ -870,7 +997,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		standIn  []string
 		object   func(event map[string]any) map[string]any
 	}{
-		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, nil, func(event map[string]any) map[string]any { return event }},
+		{"the event", reflect.TypeFor[model.Event](), directMessageEventKeys, []string{contracts.ProtectedProjectsField}, func(event map[string]any) map[string]any { return event }},
 		{"the message", reflect.TypeFor[model.MessageEventPayload](), directMessageKeys, []string{"payload_omitted"}, func(event map[string]any) map[string]any { return event["payload"].(map[string]any) }},
 	} {
 		written := jsonFieldsOf(part.of)
@@ -896,7 +1023,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		}
 		for _, key := range part.accepted {
 			if _, writes := written[key]; !writes && !slices.Contains(part.standIn, key) {
-				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor model.StandInFrame writes", part.name, key, part.of)
+				t.Errorf("%s: a direct message may hold the key %q, which neither %s nor what Dispatch adds to a copy of it writes", part.name, key, part.of)
 			}
 		}
 	}
