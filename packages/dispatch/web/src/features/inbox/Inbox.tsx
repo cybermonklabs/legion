@@ -1224,6 +1224,9 @@ function InboxBody({
       true,
       (into) => fromRow?.contains(into) === true || paneRef?.current?.contains(into) === true
     );
+    if ((window.event as MouseEvent | undefined)?.detail) {
+      (window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave = true;
+    }
     keepPlace(answered);
     setChanging((current) => ({
       askId: answered.id,

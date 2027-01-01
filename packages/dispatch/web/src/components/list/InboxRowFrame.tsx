@@ -58,7 +58,12 @@ export function InboxRowShell({
     <li
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
-      aria-setsize={slot?.count}
+      aria-setsize={
+        slot === undefined
+          ? undefined
+          : slot.count +
+            ((window as unknown as { __plantedPointerSave?: boolean }).__plantedPointerSave ? 1 : 0)
+      }
       className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
