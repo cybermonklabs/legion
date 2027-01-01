@@ -104,7 +104,7 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	if err != nil {
 		return undeliveredSend{}, false, err
 	}
-	kind := core.DispatchPostKind(event.EventType)
+	kind := DispatchPostKind(event.EventType)
 	if (kind == listenerwire.DispatchPostComment || kind == listenerwire.DispatchPostMessage) && event.PostID != "" {
 		var leftToLaterRelease bool
 		if err := tx.QueryRow(ctx, `

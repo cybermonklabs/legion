@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -131,7 +132,7 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	}
 	apitest.WantStatus(t, "a person reopens the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
 		map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
-	if state := rig.CloseState(t, rig.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker core.IssueCloseBlockerForTest) bool {
+	if state := rig.CloseState(t, rig.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 		return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late})
 	}) {
 		t.Fatalf("the reopened issue's close state has blockers %+v, want the late fail %s as an open defect", state.Blockers, late)

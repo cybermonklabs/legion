@@ -320,6 +320,11 @@ func (e *KnownExpiry) OldestOwed(streamID string, from uint64) (oldest uint64) {
 	return oldest
 }
 
+// Untold reports whether a loss is on the record that no report covers.
+func (e *KnownExpiry) Untold() bool {
+	return e != nil && slices.ContainsFunc(e.Lost, func(lost ExpiryCandidate) bool { return !e.reported(lost.Key()) })
+}
+
 // Owes reports whether the session is owed the message under key.
 func (e *KnownExpiry) Owes(key ExpiryKey) bool {
 	for owed := range e.EachOwed() {
