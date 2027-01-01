@@ -406,7 +406,7 @@ func TestAFailedBoardReadLeavesTheHubHearingEvents(t *testing.T) {
 	}
 	apitest.SeedLegionRead(t, rig.Database, "INFRA", now.Add(-time.Minute), "")
 	apitest.LegionExec(t, rig.Database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), "INFRA", []string{"INFRA"}, now); err == nil {
+	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), rig.Database.Pool, "INFRA", []string{"INFRA"}, now); err == nil {
 		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
 	}
 

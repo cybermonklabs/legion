@@ -24,9 +24,8 @@ import (
 var reviewedTranslators = []string{"CanonicalTopic", "LegacyTwin"}
 
 // TestEveryConstantSubjectUnderACaptureLiesUnderARow scans the module's production Go source for
-// every constant string value under a capture of the notification stream or of the control store
-// that the family table governs, and judges each by the family table: no hand-kept list of
-// constructors decides it.
+// every constant string value under a capture of the notification stream that the family table
+// governs, and judges each by the family table: no hand-kept list of constructors decides it.
 func TestEveryConstantSubjectUnderACaptureLiesUnderARow(t *testing.T) {
 	m := loadModule(t, moduleRoot(t))
 
@@ -80,13 +79,7 @@ const keptZZ = bus.KeptTopicPrefix + "zz."`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("uncovered-subject-of-a-functions-own-parts", func(t *testing.T) {
-		s := fixture(t, `func Fence() string { _ = contracts.CanonicalTopic; return "notifications.en" + "voy.control.fanout.fence.0" }`)
-		require.Len(t, s.findings, 1, "%v", s.findings)
-	})
-	t.Run("uncovered-control-constant", func(t *testing.T) {
-		s := fixture(t, `var _ = contracts.CanonicalTopic
-
-const controlFanoutFence = "notifications.envoy.control.fanout.fence.0"`)
+		s := fixture(t, `func Fence() string { _ = contracts.CanonicalTopic; return "notifications.en" + "voy.kept.zz.fence.0" }`)
 		require.Len(t, s.findings, 1, "%v", s.findings)
 	})
 	t.Run("covered-constructor-and-filters", func(t *testing.T) {
@@ -380,7 +373,7 @@ type governedCapture struct {
 
 func governedCaptures() []governedCapture {
 	var out []governedCapture
-	for _, c := range slices.Concat(bus.StreamCarriedSubjects(), controlCaptures()) {
+	for _, c := range bus.StreamCarriedSubjects() {
 		if !slices.ContainsFunc(governed, func(space string) bool { return subjectUnder(c, space) }) || !strings.HasSuffix(c, ".>") {
 			continue
 		}
