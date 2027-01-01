@@ -384,6 +384,7 @@ function freePort(): Promise<number> {
 
 const rig: Rig = JSON.parse(readFileSync(process.argv[3] ?? "/dev/null", "utf8") || "{}");
 const E = rig.evidence;
+const parts = new Set(String(rig.only ?? "").split(/[ ,]+/).filter(Boolean));
 const results: Json = { startedAt: 0, versions: {}, daemon: {} };
 const note = (text: string) => process.stdout.write(`[${new Date().toISOString()}] ${text}\n`);
 const rec = (file: string, value: object) =>
@@ -748,7 +749,16 @@ class Pane {
       }
     }
     await until("the pane's processes to end", 30_000, () =>
-      all.every((pid) => !existsSync(`/proc/${pid}`) || ppidOf(pid) === undefined) ? true : undefined
+      all.every((pid) => {
+        try {
+          const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+          return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) === "Z";
+        } catch {
+          return true;
+        }
+      })
+        ? true
+        : undefined
     );
   }
 }
@@ -982,7 +992,7 @@ async function waitA(stack: Stack, pane: Pane, v: string): Promise<Json> {
   const attempts = attemptWatch(stack, id, `attempts-${v}-wait-a.jsonl`, () => stopAttempts);
   const shots: Json = {};
   shots.afterSend = await shot(stack.page, `${v}-a-1-after-send`);
-  const accepted = await until("the plugin's accept of the Send", 60_000, async () => {
+  const accepted: Json = await until("the plugin's accept of the Send", 60_000, async () => {
     const read = await stack.message(id);
     const row = read.body?.message?.deliveries?.find((d: Json) => d.accepted_as === "user_turn");
     return row ? { row, seenAt: Date.now() } : undefined;
@@ -1215,7 +1225,8 @@ function bridgeLines(pane: Pane, n: number): string[] {
 }
 
 async function runVersion(stack: Stack, v: string) {
-  const out: Json = (results.versions[v] = {});
+  const out: Json = {};
+  results.versions[v] = out;
   const pkg = rig.plugins[v];
   const id = randomUUID();
   out.session = id;
@@ -1235,8 +1246,8 @@ async function runVersion(stack: Stack, v: string) {
     return;
   }
   await step(out, "warm", async () => warmSend(stack, pane, `warm-${v}`));
-  if (!rig.only || rig.only.includes("a")) await step(out, "waitA", async () => waitA(stack, pane, v));
-  if (!rig.only || rig.only.includes("b")) await step(out, "waitB", async () => waitB(stack, pane, v));
+  if (!parts.has("skip-a")) await step(out, "waitA", async () => waitA(stack, pane, v));
+  if (!parts.has("skip-b")) await step(out, "waitB", async () => waitB(stack, pane, v));
   await step(out, "resume", async () => {
     const before = pane.tree();
     await pane.stop();
@@ -1477,11 +1488,12 @@ async function main() {
   );
   save();
   for (const v of rig.versions) {
-    if (rig.only.includes("nodaemon") || !rig.only) await runVersion(stack, v);
+    if (parts.has("nodaemon") || !parts.has("daemon")) await runVersion(stack, v);
   }
   for (const v of rig.versions) {
-    if (!(rig.only.includes("daemon") || !rig.only)) continue;
-    const out: Json = (results.daemon[v] = {});
+    if (!(parts.has("daemon") || !parts.has("nodaemon"))) continue;
+    const out: Json = {};
+    results.daemon[v] = out;
     await step(out, "withDispatch", async () => daemonPass(stack, v, true));
     if (!out.withDispatch?.session) await step(out, "withoutDispatch", async () => daemonPass(stack, v, false));
   }
