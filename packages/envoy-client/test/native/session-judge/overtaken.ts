@@ -24,8 +24,8 @@ export interface Row {
 }
 
 /** @internal The answered lists of one row, whatever each answer was, and how many of them have gone so late that a pause can have
- * held them. Only an answer that leaves no list to send, and nothing to save but its own list, ends the row. `since` is the last
- * answer. */
+ * held them. No pause holds a list before the third answer, so a delay before it has another cause. Only an answer that leaves no
+ * list to send, and nothing to save but its own list, ends the row. `since` is the last answer. */
 export interface ListsInRow {
   readonly answers: number;
   readonly rests: number;
@@ -104,7 +104,10 @@ export const answeredRow = ({ inRow, ...rest }: Overtaken, now: number): Overtak
 
 const sentInRow = (row: ListsInRow, now: number): ListsInRow => ({
   ...row,
-  rests: row.since !== undefined && now >= row.since + rowPauseOf(0) ? row.rests + 1 : row.rests,
+  rests:
+    row.answers >= LEAST_IN_ROW && row.since !== undefined && now >= row.since + rowPauseOf(0)
+      ? row.rests + 1
+      : row.rests,
   since: undefined,
 });
 
