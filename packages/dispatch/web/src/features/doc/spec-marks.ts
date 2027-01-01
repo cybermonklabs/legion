@@ -5,11 +5,11 @@ import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type {
-  Artifact,
   ArtifactBlock,
   DecisionEntry,
   GraphReferences,
   IssueDecisions,
+  ShownArtifact,
 } from "../../api/types";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
@@ -135,7 +135,7 @@ export function useSpecMarks({
   issueKey,
   shownVersion,
 }: {
-  artifact: Artifact;
+  artifact: ShownArtifact;
   enabled: boolean;
   issueKey: string;
   shownVersion: number | undefined;

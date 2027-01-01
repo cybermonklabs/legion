@@ -230,7 +230,7 @@ async function openDocument(): Promise<OpenPlace> {
   const client = pageClient();
   const reads = [
     spyOn(api, "getProjectArtifact").mockResolvedValue(DOCUMENT),
-    spyOn(api, "getArtifact").mockResolvedValue(DOCUMENT),
+    spyOn(api, "getArtifactWithVersions").mockResolvedValue(DOCUMENT),
     spyOn(api, "getArtifactText").mockResolvedValue({
       markdown: "# Design notes",
       token: "sha256:design-notes",

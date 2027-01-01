@@ -38,6 +38,7 @@ import {
   seedSurface,
 } from "./ask-card";
 import { CARD_PARTS, expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { readsTextWithBlocks } from "./document-reads";
 import { indexedBlockAsk } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
@@ -1852,13 +1853,10 @@ async function holdBlockWording(page: Page): Promise<WordingHold> {
   let held = 0;
   let textLanded = 0;
   page.on("requestfinished", (request) => {
-    const url = new URL(request.url());
-    if (DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") !== "true") {
-      textLanded += 1;
-    }
+    if (DOCUMENT_TEXT.test(new URL(request.url()).pathname)) textLanded += 1;
   });
   await page.route(
-    (url) => DOCUMENT_TEXT.test(url.pathname) && url.searchParams.get("blocks") === "true",
+    (url) => readsTextWithBlocks(url),
     async (route) => {
       held += 1;
       await gate.promise;

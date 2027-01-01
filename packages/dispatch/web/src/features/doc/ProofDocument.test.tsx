@@ -334,7 +334,7 @@ test("a read of the document asked before a version is named does not take the v
   const user = userEvent.setup();
   const queryClient = createQueryClient();
   const before = Promise.withResolvers<Artifact>();
-  const getArtifact = spyOn(api, "getArtifact")
+  const getArtifact = spyOn(api, "getArtifactWithVersions")
     .mockResolvedValueOnce(artifact)
     .mockReturnValueOnce(before.promise);
   const named: Version = {

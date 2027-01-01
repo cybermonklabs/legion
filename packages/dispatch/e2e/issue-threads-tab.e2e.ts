@@ -32,6 +32,7 @@ import {
 } from "./api";
 import { apiPath } from "./api-path";
 import { expectOnePlaceEach, settledParts, watchParts } from "./card-parts";
+import { readsBlocks } from "./document-reads";
 import { threadCard } from "./editor";
 import {
   control,
@@ -3434,10 +3435,13 @@ test("the acts of a suggestion opened in its document in the Threads tab stand s
       const page = await alice.newPage();
       await page.setViewportSize({ height, width });
       const release = Promise.withResolvers<void>();
-      await page.route("**/api/v1/artifacts/*/blocks", async (route) => {
-        await release.promise;
-        await route.continue();
-      });
+      await page.route(
+        (url) => readsBlocks(url),
+        async (route) => {
+          await release.promise;
+          await route.continue();
+        }
+      );
       await page.goto(threadsAt(issue.key, suggestion.id));
       const accept = pane(page).getByRole("button", { exact: true, name: "Accept suggestion" });
       const count = pane(page).getByRole("button", { name: "1 references on block" });
@@ -3745,7 +3749,7 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const documentRead = `**/api/v1/artifacts/${artifact}**`;
+    const documentRead = new RegExp(`/api/v[12]/artifacts/${artifact}`, "u");
     await page.route(documentRead, (route) =>
       route.request().method() === "GET"
         ? route.fulfill({ json: { error: "not found" }, status: 404 })
