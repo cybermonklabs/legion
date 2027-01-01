@@ -105,7 +105,7 @@ func TestWorkerTaskWaitKeepsItsBoundReplyAfterALostResponse(t *testing.T) {
 		check(request(id, later, invalid), http.StatusForbidden, "RUN_REPORT_FORBIDDEN", "")
 		unknown := invalid
 		unknown.Attempt = uuid.NewString()
-		check(request(id, worker, unknown), http.StatusNotFound, "RUN_REPORT_MISSING", "")
+		check(request(id, worker, unknown), http.StatusNotFound, "RUN_REPORT_NOT_FOUND", "")
 		unrelated := request(id, worker, invalid)
 		unrelated.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
 		check(unrelated, http.StatusBadRequest, "RUN_REPORT_INPUT", "")
