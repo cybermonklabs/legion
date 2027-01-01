@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -16,19 +17,32 @@ var newTableDDL = map[string]string{
 	"search_items_unwritten":   `create table public.search_items_unwritten (kind text not null, id text not null, written xid8 not null, primary key (kind, id))`,
 }
 
+// loadedCopyTarget is a test's database as a target of the program holds it, which the copy opens by its DSN.
+type loadedCopyTarget struct {
+	storeTestCopyTarget
+	dsn string
+}
+
+func (t loadedCopyTarget) targetDSN() string           { return t.dsn }
+func (t loadedCopyTarget) existingStore() *store.Store { return nil }
+
 // TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused gives a source each table of copyNewTables, and then
-// begins copies of one that holds them all, by the scrub alone and up to a multiple, with the program's own
-// migrations and without them. Each is refused by the table's name and writes nothing. A copy whose tables came
-// after its census goes on.
+// begins copies of one that holds them all and that no restore recorded, as a dump loaded by hand, by the scrub
+// alone and up to a multiple, with the program's own migrations and without them. Each is refused by the
+// tables' names and writes nothing. The source is refused as a recorded dump too, and passes as a recorded
+// seed. A copy of the dump whose tables came after its census goes on.
 func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 	t.Parallel()
-	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table", PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}}
-	if err := refuseNewTables(t.Context(), c.database.Pool); err != nil {
-		t.Fatalf("a source without the table is refused: %v", err)
+	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table"}}
+	now := time.Now().UTC()
+	target := loadedCopyTarget{storeTestCopyTarget{database: c.database}, c.database.Pool.Config().ConnString()}
+	refused := func() error { return refuseNewTables(t.Context(), c.database.Pool, target) }
+	if err := refused(); err != nil {
+		t.Fatalf("a source without the tables is refused: %v", err)
 	}
 	for _, table := range slices.Sorted(maps.Keys(copyNewTables)) {
 		c.exec(newTableDDL[table])
-		if err := refuseNewTables(t.Context(), c.database.Pool); err == nil || !strings.Contains(err.Error(), table) {
+		if err := refused(); err == nil || !strings.Contains(err.Error(), table) {
 			t.Errorf("a source with the table %s: %v, want a refusal that names it", table, err)
 		}
 		c.exec(`drop table ` + table)
@@ -38,10 +52,13 @@ func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 	}
 	c.exec(`insert into search_items_unwritten (kind, id, written) values ('issue', 'NEW-1', pg_current_xact_id())`)
 	for _, image := range []bool{false, true} {
-		c.opts.ImageMigrated = image
 		for _, multiple := range []int{0, 1} {
-			if _, err := c.run(multiple); err == nil || !strings.Contains(err.Error(), "search_items_unwritten") {
-				t.Errorf("a copy with the multiple %d of a source with the table, image-migrated %t, ended with %v, want a refusal that names it", multiple, image, err)
+			_, err := copyDatabase(t.Context(), target, copyOptions{
+				CopyID: c.opts.CopyID, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: now,
+				ImageMigrated: image, ScrubOnly: multiple == 0, Multiple: multiple,
+			})
+			if err == nil || !strings.Contains(err.Error(), "document_scope_questions, search_items_unwritten") || !strings.Contains(err.Error(), "load the seed with loadgen restore") {
+				t.Errorf("a copy with the multiple %d of a source with the tables, image-migrated %t, ended with %v, want a refusal that names them and the way for a seed", multiple, image, err)
 			}
 		}
 	}
@@ -49,10 +66,56 @@ func TestACopyOfASourceWithATableThatNoScrubHasSeenIsRefused(t *testing.T) {
 		t.Errorf("the refused copies left %q (the copy's records, the table's rows), want no record and the row", left)
 	}
 
+	record := func(kind string) {
+		t.Helper()
+		if err := writeRestoreSource(t.Context(), c.database.Pool, copySource{Kind: kind, SnapshotTime: now, BuildStartedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record(copySourceSeed)
+	if err := refused(); err != nil {
+		t.Errorf("a seed that a restore loaded is refused: %v", err)
+	}
+	record(copySourceDump)
+	if err := refused(); err == nil {
+		t.Error("a dump that a restore loaded is not refused")
+	}
 	c.exec(copyProgressDDL)
-	c.mark(&copyRecord{CopyID: "new-table"})
-	if err := refuseNewTables(t.Context(), c.database.Pool); err != nil {
+	c.mark(&copyRecord{CopyID: c.opts.CopyID})
+	if err := refused(); err != nil {
 		t.Errorf("a copy whose tables came after its census is refused: %v", err)
+	}
+}
+
+// TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen scrubs a seed with a row in each table of copyNewTables,
+// opened as the program opens it, so that only the restore's record lets it pass. The databases of other tests
+// on the server can end the copy with an error once the scrub is done.
+func TestTheScrubOfASeedEmptiesTheTablesThatNoScrubHasSeen(t *testing.T) {
+	t.Parallel()
+	c := copyCase{t, storetest.Open(t), copyOptions{CopyID: "new-table-seed"}}
+	writeSmallCopySource(t, c.database, "NEW", 1)
+	for _, ddl := range newTableDDL {
+		c.exec(ddl)
+	}
+	c.exec(`insert into search_items_unwritten (kind, id, written) values ('issue', 'NEW-1', pg_current_xact_id())`)
+	c.exec(`insert into document_scope_questions (artifact_id, version, questions) select id, 1, '{"b1": "a question"}' from artifacts order by id limit 1`)
+	const rows = `select concat_ws(' ', (select count(*) from document_scope_questions), (select count(*) from search_items_unwritten))`
+	if held := c.read(rows); held != "1 1" {
+		t.Fatalf("premise: the seed's two tables hold %s rows, want 1 1", held)
+	}
+	now := time.Now().UTC()
+	if err := writeRestoreSource(t.Context(), c.database.Pool, copySource{Kind: copySourceSeed, SnapshotTime: now, BuildStartedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	target := loadedCopyTarget{storeTestCopyTarget{database: c.database}, c.database.Pool.Config().ConnString()}
+	_, err := copyDatabase(t.Context(), target, copyOptions{
+		CopyID: c.opts.CopyID, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: now, ScrubOnly: true,
+	})
+	if err != nil && !strings.Contains(err.Error(), "the scrub is done") {
+		t.Fatal(err)
+	}
+	if held := c.read(rows); held != "0 0" {
+		t.Errorf("after the scrub the seed's two tables hold %s rows, want none", held)
 	}
 }
 

@@ -73,7 +73,17 @@ func newTableFailures(table string, columns []schemaColumn) []string {
 
 // refuseNewTables refuses to begin a copy of a source that holds a table of copyNewTables. A copy that has its
 // census passed here before its scrub, so the table came with a later migration and holds no row of the source.
-func refuseNewTables(ctx context.Context, pool *store.Pool) error {
+//
+// Made-up rows pass: those of a seed, by the record of the restore that loaded it, and those of a test, whose
+// target alone gives the copy an open store. A database without such a record can be a production dump that was
+// loaded by hand, and copySource calls that a seed too where the target is in the cluster.
+func refuseNewTables(ctx context.Context, pool *store.Pool, target copyTarget) error {
+	if target.existingStore() != nil {
+		return nil
+	}
+	if src, restored, err := readRestoreSource(ctx, pool); err != nil || restored && src.Kind == copySourceSeed {
+		return err
+	}
 	censuses, err := heldCensuses(ctx, pool)
 	if err != nil || len(censuses) > 0 {
 		return err
@@ -86,5 +96,5 @@ func refuseNewTables(ctx context.Context, pool *store.Pool) error {
 	if len(held) == 0 {
 		return nil
 	}
-	return fmt.Errorf("no scrub of this program has a rule for these tables of the source: %s. Move their entries from copyNewTables to copyRules, which asks for a new scrub of every copy, and copy the source then", strings.Join(held, ", "))
+	return fmt.Errorf("no scrub of this program has a rule for these tables of the source: %s. If the source is a seed, load the seed with loadgen restore. If it is production's data, move the tables' entries from copyNewTables to copyRules, which asks for a new scrub of every copy, and copy the source then", strings.Join(held, ", "))
 }

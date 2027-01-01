@@ -211,7 +211,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 		return nil, err
 	}
 	defer func() { err = release(err) }()
-	if err := refuseNewTables(ctx, database.Pool); err != nil {
+	if err := refuseNewTables(ctx, database.Pool, target); err != nil {
 		return nil, err
 	}
 	if err := progress.endMeaningVectorMoves(ctx, database, opts); err != nil {
