@@ -12,6 +12,9 @@ import (
 const ExpiryLossPatience = time.Hour
 
 // ExpiryBehindMost bounds the messages that a record names behind an owed one. The last of them stands for the rest.
+// Where the owed message is lost, the next of them takes its place on the record. Each of them costs the walk one
+// write of the record, and in each cycle one read of the session's position. The mail behind the last of them costs
+// neither.
 const ExpiryBehindMost = 16
 
 // ExpiryRead is what the writer of a record knows of the stream and of the session. First, the stream's first
@@ -21,6 +24,8 @@ const ExpiryBehindMost = 16
 // and wait for its answer. Answered reports whether the listener has seen the session answer a message of the stream, or
 // has withheld it since it was last shown. StoredFrom reads when the first message from sequence on was stored, and gives
 // 0 where the server does not say. It is asked where the time of an open set's place is too old to judge by.
+// The time that the record holds for the place can be an older message's, since neither a heartbeat of the pull
+// nor a saved position says when the mail after it was stored.
 type ExpiryRead struct {
 	StreamID   string
 	First      uint64

@@ -1773,6 +1773,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only deliveries matching a durably registered `ci` follower also produce a reference and receipt on the notification stream.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
+  The webhook stores the receipt first, so no reference stands in the stream without it (`githubOptions.tellCIFollowers`).
+  Other messages can come between the two, and a delivery that GitHub sends again can store its reference hours after its receipt, so the reference names the receipt's place in the notification stream (`receipt_sequence`).
+  The server answers a receipt that it holds already with the place of the first one.
+  A reference that names no place is of an older webhook, which can have stored the receipt after it, and the place right before the reference then stands for the receipt's (`ciReceiptOf`).
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
 
 - The topology declares `envoy_waiting_items` for items whose receivers a listener cannot judge while an access answer is missing.
@@ -2064,17 +2068,30 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The listener records each old message a session still owes on that session's known-session record while the stream holds it, since a consumer's floor moves past an expired message as if it had been read, and nothing afterwards can tell the two apart.
   It keeps one message for each set of facts the access rules read, with the sequences of the next ones behind it, and judges the session's access only when it tells, so a project made private between the two is neither told nor lost.
   Those sequences say whether anything else was at stake when that message is lost: where nothing was, no later doubt about the set brings a second notice of the same loss.
+  Where more of a set waited than the record names, or an older listener wrote the record, one more notice can come for a loss that was told.
   Those facts hold what the event asks of its reader (`session.ExpiryAsks`), because delivery waits where it cannot answer a question yet, and a record that kept only the projects would tell of a message that delivery still holds back.
   They say that the event names another session but not which one, since a set for each session would grow the record with every agent that writes, so the walk reads them again for a recipient that the message names.
   An earlier build writes no such part and drops it from each record that it rewrites: without it, the listener waits while it cannot read which projects are private, or while a project is private and nothing recorded the session's own, and otherwise tells as that build does.
   With the source rule on, the walk skips a message whose claimed source or topic it would refuse and records no loss for it.
   Where the walk has not seen each message after a session's position, as when messages left the stream before it read them, the stream's first sequence speaks after all: a notice that can be wrong is better than a loss that nobody hears of.
   A message that leaves the stream with no answer of the session is a loss, whatever the relay's record or the consumer's position says of it; only a message that a rule withheld from the session is none.
+  For a message under 36 hours old only the relay's memory knows that it waits, so where the relay starts again before that, a message that was deleted from the middle of the stream is not told.
   A withholding speaks for one delivery, while the server takes an acknowledgement of any delivery for the whole message, so a message that was handed out before goes on the record as owed, with its new delivery, before a relay shows it again.
+  Mail that comes together shares one write, and mail that is handed out for the first time costs none, except where the walk has passed it with nothing on the record that would tell its loss, or where an earlier consumer can have handed it out.
+  While the record takes no write, that mail and the mail behind it wait.
   While the listener's store of those records is not open, the relay shows the message at once, since the store can stay so for long, and the record takes it once the store is open.
+  Until then only the relay's own memory says that such a message is owed: the session is not told of its loss where that relay ends first and a late word about an earlier delivery ends the consumer's wait.
+  Only the session's answer takes such a message off the record, or a withholding of that delivery or a later one; the consumer's position does not.
   A listener ends a mark on the record by what the bucket's leader holds, since its own copy can be behind the listener that wrote the mark.
+  A session's record is written by its answers, by its judgements and by the walk, in each listener that holds it.
+  A write that another one beats three times in a row waits 5 to 10 ms and tries again, with a wait that doubles up to 160 ms, until the 5 s for that one record are over (`sessionRelays.updateExpiry`).
+  The walk then records the other sessions of that message and stays before the message until its next cycle.
+  A stop tries three times and no more, since its time also has to do for the consumer's delete.
   A message that is still stored is sent, not told: where the server has removed a session's consumer and no resume record of the stream says what the session has read, the next consumer starts no later than the oldest stored message that the record names as owed.
   The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
+  A consumer that is made again at a start which was already answered to the session keeps that start.
+  A listener whose known-session store is not open makes the consumer without the record, as it answers a registration without it, and an owed message before the start is told when it expires.
+  A record that cannot be read whole names nothing to start at, and the registration replaces it and tells the session once that messages can be missing.
   One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A session can still be told that mail may be missing which it had answered, among others in these orders:
@@ -2088,10 +2105,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   In both, its relay still stands, and the message has not reached that relay again when the listener asks: a running session's next judgement owes the message once that relay waits for it again.
   In the first, the acknowledgement was lost after `Ack()` returned no error.
   In the second, the withholding's own write and its acknowledgement both failed, and the relay's own proof passes the message.
+  An answer that comes only once its relay has ended is kept as well, until the walk's next cycle finds no record that owes it (`sessionRelays.pruneLeftAnswers`).
+  Each cycle with that store open takes off the record what it still owes of the answers kept here, since a session that has left has no relay whose judgement would (`sessionRelays.oweLate`).
+  A listener that stops before such a cycle forgets them, and another one can then tell the session of a message that it had answered.
 
 - A relay that sends a frame again on the same delivery, as after a pause, names the sending in `Envoy-Relay-Sending`, from 2 on, and an edge socket's withheld answer names the sending that it withheld, so a late one about an earlier sending settles nothing, while the session's own `done` counts for every sending.
   While a release rolls, an older relay or socket names no sending, and a withheld answer then counts for the last one.
   Two sockets of one session can differ in access, so the host's word on a sending outranks a socket's withheld answer to it: after the host's `received` that answer settles nothing, and where it came first, `received` puts the message on the session's known-session record as owed until the host's `done`.
+  The host's `received` or `done` on a sending that a relay socket withheld counts once through the relay's record of receipts, beside the refusal that the socket's answer counts, whichever of the two came first.
+  That `received` opens the message's settled record again, since the message can come once more, and the first `done` to any of its copies counts once and settles it.
+
+- The listener logs one INFO line for each new notice, `listener tells a session of missing messages`, whose `known_by` is `message` where the record names a lost message, and `front` where only the front says that something left.
+  The line also names the lowest number of a lost message (`stream_seq`, 0 for `front`), the stream's first number at the telling (`stream_first_seq`) and the number at which the session's consumer starts (`consumer_start`).
+  A `stream_seq` below `consumer_start` is a message that this consumer never sent, and one at or above `stream_first_seq` was deleted from the middle of the stream.
 
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
