@@ -107,8 +107,9 @@ func commentOf(word string) []keywordRow {
 // common words out of its scan with the best rows that its rarer words find, each of them scored by
 // every word: where the rarer words stand in fewer rows than the scan reads, where they stand in more,
 // so that the scan ends inside them, where it ends inside rows of one score that are all it read or
-// that stand behind more rows than the list holds, and where a row was saved a moment ago. The search
-// tells the total of all its words, and hidden rows change nothing.
+// that stand behind more rows than the list holds, where no row meets the search's quotes, so that it is
+// read again by its words alone, and where a row was saved a moment ago. The search tells the total of
+// all its words, and hidden rows change nothing.
 func TestTheRarerWordsOfASearchFindItsRowsAndAllWordsScoreThem(t *testing.T) {
 	t.Parallel()
 	database := rareWorld(t)
@@ -125,12 +126,14 @@ func TestTheRarerWordsOfASearchFindItsRowsAndAllWordsScoreThem(t *testing.T) {
 	oneScore("agate", 2400, 2900, 32, 5)
 	seedKeywordRows(t, database, rows)
 	fields := core.SearchParametersFieldsForTest{Viewer: seesHomeAlone}
+	unquoted := strings.NewReplacer(`"`, "", " -garnet", "")
 	check := func(step string, fields core.SearchParametersFieldsForTest) {
 		t.Helper()
-		for _, search := range []struct{ rare, text string }{{"garnet", "garnet cobalt"}, {"quartz", "cobalt quartz"}, {"garnet quartz", "quartz cobalt garnet"}, {"borax", "borax cobalt"}, {"agate", "cobalt agate"}} {
+		for _, search := range []struct{ rare, text string }{{"garnet", "garnet cobalt"}, {"quartz", "cobalt quartz"}, {"garnet quartz", "quartz cobalt garnet"}, {"borax", "borax cobalt"}, {"agate", "cobalt agate"},
+			{"garnet", `"fluorite" garnet cobalt`}, {"garnet borax", `"garnet borax" cobalt`}, {"quartz", `"cobalt fluorite" quartz -garnet`}} {
 			fields.Text = search.text
 			answer := readWithCommonWords(t, database, true, fields)
-			requireSameList(t, step+": "+search.text, answer.list, bestFoundBy(t, database, search.rare, search.text, "HOME"))
+			requireSameList(t, step+": "+search.text, answer.list, bestFoundBy(t, database, search.rare, unquoted.Replace(search.text), "HOME"))
 			if answer.path != pathOneWideRare || answer.matched != contracts.SearchTotalCap+1 {
 				t.Errorf("%s: %s: the search took the way %q and told %d rows, want %q and %d", step, search.text, answer.path, answer.matched, pathOneWideRare, contracts.SearchTotalCap+1)
 			}
@@ -276,8 +279,8 @@ func TestAStatusCommentsHiddenWordsChooseNoWordsOfAScan(t *testing.T) {
 
 // TestASearchThatKeepsEachOfItsWordsIsReadAsWithoutTheSetting compares both values of
 // DISPATCH_SEARCH_COMMON_WORDS for searches that leave no word out: of common words alone, of one word,
-// with quotes, a minus or an OR, also where no row meets them and the words alone are read, of a kind, with a status, an author or a time, and of few rows. The
-// controls are two searches that do leave one out; an or in small letters is a word.
+// with quotes, a minus or an OR that some row meets, of a kind, with a status, an author or a time, and of few
+// rows. The controls are two searches that do leave one out; an or in small letters is a word.
 func TestASearchThatKeepsEachOfItsWordsIsReadAsWithoutTheSetting(t *testing.T) {
 	t.Parallel()
 	database := rareWorld(t)
@@ -303,7 +306,7 @@ func TestASearchThatKeepsEachOfItsWordsIsReadAsWithoutTheSetting(t *testing.T) {
 		{"one rarer word", with("garnet", nil), nil},
 		{"quotes", with(`"garnet cobalt"`, nil), nil},
 		{"a word and quotes", with(`garnet "cobalt"`, nil), nil},
-		{"one quoted word that no row holds", with(`"fluorite" garnet cobalt`, nil), nil},
+		{"one quoted word that rows hold", with(`"garnet" cobalt`, nil), nil},
 		{"a minus", with("garnet cobalt -agate", nil), nil},
 		{"OR", with("garnet OR cobalt", nil), nil},
 		{"a kind", with("garnet cobalt", nil), []string{"comment"}},
