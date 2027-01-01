@@ -25,6 +25,8 @@ Each run starts with the same check.
 Call it as `scripts/e2e/agent-restart.sh --runtime tmux --config LEGION_YAML --program NAME --case daemon-restart --spec-file FILE --run-dir DIR` on the machine where the daemon of `LEGION_YAML` and its panes run, as the daemon's user.
 `FILE` asks the implementer to run one command for 8 minutes as one tool call whose time limit is at least that long, and then to report; the head of the script gives the command.
 The command writes the time to `{{TURN}}` each second, and the script puts a file of its own in place of `{{TURN}}`.
+`--plan-file PLAN` gives the issue a plan whose task asks for the command instead, and the script puts its file for `{{TURN}}` in `PLAN` as well.
+`--start START` names an absolute executable that starts the daemon again in place of `legion start`, and returns within 5 minutes; with it the daemon may take its socket from another process (`LEGION_LISTEN_FD`), as the daemon of a rig that keeps its port does.
 
 While the command runs, the script notes each process from the one that writes the file up to the tmux server of its pane: the agent's tool call, the agent program, the launcher and the pane.
 It then kills the daemon with SIGKILL, and the person's own `dispatch` login, pointed at the deployment's Dispatch, sends the implementer a message with `dispatch send-to-agent`; the send runs beside the looks and may take 30 seconds.
