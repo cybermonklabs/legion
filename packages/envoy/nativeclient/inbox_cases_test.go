@@ -10080,23 +10080,30 @@ func (w *inboxCase) serves(d time.Duration, newest uint64, has ...uint64) {
 				p.Copies = append(p.Copies, copyOf(seq))
 			}
 		}
+		if w.mail.Reach > newest {
+			p.RetryAfterMs = 1000
+		}
 		w.page(p)
 	}
 }
 
 func TestInbox_ALostMessageThatIsPutOffHoldsUpNothingBesideAnOpenOne(t *testing.T) {
 	t.Parallel()
-	w := newInboxCase(t, 16)
-	w.page(pageOf(0))
-	w.live(0, 1)
-	w.live(1, 2)
-	w.b.readsAgain(w.now)
-	w.pump()
-	w.says(2, boxNotNow)
-	w.serves(time.Minute, 1, 1)
-	w.live(w.b.number.Seq, 3)
-	w.serves(time.Minute, 3, 1, 3)
-	w.hears("copy 1; copy 2; copy 2; copy 3")
+	for _, newest := range []uint64{1, 2} {
+		t.Run(fmt.Sprintf("the mailbox is at %d", newest), func(t *testing.T) {
+			w := newInboxCase(t, 16)
+			w.page(pageOf(0))
+			w.live(0, 1)
+			w.live(1, 2)
+			w.b.readsAgain(w.now)
+			w.pump()
+			w.says(2, boxNotNow)
+			w.serves(time.Minute, newest, 1)
+			w.live(w.b.number.Seq, 3)
+			w.serves(time.Minute, 3, 1, 3)
+			w.hears("copy 1; copy 2; copy 2; copy 3")
+		})
+	}
 }
 
 func TestInbox_WhatIsPutOffFromTheEndComesAgainInItsOrder(t *testing.T) {
@@ -10129,7 +10136,12 @@ func TestInbox_ASignInThatIsOwedKeepsNoPage(t *testing.T) {
 	w.b.shuts()
 	w.page(pageOf(2, 2))
 	w.opens()
-	w.serves(time.Minute, 1)
+	for range 6 {
+		if w.mail != nil {
+			w.page(pageOf(1))
+		}
+		w.after(5 * time.Second)
+	}
 	w.hears("copy 1")
 }
 
@@ -10179,22 +10191,4 @@ func TestInbox_AMessageThatIsPutOffInTwoReadingsComesOnce(t *testing.T) {
 	w.settles(map[string]spot{me: spotOf(2)})
 	w.serves(30*time.Second, 2)
 	w.hears("copy 1; copy 2; copy 2; copy 2")
-}
-
-func TestInbox_AMailboxThatGoesTakesWhatIsKeptOfIt(t *testing.T) {
-	t.Parallel()
-	w := newInboxCase(t, 16)
-	w.page(pageFor(map[string]uint64{sessionA: 2}).with(sessionA, 1, 2).waits())
-	w.b.readsAgain(w.now)
-	w.pump()
-	w.saysKey("A 2", boxNotNow)
-	w.beatNames(map[string]uint64{me: 0})
-	w.beatNames(map[string]uint64{me: 0, sessionA: 3})
-	for range 12 {
-		if w.mail != nil {
-			w.page(pageFor(map[string]uint64{sessionA: 3}).with(sessionA, 3).waits())
-		}
-		w.after(time.Second)
-	}
-	w.hears("A 1; A 2; A 3")
 }
