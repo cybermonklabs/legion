@@ -427,9 +427,11 @@ func TestEachStepIsARowOfOneWalkOverHiddenTargets(t *testing.T) {
 			t.Errorf("%s is %d rows of the walks over hidden targets, want %d", step.NameMethod(), got, want)
 		}
 	}
-	for _, name := range tellsNoReader {
-		if rows[name] == 0 {
-			t.Errorf("tellsNoReader names %s, which is no row of a walk over hidden targets", name)
+	for list, names := range map[string][]string{"tellsNoReader": tellsNoReader, "sendsNothing": sendsNothing} {
+		for _, name := range names {
+			if rows[name] == 0 {
+				t.Errorf("%s names %s, which is no row of a walk over hidden targets", list, name)
+			}
 		}
 	}
 	for _, name := range refusesEveryDaemon {
@@ -550,7 +552,13 @@ func compareHiddenTargets(t *testing.T, walk string) {
 				}
 			}
 			twin, sent := absentTwin{}, sentWords(t, request)
-			if twin.of(sent) == sent || len(tour.keys) == 0 {
+			unsent := twin.of(sent) == sent || len(tour.keys) == 0
+			if listed := slices.Contains(sendsNothing, step.NameMethod()); unsent && !listed {
+				t.Errorf("the walk sends nothing for this step, since its request names no row of a project that it makes: give it one, or list it in sendsNothing: %s", sent)
+			} else if listed && !unsent {
+				t.Error("sendsNothing lists this step, and the walk sends its request: take it off the list")
+			}
+			if unsent {
 				if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest {
 					t.Errorf("its path names a row of a project, and the step's request names none: %s", sent)
 				}
