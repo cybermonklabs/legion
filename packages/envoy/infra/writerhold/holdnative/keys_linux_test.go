@@ -27,6 +27,9 @@ func TestKeyFirstVersionIsAtomicAndPersistent(t *testing.T) {
 	if _, _, err := store.Current(ctx, name); !errors.Is(err, seed.ErrNotServed) {
 		t.Fatalf("Current before Put: %v", err)
 	}
+	if holds, err := store.HoldsFirst(ctx, name); err != nil || holds {
+		t.Fatalf("HoldsFirst before Put: %v, %v", holds, err)
+	}
 	type result struct {
 		value   []byte
 		version string
@@ -70,6 +73,9 @@ func TestKeyFirstVersionIsAtomicAndPersistent(t *testing.T) {
 	version, current, err := reopened.Current(ctx, name)
 	if err != nil || version != "1" || !bytes.Equal(current, winner) {
 		t.Fatalf("reopened Current: version %q, length %d, error %v", version, len(current), err)
+	}
+	if holds, err := reopened.HoldsFirst(ctx, name); err != nil || !holds {
+		t.Fatalf("reopened HoldsFirst: %v, %v", holds, err)
 	}
 	current[0] ^= 1
 	_, current, err = reopened.Current(ctx, name)

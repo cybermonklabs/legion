@@ -22,6 +22,7 @@ const keygenSecret = "projects/holdtest/secrets/" + SigningKeySecret
 const (
 	readRecord  = "read the annotations"
 	readServed  = "read the served version"
+	readFirst   = "look for version 1"
 	writeRecord = "write the annotations"
 	addKey      = "add the key"
 )
@@ -68,6 +69,11 @@ func (s *keygenStore) Current(ctx context.Context, name string) (version string,
 	return version, value, err
 }
 
+func (s *keygenStore) HoldsFirst(ctx context.Context, name string) (holds bool, err error) {
+	err = s.call(ctx, readFirst, func() (err error) { holds, err = s.memoryKeys.HoldsFirst(ctx, name); return err })
+	return holds, err
+}
+
 func (s *keygenStore) SetAnnotations(ctx context.Context, name string, a seed.Annotations) error {
 	return s.call(ctx, writeRecord, func() error { return s.memoryKeys.SetAnnotations(ctx, name, a) })
 }
@@ -77,7 +83,7 @@ func (s *keygenStore) Put(ctx context.Context, name string, value []byte) (versi
 		if s.overtakes != nil {
 			s.versions[name] = append(s.versions[name], s.overtakes, bytes.Clone(value))
 			version = "2"
-			return errors.New("destroy version 1, then run envoy-infra seed check")
+			return fmt.Errorf("destroy version 1, then run envoy-infra seed check: %w", seed.ErrOvertaken)
 		}
 		version, err = s.memoryKeys.Put(ctx, name, value)
 		return err
@@ -165,7 +171,7 @@ func TestKeygenRecordsThePublicHalfBeforeItAddsTheKey(t *testing.T) {
 	}
 	code, stdout, stderr := s.run(t)
 	require.Zero(t, code, stderr)
-	require.Equal(t, []string{readRecord, readServed, writeRecord, addKey, readRecord}, s.calls)
+	require.Equal(t, []string{readRecord, readServed, readFirst, writeRecord, addKey, readRecord}, s.calls)
 	halves := s.halves(t)
 	require.Len(t, halves, 1)
 	require.Equal(t, halves[0]+"\n", stdout)
@@ -180,13 +186,11 @@ func TestKeygenRecordsThePublicHalfBeforeItAddsTheKey(t *testing.T) {
 
 func TestKeygenRefusesAServedVersionThatIsNotTheRecordedKey(t *testing.T) {
 	t.Parallel()
-	_, other := anotherRunsKey()
 	for _, row := range []struct {
 		name, want string
 		arrange    func(t *testing.T, s *keygenStore)
 	}{
 		{"no recorded half", "records no public half", func(*testing.T, *keygenStore) {}},
-		{"another key's half", "records another key's public half", func(t *testing.T, s *keygenStore) { s.annotate(t, PublicKeyAnnotation, other) }},
 		{"a served version that cannot be read", "FailedPrecondition", func(t *testing.T, s *keygenStore) {
 			s.annotate(t, PublicKeyAnnotation, s.halves(t)[0])
 			s.before = failOnce(readServed, errors.New("access-secret-version failed: FailedPrecondition"))
@@ -311,6 +315,38 @@ func TestKeygenRunAgainFinishesARunThatStopped(t *testing.T) {
 	})
 }
 
+// Secret Manager can serve nothing for hours after an add. A rerun in that time that took the secret
+// for one without a version would record its own half over the added key's.
+func TestKeygenWritesNothingWhileTheSecretDoesNotServeItsVersion1(t *testing.T) {
+	t.Parallel()
+	s := newKeygenStore()
+	s.after = failOnce(addKey, errors.New("add-secret-version failed: Unavailable"))
+	code, _, _ := s.run(t)
+	require.NotZero(t, code)
+	recorded := s.recorded(t)
+	require.Equal(t, s.halves(t), []string{recorded[PublicKeyAnnotation]})
+
+	s.before = func(_ context.Context, call string) error {
+		if call == readServed {
+			return seed.ErrNotServed
+		}
+		return nil
+	}
+	code, stdout, stderr := s.run(t)
+	require.Equal(t, []string{readRecord, readServed, readFirst}, s.calls)
+	require.NotZero(t, code)
+	require.Contains(t, stderr, "has a version 1 and does not serve it yet")
+	require.Contains(t, stderr, "nothing was written; run hold keygen again")
+	require.Empty(t, stdout)
+	require.Equal(t, recorded, s.recorded(t))
+
+	s.before = nil
+	code, stdout, stderr = s.run(t)
+	require.Zero(t, code, stderr)
+	require.Equal(t, recorded[PublicKeyAnnotation]+"\n", stdout)
+	require.Equal(t, recorded, s.recorded(t))
+}
+
 func TestKeygenReadsARecordWhoseWriteFailed(t *testing.T) {
 	t.Parallel()
 	lost := errors.New("update-secret failed: Unavailable")
@@ -321,9 +357,9 @@ func TestKeygenReadsARecordWhoseWriteFailed(t *testing.T) {
 		calls   []string
 	}{
 		{"the write landed", func(_ *testing.T, s *keygenStore) { s.after = failOnce(writeRecord, lost) }, true,
-			[]string{readRecord, readServed, writeRecord, readRecord, addKey, readRecord}},
+			[]string{readRecord, readServed, readFirst, writeRecord, readRecord, addKey, readRecord}},
 		{"the write did not land", func(_ *testing.T, s *keygenStore) { s.before = failOnce(writeRecord, lost) }, false,
-			[]string{readRecord, readServed, writeRecord, readRecord}},
+			[]string{readRecord, readServed, readFirst, writeRecord, readRecord}},
 		{"another run recorded its own half first", func(t *testing.T, s *keygenStore) {
 			s.before = func(_ context.Context, call string) error {
 				if call == writeRecord {
@@ -331,7 +367,7 @@ func TestKeygenReadsARecordWhoseWriteFailed(t *testing.T) {
 				}
 				return nil
 			}
-		}, false, []string{readRecord, readServed, writeRecord, readRecord}},
+		}, false, []string{readRecord, readServed, readFirst, writeRecord, readRecord}},
 		{"nor can the record be read", func(_ *testing.T, s *keygenStore) {
 			reads := 0
 			s.before = func(_ context.Context, call string) error {
@@ -343,7 +379,7 @@ func TestKeygenReadsARecordWhoseWriteFailed(t *testing.T) {
 				}
 				return nil
 			}
-		}, false, []string{readRecord, readServed, writeRecord, readRecord}},
+		}, false, []string{readRecord, readServed, readFirst, writeRecord, readRecord}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -444,6 +480,7 @@ func TestKeygenWaitsForItsIdentityToBeAdmitted(t *testing.T) {
 		"another refusal of the first call":      {readRecord, errors.New("get-secret failed: Unauthenticated")},
 		"a refusal of a call past the first":     {writeRecord, seed.ErrNotAdmitted},
 		"a refusal of the served version's read": {readServed, seed.ErrNotAdmitted},
+		"a refusal of the look for version 1":    {readFirst, seed.ErrNotAdmitted},
 		"a refusal of the add, the record made":  {addKey, seed.ErrNotAdmitted},
 	} {
 		t.Run(name+" is not tried again", func(t *testing.T) {

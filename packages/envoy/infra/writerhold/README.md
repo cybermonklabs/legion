@@ -93,6 +93,7 @@ Run it again after any stop:
 | What the secret holds | What `hold keygen` does |
 |---|---|
 | no version | records a new public half, over any an earlier run left, and adds its key |
+| a version 1 that it does not serve yet, which can take hours after the add | writes nothing and exits 1: run it again until the secret serves the version |
 | a served version that is the recorded half's key | writes nothing, prints that half and exits 0 |
 | a served version with no recorded half, or with another key's, or one it cannot read | writes nothing and exits 1 |
 

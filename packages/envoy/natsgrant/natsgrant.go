@@ -289,8 +289,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // listener must create the spent-proof and consumer repair buckets before an edge can use them.
 // An edge has neither the delivery lease nor the shared last-seen store; run one edge pod per
 // machine id. It holds the presence records' calls (Presence), for the sessions registered at the
-// edge. The selection writes cover a session's record and the edge's own durable's record but not
-// the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
+// edge. The selection writes cover a session's record alone, neither the record of the edge's own
+// durable nor the sentinel: the sweep on a shared listener alone may end the bucket's replay mode.
 //
 // It holds no subject of the Legion task bucket, as Listener holds none.
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
@@ -560,7 +560,11 @@ func privateProjectsCalls(write bool) []string {
 }
 
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchPullRequestDurable}
+	var names []string
+	for _, consumer := range bus.DispatchConsumers() {
+		names = append(names, consumer.Durable)
+	}
+	return names
 }
 
 // NotificationDurable is a durable consumer of the notification stream (bus.Stream) that a grant
