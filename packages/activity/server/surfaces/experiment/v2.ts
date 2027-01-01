@@ -36,7 +36,7 @@ import type { ToolProof } from "./v2-tool-cuts";
 type ExperimentComparison = z.output<typeof experimentComparisonSchema>;
 
 const labelRule =
-  "a label is experiment:<id>, and the ID matches LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$";
+  "a label is experiment:<id>, and the ID matches the launcher's rule ^[a-z][a-z0-9-]{1,29}$";
 
 /**
  * The refusals of every route that reads the read model: while its first data set builds, and after
@@ -79,7 +79,7 @@ function experimentOfId(id: string): string {
   if (valid === null)
     throw new ProblemError(
       "INVALID_QUERY",
-      `${JSON.stringify(id)} is not an experiment ID: it breaks LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$`
+      `${JSON.stringify(id)} is not an experiment ID: it breaks the launcher's rule ^[a-z][a-z0-9-]{1,29}$`
     );
   return valid;
 }

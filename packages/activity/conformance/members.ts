@@ -12,7 +12,7 @@
 import type { Experiment } from "../server/surfaces/experiment/contract";
 import type { TimeParts } from "../shared/timeline";
 import type { Json, Scalar } from "./pointer";
-import { canonicalInstant, type Kind, type Reading } from "./values";
+import { canonicalInstant, type Kind, type Reading, timeKey } from "./values";
 
 type Page = Experiment;
 type PageRole = Page["roles"][number];
@@ -142,13 +142,13 @@ function recordRun(read: (run: PageRecordRun) => Reading) {
 
 /**
  * A member of the page run's reading at the answer reading's time and step. The row's `at` key is
- * already the instant it names (`keysOfRow`).
+ * already its `timeKey` (`keysOfRow`), and the page's time is read the same way.
  */
 function recordReading(read: (reading: PageReading) => Scalar) {
   return (page: Page, keys: Keys): Reading =>
     recordRun((run) => {
       const reading = run.readings.find(
-        ({ at, step }) => canonicalInstant(at) === keys.at && String(step) === keys.step
+        ({ at, step }) => timeKey(at) === keys.at && String(step) === keys.step
       );
       return reading === undefined
         ? { missing: "the page's record run has no reading at that time and step" }

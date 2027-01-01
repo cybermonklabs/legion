@@ -6,7 +6,7 @@ import { listSchema } from "./list";
 
 /*
  * The answers of the experiment routes under `/api/v2`, as the API design's section "The
- * experiment routes: the agreed contract" lists them (dispatch://INFRA-9398, artifact
+ * experiment routes: the agreed contract" lists them (INFRA-9398, artifact
  * activity-api-design-md). Dispatch serves the label routes with the same members, and T5b's parity
  * driver compares the two servers, so a member here changes only with that section.
  * A number that is not known is null with its reason beside it (INFRA-2946 R8), never 0 and never
@@ -42,7 +42,7 @@ const windowSchema = z.strictObject({ from: timestampSchema, to: timestampSchema
 const rulesBeyondJsonSchema =
   "A number that is not known is null, and its reason member says why (INFRA-2946 R8). The server checks that rule, and the other rules between members, before it answers; this JSON Schema does not state them.";
 
-/** An experiment ID by LINUX-3995's rule. */
+/** An experiment ID by the launcher's rule. */
 const experimentIdSchema = z.string().regex(experimentIdRule);
 
 /** The parts of the time split, each in milliseconds or null. */
@@ -433,8 +433,8 @@ const gradeRunSchema = withReasons(
  * before the window, null with that push's reason when it supplies no counts. `added` runs from
  * `before`, or, when the seven days give no push, from the window's oldest `graded` run, to the
  * current grading attempt of the window's newest push. When either endpoint supplies no counts,
- * `added` is null with its reason, and no older push or attempt stands in (LINUX-2194 plan v418,
- * lines 306 and 308).
+ * `added` is null with its reason, and no older push or attempt stands in (the grade
+ * read's plan).
  */
 const gradeMeasureSchema = withReasons(
   z.strictObject({
@@ -489,7 +489,7 @@ const gradeMeasureSchema = withReasons(
       refuse(["reason"], `reason must name ${field}, which added sends as null`);
 });
 
-/** LINUX-3995's MLflow metrics of an experiment, in the order the run records them. */
+/** The MLflow metrics of an experiment, in the order the run records them. */
 const recordMetrics = [
   "checked.points",
   "total.points",

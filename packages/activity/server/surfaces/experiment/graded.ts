@@ -164,8 +164,8 @@ type Reading = Run & { countsReason: string | null };
 
 /**
  * The scoped read sends one current row for each grading run, the result of the attempt whose
- * grading job made it, so a publication-only rerun still names the original attempt (LINUX-2194
- * plan v418, lines 306 and 308). Each run's row is read as given and no attempt is chosen here,
+ * grading job made it, so a publication-only rerun still names the original attempt (the grade
+ * read's plan). Each run's row is read as given and no attempt is chosen here,
  * since choosing among rows could return an earlier score. Copies of one row, which differ only in
  * when they were loaded, count once. A run with two different rows, or a row that names no run or
  * no attempt, leaves which job supplied the result unclear, so that push is unknown.
@@ -225,9 +225,9 @@ function nonnegativeInteger(raw: unknown) {
 function gradeCount(run: Reading, key: string, evidence: "build" | "collector") {
   if (run.countsReason !== null) return { value: null, reason: run.countsReason };
   if (run.state !== "graded") return { value: null, reason: "the run has no standing grade" };
-  // `result_count` counts the distinct outputs of the selected grading attempt alone (LINUX-2194
-  // plan v418, line 306). More than one is ambiguous output for that attempt, which reads unknown
-  // (line 308), and a count the projection could not verify cannot show that there was one.
+  // `result_count` counts the distinct outputs of the selected grading attempt alone (the grade
+  // read's plan). More than one is ambiguous output for that attempt, which reads unknown,
+  // and a count the projection could not verify cannot show that there was one.
   if (run.result_count == null)
     return {
       value: null,
@@ -348,7 +348,7 @@ function readMeasure(
   };
   // `before` and the window's end are the current attempts of the newest pushes. When either
   // supplies no counts the difference is unknown, and no older push or attempt stands in for it
-  // (LINUX-2194 plan v418, line 308). Only with no prior push to start from does the window's
+  // (the grade read's plan). Only with no prior push to start from does the window's
   // oldest graded push start the difference.
   const newestPrior = prior.at(-1);
   const baseline = newestPrior !== undefined && supplies(newestPrior) ? newestPrior : undefined;

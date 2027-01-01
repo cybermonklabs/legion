@@ -677,7 +677,7 @@ describe("the item's answer", () => {
     ["exp_a", false],
     ["EXP-a-02", false],
     ["9lives", false],
-  ])("the experiment ID %p follows the experiment ID rule: %p", (id, valid) => {
+  ])("the experiment ID %p follows the launcher's rule: %p", (id, valid) => {
     expect(accepts(experimentItemSchema, { ...item(), experiment: id })).toBe(valid);
   });
 

@@ -1548,7 +1548,7 @@ export function readExperimentList(
     (adding === null ? null : (adding.detail ?? "New sessions are being added to this data set."));
   // A project's experiments are its labels, each under the key that selects it again
   // (`experimentScopeOf`); a launch or a trial folder belongs to no project. Any other scope lists
-  // every experiment, each under the key that selects it. A label whose ID breaks LINUX-3995's
+  // every experiment, each under the key that selects it. A label whose ID breaks the launcher's
   // rule `^[a-z][a-z0-9-]{1,29}$` names no experiment (API design, "The label and the experiment
   // ID"), so a project lists only the labels whose ID keeps it; SQLite has no regular expression,
   // so the rule is its length, its first character and the characters of the rest.

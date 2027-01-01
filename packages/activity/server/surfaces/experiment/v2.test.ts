@@ -587,7 +587,7 @@ test.each([
   ["experiment:a", 400],
   [`experiment:a${"b".repeat(30)}`, 400],
   ["exp-a", 400],
-])("the label route reads the label %p by LINUX-3995's rule", async (label, status) => {
+])("the label route reads the label %p by the launcher's rule", async (label, status) => {
   using model = experimentModel();
   withProject(model);
   const answered = await get(
@@ -600,7 +600,7 @@ test.each([
 });
 
 test.each([["exp_a"], ["Exp-a"], ["9lives"], ["a"], [`a${"b".repeat(30)}`], ["experiment:exp-a"]])(
-  "the top-level item refuses the ID %p, saying that it breaks LINUX-3995's rule",
+  "the top-level item refuses the ID %p, saying that it breaks the launcher's rule",
   async (id) => {
     using model = experimentModel();
     const refused = await get(
@@ -611,7 +611,7 @@ test.each([["exp_a"], ["Exp-a"], ["9lives"], ["a"], [`a${"b".repeat(30)}`], ["ex
     expect([refused.status, refused.body.code, refused.body.detail]).toEqual([
       400,
       "INVALID_QUERY",
-      `"${id}" is not an experiment ID: it breaks LINUX-3995's rule ^[a-z][a-z0-9-]{1,29}$`,
+      `"${id}" is not an experiment ID: it breaks the launcher's rule ^[a-z][a-z0-9-]{1,29}$`,
     ]);
     // The same request with an ID the rule accepts is not refused.
     const accepted = await get(model, "/api/v2/activity/experiments/forest-exp-a", window);

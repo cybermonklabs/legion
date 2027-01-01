@@ -13,7 +13,7 @@ import type { Experiment } from "../server/surfaces/experiment/contract";
 import { itemRules, type Keys, type Rule, rowKeys } from "./members";
 import { pageKeys, pageSkips } from "./page-members";
 import { type Json, leaves, pointerOf, readPointer, type Scalar } from "./pointer";
-import { canonicalInstant, type Kind, type Reading, sameValue, showValue } from "./values";
+import { canonicalInstant, type Kind, type Reading, sameValue, showValue, timeKey } from "./values";
 
 /** `unknown`: the answer holds no number here and says why, so there is nothing to compare. */
 export type Verdict = "same" | "different" | "not compared" | "unknown";
@@ -66,7 +66,10 @@ function ruleFor(shape: string): { rule: Rule; keys: Keys } | undefined {
   return undefined;
 }
 
-/** The values a row is joined by, with a timestamp read as the instant it names. */
+/**
+ * The values a row is joined by, with a timestamp read as the instant it names. A reading's time
+ * is joined by its `timeKey`, so a time that is no RFC 3339 text never joins an instant.
+ */
 function keysOfRow(row: Json, fields: readonly string[], position: number): Keys {
   const keys: Record<string, string> = { row: String(position) };
   if (!isObject(row)) return keys;
@@ -74,7 +77,12 @@ function keysOfRow(row: Json, fields: readonly string[], position: number): Keys
     const value = row[field];
     if (value === undefined || value === null) continue;
     const text = String(value);
-    keys[field] = typeof value === "string" ? (canonicalInstant(text) ?? text) : text;
+    keys[field] =
+      field === "at"
+        ? timeKey(text)
+        : typeof value === "string"
+          ? (canonicalInstant(text) ?? text)
+          : text;
   }
   return keys;
 }
@@ -361,8 +369,9 @@ function pageRows(api: Json, page: Experiment): Compared[] {
   // answer's record, by its time and step, and each value it shows is a value of that reading. The
   // walk over the answer compares the values the answer holds; a value it leaves out has no leaf.
   // A record holds one reading at a time and step, so a second one there fails. A reading's time
-  // is its instant, or its text where it is not RFC 3339, so two unreadable times differ.
-  const readingKey = (at: string, step: string | number) => `${canonicalInstant(at) ?? at}/${step}`;
+  // is its instant, or its text where it is not RFC 3339 (`timeKey`), so two unreadable times
+  // differ and a text never joins an instant.
+  const readingKey = (at: string, step: string | number) => `${timeKey(at)}/${step}`;
   const readings = new Map<string, Json>();
   for (const reading of rows(held(held(api, "record"), "readings"))) {
     const key = readingKey(text(held(reading, "at")), text(held(reading, "step")));
@@ -391,7 +400,7 @@ function pageRows(api: Json, page: Experiment): Compared[] {
   const version = text(held(held(held(api, "sources"), "record"), "version"));
   for (const run of page.record.runs) {
     const shown = run.version ?? "";
-    if ((canonicalInstant(shown) ?? shown) !== (canonicalInstant(version) ?? version))
+    if (timeKey(shown) !== timeKey(version))
       missing(
         "record.runs.version",
         `the page's run is of version ${shown || "none"} and the answer's record source of ${version || "none"}`

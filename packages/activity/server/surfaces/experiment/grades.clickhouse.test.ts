@@ -29,7 +29,7 @@ describe.skipIf(!clickhouse)("Experiment grades through the scoped ClickHouse wi
     await statement("CREATE DATABASE IF NOT EXISTS transcripts");
     await statement(`CREATE DATABASE ${database} ENGINE = Memory`);
     created = true;
-    // The contract's types (LINUX-2194 plan v418, line 304): times are `DateTime64(3, 'UTC')`,
+    // The contract's types (the grade read's plan): times are `DateTime64(3, 'UTC')`,
     // bounds included, so the read's own conversion and binding meet them on the wire.
     await statement(`CREATE TABLE ${table} (
       kind String, project String, measure String, experiment_id String, run_key String,

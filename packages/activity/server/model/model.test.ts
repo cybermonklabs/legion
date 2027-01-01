@@ -8,6 +8,7 @@ import { firstGenerationWatch } from "../first-generation";
 import type { Sources } from "../sources/types";
 import { loadActivityPointsSlice } from "./activity-index";
 import {
+  forgetMemoryImages,
   type Model,
   migrate,
   openModel,
@@ -1391,6 +1392,9 @@ test("a model opened in memory starts from its own migrations, and not from anot
   const withProbe = () =>
     open([{ id: "test.memory-image", sql: "CREATE TABLE memory_image_probe (x INTEGER) STRICT" }]);
   try {
+    // No copy is kept when the check starts, as for the first models of a process: a test before
+    // this one that opened a model in memory must not hide a copy kept under the wrong key.
+    forgetMemoryImages();
     // A list with one more migration first: a model of the package's own list must not take its
     // table, as it would from a copy kept for the path alone.
     const probed = withProbe();
@@ -1405,6 +1409,16 @@ test("a model opened in memory starts from its own migrations, and not from anot
     const second = open();
     expect(second.db.query("SELECT count(*) AS n FROM issues").get()).toEqual({ n: 0 });
     expect(applied(second)).toEqual(applied(first));
+    // A list with the same migration IDs and other SQL must not take the probe list's copy, as it
+    // would from a copy kept for the IDs alone.
+    const other = open([
+      { id: "test.memory-image", sql: "CREATE TABLE memory_image_other (y INTEGER) STRICT" },
+    ]);
+    expect(
+      other.db
+        .query("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_image_%' ORDER BY name")
+        .all()
+    ).toEqual([{ name: "memory_image_other" }]);
   } finally {
     for (const model of models) model.close();
   }
