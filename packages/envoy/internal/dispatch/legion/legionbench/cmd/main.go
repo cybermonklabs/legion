@@ -53,7 +53,6 @@ func load(args []string) error {
 	flags.Uint64Var(&spec.Seed, "seed", 5577, "the seed of every random draw")
 	flags.Float64Var(&spec.Scale, "scale", 1, "the share of INFRA's stated rate to write, above 0 and at most 1")
 	flags.BoolVar(&spec.TenTimes, "ten-times", false, "write ten times the stated run rate")
-	flags.BoolVar(&spec.FirstRead, "first-read", false, "leave issue_facts empty and no build in issue_facts_computed, and refuse to finish otherwise")
 	flags.StringVar(&now, "now", "", "the moment every history ends at, RFC 3339; the current UTC midnight by default")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -79,8 +78,8 @@ func load(args []string) error {
 	logf := func(format string, args ...any) {
 		fmt.Fprintf(os.Stderr, "legionbench: "+format+"\n", args...)
 	}
-	logf("loading seed %d at scale %g (ten times the run rate: %t, first read: %t), ending at %s, INFRA's daemon at %s",
-		spec.Seed, spec.Scale, spec.TenTimes, spec.FirstRead, spec.Now.Format(time.RFC3339), spec.StateURL)
+	logf("loading seed %d at scale %g (ten times the run rate: %t), ending at %s, INFRA's daemon at %s",
+		spec.Seed, spec.Scale, spec.TenTimes, spec.Now.Format(time.RFC3339), spec.StateURL)
 	counts, err := legionbench.Load(ctx, opened, spec, logf)
 	if err != nil {
 		return err
