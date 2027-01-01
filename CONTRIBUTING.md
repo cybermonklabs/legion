@@ -122,12 +122,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
-  The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
+  The deployment's full run of `main` checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
-  For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
+  For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs; a newer push can replace a run that waits.
   If none is found, it checks the inventory against the previous tip and selects all targets.
+  It selects all targets too when that run's commit has no `MODULE.bazel` or another Bazel version, or when the changes touch shared Bazel configuration.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
   The listener and its controls (`control_*`) run in separate jobs, apart from the server and the other command tests.
   Dispatch telemetry shares a job with `claude-envoy`.
@@ -141,7 +142,15 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
   The GitHub `ci` job builds and tests without restoring a Bazel repository cache; where it can sign in to the build service, Bazel sends the actions that may run remotely there, as `bazel/remote/README.md` says.
-  The deployment runs [the full suite](docs/deployment.md#the-full-run-of-main).
+  GitHub runs no full suite.
+  The deployment's full-suite publisher (agent-infra `cluster-grants/merge-bot-full`) runs `bazel test //...` at every test size with the deployment's build service.
+  The newest `main` commit, if it has no run, uses only a slot that no other run waits for; four hours after the last launch of a `main` run that may use cached test results and that created a Job or is still being created, it joins the queue unless a `main` run already waits there.
+  When no earlier run of `main` with no cached test results is outstanding, it queues another if none that started in the last 5 days reached a Bazel verdict, unless one started in the last 12 hours or three started in the last 72 hours.
+  That run leaves out the targets tagged `ci-excluded`.
+  The merge train can ask it to run a group of pull requests at a `refs/train/check/<group>` ref.
+  It writes a record of each run to the deployment's private storage.
+  It sends an alert to the deployment's Slack alerts for each run of `main` that does not pass, and for each record it cannot store; a group run sends no alert, and the train reads the group's record itself.
+  It posts no commit status on GitHub.
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
