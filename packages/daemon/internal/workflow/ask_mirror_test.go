@@ -507,3 +507,44 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAnswerTakenBackIsNoLongerKeptForTheTreesNextStart(t *testing.T) {
+	t.Parallel()
+	at := func(seq int64) record.EventMark {
+		return record.EventMark{Seq: seq, At: time.Date(2026, 9, 22, 12, 0, int(seq), 0, time.UTC)}
+	}
+	const ref = "dispatch://LEGION-208/ask/ask-q"
+	opened := intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)}
+	answered := intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "answered", Actor: askPerson, Mark: at(4)}
+	takenBack := intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(5)}
+	undone := intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(5)}
+	reply := intake.DispatchAskReply{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, WaitingOn: "agent", Actor: askPerson, Mark: at(6)}
+	for _, tc := range []struct {
+		name  string
+		facts []intake.Fact
+		want  record.DecisionKind
+	}{
+		{"the answer", []intake.Fact{opened, answered}, record.DecisionAskAnswered},
+		{"the answer before its question's late opening", []intake.Fact{answered, opened}, record.DecisionAskAnswered},
+		{"the answer taken back", []intake.Fact{opened, answered, takenBack}, ""},
+		{"the take-back before the answer it took back", []intake.Fact{takenBack, answered, opened}, ""},
+		{"the answer a settlement undid", []intake.Fact{opened, answered, undone}, ""},
+		{"a reply after the take-back", []intake.Fact{opened, answered, takenBack, reply}, record.DecisionAskReply},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			seedAt(t, pool, parkedAskRoot(), phase.Done)
+			apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
+			for i, fact := range tc.facts {
+				apply(fmt.Sprintf("fact-%d", i), fact)
+			}
+			var got record.DecisionKind
+			if kept := keptDecision(t, pool, ref); kept != nil {
+				got = kept.Decision
+			}
+			if got != tc.want {
+				t.Fatalf("the decision kept after %s = %q, want %q", tc.name, got, tc.want)
+			}
+		})
+	}
+}

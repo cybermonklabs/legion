@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When a person takes back an answer in Dispatch, or a settlement opens the ask again, the daemon
+  no longer keeps that answer for the architect's next start, so a resumed architect is not told a
+  person decided a question that is open again.
+time: 2027-01-01T17:39:52Z
+custom:
+  Issue: INFRA-10545

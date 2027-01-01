@@ -43,6 +43,38 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	return nil
 }
 
+func (e *Engine) forgetUndoneDecision(ctx context.Context, tx pgx.Tx, key, ask string, opened record.EventMark) error {
+	if opened.At.IsZero() {
+		return nil
+	}
+	root, err := treeRootOf(ctx, tx, e.store, key)
+	if err != nil || root == nil {
+		return err
+	}
+	kept, err := e.store.ParkedDecisions(ctx, tx, root.Key)
+	if err != nil {
+		return err
+	}
+	ref := itemRef(key, "ask", ask)
+	var undone record.KeptDecisions
+	for _, d := range kept {
+		if d.Issue == key && d.Ref == ref && (d.Decision == record.DecisionAskAnswered || d.Decision == record.DecisionAskResolved) &&
+			d.At.Before(opened.At) {
+			undone.Decisions = append(undone.Decisions, d.Mark())
+		}
+	}
+	if len(undone.Decisions) == 0 {
+		return nil
+	}
+	forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, root.Key, undone, 0)
+	if err != nil || len(forgotten.Decisions) == 0 {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the ask opened again, so the decision kept on it is no longer owed", "issue", key, "root", root.Key,
+		"ask", ask, "ref", ref, "decision", forgotten.Decisions[0].Decision)
+	return nil
+}
+
 func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
 	root, err := treeRootOf(ctx, tx, store, key)
 	if err != nil || root == nil {

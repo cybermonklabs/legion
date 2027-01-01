@@ -129,6 +129,9 @@ func (e *Engine) answersWait(ctx context.Context, tx pgx.Tx, root record.Issue, 
 }
 
 func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskOpened) (intake.Result, error) {
+	if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark); err != nil {
+		return intake.Result{}, err
+	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {
 		return intake.Result{}, err
@@ -148,6 +151,11 @@ func (e *Engine) dispatchAskOpened(ctx context.Context, tx pgx.Tx, fact intake.D
 }
 
 func (e *Engine) dispatchAskRestored(ctx context.Context, tx pgx.Tx, fact intake.DispatchAskRestored) (intake.Result, error) {
+	if fact.Open {
+		if err := e.forgetUndoneDecision(ctx, tx, fact.Key, fact.Ask, fact.Mark); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
 	if err != nil || root == nil {
 		return intake.Result{}, err
@@ -171,7 +179,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 		return intake.Result{}, err
 	}
 	row, err := e.store.RootAsk(ctx, tx, fact.Key, fact.Ask)
-	if err != nil || row != nil && row.ClosedSeq != fact.Mark.Seq {
+	if err != nil || row != nil && (row.ClosedSeq != fact.Mark.Seq || row.Open) {
 		return intake.Result{}, err
 	}
 	decision := record.DecisionAskResolved
