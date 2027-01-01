@@ -4,17 +4,187 @@ import (
 	"encoding/base64"
 	"flag"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+var probeCounts sync.Map
+
+type probeCounter struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+var probeSegment = regexp.MustCompile(`^(P[0-9A-F]{9}-\d+|[0-9a-f]{8}-[0-9a-f-]{27}|\d+|ses_.*|[A-Za-z0-9_-]{40,})$`)
+
+func probeNormal(path string) string {
+	path, _, _ = strings.Cut(path, "?")
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if probeSegment.MatchString(part) {
+			parts[i] = "{}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+func probeCount(t testing.TB, what string) {
+	name := t.Name()
+	if parts := strings.Split(name, "/"); len(parts) > 1 {
+		name = parts[0] + "/" + parts[1]
+	}
+	held, _ := probeCounts.LoadOrStore(name, &probeCounter{counts: map[string]int{}})
+	counter := held.(*probeCounter)
+	counter.mu.Lock()
+	counter.counts[what]++
+	counter.mu.Unlock()
+}
+
+func probeReportCounts(t *testing.T) {
+	held, ok := probeCounts.Load(t.Name())
+	if !ok {
+		t.Logf("PROBECOUNT %s none", t.Name())
+		return
+	}
+	counter := held.(*probeCounter)
+	counter.mu.Lock()
+	defer counter.mu.Unlock()
+	keys := make([]string, 0, len(counter.counts))
+	for key := range counter.counts {
+		keys = append(keys, key)
+	}
+	slices.SortFunc(keys, func(a, b string) int { return counter.counts[b] - counter.counts[a] })
+	for _, key := range keys {
+		t.Logf("PROBECOUNT %s | %s | %d", t.Name(), key, counter.counts[key])
+	}
+}
+
+func probeProxy(t *testing.T, base string) string {
+	target, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	direct := proxy.Director
+	proxy.Director = func(r *http.Request) {
+		direct(r)
+		r.Host = target.Host
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probeCount(t, "daemon->dispatch "+r.Method+" "+probeNormal(r.URL.Path))
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+var probePgBaseline = map[string]float64{}
+
+func probePostgres() map[string]float64 {
+	out := map[string]float64{}
+	entries, _ := os.ReadDir("/proc")
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		s := string(raw)
+		open, end := strings.IndexByte(s, '('), strings.LastIndexByte(s, ')')
+		if open < 0 || end < 0 || end+2 > len(s) || s[open+1:end] != "postgres" {
+			continue
+		}
+		fields := strings.Fields(s[end+2:])
+		if len(fields) < 15 {
+			continue
+		}
+		cmd, _ := os.ReadFile(filepath.Join("/proc", e.Name(), "cmdline"))
+		title := strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " "))
+		label := title
+		if words := strings.Fields(title); len(words) >= 4 && words[0] == "postgres:" && strings.Contains(words[3], "(") {
+			label = "db " + words[2]
+		} else if len(words) >= 2 && words[0] == "postgres:" {
+			label = strings.Join(words[1:], " ")
+		} else {
+			label = "postmaster"
+		}
+		own := 0.0
+		for _, i := range []int{11, 12} {
+			v, _ := strconv.ParseFloat(fields[i], 64)
+			own += v
+		}
+		out[label+"#"+e.Name()] = own / 100
+		if label == "postmaster" {
+			reaped := 0.0
+			for _, i := range []int{13, 14} {
+				v, _ := strconv.ParseFloat(fields[i], 64)
+				reaped += v
+			}
+			out["postmaster-exited-children#"+e.Name()] = reaped / 100
+		}
+	}
+	return out
+}
+
+func probeReportPostgres(t *testing.T) {
+	byLabel := map[string]float64{}
+	for key, v := range probePostgres() {
+		label, _, _ := strings.Cut(key, "#")
+		if strings.HasPrefix(label, "db ") {
+			label = "db " + strings.TrimRight(strings.TrimPrefix(label, "db "), "0123456789abcdef_")
+		}
+		byLabel[label] += v - probePgBaseline[key]
+	}
+	var lines []string
+	for label, v := range byLabel {
+		if v >= 0.05 {
+			lines = append(lines, fmt.Sprintf("%s=%.2fs", label, v))
+		}
+	}
+	slices.Sort(lines)
+	t.Logf("PROBEPG %s at %s: %s", t.Name(), time.Now().UTC().Format("15:04:05.000"), strings.Join(lines, " "))
+}
+
+func probeReportOwnPostgres(t *testing.T, dsns ...string) {
+	names := map[string]bool{}
+	for _, dsn := range dsns {
+		if parsed, err := url.Parse(dsn); err == nil && parsed.Path != "" {
+			names[strings.TrimPrefix(parsed.Path, "/")] = true
+		} else {
+			for _, word := range strings.Fields(dsn) {
+				if name, ok := strings.CutPrefix(word, "dbname="); ok {
+					names[name] = true
+				}
+			}
+		}
+	}
+	byDB := map[string]float64{}
+	for key, v := range probePostgres() {
+		label, _, _ := strings.Cut(key, "#")
+		db, ok := strings.CutPrefix(label, "db ")
+		if !ok || !names[db] {
+			continue
+		}
+		byDB[db] += v - probePgBaseline[key]
+	}
+	t.Logf("PROBEPGOWN %s: %v (names %v)", t.Name(), byDB, names)
+}
 
 func probeLap(t *testing.T, what string, since time.Time) {
 	t.Logf("PROBE %s | %s | %.3fs | %s", t.Name(), what, time.Since(since).Seconds(), time.Now().UTC().Format("15:04:05.000"))
@@ -65,6 +235,7 @@ func probeStart(t *testing.T) {
 	var self, children syscall.Rusage
 	_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self)
 	_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &children)
+	probePgBaseline = probePostgres()
 	f, err := os.Create(filepath.Join(t.TempDir(), "cpu.pprof"))
 	if err != nil {
 		t.Fatal(err)
@@ -79,6 +250,7 @@ func probeStart(t *testing.T) {
 		pprof.StopCPUProfile()
 		_ = f.Close()
 		wall := time.Since(began).Seconds()
+		probeReportPostgres(t)
 		var self2, children2 syscall.Rusage
 		_ = syscall.Getrusage(syscall.RUSAGE_SELF, &self2)
 		_ = syscall.Getrusage(syscall.RUSAGE_CHILDREN, &children2)

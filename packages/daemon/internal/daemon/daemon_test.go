@@ -1409,6 +1409,7 @@ func (d *daemon) requestAs(method, path string, body any, bearer string) (int, [
 
 func (d *daemon) requestWithBearer(ctx context.Context, method, path string, body any, bearer string) (int, []byte) {
 	d.t.Helper()
+	probeCount(d.t, "test->daemon "+method+" "+probeNormal(path))
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)

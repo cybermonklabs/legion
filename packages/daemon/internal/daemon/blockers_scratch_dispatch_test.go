@@ -884,6 +884,7 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 	var state api.State
 	var body []byte
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		probeCount(t, "test settled poll")
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		answered, err := stateAnswered(status, read)
@@ -1049,6 +1050,7 @@ var scratchDispatchClient = http.DefaultClient
 
 func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 	t.Helper()
+	probeCount(t, "test->dispatch "+method+" "+probeNormal(path))
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)

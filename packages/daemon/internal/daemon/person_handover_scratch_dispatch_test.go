@@ -122,6 +122,7 @@ func withSessionActor(t *testing.T, body any) map[string]any {
 
 func dispatchCallAs(t *testing.T, baseURL, method, path string, body, into any, identity scratchIdentity) {
 	t.Helper()
+	probeCount(t, "test->dispatch "+method+" "+probeNormal(path))
 	if identity == asSession && method != http.MethodGet {
 		body = withSessionActor(t, body)
 	}
@@ -396,7 +397,7 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = admissionCap
 	cfg.ControllerWakeInterval = time.Hour
-	cfg.DispatchURL = baseURL
+	cfg.DispatchURL = probeProxy(t, baseURL)
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the scratch Dispatch bearer: %v", err)
 	}
