@@ -68,7 +68,7 @@ func credential(target, session string) (http.RoundTripper, error) {
 		return nil, err
 	}
 	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{
-		Origin: parsed.Scheme + "://" + parsed.Host, Session: session, UserAgent: "sessionrequest",
+		Getenv: os.Getenv, Origin: parsed.Scheme + "://" + parsed.Host, Session: session, UserAgent: "sessionrequest",
 	})
 	if err != nil {
 		return nil, err

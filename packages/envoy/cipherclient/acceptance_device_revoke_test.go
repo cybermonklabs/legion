@@ -180,7 +180,7 @@ func TestRevokedDeviceCacheChild(t *testing.T) {
 	if target == "" {
 		return
 	}
-	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Origin: target})
+	credential, err := cipherclient.NewSessionCredential(cipherclient.SessionCredentialConfig{Getenv: os.Getenv, Origin: target})
 	if err != nil {
 		t.Fatal("could not construct the device credential in the disk-cache process")
 	}

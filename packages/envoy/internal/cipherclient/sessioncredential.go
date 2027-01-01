@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,8 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// SessionCredentialConfig names the HTTP origin and the session to trade for. Origin is
-// scheme://host[:port]. An empty Session follows the environment's rules. AsOf requires Read.
+// SessionCredentialConfig names the HTTP origin and the session to trade for. Getenv is
+// required: the credential reads each setting through it, and none from the process environment
+// itself. Origin is scheme://host[:port]. An empty Session follows the environment's rules. AsOf
+// requires Read.
 type SessionCredentialConfig struct {
 	Getenv    func(string) string
 	Origin    string
@@ -68,7 +69,7 @@ func NewSessionCredential(cfg SessionCredentialConfig) (*SessionCredential, erro
 		return nil, errors.New("session credential AsOf requires Read")
 	}
 	if cfg.Getenv == nil {
-		cfg.Getenv = os.Getenv
+		return nil, errors.New("session credential Getenv is required: pass the function that reads each setting, such as os.Getenv")
 	}
 	cfg.Origin = origin
 	cfg.Session = strings.TrimSpace(cfg.Session)

@@ -79,18 +79,19 @@ func assertCredentialProof(t *testing.T, authorization, compact, method, target 
 }
 
 func TestSessionCredentialValidatesConfigWithoutReads(t *testing.T) {
-	for _, origin := range []string{"", "file://local", "https:example.test", "https://example.test/", "https://example.test/a", "https://example.test?", "https://example.test#", "https://user@example.test", "https://:443"} {
-		if _, err := NewSessionCredential(SessionCredentialConfig{Origin: origin}); err == nil {
-			t.Error("an invalid origin was accepted")
-		}
-	}
-	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test", AsOf: "1999-12-31T23:59:59Z"}); err == nil {
-		t.Error("the cut was accepted without a read trade")
-	}
-	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test:8443", Getenv: func(string) string {
+	noRead := func(string) string {
 		t.Fatal("the constructor read the environment")
 		return ""
-	}}); err != nil {
+	}
+	for _, origin := range []string{"", "file://local", "https:example.test", "https://example.test/", "https://example.test/a", "https://example.test?", "https://example.test#", "https://user@example.test", "https://:443"} {
+		if _, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Getenv: noRead}); err == nil || !strings.Contains(err.Error(), "origin") {
+			t.Errorf("the invalid origin %q was not refused as an origin: %v", origin, err)
+		}
+	}
+	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test", AsOf: "1999-12-31T23:59:59Z", Getenv: noRead}); err == nil || !strings.Contains(err.Error(), "AsOf") {
+		t.Errorf("the cut was not refused without a read trade: %v", err)
+	}
+	if _, err := NewSessionCredential(SessionCredentialConfig{Origin: "https://example.test:8443", Getenv: noRead}); err != nil {
 		t.Fatal("a valid origin was refused")
 	}
 }
@@ -128,7 +129,7 @@ func TestAMissingGetenvIsRefusedBeforeAnyRead(t *testing.T) {
 }
 
 func TestSessionCredentialRefusesForeignOriginBeforeTradeOrSend(t *testing.T) {
-	c := credentialFixture(t, SessionCredentialConfig{Origin: "https://example.test"})
+	c := credentialFixture(t, SessionCredentialConfig{Origin: "https://example.test", Getenv: getenvOf(nil)})
 	c.newClient = func(context.Context, func(string) string, string, *ReadTrade, SessionClientOptions) (*SessionClient, error) {
 		t.Error("client constructed for a foreign origin")
 		return nil, nil
