@@ -220,6 +220,10 @@ function sendReads(reads: readonly string[]) {
 
 api.getReferenceReads = sendReads;
 
+export function asInboxAnswers<Row extends object>(rows: readonly Row[]): Row[] {
+  return rows.map((row) => ({ ...row, labels: [...(rowLabelsOf(row) ?? [])] }));
+}
+
 export async function answerMyInbox(
   query: Parameters<typeof api.getMyInbox>[0] = {},
   asksWaiting = 0

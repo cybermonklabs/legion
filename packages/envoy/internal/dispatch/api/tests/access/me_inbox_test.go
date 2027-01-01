@@ -257,6 +257,9 @@ func TestMeInboxEntriesNameTheirIssuesLabels(t *testing.T) {
 				Title string `json:"title"`
 			} `json:"issue"`
 		}
+		if len(item) == 0 {
+			return "", ""
+		}
 		if err := json.Unmarshal(item, &owner); err != nil {
 			t.Fatal(err)
 		}
