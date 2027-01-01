@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1005,7 +1006,7 @@ func TestRecordRefusals(t *testing.T) {
 
 func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	tree, _ := testserver.ReadOpenAPITreeOf(t, apptest.RenderedOpenAPI, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
 	content := apitest.OpenAPIAt(document, "paths", checkInRemindersTarget("{key}"), "post", "responses", "409", "content")
 	var schemas []map[string]any
