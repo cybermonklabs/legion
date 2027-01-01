@@ -788,7 +788,7 @@ func TestAPressThatTakesOverALapsedRunJoinsTheQuestionItsStoreHeld(t *testing.T)
 	rig := testserver.NewRewriteRigWith(t, []string{"btw", "steer"}, apitest.RewriteRigOptions{})
 	id := rig.Ask(apitest.RewriteQuestion)
 	rig.Rewrite(id)
-	question := core.DerefForTest(endedNamingQuestion(t, rig, id, model.RewriteRewritten).QuestionMessage)
+	question := core.DerefForTest(endedNamingQuestion(t, rig, id, model.RewriteRewritten).QuestionComment)
 	const lapsed = "66666666-6666-4666-8666-666666666666"
 	if _, err := rig.Database.Pool.Exec(ctx, `
 		update ask_rewrites set run = $2, state = 'rewriting', question_comment = null, reason = null, finished_at = null,

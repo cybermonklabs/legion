@@ -517,11 +517,6 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForAsks(
 	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "ask", true)
 }
 
-func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForMessages(t *testing.T) {
-	t.Parallel()
-	searchAnswersMainsRowsOnTheOneKeywordList(t, drainedSearchResultsFixture(t), "message", true)
-}
-
 func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywords(t *testing.T) {
 	t.Parallel()
 	fixture := drainedSearchResultsFixture(t)
