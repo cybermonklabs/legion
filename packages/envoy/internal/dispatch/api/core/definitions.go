@@ -324,10 +324,12 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 // live session after the copy was first kept; it settles the question unsent, as this release's forward
 // path expires an untaken kept copy. Past the deadline with no such proof, the answer is unproven and
 // the question stays listed. EnvelopeID and Duplicate are the listener's answer to the send; Deadline
-// is the question's deadline, its creation plus its intent day.
+// is the question's deadline, its creation plus its intent day. DedupeKey is the dedupe key under which an
+// earlier listener stores the copy of a question this run sent, agent.<writer>.definition:<id>; it is set
+// before the send, so a question whose reply was lost names the copy the listener may have stored.
 type CarriedSideQuestion struct {
 	Definition, Session, Answer, Error, Rule, Route string
-	EnvelopeID                                      string
+	EnvelopeID, DedupeKey                           string
 	Duplicate                                       bool
 	Deadline                                        time.Time
 }
@@ -550,6 +552,7 @@ func (s *Server) carryClaimedSideQuestion(ctx context.Context, claim SideQuestio
 	if err == nil {
 		frame := sideQuestionFrame(claim.id, claim.writer, carriedQuestionText(claim.id, claim.question, route))
 		frame.earlierRelease = true
+		carried.DedupeKey = contracts.AgentSendDedupeKey(frame.writer, frame.key)
 		send, cancel := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
 		sent, err = s.sendSystemFrame(send, frame)
 		cancel()

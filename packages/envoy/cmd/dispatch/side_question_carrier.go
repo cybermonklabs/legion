@@ -41,9 +41,11 @@ its deadline with no such proof, which stays unproven in every later run); or ow
 send, whatever the earlier release's listener answered, or no answer route; the question stays
 owed). A line "definition <id>: answer route: <route>" follows each question that has a route, and a
 line "definition <id>: envelope <id>, duplicate <true|false>" follows each listener answer that names
-an envelope. Any other unsent settle is counted as unsent. Exit 0: every question it found was
-delivered, gone, controller or expired. Exit 3: a question was kept, unproven, stays owed or was
-settled unsent otherwise; run it again.
+an envelope, and a line "definition <id>: dedupe key agent.<writer>.definition:<id>" follows each
+question it sent, whether or not the listener's answer arrived: the earlier listener stores its copy
+under that dedupe key, so the delivered copy carries it. Any other unsent settle is counted as
+unsent. Exit 0: every question it found was delivered, gone, controller or expired. Exit 3: a
+question was kept, unproven, stays owed or was settled unsent otherwise; run it again.
 Exit 1: the database could not be read or written. Exit 2: usage.
 `
 
@@ -106,6 +108,9 @@ func carrySideQuestions(ctx context.Context, args []string, env settingValues, o
 		}
 		if one.EnvelopeID != "" {
 			fmt.Fprintf(out, "definition %s: envelope %s, duplicate %t\n", one.Definition, one.EnvelopeID, one.Duplicate)
+		}
+		if one.DedupeKey != "" {
+			fmt.Fprintf(out, "definition %s: dedupe key %s\n", one.Definition, one.DedupeKey)
 		}
 	}
 	fmt.Fprintf(out, "%s: %d side questions owed after the way back: delivered %d, kept %d, owed %d, unsent %d, gone %d, controller %d, unproven %d, expired %d\n",
