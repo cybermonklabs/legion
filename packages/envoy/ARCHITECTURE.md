@@ -820,6 +820,7 @@ The four share one module, which pins their dependency versions, and one image; 
 
 - Cursors and presence use only the room bus while it is connected, except when answering another process's marked outage.
   A disconnected process sends awareness only on Postgres with the outage mark, through the shared pool.
+  Every login that can connect to the database can listen and send there, so each message is sealed under the room bus's keys (`docs/awareness_seal.go`).
   A connected process that hears the mark sends the states and awareness queries of every room on both paths, without the mark, for 25 seconds after the last marked message, so its replies do not extend the outage.
   A disconnected process renews the mark for each open room every 15 seconds, asking available rooms before retrying rooms whose state is locked.
   Each process sends its Postgres awareness one message at a time, so it takes at most one shared-pool connection for that work.
@@ -904,7 +905,8 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v2-routes/` holds one empty file for each `/api/v2` route, so a pull request that adds a route shows it as a new file.
   `internal/dispatch/api/testdata/v2-address-faults/` names in the same form the routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`, which gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
-  A request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
+  An `/api/v2` route that goes leaves a file in `internal/dispatch/routes/v2/ended/` that names what took its place, and its address answers `410 API_ROUTE_ENDED` with that name.
+  For both answers, a request that names a page build gets those words in `hint`, and in `error` words for the person at the page, which hold for a page that was open during a deploy and for one that still keeps a write of an earlier build after a reload.
   `routes.AwaitedAPIV1Routes` names the addresses that a released client calls before their route is deployed: they keep the `404` on which that client tries again.
 
 - One list, `store.RowSecurityClasses` (`internal/dispatch/store/row_security_classes.go`), says of every table, partition and view of Dispatch whose rows it holds, and which row gives each of its rows a project or an owner.
@@ -1484,8 +1486,10 @@ The four share one module, which pins their dependency versions, and one image; 
   So its message is empty, a fixed word, or the number or random id of a row, and the server that hears it reads the row.
   A number names nothing to a login that read the table before, because one counter for all projects gives it and each write makes a new row.
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
-  `dispatch_doc_awareness` is the exception: while a server has lost NATS, and for about 25 seconds after, its message names a document and who has it open.
-  A server also takes the message that the build before sends, which can hold a key.
+  `delivery_freshness` says more: two times and a fixed sentence.
+  `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
+  A server drops a message there that has no seal.
+  On the other channels it also takes the message that the build before sends, which can hold a key.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.
