@@ -4890,7 +4890,7 @@ function installRoleRecord(
   const threadsLeft = async (left: string): Promise<readonly string[]> => {
     const threads: string[] = []
     let thread: string | undefined = left
-    while (thread !== undefined && !threads.includes(thread)) {
+    while (thread !== undefined) {
       threads.push(thread)
       if (leftRoleHandoff === undefined || (await hasRoleRecord(thread))) break
       thread = await readSessionHandoff(leftSessionFile(leftRoleHandoff, thread))
