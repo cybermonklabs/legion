@@ -33,7 +33,20 @@ func TestAChildArchitectsRepeatedFailureReachesItsCurrentParentAlone(t *testing.
 	architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-2", supervise.StateWorking)
 	architectClaim(t, sup, "LEGION-3", supervise.StateQueued)
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-3", failingArchitectNotice(t, "LEGION-3"), time.Now()))
+	st := outboxTreeStore(t, pool, "LEGION-1")
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
+	child, err := st.AdmitClaim(t.Context(), failingArchitect(t, "LEGION-3", 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	child.Budgets.LaunchFailures = 3
+	if _, err := st.PutClaim(t.Context(), child); err != nil {
+		t.Fatal(err)
+	}
+	if got := controllerNoticesOf(t, pool, child.Issue); got != 0 {
+		t.Fatalf("the child architect's failure queued %d controller notices, want none", got)
+	}
 	root := "LEGION-1"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Parent: &root, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
@@ -120,7 +133,9 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
-	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3}}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3},
+		now: func() time.Time { return now }}
 	st := outboxTreeStore(t, pool, "LEGION-1")
 	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
 	c := failingArchitect(t, "LEGION-1", 0)
@@ -128,18 +143,38 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, step := range []struct{ failures, notices int }{{2, 0}, {3, 1}, {3, 1}, {5, 1}, {6, 2}, {0, 2}, {3, 3}} {
-		c.Budgets.LaunchFailures = step.failures
+	write := func(failures, architect, controller int) {
+		t.Helper()
+		c.Budgets.LaunchFailures = failures
+		c.LastStartFailureAt = now
 		if _, err := st.PutClaim(t.Context(), c); err != nil {
 			t.Fatal(err)
 		}
-		if got := len(noticesOfKind(t, pool, "LEGION-1", "worker-died")); got != step.notices {
-			t.Fatalf("claim written with %d failures: %d notice rows, want %d", step.failures, got, step.notices)
+		if got := len(noticesOfKind(t, pool, c.Issue, "worker-died")); got != architect {
+			t.Fatalf("claim written with %d failures: %d architect notices, want %d", failures, got, architect)
+		}
+		if got := controllerNoticesOf(t, pool, c.Issue); got != controller {
+			t.Fatalf("claim written with %d failures: %d controller notices, want %d", failures, got, controller)
 		}
 	}
-	if got := controllerNoticesOf(t, pool, "LEGION-1"); got != 1 {
-		t.Fatalf("the controller was told %d times of the root's architect, which was never ready between, want once", got)
+	write(2, 0, 0)
+	write(3, 1, 1)
+	if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`,
+		c.Issue, string(record.OutboxKindControllerNotice)); err != nil {
+		t.Fatal(err)
 	}
+	write(3, 1, 0)
+	write(5, 1, 0)
+	write(6, 2, 0)
+	write(0, 2, 0)
+	write(3, 3, 0)
+	now = now.Add(time.Minute)
+	c.State, c.LastReady = supervise.StateReady, now
+	write(0, 3, 0)
+	now = now.Add(time.Minute)
+	c.State = supervise.StateLaunching
+	write(2, 3, 0)
+	write(3, 4, 1)
 }
 
 func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T) {

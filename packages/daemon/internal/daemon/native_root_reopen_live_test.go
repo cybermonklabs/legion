@@ -383,11 +383,11 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 		}
 		return queued > 0
 	})
-	if got := controllerNoticeRows(t, r.st.Pool()); got != 0 {
-		t.Fatalf("the root architect's failed restart queued %d controller notices", got)
+	if got := controllerNoticesOf(t, r.st.Pool(), r.key); got != 1 {
+		t.Fatalf("the root architect's failed restart queued %d controller notices, want one", got)
 	}
 	assertNoClose()
-	t.Log("the root architect died, its launch was retried and refused, and its notice waited for it without a controller copy")
+	t.Log("the root architect died, its launch was retried and refused, and one notice waited for each role")
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"
