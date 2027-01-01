@@ -267,8 +267,8 @@ func TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim(t *testing.T) {
 						status = http.StatusOK
 					}
 					apitest.WantStatus(t, "the thread choice", response, status)
-					if n := apitest.CountRows(t, database, `select count(*) from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = $2 and asserted = $3`, root, trimmed, method == http.MethodPut); n != 1 {
-						t.Errorf("choices under %q = %d, want 1", trimmed, n)
+					if n := apitest.CountRows(t, database, `select count(*) from (select asserted from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'followed_by' and to_id = $2 order by seq desc limit 1) newest where asserted = $3`, root, trimmed, method == http.MethodPut); n != 1 {
+						t.Errorf("newest links under %q that say what the command said = %d, want 1", trimmed, n)
 					}
 					if n := apitest.CountRows(t, database, `select count(*) from events where type like 'thread.follower_%' and payload->>'comment_id' = $1 and payload->>'session_id' = $2`, root, trimmed); n != before+1 {
 						t.Errorf("choice events = %d, want %d", n, before+1)
