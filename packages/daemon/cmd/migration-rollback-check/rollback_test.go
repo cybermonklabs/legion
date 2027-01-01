@@ -2904,7 +2904,11 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		if i < 0 {
 			t.Fatalf("record %d names a version not in %s", record.version, from)
 		}
-		gitRepository(t, claimsReader, map[string]string{record.path: list[i].SQL})
+		path := daemon + "/internal/store/migrations/" + list[i].Name
+		if record.path != path {
+			t.Fatalf("record %d names %s, want %s, its file in %s", record.version, record.path, path, from)
+		}
+		gitRepository(t, claimsReader, map[string]string{path: list[i].SQL})
 		record.previous = []string{commitAt(t, "HEAD~1")}
 		useRecords(t, record)
 		t.Setenv("LEGION_TEST_PG_DSN", "")
