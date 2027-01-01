@@ -634,8 +634,9 @@ func TestMergeBotTellerTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T
 		t.Fatalf("a second Tell = %t %v; want nothing told", told, err)
 	}
 	if len(pulls.sent) != 1 || !strings.HasPrefix(pulls.sent[0], "acme/widgets#2: #2 at bbbbbbbbbbbb left merge bot staging ") ||
+		!strings.Contains(pulls.sent[0], "\nReason: the failed test reads a file that this pull request changes.\n") ||
 		!strings.HasSuffix(pulls.sent[0], "Run: https://github.com/acme/widgets/actions/runs/402\nFailed test:\n```\n//pkg:x_test\n```") {
-		t.Fatalf("comments on the pull request = %q; want one, with the run and the failed test, and no line of its log", pulls.sent)
+		t.Fatalf("comments on the pull request = %q; want one, with the reason, the run and the failed test, and no line of its log", pulls.sent)
 	}
 	id, layers := confirmedMerge(t, records, database, left[0])
 	recordTestedTree(t, records, id, layers, "tested-tree")
@@ -772,5 +773,82 @@ func TestMergeBotTellerTellsAForkWithNoIssueOnce(t *testing.T) {
 	}
 	if told, err := teller.Tell(t.Context(), again); !told || err != nil || len(pulls.sent) != 1 {
 		t.Fatalf("Tell of the staging's departure = %t %v, comments %q; want it told with no second comment", told, err, pulls.sent)
+	}
+}
+
+// A pull request with no issue can be in a public repository, so its comment holds none of the cause
+// details that Dispatch keeps with a staging that ended with no result: they can name private issues,
+// heads or log lines. The comment says that Dispatch holds them.
+func TestMergeBotTellerKeepsTheCauseDetailsOfAStalledStagingOffThePullRequest(t *testing.T) {
+	t.Parallel()
+	const private = "runner log: HIDDEN-1 secret-rank token ghp_private"
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, nil)
+	ctx := t.Context()
+	for _, sql := range []string{
+		`delete from merge_bot_staging_left where repo=$1 and staging=$2`,
+		`update merge_bot_stagings set verdict='stalled',unknown_reason=$3,departure_issues='{"2":""}' where repo=$1 and id=$2`,
+	} {
+		args := []any{left.Repo, left.Staging}
+		if strings.Contains(sql, "$3") {
+			args = append(args, private)
+		}
+		if _, err := database.Pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v\n%s", err, sql)
+		}
+	}
+	untold, err := mergebotstore.New(database.Pool).UntoldLeft(ctx, left.Repo, 10)
+	if err != nil || len(untold) != 1 || untold[0].Reason != mergebot.LeftStalled || untold[0].IssueKey != "" || untold[0].Detail != private {
+		t.Fatalf("setup: owed notices %+v (%v); want the stalled member, with no issue and the private details", untold, err)
+	}
+	pulls := &pullRequestComments{}
+	if told, err := teller.OnPullRequests(pulls).Tell(ctx, untold[0]); !told || err != nil || len(pulls.sent) != 1 {
+		t.Fatalf("Tell = %t %v, comments %q; want one", told, err, pulls.sent)
+	}
+	for _, secret := range []string{"HIDDEN", "secret-rank", "ghp_private", "runner log"} {
+		if strings.Contains(pulls.sent[0], secret) {
+			t.Errorf("the pull request's comment holds %q: %q", secret, pulls.sent[0])
+		}
+	}
+	if !strings.Contains(pulls.sent[0], "Reason: this staging ended without a result that lets it merge.\n") ||
+		!strings.Contains(pulls.sent[0], "Cause details:\n```\nDispatch holds them with this staging\n```") {
+		t.Fatalf("the pull request's comment %q; want the reason, and that Dispatch holds the cause details", pulls.sent[0])
+	}
+}
+
+// A stack layer that left because the layer below it left is told the failed test that made the
+// lowest of those layers leave (R8: "The comment gives the run and the failed test"), as well as the
+// layer below it.
+func TestMergeBotTellerTellsALayerTheFailedTestOfTheLayerBelow(t *testing.T) {
+	t.Parallel()
+	teller, database, left := newTellerCaseLeaving(t, mergebot.ModeLand, 0, 0, func(l *mergebot.StagingLeft) {
+		l.Reason, l.Run, l.Test = mergebot.LeftOwnFailure, 402, "//pkg:x_test"
+	})
+	ctx := t.Context()
+	for _, number := range []int{3, 4} {
+		if _, err := database.Pool.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,named_pull_requests)
+			values($1,$2,$3,$4,'HIDDEN-1',$5,402,$6,$7)`, left.Repo, left.Staging, number, strings.Repeat(strconv.Itoa(number), 40), mergebot.LeftLayerBelow,
+			fmt.Sprintf("#%d", number-1), []int{number - 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untold, err := mergebotstore.New(database.Pool).UntoldLeft(ctx, left.Repo, 10)
+	if err != nil || len(untold) != 3 {
+		t.Fatalf("setup: owed notices %+v (%v); want #2 and the two layers above it", untold, err)
+	}
+	for _, l := range untold {
+		if told, err := teller.Tell(ctx, l); !told || err != nil {
+			t.Fatalf("Tell #%d = %t %v", l.Number, told, err)
+		}
+	}
+	for _, number := range []int{3, 4} {
+		var body string
+		if err := database.Pool.QueryRow(ctx, `select body from comments where body like $1`, fmt.Sprintf("#%d at %%", number)).Scan(&body); err != nil {
+			t.Fatalf("the comment of #%d: %v", number, err)
+		}
+		for _, want := range []string{fmt.Sprintf("Layer below:\n```\n#%d\n```", number-1), "Failed test of #2:\n```\n//pkg:x_test\n```"} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the comment of #%d lacks %q: %q", number, want, body)
+			}
+		}
 	}
 }
