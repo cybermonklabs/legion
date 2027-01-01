@@ -4,6 +4,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -185,15 +186,11 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const rowRefs = useRef(new Map<string, HTMLElement>());
   const [open, setOpen] = useState<string | undefined>(undefined);
-  const openNow = useRef(open);
-  openNow.current = open;
   const closeField = () => {
-    const was = openNow.current;
     setOpen(undefined);
-    if (was !== undefined) rowRefs.current.get(was)?.focus({ preventScroll: true });
+    if (open !== undefined) rowRefs.current.get(open)?.focus({ preventScroll: true });
   };
-  const closeNow = useRef(closeField);
-  closeNow.current = closeField;
+  const closeOpenField = useEffectEvent(closeField);
   const acted = useRef<ActedRow | null>(null);
   const actOn = (row: HTMLElement, first: boolean) => {
     acted.current = { first, row, rows: rowsIn(root.current) };
@@ -225,7 +222,7 @@ export function FieldMenu({ children, groups }: FieldMenuProps): ReactNode {
       if (!(target instanceof Node) || root.current?.contains(target) !== true) return;
       event.preventDefault();
       event.stopPropagation();
-      closeNow.current();
+      closeOpenField();
     };
     window.addEventListener("keydown", closeOnEscape, true);
     return () => window.removeEventListener("keydown", closeOnEscape, true);
