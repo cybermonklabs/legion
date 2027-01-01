@@ -188,6 +188,15 @@ func (r *openedRig) registrations(session string) int {
 	return count
 }
 
+// brokerTakes lets the time pass that the broker's client leaves between two registrations.
+func (r *openedRig) brokerTakes(session string) {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the broker to have "+session, func() bool {
+		r.clock.advance(time.Second)
+		return r.registrations(session) > 0
+	})
+}
+
 func (r *openedRig) want(c supervise.Claim, state supervise.ClaimState, session string) {
 	r.t.Helper()
 	if c.State != state || c.Session != session || c.LastStartFailure != "" {
@@ -204,9 +213,7 @@ func TestAnAgentWithoutAPluginIsRegisteredAndReadyByWhatItsLauncherTells(t *test
 			r.want(r.tells(openedPod, 1, "", ""), supervise.StateShimConnected, "")
 			c := r.tells(openedPod, 1, conversation, "turn-1")
 			r.want(c, supervise.StateWorking, conversation)
-			testwait.Eventually(t, "the broker to have the conversation under the launcher's key", func() bool {
-				return r.broker.exchangeAdmitted(openedPod, conversation)
-			})
+			r.brokerTakes(conversation)
 			for _, write := range r.broker.taken() {
 				if write.thumbprint != openedKey || write.pod != openedPod {
 					t.Errorf("the broker got the key %q of the pod %q for %s, want the launcher's", write.thumbprint, write.pod, write.session)
@@ -247,7 +254,7 @@ func TestAPluginAndTheDaemonRegisterOneSessionOnce(t *testing.T) {
 			if !bytes.Equal(c.CapabilityHash, secret) {
 				t.Error("the plugin's secret opens the claim no longer")
 			}
-			testwait.Eventually(t, "the broker to have the conversation", func() bool { return r.registrations(conversation) > 0 })
+			r.brokerTakes(conversation)
 			if got := r.registrations(conversation); got != 1 {
 				t.Errorf("the broker got the conversation %d times, want once", got)
 			}
@@ -420,7 +427,7 @@ func TestTheBrokerGetsEachNameOfAnAgentOnce(t *testing.T) {
 				r.tells(openedPod, 1, conversation, turn)
 			}
 			r.want(r.taken(), supervise.StateIdle, conversation)
-			testwait.Eventually(t, "the broker to have the conversation", func() bool { return r.registrations(conversation) > 0 })
+			r.brokerTakes(conversation)
 			r.clock.advance(5 * time.Minute)
 			r.taken()
 			var got []string
