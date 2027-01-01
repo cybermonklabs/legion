@@ -55,7 +55,9 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ACTION_WORDS } from "./approval-chip-box";
 import { producingMessages } from "./contents-entries";
+import { PIN_CONTROL } from "./HeaderActs";
 import { ContentsList } from "./IssueContents";
+import { SCROLLED_TITLE_ATTRIBUTE } from "./IssueIdentityRow";
 import { HeaderLabels, LABELS_MEASURE } from "./IssuePropertiesRow";
 import type { TreeNode } from "./issue-tree";
 import { ANSWER_LINES, CONTROL_LABELS, STATE_LINES } from "./page-words";
@@ -848,7 +850,6 @@ function whereFocusIs(): string {
 async function retryLandsOnPin(
   user: UserEvent,
   line: string,
-  pin: string,
   sent: () => number,
   land: () => void
 ): Promise<void> {
@@ -861,7 +862,10 @@ async function retryLandsOnPin(
   await act(async () => land());
   await waitFor(() => expect(retry).not.toBeInTheDocument());
   await afterFrameAndTasks();
-  expect(whereFocusIs(), `${line} line, gone once its write landed`).toBe(`button ${pin}`);
+  expect(
+    document.activeElement,
+    `${line} line, gone once its write landed, left the focus on ${whereFocusIs()}`
+  ).toBe(document.querySelector(PIN_CONTROL));
 }
 
 test("a keyboard Retry of the refused pin leaves the focus on the pin once its write lands", async () => {
@@ -880,7 +884,6 @@ test("a keyboard Retry of the refused pin leaves the focus on the pin once its w
     await retryLandsOnPin(
       user,
       "the pin's",
-      CONTROL_LABELS.unpin_issue,
       () => putIssueState.mock.calls.length,
       () => landing.resolve({ dismissed: [], last_read_seq: 0, pinned: true, seq: 1 })
     );
@@ -910,7 +913,6 @@ test("a keyboard Retry of the refused title leaves the focus on the pin once its
     await retryLandsOnPin(
       user,
       "the issue's",
-      CONTROL_LABELS.pin_issue,
       () => patchIssue.mock.calls.length,
       () => landing.resolve({ ...issue, title: `${issue.title} again` })
     );
@@ -1868,6 +1870,33 @@ test("Escape and Enter each end the title's edit with the focus back on Edit tit
   } finally {
     view.unmount();
     patchIssue.mockRestore();
+    restore();
+  }
+});
+
+test("a head whose boxes have no size yet keeps its path in the first line and the title it shows on scroll hidden", async () => {
+  const restore = stubHeader(issue);
+  const view = renderHeader();
+
+  try {
+    const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
+    const path = screen.getByTestId("issue-path");
+    const scrolled = screen
+      .getByTestId("issue-identity")
+      .querySelector<HTMLElement>(`[${SCROLLED_TITLE_ATTRIBUTE}]`);
+    expect(path.getBoundingClientRect().height, "the path has a size").toBe(0);
+    expect(heading.getBoundingClientRect().height, "the title has a size").toBe(0);
+    await afterFrameAndTasks();
+    expect(path.closest("[inert]"), "the path is inert").toBeNull();
+    expect(path.closest("[aria-hidden]"), "the path is hidden").toBeNull();
+    expect(scrolled?.getAttribute(SCROLLED_TITLE_ATTRIBUTE)).toBe("hidden");
+    expect(scrolled).toHaveAttribute("inert");
+    expect(scrolled).toHaveAttribute("aria-hidden", "true");
+    const copyKey = within(path).getByRole("button", { name: /^Copy issue key CORE-1/ });
+    act(() => copyKey.focus());
+    expect(copyKey).toHaveFocus();
+  } finally {
+    view.unmount();
     restore();
   }
 });
@@ -3105,6 +3134,12 @@ test.each([
   const restore = stubHeader(issue);
   const saved = { dismissed: [], last_read_seq: 0, pinned: true, seq: 1 };
   const putIssueState = spyOn(api, "putIssueState").mockResolvedValue(saved);
+  const myState = spyOn(api, "getMyState").mockImplementation(async () => ({
+    "CORE-1":
+      putIssueState.mock.calls.length === 0
+        ? { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 }
+        : saved,
+  }));
   const view = renderHeader();
 
   try {
@@ -3120,6 +3155,7 @@ test.each([
     expect(pin).toHaveAttribute("aria-pressed", "true");
   } finally {
     view.unmount();
+    myState.mockRestore();
     putIssueState.mockRestore();
     restore();
   }
