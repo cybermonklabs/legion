@@ -225,51 +225,6 @@ func (b *Bus) Flush(ctx context.Context) {
 	b.queue, b.bytes = nil, 0
 }
 
-// Snapshot is what a Bus held at one instant: the messages not yet taken off its queue, their bytes
-// as the queue's bound counts them, whether a send ran, and whether Flush had run.
-type Snapshot struct {
-	Queue   []Queued
-	Bytes   int
-	Sending bool
-	Flushed bool
-}
-
-// Queued is one message of a Bus's queue, as it goes to the transport.
-type Queued struct {
-	Kind        Kind
-	Subject     string
-	Body, Alone []byte
-}
-
-// Snapshot copies what b holds, under b's lock, for a reader that compares two processes. It changes
-// nothing.
-func (b *Bus) Snapshot() Snapshot {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	held := Snapshot{Bytes: b.bytes, Sending: b.sending != nil, Flushed: b.flushed}
-	for _, message := range b.queue {
-		held.Queue = append(held.Queue, Queued{Kind: message.kind, Subject: message.subject, Body: slices.Clone(message.body), Alone: slices.Clone(message.alone)})
-	}
-	return held
-}
-
-// Idle answers a channel that is closed once b runs no send: at once where it runs none. It changes
-// nothing; a publish after it closes may start another send.
-func (b *Bus) Idle() <-chan struct{} {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sending != nil {
-		return b.sending
-	}
-	return closedIdle
-}
-
-var closedIdle = func() chan struct{} {
-	idle := make(chan struct{})
-	close(idle)
-	return idle
-}()
-
 func signal(ch chan<- struct{}) {
 	select {
 	case ch <- struct{}{}:

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -621,7 +622,10 @@ func newRenderReuseServiceTo(t *testing.T, logger *slog.Logger) (*Service, strin
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service := newTestServiceWithDeps(t, renderReuseTestDeps(database, logger))
+	deps := testServiceDeps(database)
+	deps.Logger = logger
+	deps.Metrics = metrics.New()
+	service := newTestServiceWithDeps(t, deps)
 	sh := prepareRenderReuseService(t, service, artifactID)
 	seedServiceText(t, service, artifactID, renderReuseDocument())
 	return service, artifactID, sh
@@ -822,7 +826,7 @@ func serviceEdit(t *testing.T, service *Service, artifactID string, edit func(*p
 func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 	t.Parallel()
 	t.Run("service repair", func(t *testing.T) {
-		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
+		service, artifactID, sh := newWarmRenderReuseRoom(t)
 		edited := false
 		sh.onForkRead = func() {
 			if !edited {
@@ -841,7 +845,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
-		service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
+		service, artifactID, sh := newWarmRenderReuseRoom(t)
 		first := liveTree(t, service, artifactID).Children[0].ID()
 		if first == "" {
 			t.Fatal("the document's first block has no id to repeat")
@@ -958,7 +962,7 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			name = "F consumed first"
 		}
 		t.Run(name, func(t *testing.T) {
-			service, artifactID, sh := newSeededWarmRenderReuseRoomTo(t, nil)
+			service, artifactID, sh := newWarmRenderReuseRoom(t)
 			m := sh.measure()
 			var write *liveWrite
 			if err := joinedWrite(service, func(ctx context.Context) error {

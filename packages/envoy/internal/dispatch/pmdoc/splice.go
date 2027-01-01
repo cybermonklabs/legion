@@ -975,13 +975,6 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	return nil
 }
 
-// CloneTree copies node and every node under it, as this package's edits copy the trees they
-// change: the copy has nodes, children, marks and attribute maps of its own, and shares only the
-// values those maps hold.
-func CloneTree(node *Node) *Node {
-	return cloneNode(node)
-}
-
 func cloneNode(node *Node) *Node {
 	if node == nil {
 		return nil
