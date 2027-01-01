@@ -220,7 +220,7 @@ func TestAnUpdateThatChangesNoMemberAsksWhatShouldChange(t *testing.T) {
 	}
 }
 
-func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAnother(t *testing.T) {
+func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneAndElseAsksWhichAsk(t *testing.T) {
 	t.Parallel()
 	const reply = "POST /api/v2/issues/{key}/comments"
 	const said = "Production waits until the freeze ends on Nov 23."
@@ -240,7 +240,6 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAno
 	answered := `{"id":"a04","question":"Are requirements numbered from 1?","state":"answered"}`
 	other := `{"id":"a06","question":"Is a cut table a fail?","state":"open"}`
 	threaded := `POST OPS-9/comments {"ask_id":"a05","body":"` + said + `"}`
-	unthreaded := `POST OPS-9/comments {"body":"` + said + `"}`
 	for _, tc := range []struct {
 		name string
 		asks string
@@ -249,9 +248,9 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAno
 	}{
 		{"the issue's only ask, which the words describe", `{"items":[` + cert + `]}`, 0.85, threaded},
 		{"the issue's only open ask, which the words describe", `{"items":[` + answered + `,` + cert + `]}`, 0.85, threaded},
-		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, 0.85, unthreaded},
-		{"the issue's only ask, which does not fit what the words say", `{"items":[` + cert + `]}`, 0.05, unthreaded},
-		{"the issue's only open ask, which does not fit what the words say", `{"items":[` + answered + `,` + cert + `]}`, 0.05, unthreaded},
+		{"two open asks the words do not tell apart", `{"items":[` + other + `,` + cert + `]}`, 0.85, ""},
+		{"the issue's only ask, which does not fit what the words say", `{"items":[` + cert + `]}`, 0.05, ""},
+		{"the issue's only open ask, which does not fit what the words say", `{"items":[` + answered + `,` + cert + `]}`, 0.05, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -274,7 +273,10 @@ func TestAReplyOnAnAskTakesTheIssuesOnlyAskOrItsOnlyOpenOneUnlessTheWordsMeanAno
 					got = append(got, shownCall(t, change))
 				}
 			}
-			if !slices.Equal(got, []string{tc.want}) {
+			switch {
+			case tc.want == "" && (len(got) != 0 || !strings.Contains(outcome.Question, "ask")):
+				t.Fatalf("plan = %s %q, want the question which ask, and no comment on the issue beside its asks", got, outcome.Question)
+			case tc.want != "" && !slices.Equal(got, []string{tc.want}):
 				t.Fatalf("plan = %s %q, want %s", got, outcome.Question, tc.want)
 			}
 		})
