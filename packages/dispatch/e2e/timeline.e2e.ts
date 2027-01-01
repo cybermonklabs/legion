@@ -1188,6 +1188,7 @@ test("a grandchild or a child that moves shows its new status on the open parent
   }
 });
 
+// SLOW(>=2s): seeds six tasks, and opens and closes their fold by a press, Enter and Space at two sizes.
 test("a fold opens its rows below its own row and closes again by a press, Enter or Space, on desktop and phone", async ({
   browser,
 }) => {
