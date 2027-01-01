@@ -53,6 +53,7 @@ export function IssueReferencedBy({
         const footer = drawn.footer;
         if (footer?.kind === "retry") {
           return {
+            error: query.error,
             held: footer.busy,
             kind: "retry",
             onRetry: () => void pressNext(rowAt, list.retry),
@@ -76,7 +77,7 @@ export function IssueReferencedBy({
           onFetch: onMore,
         };
       }}
-      unavailable={drawn.unavailable}
+      unavailable={drawn.unavailable && { ...drawn.unavailable, error: query.error }}
     />
   );
 }

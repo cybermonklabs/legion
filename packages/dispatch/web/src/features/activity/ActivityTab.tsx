@@ -190,6 +190,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         label="Issue activity"
         onPagePress={onPagePress}
         pageControlRef={pageControlRef}
+        pageError={log.error}
         rowKey={(item) => item.id}
         rows={items}
         words={OLDER_ACTIVITY}

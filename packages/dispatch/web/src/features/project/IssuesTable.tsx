@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { errorWorthRetry } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -26,13 +27,13 @@ import {
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
+import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
@@ -120,8 +121,6 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
 /** The checkbox a row draws for its selection (`issues-table-columns.tsx`'s select column), the
  *  one checkbox every row has. */
 const ROW_CHECKBOX = '[role="checkbox"]';
-
-const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
 
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
@@ -319,10 +318,6 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
-  const listingPress = useReadPress(false, () => listingError?.refetch());
-  const firstPress = useReadPress(false, () =>
-    Promise.all([issues.refetch(), userState.refetch()])
-  );
   // The issues an address names with `only=`, which the table shows alone until its chip is
   // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
@@ -646,18 +641,13 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <p className={ERROR_LINE} role="alert">
-                Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <Button
-                  aria-label={
-                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
-                  }
-                  onClick={listingPress.onClick}
-                  variant="link"
-                >
-                  Retry
-                </Button>
-              </p>
+              <QueryError
+                error={listingError.error}
+                message={`Could not load ${closedMissing ? "closed " : ""}issues.`}
+                onRetry={() => listingError.refetch()}
+                retryName={closedMissing ? "Retry loading closed issues" : "Retry loading issues"}
+                retrying={listingError.retrying}
+              />
             ) : null}
             {wantsDone && everyIssue.isPending ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
@@ -722,12 +712,13 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <p className={ERROR_LINE} role="alert">
-          {ISSUES_NOT_LOADED}{" "}
-          <Button onClick={firstPress.onClick} variant="link">
-            Retry loading issues
-          </Button>
-        </p>
+        <QueryError
+          error={errorWorthRetry([issues.error, userState.error].filter((error) => error !== null))}
+          message={ISSUES_NOT_LOADED}
+          onRetry={() => Promise.all([issues.refetch(), userState.refetch()])}
+          retryName="Retry loading issues"
+          retrying={issues.retrying || userState.isFetching}
+        />
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>

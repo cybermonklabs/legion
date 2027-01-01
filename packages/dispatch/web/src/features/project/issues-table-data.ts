@@ -42,6 +42,8 @@ export interface ListingRead {
   readonly total: number | undefined;
   readonly isPending: boolean;
   readonly isError: boolean;
+  readonly error: Error | null;
+  readonly retrying: boolean;
   readonly refetch: () => Promise<unknown>;
 }
 
@@ -56,7 +58,8 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const rows = whole.data ?? page?.issues ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
-  const { isError, refetch } = whole;
+  const { error, isError, refetch } = whole;
+  const retrying = isError && whole.isFetching;
   return useMemo(
     () => ({
       data: rows,
@@ -64,9 +67,11 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
       total,
       isPending: rows === undefined && !isError,
       isError,
+      error,
+      retrying,
       refetch: () => refetch(),
     }),
-    [rows, allIn, total, isError, refetch]
+    [rows, allIn, total, isError, error, retrying, refetch]
   );
 }
 

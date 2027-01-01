@@ -1,11 +1,14 @@
-import { Button, CONTROL_GAP, Collapsible } from "@legion/design/ui";
+import { CONTROL_GAP, Collapsible } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+
+import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useUserPreference } from "../shell/userPreference";
 
 const asStored = (text: string | null) => text;
 
 export interface SectionRead {
+  error: unknown;
   isPending: boolean;
   isLoadingError: boolean;
   isRefetchError: boolean;
@@ -66,24 +69,20 @@ export function NavSection({
   const notice =
     retrying || read.isLoadingError || read.isRefetchError ? (
       <div id={replaces ? controls : undefined}>
-        {retrying ? (
-          <p className="text-sm text-text-muted" role="status">
-            Loading {words}…
-          </p>
-        ) : (
-          <p className="text-sm text-danger" role="alert">
-            {read.isLoadingError ? "Could not load" : "Could not refresh"} {words}.
-          </p>
-        )}
-        <Button
-          aria-label={`Retry ${name}`}
-          onClick={retryRead}
-          pending={retrying}
-          ref={handOn}
-          variant="plain"
-        >
-          Retry
-        </Button>
+        <QueryError
+          alert={!retrying}
+          error={read.error}
+          message={
+            retrying
+              ? `Loading ${words}…`
+              : `${read.isLoadingError ? "Could not load" : "Could not refresh"} ${words}.`
+          }
+          onRetry={retryRead}
+          retryName={`Retry ${name}`}
+          retryRef={handOn}
+          retrying={retrying}
+          tone={retrying ? "text-text-muted" : undefined}
+        />
       </div>
     ) : null;
 
