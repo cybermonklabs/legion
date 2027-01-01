@@ -711,11 +711,14 @@ func (w connWatch) takenOver(taken connWatch) (connWatch, bool) {
 	return taken, true
 }
 
-var wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+var (
+	wordsOnly = reflect.TypeOf(fmt.Errorf("%w", context.Canceled))
+	markOnly  = reflect.TypeFor[noWord]()
+)
 
 func endedOnly(err, ended error) bool {
 	for err != ended {
-		if reflect.TypeOf(err) != wordsOnly {
+		if kind := reflect.TypeOf(err); kind != wordsOnly && kind != markOnly {
 			return false
 		}
 		err = errors.Unwrap(err)
