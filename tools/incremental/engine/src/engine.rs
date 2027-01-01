@@ -5948,8 +5948,12 @@ impl<'a> Engine<'a> {
         let (mut went, mut aside) = (0, Vec::new());
         for (unit, one) in left.goes.iter().flat_map(|(unit, all)| all.iter().map(move |one| (unit, one))) {
             let did = if one.whole.is_none() {
-                // Whose it is is asked once more as it goes.
-                aside.extend(self.set_aside(one).on(one.at.display())?.map(|to| (unit.as_str(), one, to)));
+                // Whose it is is asked once more as it goes. One that can't be set aside keeps none of the others from going, nor
+                // those that are aside from being decided.
+                match self.set_aside(one) {
+                    Ok(set) => aside.extend(set.map(|to| (unit.as_str(), one, to))),
+                    Err(error) => self.tell_that_stays(unit, &one.at, &error.to_string()),
+                }
                 if aside.len() >= at_once {
                     went += self.take_gone_aside(std::mem::take(&mut aside), &now);
                 }
