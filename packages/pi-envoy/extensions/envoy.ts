@@ -8163,6 +8163,7 @@ function installRegistration(
           delivery,
           ...(place === undefined ? {} : { place }),
           fenced: sent.fenced,
+          onUnanswered: () => topicTurns.expectLateCall(topics),
         });
       },
       answered: (result) => {
@@ -8596,6 +8597,7 @@ function installReconcile(
         handle.check();
         await new FollowSaves().settle(ledger?.released(left, pendingShortKeys));
       };
+      topicTurns.expectLateCall(topics);
       const turn = topicTurns.removeUnawaited(topics);
       await inTopicTurns(
         [...topics, ...exactShortKeys.map(normalizeSubscriptionTopic)],

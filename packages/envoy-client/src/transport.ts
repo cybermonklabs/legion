@@ -436,6 +436,7 @@ export type SubscribeInput = {
   readonly transcriptSources: TranscriptSources;
   readonly place?: TmuxPlace;
   readonly fenced?: () => boolean;
+  readonly onUnanswered?: () => void;
 };
 
 export function newClientInstanceID(): string {
@@ -1169,6 +1170,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           actingSession: input.sessionID,
           busUnansweredStands: true,
           ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.onUnanswered === undefined ? {} : { onUnanswered: input.onUnanswered }),
           ...(input.registrationProof !== undefined && {
             registrationProof: input.registrationProof,
           }),

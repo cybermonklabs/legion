@@ -212,7 +212,7 @@ function openRun(run: number): ExploreRun {
     }
     const at = schedule.push(entry) - 1
     const settle = (outcome: ActOutcome) => {
-      schedule[at] = { ...entry, outcome }
+      schedule[at] = { ...entry, outcome, entriesAtEnd: schedule.length }
     }
     if (mode === "hold" || mode === "fail") held.add(name)
     if (mode === "lost") lost.add(name)
@@ -440,11 +440,24 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["p1:unfollow:team", "kill:p1", "start"],
 ]
 
+const FOLLOWED_AGAIN_ELSEWHERE: readonly string[] = [
+  "start",
+  "p1:unfollow:issue",
+  "p2:follow:issue",
+  "p1:stop",
+  "start",
+  "kill:p2",
+]
+
 describe("the explorer over Claude sessions in simulated processes", () => {
   test("every step that the explorer can take plays on the Claude host, and its schedule is judged", async () => {
     let runs = 0
     for (const steps of ALPHABET) await playSteps(await opening(++runs), steps)
     expect(runs).toBe(ALPHABET.length)
+  })
+
+  test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
+    expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
 
   test("both heartbeats of a process with a handoff file reach the listener during the drain, after a message was shown", async () => {

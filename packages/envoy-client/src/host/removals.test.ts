@@ -1114,10 +1114,32 @@ test.each([
   expect(turns.isFollowedAfter(other, ASKED - MINUTE_MS)).toBe(false);
 });
 
+test.each([
+  ["no call for it was lost", undefined, []],
+  ["one was lost before its removal", -1_000, [TEAM]],
+  ["one was lost after its removal was asked for", 1_000, [TEAM]],
+  ["one was lost so long before its removal that it cannot arrive after it", -20_000, []],
+])(
+  "a removed topic on the row is the work of a late call only where one can still arrive: %s",
+  (_case, lostAt, named) => {
+    const clock = { now: ASKED };
+    const turns = createTopicTurns(() => clock.now);
+    turns.follow([TEAM]);
+    for (const at of [-20_000, -1_000, 0, 1_000]) {
+      clock.now = ASKED + at;
+      if (at === lostAt) turns.expectLateCall([TEAM]);
+      if (at === 0) turns.remove([TEAM]);
+    }
+    clock.now = ASKED + MINUTE_MS;
+    expect(turns.returned([TEAM]).topics).toEqual(named);
+  }
+);
+
 test("a removed topic that the row holds again is named once, when no call from before the removal can still arrive, and not where it is followed again", () => {
   const clock = { now: ASKED };
   const turns = createTopicTurns(() => clock.now);
   const row = [ISSUE, TEAM, "notifications.team.never-removed", "notifications.role.reviewer"];
+  turns.expectLateCall(row);
   turns.remove([OTHER_ISSUE, TEAM, "notifications.role.reviewer"]);
   const early = turns.returned(row).topics;
   turns.follow([TEAM], ASKED);
@@ -1427,10 +1449,11 @@ describe("the time of a follow", () => {
     ).toBe(true);
   });
 
-  test("is forgotten with the session that made it, and its number and the time of a removal stay", () => {
+  test("is forgotten with the session that made it, and its number and the wait for a late call stay", () => {
     let now = FOLLOWED_AT;
     const turns = createTopicTurns(() => now);
     const [left, again] = ["notifications.team.left", "notifications.team.again"];
+    turns.expectLateCall([left, again]);
     const before = turns.remove([left, again]);
     turns.follow([TOPIC, again]);
     now += 60_000;

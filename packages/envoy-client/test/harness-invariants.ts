@@ -55,6 +55,7 @@ export type ScheduleEntry =
       readonly at: number;
       readonly calls: number;
       readonly outcome: ActOutcome;
+      readonly entriesAtEnd?: number;
     }
   | {
       readonly kind: "removal";
@@ -374,6 +375,16 @@ function reading({ schedule, log }: Observation) {
         (arrival) =>
           concurrent(arrival.process, process) && appliedRemoval(arrival) && names(arrival, topic)
       ),
+    askedOffSince: (follow: Placed, topic: string): boolean =>
+      acts.some(
+        (act) =>
+          act.kind !== "follow" &&
+          act.process !== follow.process &&
+          holds(act.topics, topic) &&
+          (act.kind === "removal" ||
+            act.entriesAtEnd === undefined ||
+            act.entriesAtEnd > follow.position)
+      ),
   };
 }
 
@@ -569,7 +580,8 @@ function settlesWhatWasSent(observation: Observation, report: Report): void {
 function restartFollowsUser(observation: Observation, report: Report): void {
   if (!observation.quiet) return;
   const { schedule, hosts } = observation;
-  const { acts, lives, alive, settledAs, topics, undoneByOther } = reading(observation);
+  const { acts, lives, alive, settledAs, topics, undoneByOther, askedOffSince } =
+    reading(observation);
   schedule.forEach((entry, position) => {
     if (entry.kind !== "start" || lives.get(entry.process)?.from !== position) return;
     const earlier = [...lives.values()].filter((life) => life.from < position);
@@ -583,7 +595,12 @@ function restartFollowsUser(observation: Observation, report: Report): void {
       const follows = holds(host.followed, topic);
       if (follows === (intent.intent === "followed")) continue;
       const { by } = intent;
-      if (undoneByOther(by.process, topic) || undoneByOther(entry.process, topic)) continue;
+      if (
+        (undoneByOther(by.process, topic) || undoneByOther(entry.process, topic)) &&
+        (follows || askedOffSince(by, topic))
+      ) {
+        continue;
+      }
       report({
         invariant: "restart-follows-user",
         topic,
@@ -595,7 +612,8 @@ function restartFollowsUser(observation: Observation, report: Report): void {
 
 function followedSurvives(observation: Observation, report: Report): void {
   const { log, row, drained } = observation;
-  const { acts, topics, concurrent, running, settledAs, undoneByOther } = reading(observation);
+  const { acts, topics, concurrent, running, settledAs, undoneByOther, askedOffSince } =
+    reading(observation);
   if (!drained || !running) return;
   for (const topic of topics) {
     const intent = intentOf(acts, topic, settledAs);
@@ -614,7 +632,8 @@ function followedSurvives(observation: Observation, report: Report): void {
         ));
     if (
       tookIt &&
-      (concurrent(removal.process, follow.process) || undoneByOther(removal.process, topic))
+      (concurrent(removal.process, follow.process) || undoneByOther(removal.process, topic)) &&
+      askedOffSince(follow, topic)
     ) {
       continue;
     }

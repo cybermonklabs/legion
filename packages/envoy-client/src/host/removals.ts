@@ -90,6 +90,7 @@ export interface TopicTurns {
   isFollowedSince(topic: string, turn: number): boolean;
   isFollowedAgain(topic: string, turn: number): boolean;
   isFollowedAfter(topic: string, askedAt: number): boolean;
+  expectLateCall(topics: readonly string[]): void;
   awaited(): readonly string[];
   isAwaited(topic: string): boolean;
   isAwaitedByName(topic: string): boolean;
@@ -159,7 +160,6 @@ interface TopicWish {
   readonly followed: number;
   readonly removed: number;
   readonly followedAt?: number;
-  readonly removedAt?: number;
 }
 
 interface AskedFollow {
@@ -179,6 +179,7 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
   const wishes = new Map<string, TopicWish>();
   const waiting = new Set<AskedFollow>();
   const removing = new Set<AskedRemoval>();
+  const lateCallsUntil = new Map<string, number>();
   let turn = 0;
   const interestOf = (topic: string): string => {
     const name = normalizeSubscriptionTopic(topic);
@@ -196,7 +197,9 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
     for (const topic of topics) {
       const { followed, removed } = wishFor(topic);
       if (removed > asked) continue;
-      wishes.set(interestOf(topic), { followed, removed: asked, removedAt: now() });
+      const interest = interestOf(topic);
+      wishes.set(interest, { followed, removed: asked });
+      if (now() >= (lateCallsUntil.get(interest) ?? 0)) lateCallsUntil.delete(interest);
     }
   };
   const remove = (topics: readonly string[]): number => {
@@ -264,16 +267,20 @@ export function createTopicTurns(now: () => number = Date.now): TopicTurns {
       );
       return askedAt < newest - FOLLOW_CLOCK_ALLOWANCE_MS;
     },
+    expectLateCall(topics) {
+      for (const topic of topics) lateCallsUntil.set(interestOf(topic), now() + CALL_MAX_MS);
+    },
     awaited: () => [...waiting].flatMap(({ topics }) => topics).filter(isAwaited),
     isAwaited,
     isAwaitedByName: (topic) =>
       standing(topic).some(({ names }) => names.includes(interestOf(topic))),
     returned(row) {
       const left = new Set<string>();
-      for (const [interest, { removedAt, ...wish }] of wishes) {
-        if (removedAt === undefined || now() - removedAt < CALL_MAX_MS) continue;
-        wishes.set(interest, wish);
-        if (!isFollowedSince(interest, wish.removed)) left.add(interest);
+      for (const [interest, until] of lateCallsUntil) {
+        if (now() < until) continue;
+        lateCallsUntil.delete(interest);
+        const { removed } = wishFor(interest);
+        if (removed > 0 && !isFollowedSince(interest, removed)) left.add(interest);
       }
       const topics = row.filter(
         (topic) => left.has(interestOf(topic)) && !isInboxOrRoleTopic(topic)

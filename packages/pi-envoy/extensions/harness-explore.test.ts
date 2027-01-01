@@ -207,7 +207,7 @@ function openRun(run: number): ExploreRun {
     );
     const at = schedule.push(pendingAct) - 1;
     const settle = (outcome: ActOutcome) => {
-      schedule[at] = { ...pendingAct, outcome };
+      schedule[at] = { ...pendingAct, outcome, entriesAtEnd: schedule.length };
     };
     if (mode === "hold" || mode === "fail") held.add(name);
     if (mode === "lost") lost.add(name);
@@ -424,6 +424,15 @@ const ALPHABET: readonly (readonly string[])[] = [
   ["start", "kill:p1", "start"],
 ];
 
+const FOLLOWED_AGAIN_ELSEWHERE: readonly string[] = [
+  "start",
+  "p1:unfollow:issue",
+  "p2:follow:issue",
+  "p1:stop",
+  "start",
+  "kill:p2",
+];
+
 describe("the explorer over Pi hosts in simulated processes", () => {
   test("every step that the explorer can take plays on the Pi host, and its schedule is judged", async () => {
     let runs = 0;
@@ -451,6 +460,10 @@ describe("the explorer over Pi hosts in simulated processes", () => {
       ).toEqual([]);
     }
   );
+
+  test("a topic followed again in a second process stays followed after a third one starts and both have ended", async () => {
+    expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([]);
+  });
 
   test("both heartbeats of a process reach the listener during the drain, after a message was shown", async () => {
     const run = await opening(1);
