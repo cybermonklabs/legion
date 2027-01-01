@@ -53,6 +53,12 @@ func listenerHeldText(person string) string {
 	return "Dispatch holds " + person + "'s credentials; they work again once Dispatch confirms them"
 }
 
+type edgeBrokerTransport func(*http.Request) (*http.Response, error)
+
+func (f edgeBrokerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return f(request)
+}
+
 func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)

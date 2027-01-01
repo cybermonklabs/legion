@@ -45,6 +45,12 @@ func refusedAccountWords(person string) string {
 	return "whether Dispatch holds " + person + " cannot be read: Dispatch refused the broker's own account"
 }
 
+type repoRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f repoRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
 type brokerAccount struct {
 	bearer  string
 	refused atomic.Bool
