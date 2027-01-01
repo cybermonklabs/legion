@@ -123,12 +123,12 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 	if err != nil {
 		return nil, err
 	}
-	return s.SettleReadHeldCI(ctx, tx, workflow, actor, announced)
+	return s.SettleReadHeldCI(ctx, tx, workflow, actor, announced, ends...)
 }
 
 // SettleReadHeldCI is SettleHeldCI on workflow, which the caller read after its write as
 // TaskDependencyContext shows the caller's dependencies.
-func (s *Server) SettleReadHeldCI(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, actor model.Actor, announced string) ([]model.Event, error) {
+func (s *Server) SettleReadHeldCI(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, actor model.Actor, announced string, ends ...report.LaunchEnd) ([]model.Event, error) {
 	issue := workflow.Issue
 	basis := workflow.TaskNoticeBasis()
 	tasks, err := workflow.SettleHeldCI(ctx, tx, ends...)
