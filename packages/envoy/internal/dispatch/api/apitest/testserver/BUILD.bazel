@@ -541,6 +541,7 @@ go_library(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/recipients/recipientstest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/rolesend",
         "//packages/envoy/internal/dispatch/safedeletehooks",
