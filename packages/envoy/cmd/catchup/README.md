@@ -59,6 +59,16 @@ A wrong value ends the start and names the setting.
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 | `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS` | `off` | `on` or `off`. With `on`, a replica that has stored no presence in the last 55 seconds does not write [the service's own record](#the-services-own-record). It may be `on` only where `envoy-probe` runs and at least one agent does. |
 
+## Memory of the pod
+
+Give the pod a memory limit of 1 GiB and set `GOMEMLIMIT=768MiB`, from the first image that keeps waiting [calls of `list`](#what-a-session-follows) in its memory.
+
+A replica holds up to 32,768 sign-ins that wait for a place or for their group.
+With 32,000 of them, each a request of 626 bytes, about 455 MiB were measured.
+For all that a replica can hold the sum is calculated: about 460 MiB for the sign-ins, and up to about 135 MiB more for 8,192 changes and ends.
+
+The [bounds of 64 MiB and 16 MiB](#what-a-session-follows) count only the messages as they came, not what each waiting call needs beside its message.
+
 ## The two logins
 
 The program holds two connections.
