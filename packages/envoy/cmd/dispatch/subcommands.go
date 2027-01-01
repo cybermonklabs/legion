@@ -51,7 +51,12 @@ var subcommands = []subcommand{
 			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
 			return 1
 		}
-		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		broker, err := commandBroker(env)
+		if err != nil {
+			fmt.Fprintf(stdout, "backfill-block-ids: %v\n", err)
+			return 1
+		}
+		return backfillBlockIDs(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, broker, stdout)
 	}},
 	{name: "backfill-anchor-blocks", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		origins, err := rebuildRefsOrigins(env, loadServerURL(env))
@@ -59,7 +64,12 @@ var subcommands = []subcommand{
 			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
 			return 1
 		}
-		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, stdout)
+		broker, err := commandBroker(env)
+		if err != nil {
+			fmt.Fprintf(stdout, "backfill-anchor-blocks: %v\n", err)
+			return 1
+		}
+		return backfillAnchorBlocks(ctx, env.get("DATABASE_URL"), specRootsSetting(env), origins, broker, stdout)
 	}},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
@@ -92,7 +102,7 @@ var subcommands = []subcommand{
 		return lensKindAdd(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "premortem-convert", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return premortemConvert(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return premortemConvert(ctx, args, env, stdout, stderr)
 	}},
 	{name: "keyword-versions-restore", run: func(ctx context.Context, args []string, env settingValues, stdout, _ io.Writer) int {
 		return keywordVersionsRestore(ctx, args, env.get("DATABASE_URL"), stdout)
@@ -110,7 +120,7 @@ var subcommands = []subcommand{
 		return deliveryAudit(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
 	}},
 	{name: "project-owner", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
-		return giveProject(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
+		return giveProject(ctx, args, env, stdout, stderr)
 	}},
 	{name: "key-fill", run: func(ctx context.Context, args []string, env settingValues, stdout, stderr io.Writer) int {
 		return keyFill(ctx, args, env.get("DATABASE_URL"), stdout, stderr)
@@ -360,8 +370,22 @@ func openMigratedWithoutBlockSchema(ctx context.Context, label, databaseURL stri
 	return database, true
 }
 
-func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, label string, out io.Writer) (*docs.Service, bool) {
-	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins})
+const recipientsAtCommitSetting = "DISPATCH_RECIPIENTS_AT_COMMIT"
+
+func recipientsByLookup(env settingValues) (bool, error) {
+	return fillOff(env, recipientsAtCommitSetting)
+}
+
+func commandBroker(env settingValues) (*events.Broker, error) {
+	byLookup, err := recipientsByLookup(env)
+	if err != nil {
+		return nil, err
+	}
+	return newBroker(byLookup), nil
+}
+
+func gatedDocumentService(database *store.Store, specRoots string, origins text.Origins, broker *events.Broker, label string, out io.Writer) (*docs.Service, bool) {
+	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: broker, Origins: origins})
 	if _, err := apiMoveDocuments.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
@@ -370,13 +394,13 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	return service, true
 }
 
-func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+func backfillBlockIDs(ctx context.Context, databaseURL, specRoots string, origins text.Origins, broker *events.Broker, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-block-ids", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-block-ids", out)
+	service, ok := gatedDocumentService(database, specRoots, origins, broker, "backfill-block-ids", out)
 	if !ok {
 		return 1
 	}
@@ -417,13 +441,13 @@ func backfillGraphStore(ctx context.Context, databaseURL string, out io.Writer) 
 	return 0
 }
 
-func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, out io.Writer) int {
+func backfillAnchorBlocks(ctx context.Context, databaseURL, specRoots string, origins text.Origins, broker *events.Broker, out io.Writer) int {
 	database, ok := openMigrated(ctx, "backfill-anchor-blocks", databaseURL, out)
 	if !ok {
 		return 1
 	}
 	defer database.Pool.Close()
-	service, ok := gatedDocumentService(database, specRoots, origins, "backfill-anchor-blocks", out)
+	service, ok := gatedDocumentService(database, specRoots, origins, broker, "backfill-anchor-blocks", out)
 	if !ok {
 		return 1
 	}

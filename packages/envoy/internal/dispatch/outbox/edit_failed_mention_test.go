@@ -57,8 +57,8 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 				t.Parallel()
 				listener := newStandInListener(t, map[string]string{failed: answersModeRefused, arrived: answersStored}, nil)
 				rig := newRelayRig(t, listener)
-				if !unmarked {
-					rig.broker.RecordRecipients()
+				if unmarked {
+					rig.broker.LeaveRecipients()
 				}
 				input, settled := row.seed(t, rig)
 				comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived)
