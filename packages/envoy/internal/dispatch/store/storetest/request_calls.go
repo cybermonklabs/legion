@@ -526,6 +526,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
 	},
+	"dispatch_block_live_placement": {
+		Rows: []string{`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('block', 'CAT-1/spec#placed', 'part_of', 'artifact', 'CAT-1/spec', now(), '{"kind":"user","id":"a"}', 1),
+				('block', 'CAT-1/spec#placed', 'state', 'value', 'gone', now(), '{"kind":"user","id":"a"}', 2)`},
+		Calls: ownerCalls(`select public.dispatch_block_live_placement('CAT-1/spec#placed')`),
+	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
 		Calls: ownerCalls(`select * from public.dispatch_comment_anchor_keys(array['` + catalogueArtifactID + `']::uuid[])`),
