@@ -221,7 +221,7 @@ func TestTheCarrierDeliversASideQuestionAnEarlierReleaseSettledAfterAWayBack(t *
 		t.Fatalf("after the way back, carry-side-questions exited %d and the listener of legion-envoy-v70.0.0 took %d sends on /v1/messages/send, want exit 0 and one send; the question is undelivered\n%s",
 			code, len(sends), printed)
 	}
-	if send := sends[0]; send.Source != "dispatch" || send.TargetSession != carriedWriter || send.Message != carriedQuestion ||
+	if send := sends[0]; send.Source != "dispatch" || send.TargetSession != carriedWriter || !strings.HasPrefix(send.Message, carriedQuestion) ||
 		send.ControllerDelivery != "" || send.GuardAutomaticDelivery {
 		t.Fatalf("send = %+v, want the classless Dispatch side question %q to %s", send, carriedQuestion, carriedWriter)
 	}
@@ -368,7 +368,7 @@ func TestTheCarrierDeliversAQuestionThatAppearedAfterItsFirstRun(t *testing.T) {
 			if strings.Contains(printed, "definition "+first.id) {
 				t.Fatalf("the final run sent the first run's question again\n%s", printed)
 			}
-			if sends, _ := first.listener.taken(); len(sends) != 2 || sends[1].TargetSession != carriedWriter || sends[1].Message != carriedQuestion {
+			if sends, _ := first.listener.taken(); len(sends) != 2 || sends[1].TargetSession != carriedWriter || !strings.HasPrefix(sends[1].Message, carriedQuestion) {
 				t.Fatalf("the listener took %+v, want the two questions, the second to %s", sends, carriedWriter)
 			}
 			if got := later.read(t); got != (carriedRow{Unavailable: true, Sent: true, Writer: carriedWriter, Question: carriedQuestion}) {
@@ -491,8 +491,58 @@ func TestTheCarrierDeliversOnceAQuestionThatTCommittedAndNeverTried(t *testing.T
 	if code, printed := rig.carry(t); code != 0 || !strings.Contains(printed, "carry-side-questions: 0 side questions owed after the way back") {
 		t.Fatalf("the second run exited %d, want 0 with nothing owed: a delivered question is carried once\n%s", code, printed)
 	}
-	if sends, _ := rig.listener.taken(); len(sends) != 1 || sends[0].TargetSession != carriedWriter || sends[0].Message != carriedQuestion {
+	if sends, _ := rig.listener.taken(); len(sends) != 1 || sends[0].TargetSession != carriedWriter || !strings.HasPrefix(sends[0].Message, carriedQuestion) {
 		t.Fatalf("the listener took %+v, want the one question to %s", sends, carriedWriter)
+	}
+}
+
+func TestTheCarrierTellsTheRecipientWhereTheEarlierReleaseTakesTheAnswer(t *testing.T) {
+	t.Parallel()
+	for _, subject := range []struct {
+		name string
+		ask  bool
+	}{
+		{"a document's definition: the document's comment route", false},
+		{"the definition of an ask on an issue: the issue's comment route", true},
+	} {
+		t.Run(subject.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newCarrierRig(t)
+			var route string
+			if subject.ask {
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					with ask as (
+						insert into asks (issue_key, author, question, state)
+						values ('CARRY-1', '{"kind":"user","id":"alice"}', 'Which word?', 'open') returning id
+					)
+					update definitions set artifact_id = null, ask_id = ask.id from ask where definitions.id = $1::uuid`, rig.id); err != nil {
+					t.Fatalf("move the definition to an ask on CARRY-1: %v", err)
+				}
+				route = "POST /api/v2/issues/CARRY-1/comments"
+			} else {
+				var artifact string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select artifact_id::text from definitions where id = $1::uuid`, rig.id).Scan(&artifact); err != nil {
+					t.Fatalf("read the definition's document: %v", err)
+				}
+				route = "POST /api/v2/artifacts/" + artifact + "/comments"
+			}
+			rig.sendAsThisRelease(t)
+			rig.age(t, time.Hour)
+			rig.lapseAsRelease82(t)
+			code, printed := rig.carry(t)
+			sends, _ := rig.listener.taken()
+			if code != 0 || len(sends) != 1 {
+				t.Fatalf("carry-side-questions exited %d with %d sends, want 0 with one\n%s", code, len(sends), printed)
+			}
+			start := `"Answer to definition ` + rig.id + `:"`
+			if message := sends[0].Message; !strings.HasPrefix(message, carriedQuestion+"\n\n") || !strings.Contains(message, route) || !strings.Contains(message, start) {
+				t.Fatalf("the carried question reads %q, want %q, then the route %s that the earlier release serves for an answer after 60 seconds, and the start %s",
+					message, carriedQuestion, route, start)
+			}
+			if line := "definition " + rig.id + ": answer route: " + route + "\n"; !strings.Contains(printed, line) {
+				t.Fatalf("carry-side-questions printed no line %q\n%s", line, printed)
+			}
+		})
 	}
 }
 
