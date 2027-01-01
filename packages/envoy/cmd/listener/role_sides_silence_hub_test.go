@@ -166,7 +166,12 @@ func TestASendAClaimAReleaseAndALookupStopTenSecondsAfterAServerHadNobodyForTheS
 func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := bus.Connect([]string{cluster.Servers[0].URL()})
+	leader := cluster.MetaLeader()
+	if leader < 0 {
+		t.Fatal("UNKNOWN: the hub has no meta leader from the start")
+	}
+	follower, others := (leader+1)%3, []int{leader, (leader + 2) % 3}
+	client, err := bus.Connect([]string{cluster.Servers[follower].URL()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,8 +186,9 @@ func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
 	if err := sides.lookAtAll(testwait.Context(t)); err != nil {
 		t.Fatalf("a look at a hub with a meta leader: %v", err)
 	}
-	cluster.Servers[1].Stop(t)
-	cluster.Servers[2].Stop(t)
+	for _, member := range others {
+		cluster.Servers[member].Stop(t)
+	}
 	for since := time.Duration(0); since < time.Minute && !t.Failed(); since += roleKeyServes - time.Second {
 		clk.Advance(roleKeyServes - time.Second)
 		if err := sides.lookAtAll(testwait.Context(t)); err == nil {
@@ -194,8 +200,9 @@ func TestARealHubWithoutAMetaLeaderStopsNoRole(t *testing.T) {
 			}
 		}
 	}
-	cluster.Servers[1].Start(t)
-	cluster.Servers[2].Start(t)
+	for _, member := range others {
+		cluster.Servers[member].Start(t)
+	}
 	cluster.AwaitReady(t)
 	testwait.Until(t, "the meta leader that is back to say that there is no such store", func() (string, bool) {
 		err := sides.lookAtAll(testwait.Context(t))
