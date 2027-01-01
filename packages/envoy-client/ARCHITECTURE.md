@@ -401,7 +401,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   Where a start or a role follows the topic once more, the later of the two times counts, and one that lies ahead of the clock counts as now.
   The native path saves no relay position, so at a start the time comes from the saved line with the name that the agent used (`lastAskAt` of `savedFollows`).
   That line counts for each topic that the name stands for, and the time in a relay position counts where it is later.
-  An ask for a name that the session follows already saves no line on that path, so after a start only the first ask counts.
+  A saved line with a name has the time of the ask, also where an earlier save holds it up, since a request from between the two would otherwise count as older.
+  An ask for a name that the agent has asked for already saves no line on that path, so after a start only the first ask counts.
   A topic that only a role or Envoy's list brought has no such line, so an older request still ends it after a start.
   A move to another session, but not a fork, forgets the times of the follows (`forgetFollowTimes`), since the next session restores its own.
 

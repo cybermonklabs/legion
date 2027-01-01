@@ -61,10 +61,14 @@ function changed(sets: FollowSets | undefined, change: FollowPayload): FollowSet
   return next;
 }
 
-type FollowChange = Extract<FollowPayload, { readonly operation: "change" }>;
-
-const isAsk = (change: FollowPayload): change is FollowChange =>
-  change.operation === "change" && change.native === undefined && change.rowTaken !== true;
+function topicsNamedBy(name: string): readonly string[] {
+  try {
+    return expandSubscriptionTopics([name]).flatMap(formsOf);
+  } catch (error) {
+    if (error instanceof TypeError) return [];
+    throw error;
+  }
+}
 
 const namesAlone = (change: FollowPayload): boolean =>
   change.operation === "change" &&
@@ -124,8 +128,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       const before = sets;
       sets = changed(before, change);
       isListed ||= !namesAlone(change);
-      if (isAsk(change)) {
-        for (const topic of expandSubscriptionTopics(change.added.asked ?? []).flatMap(formsOf)) {
+      if (change.operation === "change" && change.rowTaken !== true) {
+        for (const topic of (change.added.asked ?? []).flatMap(topicsNamedBy)) {
           lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));
         }
       }

@@ -196,10 +196,15 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   const untilAnswering = async (): Promise<void> => {
     while (hold.waiting()) await settled(() => store.read(binding));
   };
-  const save: RecordRuntime["save"] = async (kind, payload) => {
-    const record = hostRecord<HostRecordKind>(binding, kind, payload, Date.now());
+  const saveAt = async (
+    kind: HostRecordKind,
+    payload: HostRecordPayloads[HostRecordKind],
+    at: number
+  ): Promise<void> => {
+    const record = hostRecord<HostRecordKind>(binding, kind, payload, at);
     await settled<{ readonly kind: string }>(() => store.append(binding, [record]));
   };
+  const save: RecordRuntime["save"] = (kind, payload) => saveAt(kind, payload, Date.now());
   const complete = (identity: HandledIdentity, outcome: ConfirmedOutcome): Promise<void> =>
     save("completion", { identity, confirmation: store.capability, outcome } as CompletionPayload);
 
@@ -266,7 +271,7 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
     inOrder,
     saved: async () => savedFollows(await view()).state,
     current: async () => savedFollows(await view()),
-    append: (change) => save("follow-change", change),
+    append: (change, askedAt = Date.now()) => saveAt("follow-change", change, askedAt),
     async appendIf(batch, may) {
       const { kind } = await settled<{ readonly kind: string }>(() =>
         store.appendIf(binding, batch, may)

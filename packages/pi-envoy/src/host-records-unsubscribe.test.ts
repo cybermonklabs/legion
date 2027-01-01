@@ -23,7 +23,13 @@ import { inRow } from "../test/listener-stand-in";
 import { start, useNativePath } from "../test/native-rows";
 import { MINUTE, settlement, useRecordedRows } from "../test/recorded-rows";
 import { StandInEnvoy } from "../test/stand-in-envoy";
-import { followChangesIn, followsIn, removalsIn } from "../test/stored-records";
+import {
+  followChangesIn,
+  followsIn,
+  lastAskIn,
+  positionsIn,
+  removalsIn,
+} from "../test/stored-records";
 
 useRecordedRows();
 
@@ -777,6 +783,38 @@ test(
     await Promise.all([resuming, leaving]);
     await settle();
     expect(host.releases).toEqual([]);
+  })
+);
+
+test(
+  "a follow whose save waits for an earlier one is saved with the time of its ask",
+  inRow(async () => {
+    const { dispatch } = requestingDispatch();
+    const host = await bootRecordedHost("saved-late", new ConfirmedJournal(), { dispatch });
+    await host.follow(TEAM);
+    await settle();
+    const journal = host.journal();
+    journal.hold((row) => positionsIn([row]).length > 0);
+    const askedAt = Date.now() - MINUTE;
+    setSystemTime(new Date(askedAt));
+    try {
+      const asking = host.follow(TOPIC);
+      await until(
+        "the save of the relay's position before that of the follow",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      await settle();
+      setSystemTime();
+      journal.release();
+      await asking;
+      await until(
+        "the save of the follow",
+        rowProbe(() => lastAskIn(journal.rows, TOPIC) !== undefined)
+      );
+      expect(lastAskIn(journal.rows, TOPIC)).toBe(askedAt);
+    } finally {
+      setSystemTime();
+    }
   })
 );
 

@@ -568,7 +568,11 @@ export interface SavedChanges {
   readonly dated: readonly string[];
 }
 
-export type TakeFollows = (changes: SavedChanges) => LedgerState;
+export interface KeptFollows extends LedgerState {
+  readonly askedAt?: ReadonlyMap<string, number | undefined>;
+}
+
+export type TakeFollows = (changes: SavedChanges) => KeptFollows;
 
 export interface FollowWriter {
   save(list: LedgerState): Promise<LedgerState | undefined>;
@@ -690,20 +694,29 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
           const at = addedAt.get(topic);
           if (at !== undefined && !since.has(topic)) undated.set(topic, at);
         }
-        const again = take({
+        const {
+          askedAt,
+          topics,
+          asked: names,
+        } = take({
           added,
           left: removed.topics ?? [],
           leftAt,
           since: new Map([...undated, ...since]),
           dated,
         });
-        const back = followChange(undefined, again);
-        for (const each of [change, back]) {
+        const back = [...new Set(topics.map((topic) => askedAt?.get(topic)))].flatMap((at) => {
+          const isOfAsk = (topic: string) => askedAt?.get(topic) === at;
+          const kept = { topics: topics.filter(isOfAsk), asked: names?.filter(isOfAsk) };
+          const line = followChange(undefined, kept);
+          return line === undefined ? [] : [{ line, at }];
+        });
+        for (const each of [change, ...back.map(({ line }) => line)]) {
           if (each === undefined) continue;
           unfollows.push(each);
           follows = followsAfter(follows, each);
         }
-        if (back !== undefined) await records.append(back);
+        for (const { line, at } of back) await records.append(line, at);
       }),
     ownTimes: (times) =>
       Object.fromEntries(

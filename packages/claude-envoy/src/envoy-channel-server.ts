@@ -3785,9 +3785,15 @@ function installRelay(
           (topicTurns.isFollowedAgain(topic, began) ||
             (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
+      const askTimes = new Map(
+        again.map((topic) => [
+          topic,
+          topicTurns.ownAskAt(topic, leftAt.get(topic) ?? Number.POSITIVE_INFINITY),
+        ]),
+      )
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
-      for (const topic of left) relay?.adoptFollows([topic], askOf(topic) ?? askedAt)
+      for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
       endFollows(gone.filter((topic) => !again.includes(topic)))
       takeOverFollows(added.topics ?? [], since)
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
@@ -3804,7 +3810,11 @@ function installRelay(
       }
       userTopics.ask(added.asked ?? [])
       void ledger.followedChanged()
-      return { topics: again, asked: userTopics.asked().filter((topic) => again.includes(topic)) }
+      return {
+        topics: again,
+        asked: userTopics.asked().filter((topic) => again.includes(topic)),
+        askedAt: askTimes,
+      }
     }
     return await Promise.race([
       takeChanges(take).then(() => undefined, messageFor),
@@ -4410,8 +4420,9 @@ function installDeliveryOpening(
       if (userTopics.has(topic)) continue
       userTopics.add(topic)
       followedTopics.follow(topic)
-      const since = replay.consumer?.follows[saved] ?? 0
-      topicTurns.follow([topic], Math.max(since, replay.lastAskAt?.get(topic) ?? 0))
+      topicTurns.follow([topic], replay.consumer?.follows[saved] ?? 0)
+      const lastAskAt = replay.lastAskAt?.get(topic)
+      if (lastAskAt !== undefined) topicTurns.follow([topic], lastAskAt)
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {

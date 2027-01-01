@@ -318,14 +318,16 @@ describe("the time of the agent's last ask for a topic", () => {
   const wish = (topic: string) => ({
     native: { changes: [{ id: `follow ${topic}`, topic, kind: "follow" as const }] },
   });
-  const askTimes = (...changes: readonly FollowPayload[]) => {
-    const records = changes.map((payload, at) => ({
+  const askTimesAt = (...lines: readonly (readonly [at: number, change: FollowPayload])[]) => {
+    const records = lines.map(([at, payload]) => ({
       raw: "",
-      record: hostRecord(BINDING, "follow-change", payload, at + 1),
+      record: hostRecord(BINDING, "follow-change", payload, at),
     }));
     const { lastAskAt } = savedFollows({ records });
     return [ISSUE, WIDE, FULL].map((topic) => lastAskAt.get(topic));
   };
+  const askTimes = (...changes: readonly FollowPayload[]) =>
+    askTimesAt(...changes.map((change, at) => [at + 1, change] as const));
   const asked = [
     change({ topics: [ISSUE, WIDE] }, {}, wish(WIDE)),
     change({ asked: [WIDE] }),
@@ -345,6 +347,15 @@ describe("the time of the agent's last ask for a topic", () => {
     ["a whole list", { operation: "replace", topics: [WIDE], asked: [WIDE] }],
   ] as const)("is not there for %s", (_what, line) => {
     expect(askTimes(line)).toEqual([undefined, undefined, undefined]);
+  });
+
+  test("is the latest one where a later line has the time of an earlier ask", () => {
+    const line = change({ topics: [ISSUE, WIDE], asked: [WIDE] });
+    expect(askTimesAt([9, line], [5, line])).toEqual([9, 9, 9]);
+  });
+
+  test("is there for each other name where a saved name has no base to follow", () => {
+    expect(askTimes(change({ topics: [ISSUE, WIDE], asked: ["foo.>", WIDE] }))).toEqual([1, 1, 1]);
   });
 
   test("stays at a later line that brings the topic once more", () => {
