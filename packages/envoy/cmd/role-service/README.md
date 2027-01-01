@@ -544,6 +544,7 @@ Each process remembers the record with the highest `number` that it has read of 
 Where the leader of one of the two streams names a lower number, or none, nobody follows it, since two sides would then serve the group, and the other bucket counts.
 The log names the number that the process has read as `remembered`.
 For a lower number it says `the leader names an older record of a group than this process has read, or none`, with the record's `number`, and for none `it has no record`.
+For a value that is no record, it also says what is wrong with it, such as `it has no number`.
 A process that has just started has read nothing, and believes what the leader names.
 
 Where both name an older one, it counts as a missing one, so every act on a role of the group hears `unavailable`:

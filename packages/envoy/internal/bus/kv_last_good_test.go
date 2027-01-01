@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -121,7 +122,7 @@ func TestLastGoodPassesOverWhatTheServerStored(t *testing.T) {
 				store()
 			}
 			stored := last()
-			got, newest, err := kv.LastGood(testwait.Context(t), key, func(value []byte) bool { return string(value[:min(4, len(value))]) == "good" })
+			got, newest, err := kv.LastGood(testwait.Context(t), key, func(e LeaderEntry) bool { return strings.HasPrefix(string(e.Value), "good") })
 			if got.Kind != c.kind || string(got.Value) != c.value || !errors.Is(err, c.err) {
 				t.Errorf("LastGood = %+v, %v, want kind %d, value %q and error %v", got, err, c.kind, c.value, c.err)
 			}

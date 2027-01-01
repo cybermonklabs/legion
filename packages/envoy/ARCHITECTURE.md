@@ -2874,7 +2874,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A key is deleted by a purge at the leader then, which leaves no marker and tells no watch.
   The list of held leases comes from a watch, which cannot tell a copied record from the record, so a process reads each new value of it once at the leader.
   The text of a lease or a link counts as ours by its version alone, of whatever release, so that an older release does not undo a newer one's record.
-  A group's record counts if this release can read it or a later one wrote it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
+  A group's record is spoiled if this release cannot read it (`roles.DecodeGroup`), so that none without a number hides the good one under it.
+  One that a later release wrote is not spoiled: it stops the group, whatever lies under it.
 
 - The record that says which side serves a group can lie in two buckets, since without it no role of the group is served.
   Each record has a number, which alone says which of two is the newer one, and every reader goes by one function, `roles.JoinGroup`: with two answers to that question the listener and the service could both serve a role.

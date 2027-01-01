@@ -45,7 +45,7 @@ type GroupRead struct {
 }
 
 // GroupStoreRead is what one store said of a group. Number is that of a good record. Why says why there is none,
-// and is nil for roles.GroupAbsent. Beside a good record it is nil or ErrGroupCovered. An empty store is
+// and is nil for roles.GroupAbsent. Beside a good record it is nil or wraps ErrGroupCovered. An empty store is
 // roles.GroupOlder once this process has read a record. A store that says roles.GroupUnread does not exist where
 // bus.BucketMissing(Why) holds, is refused by the hub where Why wraps bus.ErrPublishDenied, and waits for whoever
 // installs it where Why wraps ErrGroupsUnwritten. Else it gave no answer that can count. Where another read of this
@@ -102,9 +102,7 @@ func (r *GroupReader) ReadGroup(ctx context.Context, key string) (GroupRead, err
 func (s storedGroup) told() GroupStoreRead {
 	told := GroupStoreRead{Said: s.Said, Why: s.why}
 	if s.Said == roles.GroupGood {
-		if told.Number = s.Group.Number; s.covered {
-			told.Why = ErrGroupCovered
-		}
+		told.Number, told.Why = s.Group.Number, s.covered
 	}
 	return told
 }
