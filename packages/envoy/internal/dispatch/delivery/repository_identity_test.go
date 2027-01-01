@@ -280,9 +280,9 @@ func TestRepositoryIdentityResolutionCapsActualRESTAttemptsAndResumesTheInterrup
 		mustEncode(t, w, map[string]any{"id": 3130, "visibility": "public"})
 	})
 	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	leases := deliveryTestLeases(t, pool)
-	due := time.Unix(1_800_000_000, 0)
-	reconcile.leasedPass(ctx, leases, due)
+	if err := reconcile.reconcileRepositoryIdentities(ctx); err != nil {
+		t.Fatalf("the pass that runs out of requests: %v", err)
+	}
 	mu.Lock()
 	authorityRequests := requests
 	mu.Unlock()
@@ -296,7 +296,9 @@ func TestRepositoryIdentityResolutionCapsActualRESTAttemptsAndResumesTheInterrup
 	if name, _ := identitiesAskedThrough(t, ctx, pool); facts == 0 || facts >= 25 || name != fmt.Sprintf("identity/r%02d", facts) {
 		t.Fatalf("a pass that ran out of requests stored %d ids and asked through %q, want only what it finished", facts, name)
 	}
-	reconcile.leasedPass(ctx, leases, due.Add(ReconcileInterval))
+	if err := reconcile.reconcileRepositoryIdentities(ctx); err != nil {
+		t.Fatalf("the pass that goes on: %v", err)
+	}
 	if err := pool.QueryRow(ctx, `select count(*) from github_repository_observations`).Scan(&facts); err != nil || facts != 25 {
 		t.Fatalf("resumed pass retained %d facts, want 25: %v", facts, err)
 	}
