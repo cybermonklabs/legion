@@ -82,6 +82,10 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	failed := func(err error) {
+		if core.AnswersConflict(r, err) {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		if pool, poolErr := s.ReadyPool(); poolErr == nil {
 			if stored, found := request.StoredAnswer(ctx, pool, key); found {
 				s.writeCloseRecord(w, r, stored)
