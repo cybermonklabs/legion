@@ -36,6 +36,28 @@ type FakeListener struct {
 	RefuseList      func(w http.ResponseWriter, path string) bool
 	RefuseInterest  func(w http.ResponseWriter)
 	RefuseRegistry  bool
+
+	pendingSuccessors map[string]bool
+}
+
+func (f *FakeListener) HoldSuccessors(session string) func() {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	if f.pendingSuccessors == nil {
+		f.pendingSuccessors = map[string]bool{}
+	}
+	f.pendingSuccessors[session] = true
+	return func() {
+		f.Mu.Lock()
+		defer f.Mu.Unlock()
+		delete(f.pendingSuccessors, session)
+	}
+}
+
+func (f *FakeListener) SuccessorsPending(session string) bool {
+	f.Mu.Lock()
+	defer f.Mu.Unlock()
+	return f.pendingSuccessors[session]
 }
 
 type UnsubscribeCall struct {

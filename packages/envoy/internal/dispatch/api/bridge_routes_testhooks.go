@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
@@ -105,6 +106,10 @@ func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Req
 	return (&apiaccess.Server{Server: v.Server}).GetMeV2
 }
 
+var ServerGoDetachedForTest = (*server).GoDetached
+
+var ServerGoReadWorkerForTest = (*server).GoReadWorker
+
 var ServerGoingPlanBackendForTest = func(s *server, ctx context.Context, q core.Queryer, person model.Actor) (*going.PlanBackend, error) {
 	return going.Of(s.Server).GoingPlanBackend(ctx, q, person)
 }
@@ -139,6 +144,10 @@ var ServerReadPressTimeForTest = func(s *server, arg0 context.Context, arg1 time
 
 var ServerReadV2BodyForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
 	return usecases.Of(s.Server).ReadV2Body(decoder, handler)
+}
+
+var ServerReadV2QueryForTest = func(s *server, decoder *usecases.V2Decoder, handler apihttp.HandlerFunc) apihttp.HandlerFunc {
+	return usecases.Of(s.Server).ReadV2Query(decoder, handler)
 }
 
 var ServerRenewRequestKeyForTest = func(s *server, claim apicore.RequestKeyClaim) bool {
@@ -186,6 +195,8 @@ var ServerViewerAtForTest = (*server).ViewerAt
 func ServerWhoamiFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return (&apiaccess.Server{Server: v.Server}).Whoami
 }
+
+func ServerWriteConflictsForTest(v *server) **metrics.Counter { return &v.WriteConflicts }
 
 var ServerWithinGoingRunForTest = func(s *server, handler apihttp.HandlerFunc, keyed bool) apihttp.HandlerFunc {
 	return apigoing.Of(s.Server).WithinGoingRun(handler, keyed)

@@ -81,6 +81,9 @@ _DISPATCH_CONTRACT = [
 _PUBLISH_ORDER_DELIVERY_MODEL = ["TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain"]
 
 # keep
+_EVENT_LINES = ["TestTheListenerWritesOneLineForEachEvent"]
+
+# keep
 _FANOUT_SIZE = [
     "TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody",
     "TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn",
@@ -227,6 +230,7 @@ go_library(
         "copy_scope.go",
         "delivery.go",
         "delivery_identity.go",
+        "delivery_ledger.go",
         "delivery_outcomes.go",
         "dispatch_endpoint_duties.go",
         "dispatch_endpoints.go",
@@ -256,10 +260,13 @@ go_library(
         "issuer_health.go",
         "kept_reports.go",
         "lane_rule.go",
+        "last_seen_bucket.go",
         "lease.go",
         "lease_bucket.go",
         "lease_failure.go",
+        "lease_handback.go",
         "lease_record.go",
+        "lease_standby.go",
         "legacy_subjects_log.go",
         "legion_agents.go",
         "legion_handoff.go",
@@ -312,6 +319,7 @@ go_library(
         "relay_socket_notice.go",
         "relay_socket_observation.go",
         "relay_socket_queue.go",
+        "relay_stall.go",
         "relay_too_large.go",
         "repository_warning_cache.go",
         "request_record.go",
@@ -335,6 +343,8 @@ go_library(
         "role_service.go",
         "role_sides.go",
         "role_takeover.go",
+        "run_origin_nohooks.go",
+        "run_origin_testhooks.go",
         "send_role.go",
         "send_target.go",
         "sender_limit.go",
@@ -348,7 +358,11 @@ go_library(
         "session_presence.go",
         "session_reading.go",
         "session_relay.go",
+        "session_relay_settle.go",
+        "session_relay_stop.go",
         "session_relay_term.go",
+        "session_return.go",
+        "session_return_letter.go",
         "session_rewrites.go",
         "session_successors.go",
         "sessions_select.go",
@@ -780,8 +794,9 @@ _OBSERVATION_DEFS = {
     ],
     "event_lines": [
         ("main.storeRequestWaitBuild", "150s"),
-        ("main.roleKeepWindowBuild", "10s"),
-        ("main.eventMarkIntervalBuild", "2s"),
+        ("main.roleKeepWindowBuild", "5s"),
+        ("main.eventMarkIntervalBuild", "500ms"),
+        ("main.relayPauseFirstBuild", "250ms"),
     ] + _IDENTITY_ARMED_DEFS,
     "held_exits": [
         ("main.stopHTTPGraceBuild", "3s"),
@@ -1087,6 +1102,7 @@ go_test(
         "delegation_rig_test.go",
         "delegation_test.go",
         "delivery_frames_test.go",
+        "delivery_ledger_test.go",
         "delivery_order_full_test.go",
         "delivery_order_model_test.go",
         "delivery_order_test.go",
@@ -1203,6 +1219,8 @@ go_test(
         "followed_wake_private_test.go",
         "follower_frames_test.go",
         "forced_order_dedupe_window_test.go",
+        "forced_order_old_pod_lives_on_test.go",
+        "forced_order_old_pod_terms_test.go",
         "forced_order_restart_handover_test.go",
         "forged_origin_test.go",
         "form_copy_too_large_test.go",
@@ -1256,6 +1274,7 @@ go_test(
         "intake_settings_test.go",
         "interest_key_refused_list_test.go",
         "interest_kv_reach_test.go",
+        "interest_last_seen_budget_test.go",
         "interest_read_routes_test.go",
         "interest_read_socket_error_test.go",
         "interest_record_size_test.go",
@@ -1287,6 +1306,7 @@ go_test(
         "lane_reread_limit_test.go",
         "lane_rule_test.go",
         "last_frame_step_test.go",
+        "last_seen_bucket_test.go",
         "lastseqfault_kept_cursor_test.go",
         "lastseqfault_rig_test.go",
         "lastseqfault_takeover_test.go",
@@ -1303,6 +1323,7 @@ go_test(
         "lease_recovery_test.go",
         "lease_start_rule_test.go",
         "lease_test.go",
+        "ledger_test.go",
         "left_out_cache_test.go",
         "legacy_move_double_outage_hooks_test.go",
         "legacy_move_judged_test.go",
@@ -1372,6 +1393,7 @@ go_test(
         "multiprocess_handback_test.go",
         "multiprocess_harness_test.go",
         "multiprocess_machine_signin_test.go",
+        "multiprocess_relay_settle_test.go",
         "multiprocess_replaced_connection_test.go",
         "multiprocess_state_test.go",
         "multiprocess_takeover_test.go",
@@ -1455,10 +1477,12 @@ go_test(
         "reaper_bench_test.go",
         "receipt_route_test.go",
         "receive_alarm_test.go",
+        "receive_beside_test.go",
         "receive_copy_failure_test.go",
         "receive_durable_test.go",
         "receive_ended_wait_test.go",
         "receive_exit_alarm_test.go",
+        "receive_join_test.go",
         "receive_lease_answers_test.go",
         "receive_review_test.go",
         "receive_rotate_test.go",
@@ -1511,11 +1535,15 @@ go_test(
         "registration_refusals_live_test.go",
         "registration_refusals_test.go",
         "relay_answered_test.go",
+        "relay_clean_stop_test.go",
         "relay_client_entry_test.go",
         "relay_detach_wait_test.go",
         "relay_detached_receipt_hooks_test.go",
         "relay_detached_receipt_test.go",
+        "relay_filter_lost_hooks_test.go",
+        "relay_frame_fence_test.go",
         "relay_frame_header_test.go",
+        "relay_frame_latency_test.go",
         "relay_landed_create_hooks_test.go",
         "relay_landed_create_test.go",
         "relay_lifecycle_test.go",
@@ -1535,6 +1563,7 @@ go_test(
         "relay_receipt_hooks_test.go",
         "relay_receipt_result_test.go",
         "relay_receipt_test.go",
+        "relay_reconnect_log_hooks_test.go",
         "relay_record_bound_test.go",
         "relay_restart_closed_test.go",
         "relay_scope_header_test.go",
@@ -1620,6 +1649,7 @@ go_test(
         "role_grant_deadline_test.go",
         "role_grant_guard_pods_test.go",
         "role_grant_guard_test.go",
+        "role_grant_unread_claim_test.go",
         "role_guard_remote_work_test.go",
         "role_handoff_copy_behind_test.go",
         "role_handoff_failure_test.go",
@@ -1710,6 +1740,8 @@ go_test(
         "role_sides_release_test.go",
         "role_sides_rig_test.go",
         "role_sides_router_test.go",
+        "role_sides_silence_hub_test.go",
+        "role_sides_silence_test.go",
         "role_sides_split_test.go",
         "role_sides_successor_test.go",
         "role_sides_test.go",
@@ -1733,6 +1765,7 @@ go_test(
         "role_takeover_original_key_test.go",
         "role_takeover_receipt_test.go",
         "role_takeover_record_writes_test.go",
+        "role_takeover_serving_pod_test.go",
         "role_takeover_stream_full_test.go",
         "role_takeover_sweep_load_test.go",
         "role_takeover_term_test.go",
@@ -1828,12 +1861,15 @@ go_test(
         "session_relay_resume_hooks_test.go",
         "session_relay_resume_test.go",
         "session_relay_stop_test.go",
+        "session_relay_term_test.go",
         "session_relay_test.go",
         "session_relay_token_test.go",
         "session_relay_too_large_test.go",
         "session_relock_test.go",
         "session_resume_past_end_test.go",
         "session_resume_test.go",
+        "session_return_letter_test.go",
+        "session_return_test.go",
         "session_rewrites_async_test.go",
         "session_rewrites_clock_rows_test.go",
         "session_rewrites_filter_rows_test.go",
@@ -1847,6 +1883,7 @@ go_test(
         "session_successors_test.go",
         "session_unsubscribe_lock_budget_test.go",
         "session_went_back_test.go",
+        "settle_confirm_test.go",
         "shutdown_test.go",
         "shutdown_wait_test.go",
         "silent_cut_test.go",
@@ -1923,7 +1960,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI]),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + _GROUP4_RECONNECT + _MISSING_STORE_LINE + _CLIENT_CLAIMS + _DISPATCH_CONTRACT + ARCHITECTURE_DOC_READERS + ORDER_TESTS + RESTART_WALKS + _EXPIRY_RUNS + _EXPIRY_JOIN + _FANOUT_SIZE + _FANOUT_VISIBILITY + _ROLE_PASS_LIFETIME + _KEPT_COPY_CHAINS + _FORGOTTEN_KEPT_COPY_CHAINS + _KEYED_KEPT_COPY_CHAINS + _KEYED_FORGOTTEN_KEPT_COPY_CHAINS + _PUBLISH_ORDER_DELIVERY_MODEL + [_CI_WAIT_CLI] + _EVENT_LINES),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_test.tsv",
     data = _LISTENER_TEST_DATA,  # keep
@@ -1932,7 +1969,7 @@ go_test(
     env = _LISTENER_TEST_ENV,  # keep
     race = "on",  # keep
     services = ["postgres"],  # keep
-    shards = 21,  # keep
+    shards = 20,  # keep
     tags = ["resources:memory:5000"],  # keep
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = [
@@ -1970,6 +2007,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/config",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/credentialform",
         "//packages/envoy/internal/credentialform/credentialformtest",
@@ -2209,10 +2247,18 @@ _MULTIPROCESS_ALONE = [
     "kill_delivery",
     "kill_flow",
     "kill_lost_answer",
+    "kill_unanswered",
+    "node_loss",
+    "node_loss_idle",
+    "receive_lost",
+    "receive_lost_dropping_route",
+    "receive_lost_hooks_hang",
     "roll_topic_delivery",
     "roll_topic_writes",
     "short_drop",
+    "stop_after_node_loss_retry",
     "stop_order",
+    "stop_retry",
     "stop_with_frames",
 ]
 
@@ -2273,6 +2319,89 @@ go_test_part(
             ],
         ),
         (
+            "kill_unanswered",
+            ["TestTwoPodsSIGKILLWithAFrameUnansweredReachesTheSessionWithin15s"],
+        ),
+        (
+            "killed_attempts",
+            [
+                "TestTwoPodsDeliverWhatAKilledPodOnlyAttempted",
+                "TestTwoPodsReportALapsedHoldersLastSeenAlike",
+                "TestTwoPodsReportARedeliveredTeamExceptionOnceUnderOneID",
+            ],
+        ),
+        (
+            "late_grant_dead_holder",
+            ["TestTwoPodsLeaseHeldByADeadPodOnALateGrantIsTakenWhenItExpires"],
+        ),
+        (
+            "late_grant_forwards",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantForwardsNothingPastItsDecision"],
+        ),
+        (
+            "late_grant_held_elsewhere",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantHandsDeliveryToItsHolder"],
+        ),
+        (
+            "late_grant_role_forward",
+            ["TestTwoPodsLeaseHeldElsewhereOnALateGrantStoresARepeatedRoleForwardOnce"],
+        ),
+        (
+            "late_grant_standing_by",
+            ["TestTwoPodsLeaseTakenOnALateGrantLeavesALaterPodStandingBy"],
+        ),
+        (
+            "late_grant_taken",
+            ["TestTwoPodsLeaseTakenOnALateGrantKeepsTheSubscription"],
+        ),
+        (
+            "node_loss",
+            ["TestTwoPodsNodeLossHandsOverInOrderWithin15s"],
+        ),
+        (
+            "node_loss_idle",
+            ["TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s"],
+        ),
+        (
+            "receive_lost",
+            ["TestTwoPodsReceiveConnectionLostHandsOverWithin15s"],
+        ),
+        (
+            "receive_lost_dropping_route",
+            ["TestTwoPodsReceiveConnectionLostToADroppingRouteReleasesTheLeaseWithin15s"],
+        ),
+        (
+            "receive_lost_hooks_hang",
+            ["TestTwoPodsReceiveConnectionLostWhileItsReconnectHooksHangHandsOverWithin15s"],
+        ),
+        (
+            "receive_lost_queue",
+            ["TestTwoPodsEveryQueuedMessageReachesTheSessionAtMostTwiceAcrossAReceiveLostTakeOver"],
+        ),
+        (
+            "reconnect_in_place",
+            ["TestTwoPodsReconnectInPlaceDeliversEachMessageOnce"],
+        ),
+        (
+            "relay_settle_link_drop",
+            [
+                "TestTwoPodsARelayedFrameHeldPastTheStoppingRelaysSettleBoundIsRepeatedAtMostOnceWithItsId",
+                "TestTwoPodsARelayedFrameInFlightWhenTheTermEndsIsNotSentAgainByTheSuccessor",
+                "TestTwoPodsARelayedFrameTheLinksDroppedUnderIsRepeatedAtMostOnceWithItsId",
+            ],
+        ),
+        (
+            "relay_settle_receive_lost",
+            ["TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenOnce"],
+        ),
+        (
+            "relay_settle_stop",
+            [
+                "TestTwoPodsARelayedFrameReceivedButNotDoneAtAStopIsRepeatedAtMostOnceWithItsId",
+                "TestTwoPodsASessionThatMovesInsideTheStoppingRelaysSettleTakesEveryFrameOnce",
+            ],
+        ),
+        (
             "replaced_connection",
             ["TestTwoPodsLiveSessionsReceiveWhileTheInterestWatchCannotReopen"],
         ),
@@ -2320,7 +2449,7 @@ go_test_part(
         ),
         (
             "kill_stalled_successor",
-            ["TestTwoPodsSIGKILLWithTheSuccessorStoppedResendsOnlyUnderTheSameID"],
+            ["TestTwoPodsSIGKILLWithTheSuccessorStoppedDeliversEachMessageOnce"],
         ),
         (
             "lost_link",
@@ -2382,6 +2511,10 @@ go_test_part(
             ],
         ),
         (
+            "stop_after_node_loss_retry",
+            ["TestTwoPodsEveryGracefulStopAfterANodeLossWithAFrameInHandAndARetryOutstandingDeliversInOrderWithin15s"],
+        ),
+        (
             "stop_delivery",
             [
                 "TestTwoPodsGracefulStopAfterANodeLossHandsOverWithin10s",
@@ -2389,9 +2522,20 @@ go_test_part(
             ],
         ),
         (
+            "stop_no_standby",
+            ["TestTwoPodsGracefulStopWithNoStandbyAfterANodeLossKeepsOrder"],
+        ),
+        (
             "stop_order",
             [
                 "TestTwoPodsGracefulStopDuringAHardTakeoversHoldKeepsOrder",
+            ],
+        ),
+        (
+            "stop_retry",
+            [
+                "TestTwoPodsEveryGracefulStopWithAFrameInHandAndARetryOutstandingDeliversWithin10s",
+                "TestTwoPodsGracefulStopWithARetryOutstandingDeliversWithin10s",
             ],
         ),
         (
@@ -2688,6 +2832,22 @@ go_test_part(
         "-test.parallel=4",
         "-test.run",
         anchored(_EXPIRY_RUNS),
+    ],
+    services = [],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "resources:memory:5000",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "listener_event_lines_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(_EVENT_LINES),
     ],
     services = [],
     shared = True,

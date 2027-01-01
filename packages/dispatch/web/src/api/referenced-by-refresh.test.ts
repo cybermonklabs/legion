@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { until } from "@legion/test-fixtures/wait";
 import {
   InfiniteQueryObserver,
@@ -6,7 +7,6 @@ import {
   type QueryKey,
   QueryObserver,
 } from "@tanstack/react-query";
-
 import {
   type ReferencedByPage,
   referencedByCountQuery,
@@ -15,7 +15,6 @@ import {
 import { api } from "./client";
 import { eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const ISSUES = ["CORE-0", "CORE-1", "CORE-8", "CORE-9"] as const;
 type Issue = (typeof ISSUES)[number];

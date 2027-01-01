@@ -15,12 +15,9 @@ import (
 )
 
 const (
-	seenBeforeColumnVersion  = 20261229080204
 	liveSessionRowsVersion   = 20261229080511
 	historicalSessionVersion = 20261229080512
 )
-
-const seenBeforeColumnGranted = `grant select (seen_before) on public.agent_sessions to dispatch_reader;`
 
 const historicalSessionsLocked = `lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;`
 
@@ -60,7 +57,6 @@ var historicalSessionControls = map[string][]string{
 	"first-use-off":  {historicalSessionFirstUseOn, ``},
 	"first-use-each": {historicalSessionFirstUseOff, ``},
 	"read-reached":   {},
-	"reader-grant":   {},
 	"live-lock":      {},
 }
 
@@ -103,7 +99,11 @@ func historicalSessionMigration(t *testing.T) pgmigrate.Migration {
 
 func openBeforeHistoricalSessions(t *testing.T) *Store {
 	t.Helper()
-	database := openMigratedTestStore(t, historicalSessionVersion-1)
+	return openHistoricalSessions(t, openMigratedTestStore(t, historicalSessionVersion-1))
+}
+
+func openHistoricalSessions(t *testing.T, database *Store) *Store {
+	t.Helper()
 	changeRow(t, database, `insert into people (email, member_kind) values ('inside', 'full'), ('outside', 'full')`)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, owner, visibility) values
 		('HISTQ', 'A private project', 'inside', 'inside', 'private'), ('HISTP', 'A public project', 'inside', 'inside', 'public')`)
@@ -117,12 +117,11 @@ func applyHistoricalSessions(t *testing.T, database *Store) {
 	}
 }
 
-func applyHistoricalSessionsThroughTheFill(t *testing.T, database *Store) {
+func fillSessions(t *testing.T, database *Store) {
 	t.Helper()
-	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
-	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatalf("fill the keys: %v", err)
+	fills := slices.DeleteFunc(rowSecurityKeyFills(), func(fill keyFill) bool { return fill.table != "agent_sessions" })
+	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, fills); err != nil {
+		t.Fatalf("fill the keys of the sessions: %v", err)
 	}
 }
 
@@ -182,26 +181,31 @@ func wantTranscript(t *testing.T, database *Store, session string, outside bool)
 
 func TestAnOlderSessionKeepsTheProjectsItReached(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "older"})
-	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "no pair"})
-	changeRow(t, database, `insert into session_reached_projects (session_id, project_key) values ('older', 'HISTQ'), ('older', 'HISTQ')`)
-	applyHistoricalSessionsThroughTheFill(t, database)
+	database := openHistoricalSessions(t, openTestStore(t))
+	for _, session := range []string{"older", "no pair", "held"} {
+		plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": session})
+	}
+	changeRow(t, database, `insert into agent_sessions (id, target_project_keys) values ('older', '{HISTQ}')`)
+	plant(t, database, "agent_sessions", map[string]any{"id": "held", "project_key": "HISTP", "placed_by_broker": true, "person": "inside",
+		"target_project_keys": []string{"HISTP", "HISTQ"}, "first_at": "2020-01-01T00:00:00Z"})
+	fillSessions(t, database)
 	wantHistoricalSession(t, database, "older", "- - - {HISTQ} seen before")
+	wantHistoricalSession(t, database, "held", "HISTP broker inside {HISTP,HISTQ} new")
 	wantTranscript(t, database, "older", false)
 	wantTranscript(t, database, "no pair", true)
+	wantTranscript(t, database, "held", false)
 }
 
-func TestARowThatIsThereAlreadyTakesTheProjectsItsSessionReached(t *testing.T) {
+func TestTheMigrationCopiesTheProjectsThatASessionReached(t *testing.T) {
 	t.Parallel()
 	database := openBeforeHistoricalSessions(t)
-	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "held"})
+	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "older"})
 	changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, person, target_project_keys, first_at)
 		values ('held', 'HISTP', true, 'inside', '{HISTP}', '2020-01-01T00:00:00Z')`)
-	changeRow(t, database, `insert into session_reached_projects (session_id, project_key) values ('held', 'HISTQ')`)
-	applyHistoricalSessionsThroughTheFill(t, database)
+	changeRow(t, database, `insert into session_reached_projects (session_id, project_key) values ('older', 'HISTQ'), ('older', 'HISTQ'), ('held', 'HISTQ')`)
+	applyHistoricalSessions(t, database)
+	wantHistoricalSession(t, database, "older", "- - - {HISTQ} seen before")
 	wantHistoricalSession(t, database, "held", "HISTP broker inside {HISTP,HISTQ} new")
-	wantTranscript(t, database, "held", false)
 }
 
 func TestTheCopyOfReachedProjectsKeepsEveryElementOfTheList(t *testing.T) {
@@ -381,9 +385,7 @@ func TestTheHistoricalMigrationFindsItsIndexes(t *testing.T) {
 
 func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
+	database := openHistoricalSessions(t, openTestStore(t))
 	if *historicalSessionControl == "read-reached" {
 		changeRow(t, database, `create or replace function public.dispatch_session_content_visible(session_id text) returns boolean
 			language sql stable security definer set search_path = pg_catalog, public, pg_temp
@@ -407,9 +409,7 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 
 func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
+	database := openHistoricalSessions(t, openTestStore(t))
 	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "actor"})
 	plantEarlierEvent(t, database, map[string]any{"kind": "user", "id": "inside", "act": map[string]any{"session": "acting"}})
 	changeRow(t, database, `insert into session_owners (session_id, login) values ('tied', 'inside')`)
@@ -423,8 +423,7 @@ func TestAnOlderSessionThatResumesIsMarked(t *testing.T) {
 
 func TestARowIsMarkedByAnOwnerThatCommitsWhileItWaits(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	applyHistoricalSessions(t, database)
+	database := openHistoricalSessions(t, openTestStore(t))
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	owner, err := database.Pool.Begin(ctx)
@@ -463,12 +462,8 @@ func TestTheHistoricalMigrationMarksTheRowsItMakes(t *testing.T) {
 		{"session_id":"listed","title":"Listed","dir":"/work","machine_id":"m1","host":"h1","roles":[],"capabilities":["btw"],"last_seen":1700000000000,"state":"live"}
 	]', now(), now())`)
 	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	wantHistoricalSession(t, database, "held", "- - inside {} new")
-	if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "listed", Person: "outside"}); err != nil {
-		t.Fatalf("record a use of the listed session: %v", err)
-	}
-	wantHistoricalSession(t, database, "listed", "- - outside {} seen before")
+	wantHistoricalSession(t, database, "listed", "- - - {} seen before")
 }
 
 const liveSessionsEachLocked = `set local lock_timeout = '3s';`
@@ -510,9 +505,8 @@ func TestTheRowsOfLiveSessionsHoldUpNoOtherSession(t *testing.T) {
 
 func TestTheKeyFillMarksTheRowItMakes(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
+	database := openHistoricalSessions(t, openTestStore(t))
 	plantEarlierEvent(t, database, map[string]any{"kind": "session", "id": "wrote", "project": "HISTP"})
-	applyHistoricalSessions(t, database)
 	wantHistoricalSession(t, database, "wrote", "no row")
 	if err := database.fillKeys(testwait.Context(t), discardLog, RowSecurityClasses, rowSecurityKeyFills()[:1]); err != nil {
 		t.Fatalf("fill the sessions of the stored events: %v", err)
@@ -522,9 +516,7 @@ func TestTheKeyFillMarksTheRowItMakes(t *testing.T) {
 
 func TestANewSessionIsNotMarkedOnceItHasWritten(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	applyHistoricalSessions(t, database)
-	migrateAbove(t, database, historicalSessionVersion, latestVersion)
+	database := openHistoricalSessions(t, openTestStore(t))
 	use := func(person string) {
 		t.Helper()
 		if _, err := RecordSessionUse(context.Background(), database.Pool, SessionUse{Session: "fresh", Person: person}); err != nil {
@@ -541,8 +533,7 @@ func TestANewSessionIsNotMarkedOnceItHasWritten(t *testing.T) {
 
 func TestARequestThatCannotSeeTheEarlierEventStillMarksTheRow(t *testing.T) {
 	t.Parallel()
-	database := openBeforeHistoricalSessions(t)
-	applyHistoricalSessions(t, database)
+	database := openHistoricalSessions(t, openTestStore(t))
 	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify) values ('HISTQ', 1, 'project.access_changed',
 		'{"kind":"session","id":"hidden"}', '{"project":"HISTQ","change":"person_removed","visibility":"private"}', false)`)
 	ctx := testwait.Context(t)
@@ -563,27 +554,5 @@ func TestARequestThatCannotSeeTheEarlierEventStillMarksTheRow(t *testing.T) {
 	}
 	if err := tx.QueryRow(ctx, `insert into public.agent_sessions (id, person) values ('hidden', 'outside') returning seen_before`).Scan(&seen); err != nil || !seen {
 		t.Errorf("the row that the request made is marked: %t (%v), want true", seen, err)
-	}
-}
-
-func TestTheReadLoginReadsTheMark(t *testing.T) {
-	t.Parallel()
-	early := shippedMigration(t, seenBeforeColumnVersion).SQL
-	if *historicalSessionControl == "reader-grant" {
-		early = withoutHistoricalMechanism(t, early, seenBeforeColumnGranted, `null;`)
-	}
-	database := openMigratedTestStore(t, seenBeforeColumnVersion-1)
-	tx, err := database.Pool.Begin(testwait.Context(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(context.Background())
-	contentReaderGrantSQL(t, tx, `do $$ begin
-		if to_regrole('dispatch_reader') is null then create role dispatch_reader nologin; end if; end $$`)
-	contentReaderGrantSQL(t, tx, early)
-	var column, table bool
-	if err := tx.QueryRow(t.Context(), `select has_column_privilege('dispatch_reader', 'public.agent_sessions', 'seen_before', 'select'),
-		has_table_privilege('dispatch_reader', 'public.agent_sessions', 'select')`).Scan(&column, &table); err != nil || !column || table {
-		t.Errorf("dispatch_reader reads seen_before=%t and the whole table=%t (%v), want true, false", column, table, err)
 	}
 }

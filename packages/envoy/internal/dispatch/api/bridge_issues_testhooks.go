@@ -22,12 +22,6 @@ import (
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-type CheckInViewForTest = checkInView
-
-type CheckInReminderViewForTest = checkInReminderView
-
-type SessionCheckInViewForTest = sessionCheckInView
-
 type IssueStreamFieldsForTest struct {
 	Reader *apiissues.IssueBlock
 	S      *server
@@ -35,12 +29,6 @@ type IssueStreamFieldsForTest struct {
 
 func NewIssueStreamForTest(f IssueStreamFieldsForTest) *apiissues.IssueStream {
 	return &apiissues.IssueStream{Reader: f.Reader, S: f.S.Server}
-}
-
-func ReplayRecoveredForTest[T core.RecoveryPoint](
-	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
-) core.KeyedReplay {
-	return core.ReplayRecovered[T](s.Server, replay)
 }
 
 func ServerConfiguredNewIssueForTest(v *server, r *http.Request) (core.NewIssueSettings, error) {
@@ -78,6 +66,10 @@ func ServerIssueStreamStatementTimeoutForTest(v *server) *time.Duration {
 }
 
 var ServerListRouteRosterForTest = (*server).ListRouteRoster
+
+var ServerLoadIssueForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, error) {
+	return issuekit.Of(s.Server).LoadIssue(ctx, q, key)
+}
 
 var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q core.Queryer, key string) (model.Issue, model.IssueProgress, error) {
 	return issuekit.Of(s.Server).LoadIssueWithProgress(ctx, q, key)

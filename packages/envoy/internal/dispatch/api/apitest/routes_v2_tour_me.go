@@ -5,14 +5,14 @@ package apitest
 import (
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 )
 
-func TourMachineLogins(person string) []wire.LauncherCredentialResp {
+func TourMachineLogins(person string) []cipherwire.LauncherCredentialResp {
 	issued := time.Now().UTC().Truncate(time.Second)
 	service, subject := "legion-daemon", "system:serviceaccount:legion-system:legion-daemon"
 	podService, podSubject := "person-pods", "system:serviceaccount:people:"+person
-	return []wire.LauncherCredentialResp{
+	return []cipherwire.LauncherCredentialResp{
 		{
 			CredentialID: "tour-person-pod-login", Host: "people/" + person, Service: &podService, Subject: &podSubject,
 			Person: &person, IssuedAt: issued, ExpiresAt: issued.Add(time.Hour),

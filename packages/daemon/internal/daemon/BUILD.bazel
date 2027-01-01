@@ -294,6 +294,7 @@ go_test(
         "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -607,7 +608,7 @@ go_srcs(
     name = "test_go_srcs",
     testonly = True,
     visibility = ["//packages/pi-legion:__pkg__"],
-    deps = [":daemon_test"],
+    deps = [":daemon_test_shard_1"],
 )
 
 # keep
