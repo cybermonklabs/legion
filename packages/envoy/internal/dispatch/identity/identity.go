@@ -128,7 +128,7 @@ func (i CookieIdentity) confirmSession(ctx context.Context, session auth.Session
 			return nil
 		}
 		generationRead = true
-		return i.sessionStands(ctx, session)
+		return nil
 	}
 	for range 2 {
 		until, _, err := i.Membership.confirm(ctx, session.Login, false, session.Passkey, beforeRefresh)
