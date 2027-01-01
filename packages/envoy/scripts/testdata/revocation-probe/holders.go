@@ -124,12 +124,11 @@ func newHolderTransport() *holderTransport {
 
 // newProductionTransport is a holderTransport over the transport the production consumers'
 // verifiers introspect on. Dispatch's brokerTokenVerifier (cmd/dispatch) and the listener's
-// (cmd/listener/brokerauth.go) pass ciphertoken no HTTP client, so it uses one of
-// introspectTimeout on http.DefaultTransport: 2 idle connections per host and 100 in all. The
-// base is a clone of that transport with Proxy nil, so no proxy setting of the run's environment
-// is in the path, and nothing else changed, so tenfold mode measures what those consumers do.
+// (cmd/listener/brokerauth.go) pass ciphertoken no HTTP client, so each uses
+// ciphertoken.NewTransport. Proxy is nil here, so no proxy setting of the run's environment is in
+// the path, and nothing else is changed, so tenfold mode measures what those consumers do.
 func newProductionTransport() *holderTransport {
-	base := http.DefaultTransport.(*http.Transport).Clone()
+	base := ciphertoken.NewTransport()
 	base.Proxy = nil
 	return newHolderTransportOver(base)
 }
