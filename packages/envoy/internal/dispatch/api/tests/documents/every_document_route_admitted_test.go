@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -61,7 +62,7 @@ func TestEveryDocumentRouteIsAdmitted(t *testing.T) {
 	rig := newAdmittedDocumentRig(t)
 	testserver.AwaitSettled(t, rig.Database, rig.Private.Document, rig.Public.Document)
 
-	table := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	table := apptest.Table(false)
 	var routes []core.ApiRouteForTest
 	walked := map[string]bool{}
 	for _, route := range table {
@@ -166,7 +167,7 @@ func newAdmittedDocumentRig(t *testing.T) *admittedDocumentRig {
 		header: apitest.HeaderIdentity(database),
 	}
 	return &admittedDocumentRig{
-		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true}),
+		PrivateDocumentRig: testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{Store: database, Identity: signIn, DocumentSocket: true, Register: apptest.RegisterModules}),
 		sessions:           sessions,
 	}
 }

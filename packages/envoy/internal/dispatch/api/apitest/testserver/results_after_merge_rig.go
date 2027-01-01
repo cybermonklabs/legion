@@ -29,12 +29,13 @@ type AfterMergeRig struct {
 
 func NewAfterMergeRig(t *testing.T) *AfterMergeRig {
 	t.Helper()
-	return NewAfterMergeRigWithSource(t, nil)
+	return NewAfterMergeRigWithSource(t, nil, nil)
 }
 
-func NewAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource) *AfterMergeRig {
+func NewAfterMergeRigWithSource(t *testing.T, source githubapp.RepositoryTokenSource, register RegisterServer) *AfterMergeRig {
 	t.Helper()
 	options, github := AfterMergeGitHubOptions(t, source)
+	options.Register = register
 	handler, database, deps, served := NewRegisteredTestServer(t, options)
 	if source != nil && deps.GitHub != nil {
 		t.Fatal("the results token source enabled the App client")
