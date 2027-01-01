@@ -2,6 +2,7 @@ package natscensus_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,7 +30,7 @@ type question struct {
 
 type monitorPorts struct {
 	servers []natscensus.MonitoredServer
-	before  map[string]func(request int, out http.ResponseWriter) bool
+	before  map[string]func(now question, out http.ResponseWriter) bool
 	unready map[string]int
 	after   map[string]map[question]func()
 	mu      sync.Mutex
@@ -37,18 +39,17 @@ type monitorPorts struct {
 
 func monitor(t *testing.T, c *censusCluster) *monitorPorts {
 	t.Helper()
-	p := &monitorPorts{before: map[string]func(int, http.ResponseWriter) bool{}, unready: map[string]int{}, after: map[string]map[question]func(){}, routes: map[string]string{}}
+	p := &monitorPorts{before: map[string]func(question, http.ResponseWriter) bool{}, unready: map[string]int{}, after: map[string]map[question]func(){}, routes: map[string]string{}}
 	for _, name := range names {
 		m := c.member(name)
 		var mu sync.Mutex
-		requests, asked := 0, map[string]int{}
+		asked := map[string]int{}
 		port := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			defer mu.Unlock()
-			requests++
 			asked[r.URL.Path]++
 			now := question{r.URL.Path, asked[r.URL.Path]}
-			if act := p.before[name]; act != nil && act(requests, out) {
+			if act := p.before[name]; act != nil && act(now, out) {
 				return
 			}
 			switch r.URL.Path {
@@ -180,7 +181,7 @@ func TestLiveAccountsOfTheMonitoringPortsRefuseAServerThatNobodyAskedFor(t *test
 	requireHeard(t, ids, read, names...)
 
 	port.servers = port.servers[:2]
-	for _, routes := range []map[string]string{{}, {"n-1": `{"routes":[]}`}} {
+	for _, routes := range []map[string]string{{}, {"n-1": `{"routes":[]}`}, {"n-2": `{"routes":[]}`}} {
 		port.routes = routes
 		read, err = port.read(t)
 		requirePartial(t, err, "n-10")
@@ -263,21 +264,23 @@ func TestLiveAccountsOfAServerThatIsNotReadyAreRefused(t *testing.T) {
 }
 
 // A read from the monitoring port returns no accounts where a server has no address, does not answer,
-// answers with an error, or where another server answers in its place. It names the server and gives what
-// each one said of itself before. The end of the caller's time is no silence of a server.
+// answers with an error or without an end, or where another server answers in its place. It names the
+// server and gives what each one said of itself before. The end of the caller's time is no silence of a
+// server.
 func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 	t.Parallel()
 	c := startCensusCluster(t, nil)
 	port, ids := monitor(t, c), c.ids()
-	failing := func(at int, how func(out http.ResponseWriter)) map[string]func(int, http.ResponseWriter) bool {
-		return map[string]func(int, http.ResponseWriter) bool{"n-2": func(request int, out http.ResponseWriter) bool {
-			if request%100 < at {
+	failing := func(from question, how func(out http.ResponseWriter)) map[string]func(question, http.ResponseWriter) bool {
+		return map[string]func(question, http.ResponseWriter) bool{"n-2": func(now question, out http.ResponseWriter) bool {
+			if now.path != from.path || now.nth < from.nth {
 				return false
 			}
 			how(out)
 			return true
 		}}
 	}
+	state, list, account := question{"/varz", 1}, question{"/accountz", 1}, question{"/accountz", 2}
 	cut := func(out http.ResponseWriter) {
 		conn, _, err := out.(http.Hijacker).Hijack()
 		if err == nil {
@@ -288,25 +291,37 @@ func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 		}
 	}
 
-	port.before = failing(1, cut)
+	port.before = failing(state, cut)
 	read, err := port.read(t)
 	requireSilent(t, err, "n-2")
 	requireHeard(t, ids, read, "n-1", "n-10")
 
 	port = monitor(t, c)
-	port.before = failing(3, cut)
+	port.before = failing(list, cut)
 	read, err = port.read(t)
 	requireSilent(t, err, "n-2")
 	require.NotContains(t, err.Error(), "127.0.0.1")
 	requireHeard(t, ids, read, names...)
 
 	port = monitor(t, c)
-	port.before = failing(4, func(out http.ResponseWriter) { http.Error(out, "example-reason", http.StatusBadRequest) })
+	port.before = failing(account, func(out http.ResponseWriter) { http.Error(out, "example-reason", http.StatusBadRequest) })
 	read, err = port.read(t)
 	requirePartial(t, err, "n-2")
 	require.ErrorContains(t, err, strconv.Quote("$G"))
 	require.NotContains(t, err.Error(), "example-reason")
 	requireHeard(t, ids, read, names...)
+
+	port = monitor(t, c)
+	port.before = failing(state, func(out http.ResponseWriter) {
+		_, err := out.Write(make([]byte, natscensus.MonitorAnswerBound+1))
+		if err != nil && !errors.Is(err, syscall.EPIPE) && !errors.Is(err, syscall.ECONNRESET) {
+			t.Error(err)
+		}
+	})
+	read, err = port.read(t)
+	requirePartial(t, err, "n-2")
+	require.ErrorContains(t, err, "more than")
+	requireHeard(t, ids, read, "n-1", "n-10")
 
 	port = monitor(t, c)
 	port.servers[1].URL = ""
@@ -330,7 +345,7 @@ func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 
 	port = monitor(t, c)
 	ended, end := context.WithCancel(testwait.Context(t))
-	port.before = failing(3, func(out http.ResponseWriter) { end(); cut(out) })
+	port.before = failing(list, func(out http.ResponseWriter) { end(); cut(out) })
 	heard, err := natscensus.ReadMonitoredAccounts(ended, port.servers, 0)
 	require.ErrorIs(t, err, context.Canceled)
 	require.NotErrorIs(t, err, natscensus.ErrServerSilent)
@@ -339,7 +354,7 @@ func TestLiveAccountsOfAMonitoringPortThatFailsAreRefused(t *testing.T) {
 	port = monitor(t, c)
 	hold := make(chan struct{})
 	t.Cleanup(func() { close(hold) })
-	port.before = failing(1, func(http.ResponseWriter) { <-hold })
+	port.before = failing(state, func(http.ResponseWriter) { <-hold })
 	_, err = natscensus.ReadMonitoredAccounts(testwait.Context(t), port.servers[1:2], time.Millisecond)
 	requireSilent(t, err, "n-2")
 

@@ -13,6 +13,7 @@ import { statusText } from "../project/board-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
+import { neededIssues } from "./needed-issues";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
@@ -48,7 +49,7 @@ export function BlockedByControl({
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
-  const blockers = issue.blocked_by ?? [];
+  const blockers = neededIssues(issue);
   const input = useRef<HTMLInputElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);

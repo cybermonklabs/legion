@@ -16,7 +16,7 @@ import {
 } from "../../issue/IssueComponentsLine";
 import { RepoControl, type RepoControlFailure } from "../../issue/RepoControl";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH } from "../../refs/reference-queries";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { useListPages } from "../details-leaves";
 import { authorText, pageChrome } from "../page-structure";

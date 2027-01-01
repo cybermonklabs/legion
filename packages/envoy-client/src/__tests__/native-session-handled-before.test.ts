@@ -120,6 +120,47 @@ test("an end whose ids do not come within its time says so in the log", async ()
   ]);
 });
 
+test("the end of a replaced session waits until the one before must have ended, and a close cuts that", async () => {
+  for (const closesAt of [undefined, 9_000]) {
+    const bench = await stopped();
+    bench.saved = { isNew: false, handledBefore: new Promise(() => {}) };
+    const mail = bench.session();
+    await bench.run(1_000);
+    let isOver = false;
+    void mail.end(5_000, "replaced").then(() => {
+      isOver = true;
+    });
+    await bench.run((closesAt ?? 16_000) - 1_001);
+    expect(isOver).toBe(false);
+    if (closesAt !== undefined) void mail.close(1);
+    await bench.run(1);
+    expect(isOver).toBe(true);
+    expect(bench.logs).toHaveLength(1);
+  }
+});
+
+test("an end that comes before the first sign-in lets no heartbeat and no call out while it waits for the ids", async () => {
+  const bench = await stopped();
+  const ids = Promise.withResolvers<readonly string[]>();
+  const signIn = Promise.withResolvers<void>();
+  bench.beforeSignIn = () => signIn.promise;
+  bench.saved = { isNew: false, handledBefore: ids.promise };
+  const mail = bench.session();
+  await bench.run(100);
+  let ended: Ended | undefined;
+  void mail.end(5_000).then((left) => {
+    ended = left;
+  });
+  signIn.resolve();
+  await bench.run(3_000);
+  const subjects = () =>
+    bench.sent.map(({ subject }) => subject).filter((one) => !one.startsWith("envoy.live."));
+  expect([subjects(), ended]).toEqual([[], undefined]);
+  ids.resolve([id(2)]);
+  await bench.run(10);
+  expect([subjects(), ended]).toEqual([[], { handled: [id(2)] }]);
+});
+
 test("a close does not wait for the ids", async () => {
   const bench = await stopped();
   bench.saved = { isNew: false, handledBefore: new Promise(() => {}) };

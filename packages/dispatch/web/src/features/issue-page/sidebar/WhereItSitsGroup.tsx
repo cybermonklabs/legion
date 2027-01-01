@@ -12,6 +12,7 @@ import { BlockedByControl, IssueLine } from "../BlockedByControl";
 import { DetailsErrorLine, useRetryHandOff } from "../details-error";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
+import { neededIssues } from "../needed-issues";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, DUE_DATE_REFUSALS, PROGRESS_NOUNS } from "../page-words";
 import { PROPERTY_LABELS } from "../property-labels";
@@ -64,7 +65,7 @@ export function WhereItSitsGroup({
   const [blockedByEditing, setBlockedByEditing] = useState(false);
   const [blockedByDraft, setBlockedByDraft] = useState("");
   const blockedByWrite = useIssueBlockedBy(issue.key, () => setBlockedByEditing(false));
-  const blockers = issue.blocked_by ?? [];
+  const blockers = neededIssues(issue);
   const blocks = issue.blocks ?? [];
   const blocksRow = useRef<HTMLDivElement>(null);
   const titles = useRelationTitles(
