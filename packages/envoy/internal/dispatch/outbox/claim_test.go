@@ -19,8 +19,8 @@ import (
 func TestOrdinaryBatchRemainsReadableBeforeArchitectCustodyMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, rollback string }{
-		{"before either relation", `drop table public.outbox_architect_acceptances, public.outbox_architect_returns`},
-		{"before the acceptance relation", `drop table public.outbox_architect_acceptances`},
+		{"before the relation", `drop table public.outbox_architect_returns`},
+		{"before the acceptance columns", `alter table public.outbox_architect_returns drop column accepted_at, drop column message_id`},
 		{"before the reoffer column", `alter table public.outbox_architect_returns drop column retry_reason`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

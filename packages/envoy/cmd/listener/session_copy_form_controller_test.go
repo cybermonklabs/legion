@@ -151,8 +151,8 @@ func TestAnArchitectCopyOnDispatchsSessionFormIsAcceptedOnItsStoredSubject(t *te
 	require.Equal(t, stored.Sequence, retained.Sequence)
 	var witnessed int
 	require.NoError(t, database.Pool.QueryRow(ctx, `
-		select count(*) from outbox_architect_acceptances
-		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5
+		select count(*) from outbox_architect_returns
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5 and accepted_at is not null
 	`, streamID, stored.Sequence, fact, subject, retained.MsgID).Scan(&witnessed))
 	require.Equal(t, 1, witnessed, "the acceptance on Dispatch's form must be durable before the broker acknowledgement")
 	ack.Release()
