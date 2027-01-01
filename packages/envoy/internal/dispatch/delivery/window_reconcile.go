@@ -173,6 +173,8 @@ type windowPassCost struct {
 	readinessSubjects, readinessCandidates int
 	readinessRuleReads                     int
 	readinessRuleTime                      time.Duration
+	readinessRenewed                       bool
+	readinessInvalidated                   int
 }
 
 type windowUnreadCause struct {
@@ -275,8 +277,9 @@ const (
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, until
 //     every readiness repository holds coverage. Then runGitHubReadinessSweep uses sweepLeases on
-//     its own schedule. A complete read renews repository coverage; the first read that lists
-//     every open pull request records it though some of them stay unread.
+//     its own schedule. Each read that lists every open pull request renews repository coverage,
+//     though some of them stay unread: each open pull request it did not answer is made unread,
+//     and the repair reads it again.
 func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLeases duty.Leases, wake <-chan struct{}, interval time.Duration) {
 	if r == nil || (len(r.repos) == 0 && !r.refreshBranches) {
 		return
