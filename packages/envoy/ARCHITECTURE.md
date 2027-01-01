@@ -2449,8 +2449,9 @@ The four share one module, which pins their dependency versions, and one image; 
   `event_delivery_queue` holds only outstanding events and their owner, feed lane, creation time and retry time.
   `event_delivery_publications` holds the publication keys of people's words for recipient catch-up and session-answer cursors.
   Readers use `event_delivery`, `event_delivery_outstanding` and `event_delivery_published`, which take every delivery value from those tables.
-  Pending commands stay outside the queue, and events complete on insert never enter it.
-  The append writes state in its statement, and a trigger on `events`, the bridge, gives an event that the database writes itself its state in that same transaction.
+  Pending commands stay outside the queue, and so do events whose append writes them as published.
+  The append writes state in its statement.
+  Two triggers on `events` keep the queue in step: one queues a new event, and gives an event that the database writes itself its state, in that same transaction, and one reschedules an event whose payload, type, author, owner or time changes.
   Settlement locks its events in id order and then their state, and changes the state alone.
   One settlement writes every owner whose last answer is in by then, and the answers that arrive while it runs are taken before the next one.
   Its state, queue, recipient and graph changes share one SQL statement, so a failed settlement records none of them.
@@ -2459,12 +2460,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Single acknowledgements and refusals can be recorded after a lost take; batched acknowledgements, scheduling and owed snapshots require the current take.
   A settlement accepts a late recipient row only while the event remains unpublished, so it cannot appear below the recipient catch-up cursor.
   The row of a session's late copy is the exception: `internal/dispatch/outbox/late_copies.go` writes it once the event is published.
-  That write names the session among the event's destinations under the locks of a settlement, in the same order, and schedules nothing again.
-  `events` still has the eight old delivery columns, which nothing in this release writes, and the bridge refuses a change of one.
-  Beside the bridge, only the SQL function `dispatch_person_words_event_keys` reads one of them, `published_destinations`.
-  The release before this one runs beside it and can be gone back to without a step, since it asks `event_delivery_rollout.legacy_writes` before it writes an old column.
-  A return to a build from before the state tables needs the old columns filled first ("Event delivery state" in `internal/dispatch/store/README.md`).
-  A later release drops the columns, their indexes, the bridge and `event_delivery_rollout`.
+  That write locks the events' state rows alone, in id order as a settlement does, names the session among the event's destinations, and schedules nothing again.
 
 - The counts of what the outbox owes by destination come from the resolution its batches send by, never from a second rule or from `owed_keys`, which can be older than a change of a dependency, of a role's holder or of the recipients of an unmarked event (`internal/dispatch/outbox/owed.go`).
   The count and the read of the oldest item list owed events from `event_delivery_outstanding`, as the publisher does, and take their delivery values from `event_delivery`.

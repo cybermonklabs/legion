@@ -2007,19 +2007,24 @@ This version does none of the work that they finish, and reads what that work wr
    Without this work, `changed_after=`, `GET /api/v1/me/answers` and `GET /api/v2/me/answers` leave out issues, answers and replies that older releases stored, and a search by one word of a name with a `/` can miss its item.
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
-5. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+5. Take the steps for a database with events, below.
 
-This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
-Before you upgrade a database with events, run an earlier release that has the table `event_delivery_rollout` until this query answers true:
+**To upgrade a database with events** that no process of `legion-envoy-v0.0.0` or a later release has migrated, take these steps in order.
+This version removes the columns of `events` that held how far the delivery of an event is, and copies nothing from them to `event_delivery_state`.
 
-```sql
-select seeded from event_delivery_rollout;
-```
+1. Stop the auto-deployer's service, where one runs, and run `legion-envoy-v90.0.0` until this query answers true:
 
-Where that copy has not ended, as after an upgrade straight from a release without the table, the migration `20270101170000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
-Start such an earlier release, wait for the query, and upgrade again.
-Going back to an earlier release that has the table needs no step.
-Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
+   ```sql
+   select seeded from event_delivery_rollout;
+   ```
+
+2. Upgrade every Dispatch process to `legion-envoy-v0.0.0`.
+   Where the copy of step 1 has not ended, the migration `20270101170000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 1 again.
+
+3. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+   A process of a release before `legion-envoy-v0.0.0` cannot write an event beside it, even where that process starts.
+
+This version goes back to `legion-envoy-v0.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 Before you restore a dump of a Dispatch database, look for the four roles that its migrations make on the target server:
@@ -2487,23 +2492,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v90.0.0` (`175e90fbc9c3`), the rollback floor: this version keeps the delivery of an event in `event_delivery_state` alone, and the migrated database refuses an earlier build's record of a send.
-A build before `legion-envoy-v65.6.0` can also leave text without its vector
-([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
-A server of a release before `legion-envoy-v66.1.0` stores words joined by a `/` in a name as one word, so a search by one of them can miss the item until the item next changes under this version.
-A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-From this version on, an insert of an event or of a row of the search queue no longer notifies the PostgreSQL channel `dispatch_events`: the migrations `20270101082500` and `20270101082501` drop the triggers that did.
-A build without cybermonklabs/legion#19560, which `legion-envoy-v82.0.0` is the first release to hold, waits for that notification, so on the migrated database it can leave an open page without new events.
-Deploy this version only where every serving Dispatch process holds that change, and do not roll back to a build without it while the triggers are gone.
-Where you must, stop every process of this version first.
-Then run `20270101082501_drop_event_notifications.down.sql` and after it `20270101082500_drop_search_queue_notifications.down.sql`, both in `packages/envoy/internal/dispatch/store/migrations`, each with the command in its header and only where its migration applied.
-Start the earlier build once they have succeeded.
-Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
-Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
-These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
-Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
-A missing or incomplete record allows no such build, also after the first repaired release.
-Where no release with #6846 serves, this rule forbids none of these builds.
+Do not roll Dispatch back past `legion-envoy-v0.0.0` (`000000000000`), the rollback floor: an older build reads or writes columns of `events` that this version has removed.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
