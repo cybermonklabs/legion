@@ -1,4 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { copyFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { type AskInput, type AskJob, askJobSchema } from "../../../shared/ask";
 import { accessMessage, accessUnverified, errorSchema } from "../../../shared/contract";
 import type { CurrentGrant } from "../../access";
@@ -37,8 +41,30 @@ function request(path: string, caller: string, body?: object, contentType = json
   });
 }
 
+// Every row starts from the same refreshed read model, so the file refreshes it once and each row
+// opens a copy of its database file.
+const models = temporaryDirectory("activity-ask-routes", {
+  root: memoryRoot({ need: 64 * 1024 * 1024 }),
+});
+let template: Promise<string> | undefined;
+let copies = 0;
+const rowCopies: string[] = [];
+afterEach(() => {
+  for (const path of rowCopies.splice(0))
+    for (const suffix of ["", "-wal", "-shm"]) rmSync(`${path}${suffix}`, { force: true });
+});
+
 async function readModel() {
-  const model = openModel(":memory:");
+  template ??= refreshedModel();
+  const path = join(models, `row-${++copies}.sqlite`);
+  copyFileSync(await template, path);
+  rowCopies.push(path);
+  return openModel(path);
+}
+
+async function refreshedModel() {
+  const path = join(models, "template.sqlite");
+  const model = openModel(path);
   const issue = (key: string, project: string, ancestors: string[] = []) => ({
     key,
     title: key,
@@ -64,8 +90,16 @@ async function readModel() {
       return [];
     },
   };
-  await model.refresh(sources, { from: time - 86_400_000, to: time }, new AbortController().signal);
-  return model;
+  try {
+    await model.refresh(
+      sources,
+      { from: time - 86_400_000, to: time },
+      new AbortController().signal
+    );
+  } finally {
+    model.close();
+  }
+  return path;
 }
 
 type Child = SurfaceChild & {
