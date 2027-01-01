@@ -916,8 +916,8 @@ func TestAForwardIsHeldUntilTheRoleIsHeldAndReturnsWhenTheClaimStops(t *testing.
 	r.holder = "ses_tester"
 	r.receive(messageHandoff("ses_tester", "m-1", 1, "Why plum?"))
 	r.drain()
-	if q := r.only(); q.State != store.QuestionForwarded || q.ForwardDelivered || r.answerCount() != 0 {
-		t.Fatalf("question = %s, delivered %t; want a held forward, nothing answered", q.State, q.ForwardDelivered)
+	if q := r.only(); q.State != store.QuestionReceived || q.ForwardDelivered || r.answerCount() != 0 {
+		t.Fatalf("question = %s, delivered %t; want it taken back from the refused forward, nothing answered", q.State, q.ForwardDelivered)
 	}
 	forwards := func() []string {
 		var keys []string
