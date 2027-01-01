@@ -878,6 +878,14 @@ export const COVERAGE_GLUE = {
     "EditOutcome.UnguardedBlocks": declaredMember("EditOutcome", "UnguardedBlocks"),
   },
   forms: {
+    hashedOnDemand: {
+      source: "dispatch-blocks-docs-with-coverage-on-demand.go",
+      declares: {
+        requirePreconditionCoverage:
+          /^func requirePreconditionCoverage\(\w+ \*batchTree, \w+ \[\]model\.EditOp, \w+ model\.EditPrecondition, \w+ stillWorking\) \(\w+ \[\]model\.EditBlockPrecondition, \w+ error\)/,
+        "EditOutcome.UnguardedBlocks": /^UnguardedBlocks\s+\[\]model\.EditBlockPrecondition\b/,
+      },
+    },
     working: {
       source: "dispatch-blocks-docs-with-working-coverage.go",
       declares: {

@@ -9255,7 +9255,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_alone_test	go	["TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge"]	120	-
-//packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	go	["TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300	-
@@ -12868,7 +12867,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithDeployInput"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithDeployInput"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithDeployProgram"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithDeployProgram"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithParseIssuePriority"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithParseIssuePriority"]]
-//packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidDelivery"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidDelivery"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidMessageUrgency"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidMessageUrgency"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheCheckRowsAgreeWithValidSpecCheckResultInput"]]
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test	go	["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheChecksReadNamesWhatLeftACheckNothingToCompareWith"]]
@@ -17606,7 +17604,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_32","go",["TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_34","go",["TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCarryVerdictOverTheApprovedAndTheNewVersion"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_31","go",["TestCarryVerdictOverTheApprovedAndTheNewVersion"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestCheckEditPreconditionAnswersTheBatchToken"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_47","go",["TestCheckEditPreconditionAnswersTheBatchToken"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_60","go",["TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_40","go",["TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestCloseGatesDoNotOutliveTheirRooms"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_8","go",["TestCloseGatesDoNotOutliveTheirRooms"]]

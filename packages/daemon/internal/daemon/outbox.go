@@ -89,6 +89,8 @@ type outbox struct {
 	catchUps              *catchUpPacing
 	readiedMu             sync.Mutex
 	readied               map[int64][]claim.Token
+	handoverReadMu        sync.Mutex
+	handoverRead          map[int64]string
 	supervisor            *supervisor
 	trees                 outboxTrees
 	tokens                appauth.Tokens
@@ -113,7 +115,7 @@ type outbox struct {
 	coreNow               func() time.Time
 	coreClock             supervise.Clock
 	podEnded              func(context.Context, []string)
-	prepareHandover       func(context.Context, intake.Handover) (intake.Handover, error)
+	prepareHandover       func(ctx context.Context, handover intake.Handover, stored bool) (intake.Handover, error)
 	now                   func() time.Time
 	refreshSelectedClaims func(context.Context, string, time.Time) error
 	clock                 supervise.Clock
@@ -1479,6 +1481,13 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	}
 	if person != "" {
 		asker.Requester, asker.Person = record.RequesterPerson, person
+		first, err := r.rowFirstReading(ctx, row, status, read.LastSeq)
+		if err != nil {
+			return err
+		}
+		if first < read.LastSeq {
+			asker.Operation = fmt.Sprintf("%s:%d", asker.Operation, read.LastSeq)
+		}
 	}
 	err := intake.WriteOwnStatus(ctx, r.pool, r.records, intake.OwnWrite{
 		Asker:            asker,
@@ -1854,7 +1863,12 @@ func (personHandoverRule) refused(r *outbox, row record.OutboxRow, payload recor
 
 type handOverRule struct{}
 
-func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
+func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (_ bool, err error) {
+	defer func() {
+		if err == nil {
+			r.forgetHandoverRead(row.ID)
+		}
+	}()
 	if statusMoved(payload, issue) {
 		return false, r.dropHandover(ctx, row.Issue, payload)
 	}
@@ -1879,6 +1893,7 @@ func (handOverRule) refused(r *outbox, row record.OutboxRow, payload record.Stat
 		return r.records.DeleteHandoverAt(ctx, tx, row.Issue, payload.HandOverTree, payload.HandOverLinger)
 	}
 	told := func() {
+		r.forgetHandoverRead(row.ID)
 		r.log.Warn("outbox hand-over refused by Dispatch; its fence is dropped and the child is not handed to Legion",
 			"row", row.ID, "issue", row.Issue, "tree", payload.HandOverTree, "linger", payload.HandOverLinger)
 	}
@@ -2174,7 +2189,7 @@ func recordRefused(err error) bool {
 }
 
 func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) error {
-	fact, err := r.handoverFact(ctx, row.Issue, payload, read)
+	fact, err := r.handoverFact(ctx, row, payload, read)
 	if err != nil {
 		return err
 	}
@@ -2182,7 +2197,8 @@ func (r *outbox) consumeHandover(ctx context.Context, row record.OutboxRow, payl
 	return err
 }
 
-func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
+func (r *outbox) handoverFact(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (intake.Handover, error) {
+	issue := row.Issue
 	fact := intake.Handover{Issue: issue, Tree: payload.HandOverTree, Generation: payload.HandOverLinger,
 		ResolvedRepo: read.ResolvedRepo, Seq: read.LastSeq}
 	move, err := r.handoverTodoMove(ctx, issue, read.LastSeq)
@@ -2191,13 +2207,38 @@ func (r *outbox) handoverFact(ctx context.Context, issue string, payload record.
 	}
 	fact.TodoMoveSeq = move
 	if r.prepareHandover != nil {
-		prepared, err := r.prepareHandover(ctx, fact)
+		prepared, err := r.prepareHandover(ctx, fact, r.handoverReadAnswered(row.ID, fact.ResolvedRepo))
 		if err != nil {
 			return fact, fmt.Errorf("prepare the hand-over of %s: %w", issue, err)
+		}
+		if prepared.RepositoryRead != nil || prepared.RepositoryRefusalKind == intake.RefusedByGitHub {
+			r.markHandoverRead(row.ID, fact.ResolvedRepo)
 		}
 		fact = prepared
 	}
 	return fact, nil
+}
+
+func (r *outbox) handoverReadAnswered(row int64, repo string) bool {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	read, marked := r.handoverRead[row]
+	return marked && strings.EqualFold(read, repo)
+}
+
+func (r *outbox) markHandoverRead(row int64, repo string) {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	if r.handoverRead == nil {
+		r.handoverRead = map[int64]string{}
+	}
+	r.handoverRead[row] = repo
+}
+
+func (r *outbox) forgetHandoverRead(row int64) {
+	r.handoverReadMu.Lock()
+	defer r.handoverReadMu.Unlock()
+	delete(r.handoverRead, row)
 }
 
 func (r *outbox) handoverTodoMove(ctx context.Context, issue string, read int64) (int64, error) {
