@@ -1,6 +1,6 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { api, refusedOutright, type WriteRequest } from "../../api/client";
 import type { AssembledTree } from "./assemble";
 import {
   afterAddress,
@@ -54,17 +54,6 @@ export interface TreeLines {
   leave(key: string): void;
   remove(key: string): void;
   drop(keys: readonly string[]): void;
-}
-
-function refusedOutright(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429 &&
-    error.code !== "IDEMPOTENCY_KEY_IN_FLIGHT"
-  );
 }
 
 export function useTreeLines({

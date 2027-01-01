@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A write of a document's text, an upload or `POST /api/v2/artifacts/{id}/block-edits`, keeps the id
+  of each heading it does not change. Before, once a page had shown the document, its editor had
+  named each heading after its words, a name that Markdown cannot hold, and each later write took
+  that for a change of every heading: each heading got a new id, and comments, asks and links on a
+  heading lost their place.
+time: 2027-01-01T06:17:18Z
+custom:
+    Issue: INFRA-1588

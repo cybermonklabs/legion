@@ -6,6 +6,9 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { holdStreams } from "../../../__tests__/held-streams";
 import { api } from "../../../api/client";
+import { eventRefreshTargets } from "../../../api/event-refresh";
+import { owedRefreshes, refreshQueries } from "../../../api/query-refresh";
+import type { DispatchEvent } from "../../../api/types";
 import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { ChangeRun } from "../plan-card/run-api";
 import { FilingNotice } from "./FilingNotice";
@@ -75,27 +78,46 @@ function undoAnswer(ok: boolean) {
   };
 }
 
-function show(run: ChangeRun, barOpen = false, undone = true) {
-  const sent: { method: string; path: string; body: unknown }[] = [];
+function show(
+  run: ChangeRun,
+  barOpen = false,
+  undone = true,
+  started: () => Promise<unknown> = () =>
+    Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) })
+) {
+  const sent: { method: string; path: string; body: unknown; key: string | undefined }[] = [];
+  let served = run;
+  let gets = 0;
   const spies = [
-    spyOn(api, "get").mockImplementation((() =>
-      Promise.resolve(structuredClone(run))) as unknown as typeof api.get),
-    spyOn(api, "send").mockImplementation(((request: {
-      readonly body: unknown;
-      readonly method: string;
-      readonly path: string;
-    }) => {
-      sent.push({ body: request.body, method: request.method, path: request.path });
+    spyOn(api, "get").mockImplementation((() => {
+      gets += 1;
+      return Promise.resolve(structuredClone(served));
+    }) as unknown as typeof api.get),
+    spyOn(api, "send").mockImplementation(((
+      request: {
+        readonly body: unknown;
+        readonly method: string;
+        readonly path: string;
+      },
+      bounds?: { readonly key?: string }
+    ) => {
+      sent.push({
+        body: request.body,
+        key: bounds?.key,
+        method: request.method,
+        path: request.path,
+      });
       if (request.path.endsWith("/reversal")) {
         return Promise.resolve(undoAnswer(undone));
       }
-      return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+      return started();
     }) as unknown as typeof api.send),
   ];
   const held = holdStreams();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() =>
     keepFiling({
+      mode: undefined,
       context: PLACE.context,
       login: LOGIN,
       place: PLACE,
@@ -119,7 +141,16 @@ function show(run: ChangeRun, barOpen = false, undone = true) {
     view.unmount();
     queryClient.clear();
   };
-  return { reads: held.reads, rerender: () => view.rerender(tree()), sent };
+  return {
+    gets: () => gets,
+    queryClient,
+    reads: held.reads,
+    rerender: () => view.rerender(tree()),
+    sent,
+    serve: (next: ChangeRun) => {
+      served = next;
+    },
+  };
 }
 
 async function notice(): Promise<HTMLElement> {
@@ -129,6 +160,45 @@ async function notice(): Promise<HTMLElement> {
     return found;
   });
 }
+
+function burstOn(issue: string): DispatchEvent[] {
+  return (["issue.updated", "comment.created", "issue.updated"] as const).map(
+    (type, at) =>
+      ({
+        actor: { id: "bob", kind: "user" },
+        created_at: "2027-01-01T00:00:00Z",
+        id: 2 + at,
+        issue_key: issue,
+        notify: true,
+        payload: { changed: ["status", "closed_at"], key: issue, project: "DEMO" },
+        project: "DEMO",
+        seq: 2 + at,
+        type,
+      }) as DispatchEvent
+  );
+}
+
+test("an Undo of the filing made in another tab reaches the notice with one read for the filed issue's burst of events, and the next burst reads nothing", async () => {
+  const asServed = { ...filed, issues: [] };
+  const page = show(asServed);
+  await notice();
+  const before = page.gets();
+  page.serve({ ...asServed, reversals: undoAnswer(true).lines, undoable: false });
+  const burst = burstOn("DEMO-31").flatMap((event) => eventRefreshTargets(event, LOGIN));
+  act(() => refreshQueries(page.queryClient, burst));
+  await waitFor(
+    () => {
+      expect(screen.getByTestId("going-filing").textContent).toBe(
+        "Filed DEMO-31 and closed it again."
+      );
+    },
+    { timeout: 3_000 }
+  );
+  expect(page.gets() - before).toBe(1);
+  act(() => refreshQueries(page.queryClient, burst));
+  expect(owedRefreshes(page.queryClient)).toBe(0);
+  expect(page.gets() - before).toBe(1);
+});
 
 test("once the issue is filed, the page's notice names it and offers Open and Undo, and says it once to a screen reader", async () => {
   show(filed);
@@ -277,4 +347,48 @@ test("a filing that filed nothing says why and offers Try again, which files the
     line: "file",
     words: WORDS,
   });
+});
+
+const filedNothing = changeRun({
+  line: "file",
+  plan: changePlan(
+    [
+      planRow(0, {
+        after: { title: "Write down the sextant rota" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+        reason: "possible duplicate of DEMO-7",
+        state: "failed",
+      }),
+    ],
+    { state: "done" }
+  ),
+  state: "failed",
+  words: WORDS,
+});
+
+test("a Try again whose answer is lost says the issue may have been made, and the next Try again sends the same key", async () => {
+  let answers = 0;
+  let release: () => void = () => undefined;
+  const { sent } = show(filedNothing, false, true, () => {
+    answers += 1;
+    if (answers === 1) return Promise.reject(new TypeError("the connection was lost"));
+    return new Promise((resolve) => {
+      release = () => resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+    });
+  });
+  await notice();
+  await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+  expect(screen.getByTestId("going-filing").textContent).toContain("The issue may have been made");
+  await act(async () => {
+    screen.getByRole("button", { name: "Try again" }).click();
+    screen.getByRole("button", { name: "Try again" }).click();
+  });
+  const starts = sent.filter((one) => one.path === "/api/v2/going-runs");
+  expect(starts).toHaveLength(2);
+  const [first, second] = starts;
+  expect(first?.key).toBeString();
+  expect(second?.key).toBe(first?.key);
+  await act(async () => release());
 });

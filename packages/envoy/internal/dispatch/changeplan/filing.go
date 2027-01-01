@@ -96,7 +96,7 @@ func (p *planner) file() (*agentwire.PlanProposal, error) {
 func (p *planner) write() (filedIssue, error) {
 	input := map[string]any{"request": p.request.Words}
 	p.request.selectionInto(input)
-	if page := p.issues[p.request.Issue]; page != nil {
+	if page := p.issues[p.request.Page.Issue]; page != nil {
 		input["page_issue"] = page
 	}
 	if len(p.selected) != 0 {
@@ -153,7 +153,7 @@ func (p *planner) fileSaid() string {
 	if p.request.Selection != "" {
 		said = append(said, p.request.Selection)
 	}
-	if page := p.issues[p.request.Issue]; page != nil {
+	if page := p.issues[p.request.Page.Issue]; page != nil {
 		said = append(said, plainJSON(page))
 	}
 	if len(p.selected) != 0 {
@@ -207,7 +207,7 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 	parents := p.relatives("")
 	delete(parents, "$0")
 	if len(parents) != 0 {
-		state["parents"] = p.shown(append(p.named, p.request.Issue))
+		state["parents"] = p.shown(append(p.named, p.request.Page.Issue))
 		questions["parent:$0"] = choice(with(maps.Clone(parents), none, "No parent: the new issue stands on its own."), "%s", p.parentQuestion())
 	}
 	found, err := p.decide(state, questions)
@@ -266,8 +266,8 @@ func (p *planner) typedTitle(written string, found answers) string {
 }
 
 func (p *planner) parentQuestion() string {
-	if p.request.Issue != "" && p.issues[p.request.Issue] != nil {
-		return "Under which issue does the new issue `new_issue` go? The page's issue " + p.request.Issue +
+	if p.request.Page.Issue != "" && p.issues[p.request.Page.Issue] != nil {
+		return "Under which issue does the new issue `new_issue` go? The page's issue " + p.request.Page.Issue +
 			" holds it, since the person filed it from that page, unless `request` says the new issue is top-level, separate or under nothing, or `request` names another issue as its parent."
 	}
 	return "Under which issue does `request` ask to put the new issue `new_issue`, as its child, sub-issue, part or follow-up? Answer none unless `request` says so."
@@ -280,10 +280,10 @@ func (p *planner) filedParent(parents map[string]string, found answers) (string,
 		return "", nil
 	case answer.Choice != "" && answer.Choice != none && answer.Confidence > clearly:
 		return answer.Choice, nil
-	case slices.ContainsFunc(p.named, func(key string) bool { return key != p.request.Issue }):
+	case slices.ContainsFunc(p.named, func(key string) bool { return key != p.request.Page.Issue }):
 		return "", ask("Which issue should hold the new issue: %s or none?", strings.Join(slices.Sorted(maps.Keys(parents)), ", "))
 	}
-	return p.request.Issue, nil
+	return p.request.Page.Issue, nil
 }
 
 func (p *planner) filedProject(projects map[string]string, found answers) (string, error) {

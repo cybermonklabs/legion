@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A command-bar message row now says what became of its message after the run: "Sent, not undone", "Queued, not undone", "Sending, not undone" or "Not delivered", in the delivery words that the issue page uses. Each read of the plan takes the state of the message's latest delivery attempt and gives it on the row as delivery_state. Before, every sent message row said "Sent, not undone", also when the message was queued or not delivered.
+time: 2027-01-01T05:33:35.000000000Z
+custom:
+  Issue: INFRA-1588

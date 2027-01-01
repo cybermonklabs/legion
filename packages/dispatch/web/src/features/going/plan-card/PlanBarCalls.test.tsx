@@ -279,3 +279,42 @@ test("after Undo a row with no Undo names what it kept in the words it gave befo
     bar.restore();
   }
 });
+
+test("a done message row says what became of its delivery, and says it again after Undo", async () => {
+  const bar = openBar();
+  const states = ["sent", "queued", "pending", "failed"] as const;
+  const sent = states.map((delivery_state, row) => ({
+    ...issueMessageCall,
+    delivery_state,
+    row,
+    state: "done" as const,
+  }));
+  bar.answers.set("PUT /api/v2/going-runs/run-1/reversal", () => {
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), undoable: false });
+    return {
+      lines: states.map((_, row) => ({
+        fields: [{ field: "body", message: "sent, not undone: its route has no Undo", ok: false }],
+        plan: 1,
+        row,
+      })),
+      run: "run-1",
+    };
+  });
+  const words = ["Sent, not undone", "Queued, not undone", "Sending, not undone", "Not delivered"];
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(sent, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    expect([0, 1, 2, 3].map(lastingChip)).toEqual(words);
+  } finally {
+    bar.restore();
+  }
+});

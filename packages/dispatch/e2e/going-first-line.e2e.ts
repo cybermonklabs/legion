@@ -3,30 +3,9 @@
 import { createIssue, createProject } from "./api";
 import { deciderRequests, setDecisions } from "./fake-decider-helpers";
 import { modelRequests } from "./fake-model-helpers";
-import { pressOnceTheShellListens } from "./keyboard";
-import { modKey } from "./keyboard-palette";
+import { bar, box, needsStandIns, openBar } from "./going-plan-helpers";
 import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
-
-function needsStandIns(): void {
-  test.skip(
-    process.env.DISPATCH_E2E_MODELS !== "fake" || process.env.DISPATCH_E2E_DECISIONS !== "fake",
-    "the server names a line only with its decision model: DISPATCH_E2E_MODELS=fake and DISPATCH_E2E_DECISIONS=fake"
-  );
-}
-
-function bar(page: Page): Locator {
-  return page.getByRole("dialog", { name: "Search" });
-}
-
-function box(page: Page): Locator {
-  return bar(page).getByRole("combobox");
-}
-
-async function openBar(page: Page): Promise<void> {
-  await pressOnceTheShellListens(page, `${await modKey(page)}+k`);
-  await expect(bar(page), "the bar after Ctrl+K").toBeVisible();
-}
 
 const LINES = "/api/v2/going-lines";
 
@@ -182,6 +161,115 @@ test("the hits show while the server names the line, and the line follows when i
       "search-option-ask"
     );
   }
+});
+
+function panel(page: Page): Locator {
+  return page.getByTestId("going-side-panel");
+}
+
+async function enterBeforeTheLine(page: Page, words: string): Promise<void> {
+  await openBar(page);
+  await box(page).fill(words);
+  await expect(lead(page), `the row on top for “${words}” before the server names it`).toHaveId(
+    "search-option-ask"
+  );
+  await expect(
+    lead(page).locator("[data-line-deciding]"),
+    "the dot on Ask while the line is not named"
+  ).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(bar(page), "the bar after Enter on Ask").toBeHidden();
+}
+
+async function pageBeforeTheLine(page: Page): Promise<string> {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const hull = await createIssue({ project: "CORE", title: "Hull plating survey" });
+  const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
+    readonly can_answer?: boolean;
+  };
+  test.skip(capability.can_answer !== true, "the Ask row needs a server that answers questions");
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Hull plating survey/u })).toBeVisible();
+  await page.route(`**${LINES}`, () => undefined);
+  return hull.key;
+}
+
+test("a change entered before the server names the line goes as an Ask that the run settles into a plan", async ({
+  page,
+}) => {
+  const hull = await pageBeforeTheLine(page);
+  await setDecisions({ picks: { "priority:*": "1" }, yes: ["op:priority"] });
+  await enterBeforeTheLine(page, `set ${hull} to P1`);
+  await expect(
+    panel(page).getByRole("region", { name: "Plan" }),
+    "the plan of the change, which the run read itself"
+  ).toBeVisible();
+});
+
+test("a question entered before the server names the line goes as an Ask that the run answers", async ({
+  page,
+}) => {
+  await pageBeforeTheLine(page);
+  await setDecisions({ picks: {}, yes: ["asks"] });
+  await enterBeforeTheLine(page, "who owns the hull survey");
+  const run = panel(page).getByTestId("plan-run");
+  await expect(run.locator("[data-plan-answer]"), "the answer to the question").toBeVisible();
+  await expect(run.getByRole("region", { name: "Plan" }), "no plan for a question").toHaveCount(0);
+});
+
+test("words that name an issue, entered after the hits show and before the server names the line, start one run and open no issue", async ({
+  page,
+}) => {
+  needsStandIns();
+  await createProject({ key: "CORE", name: "Core" });
+  const board = await createIssue({ project: "CORE", title: "Board contrast" });
+  const words = `Comment on ${board.key}: contrast looks fine now.`;
+  await searchable(words, "issue", board.key);
+  const capability = (await (await page.request.get("/api/v1/going/capability")).json()) as {
+    readonly can_answer?: boolean;
+  };
+  test.skip(capability.can_answer !== true, "the Ask row needs a server that answers questions");
+  await setDecisions({ picks: { wants: "do" }, yes: ["beyond"] });
+  await page.goto("/projects/CORE/issues");
+  await expect(page.getByRole("link", { name: /Board contrast/u })).toBeVisible();
+  const runs: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v2/going-runs") {
+      runs.push(request.url());
+    }
+  });
+  let asked = false;
+  const held = Promise.withResolvers<void>();
+  await page.route(`**${LINES}`, async (route) => {
+    asked = true;
+    await held.promise;
+    await route.continue();
+  });
+  await openBar(page);
+  await box(page).fill(words);
+  const hit = bar(page).locator(`[id^="search-option-issue-${board.key}"]`);
+  await expect(hit, "the hit, drawn before the server names the line").toBeVisible();
+  await expect
+    .poll(() => asked, { message: "the page asks the server to name the line for the words" })
+    .toBe(true);
+  await expect(hit, "the hit, not chosen while the line is not named").toHaveAttribute(
+    "aria-selected",
+    "false"
+  );
+  await page.keyboard.press("Enter");
+  const answered = page.waitForResponse(
+    (response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === LINES
+  );
+  held.resolve();
+  await answered;
+  await expect.poll(() => runs.length, { message: "the runs that Enter started" }).toBe(1);
+  await page.waitForTimeout(PAUSE_AND_LINE_MS);
+  expect(runs, "the runs that Enter started, once the line is named").toHaveLength(1);
+  await expect(page, "the page after Enter, which opened no issue").toHaveURL(
+    /\/projects\/CORE\/issues$/u
+  );
 });
 
 const PAUSE_AND_LINE_MS = 1_500;

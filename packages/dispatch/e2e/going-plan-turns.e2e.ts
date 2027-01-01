@@ -8,6 +8,7 @@ import {
   bar,
   issuesOf,
   needsStandIns,
+  newIssueRow,
   openBar,
   planRow,
   priorityOf,
@@ -15,17 +16,7 @@ import {
   titlesReply,
   untick,
 } from "./going-plan-helpers";
-import { expect, type Locator, test } from "./test";
-
-async function newIssueRow(plan: Locator, title: string): Promise<Locator> {
-  const rows = plan.locator("[data-plan-row]");
-  const count = await rows.count();
-  for (let at = 0; at < count; at += 1) {
-    const row = rows.nth(at);
-    if ((await row.getByRole("textbox").inputValue()) === title) return row;
-  }
-  throw new Error(`no row of the plan files a new issue titled “${title}”`);
-}
+import { expect, test } from "./test";
 
 test("a claim taken after the plan showed marks its row as changed, and the plan waits for a second approval", async ({
   page,
@@ -69,7 +60,7 @@ test("a correction that leaves out one of three new issues keeps another one unt
 }) => {
   needsStandIns();
   await createProject({ key: "TOOL", name: "Tooling" });
-  await setDecisions({ picks: { "project:*": "TOOL" }, yes: ["op:create"] });
+  await setDecisions({ picks: { "project:*": "TOOL" }, yes: ["op:create", "several"] });
   await setModelRules([
     {
       contains: TITLES_ASKED,

@@ -146,7 +146,16 @@ func UnchangedUploadedBlock(next, live *Node) bool {
 func unchangedWrittenAttrs(n, o *Node) bool {
 	nAttrs, oAttrs := n.Attrs, o.Attrs
 	nAttrs.carried, oAttrs.carried = nil, nil
+	nAttrs.Core, oAttrs.Core = withoutEditorName(nAttrs.Core), withoutEditorName(oAttrs.Core)
 	return unchangedAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs}, false)
+}
+
+func withoutEditorName(core CoreAttrs) CoreAttrs {
+	if heading, named := core.(HeadingAttrs); named {
+		heading.ID = Attr[string]{}
+		return heading
+	}
+	return core
 }
 
 func sameWrittenMark(a, b Mark) bool {

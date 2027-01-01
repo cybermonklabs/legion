@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -23,7 +24,7 @@ func TestAMessageOnAnIssueNamesTheSessionThatReadsItOrAsksWho(t *testing.T) {
 	if !held {
 		t.Fatalf("the catalogue holds no %s", issueMessage)
 	}
-	request := changeplan.Request{Words: "ask the tester on DEMO-18 to rerun the page-break checks once DEMO-14 lands", Issue: "DEMO-18", Project: "DEMO", Path: "/issues/DEMO-18"}
+	request := changeplan.Request{Words: "ask the tester on DEMO-18 to rerun the page-break checks once DEMO-14 lands", Page: going.Page{Issue: "DEMO-18", Project: "DEMO", Path: "/issues/DEMO-18"}}
 	roster := `{"items":[{"session_id":"session-tester-01","title":"Tester of DEMO-18","roles":["tester"]},` +
 		`{"session_id":"session-architect-01","title":"Architect of DEMO-3","roles":["architect"]}],"total":2}`
 	tester := map[string]string{"path:key": "DEMO-18", "value:target": "session-tester-01"}
@@ -60,8 +61,8 @@ func TestTheSessionThatHoldsTheClaimOfTheMessagesIssueIsOfferedAsItsHolder(t *te
 	}
 	roster := `{"items":[{"session_id":"session-impl-02","title":"Implementer of OPS-4"},{"session_id":"session-oncall-01","title":"On-call agent of OPS"}],"total":2}`
 	claimed := `{"key":"OPS-4","claim":{"actor":{"kind":"session","id":"session-impl-02"},"at":"2027-01-01T00:00:00Z"}}`
-	onPage := changeplan.Request{Words: `tell the agent on this: "are you stuck on the bucket list?"`, Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}
-	named := changeplan.Request{Words: `tell the agent on OPS-4: "are you stuck on the bucket list?"`, Project: "OPS", Path: "/projects/OPS"}
+	onPage := changeplan.Request{Words: `tell the agent on this: "are you stuck on the bucket list?"`, Page: going.Page{Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}}
+	named := changeplan.Request{Words: `tell the agent on OPS-4: "are you stuck on the bucket list?"`, Page: going.Page{Project: "OPS", Path: "/projects/OPS"}}
 	for name, tc := range map[string]struct {
 		request changeplan.Request
 		issue   string
@@ -97,7 +98,7 @@ func TestAMessageThatTheWordsSendToSeveralSessionsAsksWhichOne(t *testing.T) {
 	roster := `{"items":[{"session_id":"session-impl-02","title":"Implementer of OPS-4"},{"session_id":"session-reviewer-01","title":"Reviewer of OPS-4"}],"total":2}`
 	claimed := `{"key":"OPS-4","claim":{"actor":{"kind":"session","id":"session-impl-02"},"at":"2027-01-01T00:00:00Z"}}`
 	reads := map[string]string{rosterRead: roster, "/api/v2/issues/OPS-4": claimed}
-	request := changeplan.Request{Words: `tell the agents on this: "are you stuck on the bucket list?"`, Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}
+	request := changeplan.Request{Words: `tell the agents on this: "are you stuck on the bucket list?"`, Page: going.Page{Issue: "OPS-4", Project: "OPS", Path: "/issues/OPS-4"}}
 	written := `{"body":"Are you stuck on the bucket list?"}`
 	for name, tc := range map[string]struct {
 		many string
@@ -136,7 +137,7 @@ func TestTheOnlyCommentIsNotDeletedWhenTheWordsMeanAnother(t *testing.T) {
 		{"delete ben's comment", map[string]float64{"none": 0.89, "c1": 0.11}, 0.95, 0.77, true},
 		{"delete the comment saying the spec is ready", map[string]float64{"c1": 0.96, "none": 0.04}, 0.96, 0.89, true},
 	} {
-		request := changeplan.Request{Words: tc.words, Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}
+		request := changeplan.Request{Words: tc.words, Page: going.Page{Issue: "DEMO-9", Project: "DEMO", Path: "/issues/DEMO-9"}}
 		got := changeplan.FilledAnsweredForTest(t, catalogue, operation, request, reads, map[string]map[string]float64{"path:id": tc.chosen},
 			map[string]float64{"said:path:id": tc.said, "fits:path:id": tc.fits})
 		switch {

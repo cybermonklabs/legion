@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -75,14 +74,14 @@ func (s *Server) goingLine(ctx context.Context, login, words string, chip *going
 	decide := decideBy(decider)
 	request := changeplan.Request{Words: words, Person: login, Now: s.Clock().Now()}
 	if chip != nil {
-		request.Issue, request.Project, request.Path, request.Block, request.Session = chip.Issue, chip.Project, chip.Path, chip.Block, chip.Session
+		request.Page = chip.Page()
 	}
 	return s.readFirstLine(ctx, decide, request)
 }
 
 func (s *Server) readFirstLine(ctx context.Context, decide changeplan.Decide, request changeplan.Request) goingLine {
 	reading, found := changeplan.ReadLine(ctx, decide, request, s.SurviveChange)
-	s.GoingLines.Keep(request.Person, request.Words, going.Page{Path: request.Path, Project: request.Project, Issue: request.Issue, Block: request.Block, Session: request.Session},
+	s.GoingLines.Keep(request.Person, request.Words, request.Page,
 		found, s.Clock().Now())
 	line, decided := question.FirstLine(reading)
 	return goingLine{Line: line, Decided: decided, FileSecond: question.FileSecond(reading)}
