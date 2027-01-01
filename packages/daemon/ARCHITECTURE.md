@@ -44,8 +44,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
   Only the ID of a message proves that the conversation shows it.
-  The launcher sends a saved report to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
-  The daemon has no part in that, so a report also arrives while no daemon is up, or when no agent starts any more.
+  The launcher sends a saved report or wait to Dispatch itself, with the login of the run that saved it and with the bytes and the key of its file, again and again until it has a final answer.
+  The daemon has no part in that, so both also arrive while no daemon is up, or when no agent starts any more.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
 
 - The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
@@ -55,24 +55,34 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, or an answer of Dispatch that can still change, and later ends wait behind it.
   A report without an answer goes to Dispatch in the middle of the turn too, one to two minutes after it was saved.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
-  When no agent runs, the launcher goes on with the saved reports and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  A saved wait holds an end back in the same way until it is over.
+  It is over when the agent has another launch or none, when its time has come, when a later wait or report of the same launch is saved, or, for a job of the agent's own, when the program of the agent has ended, and then nobody sends it any more.
+  One function says that (`whyOver`), from the files and the time at the moment of each use, and nothing keeps its answer.
+  The number in each file gives the order of the saves, and the clock only the order of two files without a number or with the same one.
+  When no agent runs, the launcher goes on with the saved reports and waits and with the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
   When a report has no final answer 30 minutes after its save, the launcher names it in its state with the reason of the last try, and the daemon tells the architect of the issue once for each key.
   In a tmux pane the launcher uses the login of the pane, the file that `DISPATCH_TOKEN_FILE` names, which the agent's own `dispatch` command uses too.
   That login lasts longer than a run, and the launcher ends with its pane, so a report that is left then goes at the next start of the role.
   In a pod each start makes a new key, which ends the login of the run before, so a start waits until Dispatch has answered the reports of that run.
+  It waits for no wait, because the next launch ends that.
   After 20 seconds the launcher says what the start waits for (`waitsFor`), and the daemon orders it again and charges no failure.
-  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts, and a wait without an answer does not ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
   The agent hears of a refusal that its command did not get in a turn of its own, unless another report of that attempt counts by then.
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
+  A wait stays until a report of its attempt counts or the agent gets another attempt, and a later launch of the attempt gets the path of the newest wait of the launches before it, because no launch takes the wait of another one over.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
-  When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
+  When the agent program ends by itself, the runner returns only after each saved report and wait has its answer, however long that takes, and an order to end the run ends that wait.
   The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
+
+- A report counts only until Dispatch has the end of its launch, so the daemon tells that end only when the launcher of the agent names no report without an answer (`unansweredReports` in its state).
+  This matters when the launcher started again, or when the daemon ordered the end of the run: an agent that ends by itself has its answer before the launcher tells its end.
+  An answer that can still change holds no launch open, because the next agent has to repair what it names.
+  While that launcher is away, the daemon waits for five minutes at most, and it does not wait when the pod is gone.
 
 - More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
   Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
