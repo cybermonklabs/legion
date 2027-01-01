@@ -84,7 +84,7 @@ func (set Set) Refusals() []string {
 		}
 	}
 
-	bySentence := map[string]string{}
+	bySentence := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(statements)) {
 		statement := statements[name]
 		problems = append(problems, set.partRefusals(statement)...)
@@ -100,11 +100,12 @@ func (set Set) Refusals() []string {
 			continue
 		}
 		sentence := strings.ToLower(strings.Join(strings.Fields(statement.Says), " "))
-		other, taken := bySentence[sentence]
-		if taken && statement.Replaces != other && statements[other].Replaces != name {
-			refuse("%s and %s %s, %q: keep one of them, or say in the one that takes the place of the other %s", other, name, words.Same, statement.Says, words.Replaces)
+		for _, other := range bySentence[sentence] {
+			if statement.Replaces != other && statements[other].Replaces != name {
+				refuse("%s and %s %s, %q: keep one of them, or say in the one that takes the place of the other %s", other, name, words.Same, statement.Says, words.Replaces)
+			}
 		}
-		bySentence[sentence] = name
+		bySentence[sentence] = append(bySentence[sentence], name)
 	}
 	return problems
 }
@@ -125,6 +126,9 @@ func (set Set) partRefusals(statement Statement) []string {
 	}
 	if statement.Temporary && (strings.TrimSpace(statement.Until) == "" || !issueKey.MatchString(statement.DeletedBy)) {
 		refuse("%s is temporary: say what ends it and which issue deletes it, %s", name, words.Until)
+	}
+	if statement.Nearest == "" && statement.Why != "" {
+		refuse("%s names no nearest %s: %s", name, words.Thing, words.Nearest)
 	}
 	if statement.Nearest != "" && strings.TrimSpace(statement.Why) == "" {
 		refuse("%s does not say why %s cannot do it: %s", name, statement.Nearest, words.Nearest)
@@ -171,27 +175,25 @@ func (set Set) nameRefusals(statement Statement) []string {
 
 func (set Set) namedLike(name string) string {
 	wordsOf := func(name string) []string {
-		words := strings.FieldsFunc(name[strings.LastIndexByte(name, '/')+1:], func(letter rune) bool { return letter == '_' || letter == ' ' })
-		for i := range words {
-			words[i] = strings.TrimSuffix(words[i], "s")
-		}
-		slices.Sort(words)
-		return slices.Compact(words)
+		return strings.FieldsFunc(name[strings.LastIndexByte(name, '/')+1:], func(letter rune) bool { return letter == '_' || letter == ' ' })
 	}
-	words, most := wordsOf(name), 1
-	for _, word := range slices.Clone(words) {
-		if !slices.ContainsFunc(set.Exist, func(other string) bool { return !slices.Contains(wordsOf(other), word) }) {
-			words = slices.DeleteFunc(words, func(shared string) bool { return shared == word })
-		}
+	has := func(name, word string) bool {
+		return slices.ContainsFunc(wordsOf(name), func(other string) bool { return sameWord(word, other) })
 	}
+	words := wordsOf(name)
+	slices.Sort(words)
+	words = slices.DeleteFunc(slices.Compact(words), func(word string) bool {
+		return !slices.ContainsFunc(set.Exist, func(other string) bool { return !has(other, word) })
+	})
+	most := 1
 	var nearest []string
 	for _, other := range slices.Sorted(slices.Values(set.Exist)) {
 		if other == name {
 			continue
 		}
 		shared := 0
-		for _, word := range wordsOf(other) {
-			if slices.Contains(words, word) {
+		for _, word := range words {
+			if has(other, word) {
 				shared++
 			}
 		}
@@ -206,6 +208,14 @@ func (set Set) namedLike(name string) string {
 		return ""
 	}
 	return fmt.Sprintf(". The %ss that share the most words of its name: %s", set.Words.Thing, strings.Join(nearest[:min(10, len(nearest))], ", "))
+}
+
+func sameWord(one, other string) bool {
+	if len(one) > len(other) {
+		one, other = other, one
+	}
+	stem, endsInY := strings.CutSuffix(one, "y")
+	return other == one || other == one+"s" || other == one+"es" || endsInY && other == stem+"ies"
 }
 
 // Read reads the statements of a file, one on each line that is no comment, and the faults of its form.
@@ -280,6 +290,9 @@ func readLine(path, line string, kinds bool) (Statement, []string) {
 			}
 		case "replaces":
 			statement.Replaces = text
+			if text == "" {
+				refuse("%s names nothing that it replaces: write the name after \"replaces\", or take the part out", statement.Name)
+			}
 		case "nearest":
 			statement.Nearest, statement.Why, _ = strings.Cut(text, ":")
 		default:
