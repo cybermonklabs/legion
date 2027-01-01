@@ -2,6 +2,7 @@ package prompts
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -135,5 +136,54 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 		if !strings.Contains(rolePart(t, name), sentence) {
 			t.Errorf("%s does not hold %q, want its role told that only the fix agent pushes to the branch during a CI fix", name, sentence)
 		}
+	}
+}
+
+// The reviewer sends `pass` or `fail` to Dispatch, and its GitHub review decides nothing. So no
+// sentence of the reviewer's composed text, in either review mode, uses a form of the word approve,
+// or the words request changes or changes requested in any spelling. The one exception is a sentence
+// about the approvals that Dispatch records for a spec or a plan.
+func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
+	t.Parallel()
+	specOrPlanApprovals := []string{
+		"Judge the work against the approved spec's goal and requirements.",
+		"For a child issue, use the child spec version its parent architect approved.",
+		"Until then, use the parent's approved spec.",
+		"If no approval applies, use the spec at the issue's entry to `in_progress`.",
+		"Act on those requests only after the new spec version is approved.",
+		"The issue's architect decides scope, approved design, plan authority and departures.",
+		"Check the edit against what a standing decision depended on: an approval that Dispatch records for a spec or a plan, or a review's `pass`.",
+	}
+	words := regexp.MustCompile(`(?i)approv\w*|request\w*[\s_-]+changes|changes[\s_-]+request\w*`)
+	for _, review := range reviews {
+		t.Run(string(review), func(t *testing.T) {
+			t.Parallel()
+			composer, err := NewFor(t.TempDir(), Options{Review: review})
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, err := composer.Compose(claim.RoleReviewer, false)
+			if err != nil || len(parts.RolePromptPaths) != 1 {
+				t.Fatalf("compose the reviewer = %q, %v; want one text", parts.RolePromptPaths, err)
+			}
+			body, err := os.ReadFile(parts.RolePromptPaths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(body)
+			for _, part := range []string{"reviewer.md", "pod.md", "common.md"} {
+				if first, _, _ := strings.Cut(rolePart(t, part), "\n"); !strings.Contains(text, first+"\n") {
+					t.Fatalf("the reviewer's text in %s mode lacks the first line of %s, %q, so it cannot show what that part says", review, part, first)
+				}
+			}
+			for _, sentence := range specOrPlanApprovals {
+				text = strings.ReplaceAll(text, sentence, "")
+			}
+			for number, line := range strings.Split(text, "\n") {
+				if found := words.FindAllString(line, -1); len(found) != 0 {
+					t.Errorf("the reviewer's text in %s mode, line %d, uses %q; want no form of approve and no request changes outside a sentence on a spec or plan approval: %s", review, number+1, found, line)
+				}
+			}
+		})
 	}
 }
