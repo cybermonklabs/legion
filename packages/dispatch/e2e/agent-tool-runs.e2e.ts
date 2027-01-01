@@ -12,7 +12,7 @@ import {
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
-import { readPresses } from "./press-areas";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -305,13 +305,7 @@ test("by touch, each fold in a session, of tool calls, a reasoning, notices, a c
           if (open) await fold.tap();
           await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
         }
-        for (const { faults, name, press } of await readPresses(folds)) {
-          const where = `"${name}" at ${width} px, open: ${open}`;
-          expect
-            .soft(Math.min(press.height, press.width), `the press of ${where}`)
-            .toBeGreaterThanOrEqual(44);
-          expect.soft(faults, `what the press of ${where} lies over`).toEqual([]);
-        }
+        await expectClearPresses(folds, `at ${width} px, open: ${open}`);
       }
     }
   } finally {
