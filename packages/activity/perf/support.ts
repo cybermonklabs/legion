@@ -86,9 +86,13 @@ export function artifactDirectory(): string {
   return resolve(directory);
 }
 
+// The surface modules load once, as this file loads. Their first load reads hundreds of files;
+// a fixture made in a test row then reads none of them in the row's time.
+const surfaceModules = await loadSurfaceModules();
+
 /** Builds the route registry with the same synthetic store for fixture writes and reads. */
 export async function fixtureRegistry(store: StoreReader) {
-  return registerSurfaces(await loadSurfaceModules(), store);
+  return registerSurfaces(surfaceModules, store);
 }
 
 interface FixtureOptions {
