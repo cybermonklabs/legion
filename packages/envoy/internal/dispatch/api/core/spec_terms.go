@@ -474,7 +474,7 @@ func firstGoverning(definitions []approvedTerm, named []requestTerm, skip map[st
 	return requestTerm{}, false
 }
 
-func (f SpecForm) lockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
+func (f SpecForm) LockSpecTermsOfMove(ctx context.Context, tx pgx.Tx, before, after *string) error {
 	if len(f.Roots) == 0 {
 		return nil
 	}

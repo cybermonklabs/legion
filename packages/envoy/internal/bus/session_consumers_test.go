@@ -854,6 +854,63 @@ func TestAnUpdateOverAnUnansweredOneIsInPlaceOnceTheConsumerShowsIt(t *testing.T
 	}
 }
 
+func TestARestartThatOutlivesItsRelayWritesOverItsUnansweredUpdate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		added  []string
+		marked bool
+	}{
+		{name: "with the topics of that update"},
+		{name: "with the topics that another listener wrote since", added: twoFollows, marked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_unanswered_under_ended_relay"
+			ctx := testwait.Context(t)
+			uri, name := testnats.URL(t), fixedName(t, session)
+			hold := testnats.StartReplyHold(t, uri)
+			fake := clocktest.New(time.Now())
+			owner, consumers := sessionConsumersThrough(t, uri, hold.URL(), WithClock(fake))
+			other, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
+			if err != nil {
+				t.Fatalf("connect the other listener's session consumers: %v", err)
+			}
+			t.Cleanup(other.Close)
+			// The other listener is itself between the two updates of a restart, so its write leaves the short wait in place.
+			other.ackWait = requeueAckWait
+			filters := []string{contracts.LegacyAgentSubject(session)}
+			leaveOneUnconfirmed(t, owner, consumers, session, filters)
+			topics := append(slices.Clone(filters), row.added...)
+
+			held := hold.Hold(consumerAPI("CREATE", name))
+			giveUpUpdate(t, fake, func() {
+				testwait.Receive(t, "the server's answer to the first update to be withheld", held.Withheld())
+				hold.Release()
+				if err := other.UpdateFilter(ctx, session, topics); err != nil {
+					t.Fatalf("the other listener's topics: %v", err)
+				}
+				requireAckWait(t, other, session, requeueAckWait)
+			}, func(call context.Context) error {
+				_, err := consumers.RestartAtFloor(call, session, filters)
+				return err
+			})
+
+			requireAckWait(t, other, session, consumers.ackWait)
+			config := consumerInfo(t, other, session).Config
+			if want := SessionConsumerFilters(SessionOwnSubjects(session), topics); !slices.Equal(config.FilterSubjects, want) {
+				t.Errorf("after the ended relay's second update the consumer filters on %v, want %v", config.FilterSubjects, want)
+			}
+			if marked := strings.HasPrefix(config.Description, filterUpdateMark); marked != row.marked {
+				t.Errorf("after the ended relay's second update the consumer's description is %q, want the mark of an update over an unanswered one to other topics: %t", config.Description, row.marked)
+			}
+			if left := consumers.filterUnanswered(name); left.filters != nil {
+				t.Errorf("the ended relay's second update was answered and left the first one's topics %v as unanswered, want none", left.filters)
+			}
+		})
+	}
+}
+
 func TestAFilterUpdateIsSentOnceForAChangeAndNeverForARepeat(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{"fixed", "fresh"} {
