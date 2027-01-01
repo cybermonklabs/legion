@@ -1,4 +1,4 @@
-import type { CheckBlock } from "../../../api/types";
+import type { CheckBlock } from "@legion/contracts";
 import {
   checkStanding,
   namedCommit,
