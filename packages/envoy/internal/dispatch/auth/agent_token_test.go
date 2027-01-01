@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/credentialform/credentialformtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -257,6 +258,26 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 	authenticate("one-past-the-bound", "/api/v1/whoami")
 	if remembered, lines := len(tokens.callers.logged), len(logged())-before; remembered != callerLogBound || lines != 2 {
 		t.Errorf("past the bound: %d callers remembered and %d lines for two requests of one caller, want %d and 2", remembered, lines, callerLogBound)
+	}
+}
+
+func TestTheLineOfAPreviousTokenHoldsNoPartOfACredential(t *testing.T) {
+	logged := warnings(t)
+	tokens := sharedTokens(t, "new-token old-token")
+	planted := credentialformtest.Planteds(t)[0].Text
+	acrossTheCut := strings.Repeat("a", callerFieldBytes-20) + " " + planted
+	request := httptest.NewRequest(http.MethodGet, "/", nil)
+	request.URL.Path = "/" + acrossTheCut
+	request.Header.Set("X-Forwarded-For", acrossTheCut)
+	request.Header.Set("User-Agent", acrossTheCut)
+	if !MatchesSharedAgentToken(request, "old-token", tokens) {
+		t.Fatal("old-token was refused")
+	}
+	line := logged()[0]
+	for _, field := range []string{"address", "user_agent", "path"} {
+		if text, _ := line[field].(string); text == "" || strings.Contains(text, planted[:4]) {
+			t.Errorf("the line's %s is %q, want a text with no part of the credential", field, text)
+		}
 	}
 }
 

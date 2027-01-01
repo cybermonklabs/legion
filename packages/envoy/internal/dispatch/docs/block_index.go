@@ -474,10 +474,7 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
-	if errors.Is(err, ErrSchemaChangedDuringRead) {
-		return false, nil
-	}
+	source, err := s.lockWindowSource(ctx, artifactID, "")
 	if err != nil {
 		return false, err
 	}
@@ -682,11 +679,7 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		overtaken, err := s.reindexScope(ctx, source.ID)
-		if err != nil || overtaken {
-			return false, err
-		}
-		return refs.SettleOwed(ctx, s.store.Pool, source)
+		return s.settleScope(ctx, source)
 	}
 	return false, fmt.Errorf("re-index %s %s: not a kind the queue holds", source.Kind, source.ID)
 }
@@ -710,6 +703,13 @@ var oweDocumentIndexStatement = `
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
 
+func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
+		update document_block_versions set windows_owed_at = now()
+		where artifact_id = $1::uuid and windows_owed_at is null
+	`, artifactID)
+}
+
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
 	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if _, _, err := lockArtifactOwner(ctx, tx, source.ID); !errors.Is(err, pgx.ErrNoRows) {
@@ -729,36 +729,6 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 		return false, err
 	}
 	return true, tx.Commit(ctx)
-}
-
-func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
-	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
-	if err != nil {
-		return false, err
-	}
-	for _, source := range sources {
-		if source.Kind != "artifact" {
-			_, err := s.reindexScopeSource(ctx, source.Kind, source.ID)
-			switch {
-			case errors.Is(err, errIndexSchemaOvertaken):
-				overtaken = true
-			case err != nil:
-				return false, err
-			}
-			continue
-		}
-		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
-		if err != nil {
-			return false, err
-		}
-		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
-			continue
-		}
-		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return false, err
-		}
-	}
-	return overtaken, nil
 }
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
@@ -789,13 +759,11 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		return false, false, ctx.Err()
 	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
 		unreadable = err
-	case errors.Is(err, ErrSchemaChangedDuringRead):
-		return false, false, nil
 	case err != nil:
 		return false, false, err
 	}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	tx, err := s.store.Pool.BeginSet(ctx, pgx.TxOptions{}, store.StatementTimeoutSetting(wholeVersionStatementTimeout))
 	if err != nil {
 		return false, false, err
 	}
@@ -816,23 +784,24 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 	var stored string
 	var stamp *int
 	var declared int
+	var cursor int64
 	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
+		select v.number, v.text, v.renderer_version, v.declared, v.doc_update_version, v.created_at,
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
 		from document_block_versions b
 		join lateral (
 			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
+			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.doc_update_version, latest.created_at
 			from artifact_versions latest
 			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
 			order by latest.number desc limit 1
 		) v on true
 		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
+	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &cursor, &versionAt, &owed, &markedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, false, nil
 	}
@@ -857,9 +826,16 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		case liveIsAhead:
 			return false, true, nil
 		case liveIsStray:
-			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-				"artifact", document.id, "version", version)
-			return false, false, nil
+			latest := versions.Stored{Number: version, Text: stored, RendererVersion: stamp, SchemaVersion: declared}
+			unchanged, err := unchangedSinceOlderRendering(queued, tx, document.id, latest, cursor, rendered.loaded)
+			if err != nil {
+				return false, false, err
+			}
+			if !unchanged {
+				s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+					"artifact", document.id, "version", version)
+				return false, false, nil
+			}
 		}
 	}
 	if settle != nil {
@@ -879,6 +855,17 @@ func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDoc
 		s.events.Publish(published)
 	}
 	return true, false, nil
+}
+
+func unchangedSinceOlderRendering(ctx context.Context, tx pgx.Tx, artifactID string, latest versions.Stored, cursor int64, loaded DocumentStamp) (bool, error) {
+	if latest.RendererVersion != nil && *latest.RendererVersion >= pmdoc.RendererVersion || loaded.Version == 0 || loaded.Version < cursor {
+		return false, nil
+	}
+	if _, err := latest.Tree(); err != nil {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, cursor)
+	return !changed, err
 }
 
 func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {

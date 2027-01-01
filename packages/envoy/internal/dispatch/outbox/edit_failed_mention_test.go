@@ -263,6 +263,62 @@ func TestAnEditReadWhileAMentionIsPendingGoesToItsSessionOnlyWhereTheMentionFail
 	}
 }
 
+// An edit adds a role's mention, and the role's holder, which left the thread, gets it and answers it with an
+// error before the outbox reads the edit. The mention then reads failed, so the edit goes to that session, whose
+// host holds its text already. Under the mention's key the host drops it.
+func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t *testing.T) {
+	t.Parallel()
+	const left, role = "s-edit-answered", "edit-answerer"
+	const target = "role:" + role
+	listener := newStandInListener(t, map[string]string{left: answersStored}, map[string]string{role: left})
+	rig := newRelayRig(t, listener)
+	root := seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "user", ID: "alice"}, nil)
+	seedThreadComment(t, rig.database, relayIssue, "", model.Actor{Kind: "session", ID: left}, &root)
+	chooseThread(t, rig.database, root, left, false)
+	comment := rig.mention(t, "Which order holds?", map[string]any{"reply_to": root})
+	if edit := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment,
+		map[string]any{"body": "Which order holds, [reviewer](dispatch://role/" + role + ")?"}); edit.Code != http.StatusOK {
+		t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
+	}
+	edited := eventOfPost(t, rig.database, "comment.edited", comment)
+	added := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	if added.Target != target || added.EventID == nil || *added.EventID != edited {
+		t.Fatalf("the edit committed the intent %+v, want one of %s on the edit's event %d", added, target, edited)
+	}
+	if outcome, err := rig.relay(t.Context(), added, nil, model.Fence{}); err != nil || outcome.State != model.IntentSent {
+		t.Fatalf("the relay of the added mention answered %+v, %v, want it sent", outcome, err)
+	}
+	agentWrite(t, rig, http.MethodPost, "/api/v1/comments/"+comment+"/reply", left,
+		map[string]any{"attempt": 1, "error": "The turn ended with no answer."})
+	if answered := commentAttempt(t, rig.database, comment, target, 1); answered.state != model.DeliveryStateFailed || answered.sessionID == nil || *answered.sessionID != left {
+		t.Fatalf("setup: the answered mention reads %+v, want it failed and naming %s", answered, left)
+	}
+	if at := publishedAt(t, rig.database, edited); at != nil {
+		t.Fatalf("setup: the edit was published at %v, before the outbox ran", at)
+	}
+
+	keys := make(chan string, 8)
+	rig.published.setNote(func(session string, item contracts.Envelope) string {
+		if session == left && item.EventID == envelopeKey(edited) {
+			keys <- item.DedupeKey
+		}
+		return ""
+	})
+	rig.runRelay(t, nil)
+	waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
+
+	if len(keys) != 1 {
+		t.Fatalf("the outbox sent %s %d copies of the edit, want 1", left, len(keys))
+	}
+	if key, want := <-keys, contracts.AgentSendDedupeKey(left, added.DedupeID); key != want {
+		t.Errorf("the edit's copy goes under %q, want the key of its own mention, %q", key, want)
+	}
+	lane := listener.lanes.of(left)
+	if mentions, edits := countOfCopies(lane, sendOf(added.DedupeID)), countOfCopies(lane, envelopeKey(edited)); mentions != 1 || edits != 0 {
+		t.Errorf("%s's subject holds the mention %d times and its edit %d times, want the mention once alone (%+v)", left, mentions, edits, lane)
+	}
+}
+
 // uploadCreditedDocument uploads a document to the rig's issue and credits its one version to
 // authors, as their own writes would leave it.
 func uploadCreditedDocument(t *testing.T, rig *relayRig, authors []model.Actor) string {

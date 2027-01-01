@@ -224,10 +224,10 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 		resolveErr:     errors.New("another destination needs to retry"),
 	}, false)
 	stale := first
-	if held, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(t.Context(), deps, []outcome{first}, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("record under the current holder: held=%t, err=%v", held, err)
 	}
-	if held, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
+	if held, _, err := recordBatch(t.Context(), deps, []outcome{stale}, former, graphWrite{}); err != nil || held {
 		t.Fatalf("record under the former holder: held=%t, err=%v", held, err)
 	}
 	var refused map[string]string
@@ -265,11 +265,11 @@ func TestAFormerHoldersLateRecordAddsNoRowToAPublishedEvent(t *testing.T) {
 	row := func(session string) []eventRecipient {
 		return []eventRecipient{{Kind: model.RecipientKindSession, Addressee: session, Reason: model.RecipientReasonRoute, Place: 1}}
 	}
-	if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, recipients: row("publishing-session")}}, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, recipients: row("publishing-session")}}, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("publish under the current holder: held=%t, err=%v", held, err)
 	}
 	for _, state := range []outcomeState{published, blocked} {
-		if held, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: state, recipients: row("late-" + string(state))}}, former, graphWrite{}); err != nil || held {
+		if held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: state, recipients: row("late-" + string(state))}}, former, graphWrite{}); err != nil || held {
 			t.Fatalf("record a late %s outcome under the former holder: held=%t, err=%v", state, held, err)
 		}
 	}
@@ -403,7 +403,7 @@ func TestARowOfABatchsAnswerNeedsTheHold(t *testing.T) {
 			if err := database.Pool.QueryRow(t.Context(), `select xmin::text from events where id = $1`, event.ID).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			if held, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
+			if held, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, graphWrite{}); err != nil || held == tc.lost {
 				t.Fatalf("record the batch: held=%t, err=%v, want held=%t", held, err, !tc.lost)
 			}
 			var want []storetest.RecipientRow
@@ -452,7 +452,7 @@ func TestASingleRoleAcknowledgementAdmitsNoBatchedSessionRecipient(t *testing.T)
 	}
 	sent.outcome.recipients = deps.lookupPathRecipients(sent)
 	reached := deliveredGraph([]*batchEvent{sent}, &graphReads{}, time.Now())
-	if holds, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
+	if holds, _, err := recordBatch(t.Context(), deps, []outcome{sent.outcome}, holder, reached); err != nil || holds {
 		t.Fatalf("record the mixed evidence after the take was lost: holds=%t, err=%v", holds, err)
 	}
 	row := readEventRow(t, database, event.ID)

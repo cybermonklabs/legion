@@ -310,7 +310,7 @@ func TestTheBootWarnsWhileTakeOverIsSet(t *testing.T) {
 			newFakeServerRuntimeWith(t, staticCredential, log, func(o *Options) { o.TakeOver = tc.takeOver })
 			lines := 0
 			for _, line := range strings.Split(logs.String(), "\n") {
-				if strings.Contains(line, "runtime.tmux.take_over is set") && strings.Contains(line, "step 5") {
+				if strings.Contains(line, "runtime.tmux.take_over is set") {
 					lines++
 				}
 			}

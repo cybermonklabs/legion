@@ -49,38 +49,44 @@ type productConfig struct {
 type runtimeProvenance struct {
 	provenance
 	productConfig
-	EffectiveWindows effectiveWindows `json:"effective_windows"`
+	EffectiveWindows      effectiveWindows `json:"effective_windows"`
+	EffectiveRoleDelivery string           `json:"effective_role_delivery"`
 }
 
-func capturedWindows(path, commit string, stderr io.Writer) (productConfig, roles.Windows, error) {
+// capturedSettings are the settings of the product whose publisher the sampler counts for: how long a role's
+// holder counts as live, and how it sends to roles.
+func capturedSettings(path, commit string, stderr io.Writer) (config productConfig, windows roles.Windows, roleDelivery string, err error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return productConfig{}, roles.Windows{}, errors.New("read -product-config failed")
+		return productConfig{}, roles.Windows{}, "", errors.New("read -product-config failed")
 	}
-	var config productConfig
 	if err := json.Unmarshal(raw, &config); err != nil || config.ProductCommit != commit {
-		return productConfig{}, roles.Windows{}, errors.New("-product-config must identify this executable's product commit")
+		return productConfig{}, roles.Windows{}, "", errors.New("-product-config must identify this executable's product commit")
 	}
-	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON"} {
+	for _, name := range []string{"ENVOY_SESSION_LIVE_WINDOW", "ENVOY_SESSION_GONE_HORIZON", envconf.RoleDeliverySetting} {
 		value, present := config.ProductEnvironment[name]
 		if !present {
-			return productConfig{}, roles.Windows{}, fmt.Errorf("-product-config has no captured value for %s", name)
+			return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config has no captured value for %s", name)
 		}
-		if value != nil {
+		if value != nil && name != envconf.RoleDeliverySetting {
 			duration, err := time.ParseDuration(*value)
 			if err != nil || duration <= 0 {
-				return productConfig{}, roles.Windows{}, fmt.Errorf("-product-config has an invalid positive duration for %s", name)
+				return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config has an invalid positive duration for %s", name)
 			}
 		}
 	}
-	live, horizon, err := envconf.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), func(name string) (string, bool) {
+	environment := func(name string) (string, bool) {
 		value := config.ProductEnvironment[name]
 		if value == nil {
 			return "", false
 		}
 		return *value, true
-	})
-	return config, roles.Windows{Live: live, Horizon: horizon}, err
+	}
+	if roleDelivery, err = envconf.RoleDelivery(environment); err != nil {
+		return productConfig{}, roles.Windows{}, "", fmt.Errorf("-product-config: %w", err)
+	}
+	windows.Live, windows.Horizon, err = envconf.SessionWindows(slog.New(slog.NewTextHandler(stderr, nil)), environment)
+	return config, windows, roleDelivery, err
 }
 
 type destination struct {
@@ -111,8 +117,8 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	fs.SetOutput(stderr)
 	version := fs.Bool("version", false, "print the embedded source commit and API schema as JSON")
 	install := fs.String("install", "", "copy this executable to the existing runner volume, then print its provenance")
-	checkConfig := fs.Bool("check-config", false, "validate captured product settings and print raw and effective role windows")
-	configPath := fs.String("product-config", "", "existing outbox-sampler.json with the actual product commit and captured role-window environment")
+	checkConfig := fs.Bool("check-config", false, "validate captured product settings and print them raw, with the effective role windows and role delivery")
+	configPath := fs.String("product-config", "", "existing outbox-sampler.json with the actual product commit and captured role-window and role-delivery environment")
 	expected := fs.String("expect-commit", "", "required full source commit; refuse a different executable before reading credentials")
 	pgFile := fs.String("pg-file", "", "file containing the existing run database URL")
 	natsURL := fs.String("nats", "", "existing run NATS URLs, separated by commas; use its configured environment identity")
@@ -160,13 +166,14 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	if *configPath == "" {
 		return refuse("needs -product-config with the run's captured product settings")
 	}
-	captured, windows, err := capturedWindows(*configPath, commit, stderr)
+	captured, windows, roleDelivery, err := capturedSettings(*configPath, commit, stderr)
 	if err != nil {
 		return refuse(err.Error())
 	}
 	runtimeProof := runtimeProvenance{
 		provenance: proof, productConfig: captured,
-		EffectiveWindows: effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
+		EffectiveWindows:      effectiveWindows{Live: int64(windows.Live), Horizon: int64(windows.Horizon)},
+		EffectiveRoleDelivery: roleDelivery,
 	}
 	if *checkConfig {
 		if *pgFile != "" || *natsURL != "" || *out != "" {
@@ -219,7 +226,8 @@ func run(ctx context.Context, args []string, commit string, stdout, stderr io.Wr
 	}
 	defer client.Close()
 	holders := roles.NewBuckets(client, windows)
-	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders}
+	deps := outbox.Deps{Store: database, UnsentReads: database.Pool, TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources, RoleClaims: holders, Sessions: holders,
+		RolesAtService: roleDelivery == envconf.RoleDeliveryService}
 	read := func() error { return encoder.Encode(readOldest(ctx, deps)) }
 	if err := read(); err != nil {
 		return 1

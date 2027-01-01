@@ -11,7 +11,6 @@ import (
 	"math/big"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -19,17 +18,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
 const (
+	drainReplayCopies = "TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote"
 	drainReplayIssue  = "T-1"
-	drainReplayRole   = "kept-drain-model"
+	drainReplayRole   = "kept-past-the-drains-cursor"
 	drainReplayHolder = "ses_kept_drain_model"
 
 	drainReplayToRole = "legacy-role:r"
@@ -112,66 +109,19 @@ func addedDrainReplayCopy(was, now []drainReplayCopy) drainReplayCopy {
 	return drainReplayCopy{}
 }
 
-type gatedRoleSend struct {
-	to      string
-	item    contracts.Envelope
-	write   func() <-chan error
-	outcome error
-	answer  chan error
+type recordedDispatchEvent struct {
+	ID       int64  `json:"id"`
+	Seq      int    `json:"seq"`
+	IssueKey string `json:"issue_key"`
+	Payload  struct {
+		Omitted bool `json:"payload_omitted"`
+	} `json:"payload"`
 }
 
-type gatedRolePublisher struct {
-	*bus.Client
-	handed chan *gatedRoleSend
-}
-
-func (p *gatedRolePublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	return &gatedRoleWindow{Sender: p.Client.WindowUntil(deadline), handed: p.handed}
-}
-
-type gatedRoleWindow struct {
-	bus.Sender
-	handed chan<- *gatedRoleSend
-
-	mu    sync.Mutex
-	sends []*gatedRoleSend
-}
-
-func (w *gatedRoleWindow) gate(to string, item contracts.Envelope, write func() <-chan error) <-chan error {
-	send := &gatedRoleSend{to: to, item: item, write: write, answer: make(chan error, 1)}
-	w.mu.Lock()
-	w.sends = append(w.sends, send)
-	w.mu.Unlock()
-	w.handed <- send
-	return send.answer
-}
-
-func (w *gatedRoleWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
-	write := func() <-chan error { return w.Sender.PublishStoredAsync(subject, item, msgID, identity) }
-	if subject != bus.KeptRoleSubject(drainReplayRole) {
-		return write()
-	}
-	return w.gate(drainReplayToKept, item, write)
-}
-
-func (w *gatedRoleWindow) Request(subject string, item contracts.Envelope, opts bus.RequestOptions) <-chan error {
-	write := func() <-chan error { return w.Sender.Request(subject, item, opts) }
-	if subject != contracts.LegacyAgentSubject(drainReplayHolder) {
-		return write()
-	}
-	return w.gate(drainReplayToRole, item, write)
-}
-
-func (w *gatedRoleWindow) Stop() {
-	w.mu.Lock()
-	for _, send := range w.sends {
-		select {
-		case send.answer <- bus.ErrWindowStopped:
-		default:
-		}
-	}
-	w.mu.Unlock()
-	w.Sender.Stop()
+func readRecordedDispatchEvent(item contracts.Envelope) (recordedDispatchEvent, error) {
+	var event recordedDispatchEvent
+	err := json.Unmarshal([]byte(item.Payload), &event)
+	return event, err
 }
 
 type drainReplayFrame struct {
@@ -185,11 +135,8 @@ type drainReplay struct {
 	t         *testing.T
 	harness   listenerDeliveryHarness
 	cfg       listenerDeliveryHandlerConfig
-	database  *dispatchstore.Store
-	broker    *events.Broker
-	publisher *gatedRolePublisher
-	written   map[int]model.Event
-	held      *gatedRoleSend
+	recorded  []contracts.Envelope
+	written   map[int]recordedDispatchEvent
 	claimed   bool
 	forwarded []string
 	last      drainReplayState
@@ -198,23 +145,21 @@ type drainReplay struct {
 
 func newDrainReplay(t *testing.T, seen map[string]int) *drainReplay {
 	t.Helper()
+	kept, err := readDispatchKeptCopies()
+	if err != nil {
+		t.Fatalf("read %s: %v", dispatchKeptCopiesFile, err)
+	}
 	harness := newListenerDeliveryHarness(t)
 	r := &drainReplay{
 		t: t, harness: harness, cfg: harness.config,
-		database: migratedDispatchDatabase(t), broker: events.NewBroker(),
-		publisher: &gatedRolePublisher{Client: harness.client, handed: make(chan *gatedRoleSend, 16)},
-		written:   map[int]model.Event{}, seen: seen,
+		recorded: kept[drainReplayCopies].Copies,
+		written:  map[int]recordedDispatchEvent{}, seen: seen,
 	}
 	forward := r.cfg.forwardRole
 	r.cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		r.forwarded = append(r.forwarded, msgID)
 		return forward(ctx, subject, item, msgID, timeout, keep)
 	}
-	if err := events.RaiseIDs(t.Context(), r.database.Pool); err != nil {
-		t.Fatal(err)
-	}
-	outboxRoleIssue(t, r.database, drainReplayIssue, drainReplayRole)
-	runOutboxThrough(t, harness, r.database, r.broker, r.publisher, nil)
 	return r
 }
 
@@ -229,12 +174,12 @@ func (r *drainReplay) step(state modelreplay.State) error {
 	switch {
 	case len(now.Events) > len(was.Events):
 		err = r.commit(len(now.Events), now)
-	case len(now.Flight) > len(was.Flight):
-		err = r.send(addedDrainReplayCopy(was.Flight, now.Flight))
 	case len(now.Flight) < len(was.Flight):
-		err = r.answer(addedDrainReplayCopy(now.Flight, was.Flight), now)
+		if copy := addedDrainReplayCopy(now.Flight, was.Flight); !slices.Contains(now.Settled, copy) {
+			err = fmt.Errorf("the model gave up on %+v, which this replay cannot do", copy)
+		}
 	case len(now.Flight) > 0 && (len(now.Kept) > len(was.Kept) || len(now.Stream) > len(was.Stream)):
-		err = r.store()
+		err = r.store(now.Flight)
 	case len(now.Stream) > len(was.Stream):
 		drained = "real listener kept drain"
 		err = r.drain(1)
@@ -255,58 +200,41 @@ func (r *drainReplay) step(state modelreplay.State) error {
 }
 
 func (r *drainReplay) commit(event int, now drainReplayState) error {
-	written := outboxIssueEvent(r.t, r.database, r.broker, drainReplayIssue,
-		fmt.Sprintf("8f14e45f-ceea-467a-9c1e-%012d", event), "kept drain model")
-	if written.Seq != now.Events[event].Seq || written.ID == int64(written.Seq) {
-		return fmt.Errorf("event %d has id %d and issue sequence %d, want sequence %d under an id of its own",
-			event, written.ID, written.Seq, now.Events[event].Seq)
+	if event > len(r.recorded) {
+		return fmt.Errorf("%s holds %d copies under %s, want one of event %d", dispatchKeptCopiesFile, len(r.recorded), drainReplayCopies, event)
+	}
+	item := r.recorded[event-1]
+	written, err := readRecordedDispatchEvent(item)
+	if err != nil {
+		return fmt.Errorf("recorded copy %s: %w", item.EventID, err)
+	}
+	if want := contracts.RoleSubject(contracts.RoleProject(drainReplayRole), drainReplayRole); item.Topic != want {
+		return fmt.Errorf("recorded copy %s is on %s, want %s", item.EventID, item.Topic, want)
+	}
+	if written.Seq != now.Events[event].Seq || written.ID <= r.written[event-1].ID {
+		return fmt.Errorf("recorded event %d has id %d and issue sequence %d, want sequence %d under an id past event %d's",
+			event, written.ID, written.Seq, now.Events[event].Seq, event-1)
 	}
 	r.written[event] = written
 	return nil
 }
 
-func (r *drainReplay) send(copy drainReplayCopy) error {
-	r.held = testwait.Receive(r.t, fmt.Sprintf("the outbox's send of %+v", copy), r.publisher.handed)
-	if want := fmt.Sprint(r.written[copy.Event].ID); r.held.to != copy.To || r.held.item.SourceEventID != want {
-		return fmt.Errorf("the outbox sent event %s to %s, want event %s to %s", r.held.item.SourceEventID, r.held.to, want, copy.To)
+func (r *drainReplay) store(flight []drainReplayCopy) error {
+	if len(flight) != 1 {
+		return fmt.Errorf("the model has %+v in flight, want one copy", flight)
 	}
-	return nil
-}
-
-func (r *drainReplay) store() error {
-	r.held.outcome = testwait.Receive(r.t, "NATS's answer to the outbox's send to "+r.held.to, r.held.write())
-	return r.held.outcome
-}
-
-func (r *drainReplay) answer(copy drainReplayCopy, now drainReplayState) error {
-	if !slices.Contains(now.Settled, copy) {
-		return fmt.Errorf("the model gave up on %+v, which this replay cannot do", copy)
+	copy, item := flight[0], r.recorded[flight[0].Event-1]
+	switch copy.To {
+	case drainReplayToKept:
+		keepAsTheOutbox(r.t, r.harness.client, drainReplayRole, item)
+		return nil
+	case drainReplayToRole:
+		item.DedupeKey = contracts.RoleForwardDedupeKey(item, drainReplayHolder)
+		subject := contracts.LegacyAgentSubject(drainReplayHolder)
+		_, err := r.harness.client.PublishStoredAck(testwait.Context(r.t), subject, item, bus.ForwardMsgID(item.DedupeKey, subject))
+		return err
 	}
-	r.held.answer <- r.held.outcome
-	r.held = nil
-	written := r.written[copy.Event]
-	testwait.Eventually(r.t, fmt.Sprintf("the outbox to publish event %d", copy.Event), func() bool {
-		return publishedEventAt(r.t, r.database, written.ID) != nil
-	})
-	for _, subject := range []string{
-		contracts.LegacyDispatchIssueSubject(drainReplayIssue, written.Type),
-		contracts.DispatchIssueSubject("TT", drainReplayIssue, written.Type),
-	} {
-		frames, _, err := r.frames(subject, "topic")
-		if err != nil {
-			return err
-		}
-		copies := 0
-		for _, frame := range frames {
-			if frame.Event == copy.Event {
-				copies++
-			}
-		}
-		if copies != 1 {
-			return fmt.Errorf("event %d was published with %d copies on %s, want 1", copy.Event, copies, subject)
-		}
-	}
-	return nil
+	return fmt.Errorf("this replay has no copy for %s", copy.To)
 }
 
 func (r *drainReplay) drain(forwards int) error {
@@ -350,15 +278,8 @@ func (r *drainReplay) frame(stored bus.StoredMessage, to string) (drainReplayFra
 	if err := json.Unmarshal(stored.Data, &item); err != nil {
 		return drainReplayFrame{}, err
 	}
-	var body struct {
-		ID       int64  `json:"id"`
-		Seq      int    `json:"seq"`
-		IssueKey string `json:"issue_key"`
-		Payload  struct {
-			Omitted bool `json:"payload_omitted"`
-		} `json:"payload"`
-	}
-	if err := json.Unmarshal([]byte(item.Payload), &body); err != nil {
+	body, err := readRecordedDispatchEvent(item)
+	if err != nil {
 		return drainReplayFrame{}, err
 	}
 	for event, written := range r.written {
@@ -444,9 +365,6 @@ func TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain(t *testing.T) {
 		modelreplay.Replay(t, trace, replay.step)
 		if replay.last.At != drainReplaySteps {
 			t.Fatalf("trace %s ended at step %d, want %d", trace.Name, replay.last.At, drainReplaySteps)
-		}
-		if replay.held != nil || len(replay.publisher.handed) != 0 {
-			t.Fatalf("the outbox left %d role sends the model does not make", len(replay.publisher.handed))
 		}
 	}
 	for _, behaviour := range []string{"real listener kept drain", "repeated listener kept drain"} {

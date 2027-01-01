@@ -50,6 +50,7 @@ func TestNoticeDeliveryModelReplay(t *testing.T) {
 		{"lostReplySettlesOnce", "notice_delivery_lost_reply_replay", "receipted", 64, 8, replayNoticeLostReply},
 	} {
 		t.Run(row.witness, func(t *testing.T) {
+			t.Parallel()
 			options := modelreplay.RunOptions{Main: noticeReplayModel, Module: row.module, Seed: "0x3570", Traces: 1, Samples: row.samples, Steps: row.steps}
 			traces := runner.Run(t, options)
 			if len(traces) != options.Traces {

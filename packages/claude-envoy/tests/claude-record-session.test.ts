@@ -786,6 +786,8 @@ const DOWN_LINE = {
 } as const
 const outageLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
   shown.filter(({ content }) => content.includes("Envoy inbound unavailable"))
+const endLines = (shown: readonly ChannelNotification[]): readonly ChannelNotification[] =>
+  shown.filter(({ content }) => content.includes("Envoy inbound restored"))
 
 function recordsBesideClock(configDir: string, stateDirectory: string, keeper: ClaudeKeeper) {
   const store = storeCalls()
@@ -945,6 +947,7 @@ test("a start whose record file is damaged says so after a minute, and takes its
 
     await repair()
     await turnsUntil("the registration", () => registrations().length > 0, step)
+    await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",
@@ -996,6 +999,7 @@ test("a start whose store never answers says so after a minute, and takes its ma
 
     opening.resolve()
     await settledInRealTime("the session to start", starting)
+    await turnsUntil("the line that the outage is over", () => endLines(pod.shown).length > 0)
     nats.emitRelay(FIRST, { ...peerMail("evt-late", "after the start"), reply: "_INBOX.late" })
     await turnsUntil(
       "the message to be answered",

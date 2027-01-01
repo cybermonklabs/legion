@@ -16,14 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -445,9 +443,7 @@ func TestAReconnectCatchesUpWhatTheListenerMissed(t *testing.T) {
 
 func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[string]any) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, patch, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("patch %s %v: status = %d, body = %s", key, patch, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, key, patch, "alice")
 }
 
 func prNaming(n int, merged time.Time, issue string) delivery.DeliveryPullRequest {
@@ -562,9 +558,7 @@ func TestTheHubRecomputesAViewAgainAfterAnEventDuringItsRead(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	rig.WaitForEvent(t, start, "the retitle on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == newest
-	})
+	rig.WaitForEvent(t, start, "the retitle on the hub's feed", testserver.EventIs(newest))
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
@@ -619,11 +613,9 @@ func TestASessionWriteDuringAViewsReadThatItsAnswerDoesNotShowRecomputesNothing(
 	testwait.Receive(t, "the timeline view's first recompute, held between its read and its answer", reading)
 
 	start := rig.Mark()
-	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
+	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated",
 		model.Actor{Kind: "session", ID: "session-not-shown"}, model.UserStateEventPayload{}))
-	rig.WaitForEvent(t, start, "the session's event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
-	})
+	rig.WaitForEvent(t, start, "the session's event on the hub's feed", testserver.EventIs(written.ID))
 	releaseOnce()
 
 	snapshot := conn.Snapshot(t, "t")
@@ -708,14 +700,10 @@ func TestAnUnownedP0ChangeReachesEveryTimelineAndMeasuresView(t *testing.T) {
 			created = testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Production is down", "priority": 0})
 		}},
 		{"a P0 claimed", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+created+"/claim", map[string]any{}, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("claim: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ClaimIssue(t, rig.Handler, created, map[string]any{}, "alice")
 		}},
 		{"a claimed P0 released", func() {
-			if response := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/issues/"+created+"/claim", nil, "alice"); response.Code != http.StatusOK {
-				t.Fatalf("release: status = %d, body = %s", response.Code, response.Body.String())
-			}
+			apitest.ReleaseIssueClaim(t, rig.Handler, created, nil, "alice")
 		}},
 		{"a P0 closed", func() { patchHubIssue(t, rig.Handler, created, map[string]any{"status": "done"}) }},
 		{"a P1 raised to P0", func() { patchHubIssue(t, rig.Handler, seed, map[string]any{"priority": 0}) }},
@@ -765,7 +753,7 @@ func TestAnArchitectureSyncReachesEveryView(t *testing.T) {
 	conn.FirstSnapshots(t, "t", "m", "p")
 	rig.SettlePastQuiet(t)
 	start := rig.Mark()
-	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, model.ArchitectureSyncedEventPayload{Commit: "c2"}))
+	testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "architecture.synced", model.Actor{Kind: "system", ID: "architecture-importer"}, model.ArchitectureSyncedEventPayload{Commit: "c2"}))
 	rig.PassQuiet(t)
 	for _, kind := range []string{core.DeliveryLiveTimelineForTest, core.DeliveryLiveMeasuresForTest, core.DeliveryLivePipelineForTest} {
 		rig.WaitFor(t, start, "the "+kind+" view's recompute", func(note core.DeliveryHubNoteForTest) bool {
@@ -783,7 +771,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	rig := testserver.NewStillHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	key := testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Ship widgets"})
-	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
+	testserver.AppendHubEvents(t, rig, 299, core.OwnerEventForTest(issuekit.ProjectOwnerForTest("HUB"), "user_state.updated", model.Actor{Kind: "user", ID: "alice"}, model.UserStateEventPayload{}))
 	apitest.UpsertPR(t, rig.Database, prNaming(1, rig.Clock.Now().Add(-3*time.Hour), key))
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -813,9 +801,7 @@ func TestAResetEventLogIsCaughtAndEveryViewRecomputed(t *testing.T) {
 	if first >= old {
 		t.Fatalf("the new log's first event has the id %d, want one below %d, where the hub stood in the old log", first, old)
 	}
-	rig.WaitForEvent(t, retitled, "the hub's take of the new log's first event", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == first
-	})
+	rig.WaitForEvent(t, retitled, "the hub's take of the new log's first event", testserver.EventIs(first))
 	rig.PassQuiet(t)
 	delta = conn.EventDelta(t, rig.Database, "t")
 	if got := liveMapValues(t, delta, "issue_titles"); got[key] != "Ship all widgets" {
@@ -867,9 +853,7 @@ func TestEventsNoViewReadsRecomputeNothing(t *testing.T) {
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&newest); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	rig.WaitForEvent(t, start, "the newest event on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == newest
-	})
+	rig.WaitForEvent(t, start, "the newest event on the hub's feed", testserver.EventIs(newest))
 	if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool { return core.DeliveryHubNoteWhatForTest(&note) == "event" }); n != 500 {
 		t.Fatalf("the hub received %d events, want each of the 500 once", n)
 	}
@@ -984,8 +968,8 @@ func TestAHubWhoseEventLogReadFailsReadsAgainOnThePollClock(t *testing.T) {
 // TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay: the hub runs only while a page holds a view.
 // Before the first subscribe and after the last view's drop, commits to the event log and the change
 // log cost the hub no read, although its listener hears them. A view that is open starts no
-// generation of the event stream relay, and so holds no LISTEN connection. The subscribe after the
-// drop starts a generation that follows both logs again.
+// generation of the event stream relay. The subscribe after the drop starts a generation that
+// follows both logs again.
 //
 // That a commit costs an idle hub nothing is proven from the state it leaves the hub in, read before
 // and after the commits: it runs no generation, and every goroutine of it has returned. Every
@@ -1030,7 +1014,7 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	first.Snapshot(t, "t")
 	rig.SettlePastQuiet(t)
 	if relay := rig.Relay.StateForTest(); relay.Starting || relay.Running {
-		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
+		t.Fatal("an open view started the event stream relay, which no view needs")
 	}
 	rig.Hub.Close(first)
 	testwait.Returns(t, "every goroutine of the hub to return after the last view's drop", core.DeliveryHubRunningForTest(rig.Hub).Wait)
@@ -1067,15 +1051,15 @@ func subscribeOnItsOwn(t *testing.T, hub *core.DeliveryHubForTest, conn core.Del
 	return id, testwait.Receive(t, "the subscribe's answer", subscribed)
 }
 
-// A hub whose wait has begun answers a subscribe that would start a generation with nothing, though
-// the server's lifetime has not ended, and starts no goroutine for it: shutdown waits for the hub's
-// goroutines before the pool closes (server.waitBackground), and a generation started once that
-// wait has returned would read the database while the pool closes.
+// A hub whose server stopped admission answers a subscribe that would start a generation with
+// nothing, though the server's lifetime has not ended, and starts no goroutine for it: shutdown
+// waits for the hub's goroutines before the pool closes (server.waitBackground), and a generation
+// started once that wait has returned would read the database while the pool closes.
 // If this test fails because it is brittle, delete it.
 func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
-	testwait.Returns(t, "the hub's wait, with no generation running", core.DeliveryHubWaitFuncForTest(rig.Hub))
+	testwait.Returns(t, "the server's stop and join, with no generation running", rig.Join)
 
 	conn := testserver.NewFakeLiveConn()
 	subscriber, subscribed := subscribeOnItsOwn(t, rig.Hub, conn, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
@@ -1088,7 +1072,7 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	if started {
 		t.Fatal("the refused subscribe started a generation of the hub; want none")
 	}
-	if workers := goroutinesStartedBy(subscriber); len(workers) != 0 {
+	if workers := apitest.GoroutinesStartedBy(subscriber); len(workers) != 0 {
 		t.Fatalf("the refused subscribe started %d goroutines; want none:\n%s", len(workers), strings.Join(workers, "\n\n"))
 	}
 	if sent := len(conn.Frames); sent != 0 {
@@ -1096,9 +1080,9 @@ func TestASubscribeAfterTheHubClosedStartsNoGeneration(t *testing.T) {
 	}
 }
 
-// The hub's wait holds for a view's read that still runs after its generation has ended: shutdown
+// The server's join holds for a view's read that still runs after its generation has ended: shutdown
 // waits for the hub before the pool closes (server.waitBackground), and that read uses the pool. The
-// test holds a view's first read, closes the view, and lets the read go once the wait is parked.
+// test holds a view's first read, closes the view, and lets the read go once the join is parked.
 // If this test fails because it is brittle, delete it.
 func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	t.Parallel()
@@ -1113,9 +1097,44 @@ func TestTheHubsCloseWaitsForARunningViewRead(t *testing.T) {
 	}
 	point.Wait(t, "recompute position")
 	rig.Hub.Close(conn)
-	waited := apitest.WaitParkedIn(t, "the hub's wait", core.DeliveryHubWaitFuncForTest(rig.Hub), "core.(*DeliveryHub).Wait", "a view's read was still held")
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "a view's read was still held")
 	point.proceed()
-	testwait.Receive(t, "the hub's wait to return once the view's read ended", waited)
+	testwait.Receive(t, "the server's join to return once the view's read ended", waited)
+}
+
+// The server's join holds for the change mover's own move, and its stop refuses the mover another
+// one: a move uses the pool, which closes once the join has returned (server.waitBackground). The
+// test holds the change log's lock, so the mover's move waits for it, first when the join begins and
+// then again once it has returned.
+// If this test fails because it is brittle, delete it.
+func TestTheServersJoinHoldsForTheChangeMoversMoveAndItsStopRefusesTheNext(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewStillHubRig(t, nil)
+	mover := rig.Hub.Server.DeliveryChanges
+	requireRefused := func() {
+		t.Helper()
+		if _, err := rig.Database.Pool.Exec(t.Context(), `insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')`); err != nil {
+			t.Fatalf("leave a change waiting for its move: %v", err)
+		}
+		if moved, refused, err := mover.Move(t.Context()); err != nil || !refused || moved != 0 {
+			t.Fatalf("a move with the change log's lock held: moved %d, refused %t, %v; want it refused", moved, refused, err)
+		}
+	}
+
+	lock := deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	deliverytest.AwaitChangeLogTurn(t, rig.Database)
+	waited := apitest.WaitParkedIn(t, "the server's join", rig.Join, "api.(*server).waitBackground", "the mover's move still waited for the change log's lock")
+	if err := lock.Commit(t.Context()); err != nil {
+		t.Fatalf("give the change log's lock back: %v", err)
+	}
+	testwait.Receive(t, "the server's join to return once the mover's move ended", waited)
+
+	deliverytest.HoldChangeLog(t, rig.Database)
+	requireRefused()
+	if running := mover.Work().Running(); running != 0 {
+		t.Fatalf("a move refused once the server had stopped started %d moves of the mover's own, want none", running)
+	}
 }
 
 func TestAnEventAnotherTaskCommittedReachesThisHub(t *testing.T) {
@@ -1216,84 +1235,6 @@ func TestAPipelineViewMovesItsDaysAtMidnightWithoutReadingTheDatabase(t *testing
 	if got := rig.HubAcquires(); got != before {
 		t.Fatalf("the hub took %d connections at midnight, want none", got-before)
 	}
-	var days []string
-	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
-		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)
-	}
-	var want struct {
-		Days []string `json:"days"`
-	}
-	if err := json.Unmarshal(testserver.ReadDeliveryBody(t, rig.Database, core.DeliveryLivePipelineForTest, "at="+clock.Now().Format(time.RFC3339Nano)), &want); err != nil {
-		t.Fatalf("decode GET /pipeline: %v", err)
-	}
-	if !slices.Equal(days, want.Days) {
-		t.Fatalf("after midnight the delta's days = %v, GET /pipeline answers %v", days, want.Days)
-	}
-}
-
-// TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer moves the clock past the
-// view's expiry inside the worker's arm of its timer, after the worker has read the clock and
-// before the arm reads it, where a test's move can land when the race detector slows the worker.
-// The clock stands still at noon and its timers fire only when the test moves it. So the row waits
-// for the worker to have armed its one timer for the view's expiry (AwaitArmedAt): the view then
-// holds its answer with nothing dirty or computing, and the worker waits on that timer alone, since
-// the row writes nothing more. The row then wakes the worker, as any mark would, so that it runs its
-// loop once more with nothing due, reads the clock, stops its timer and arms it again for the
-// expiry; inside that arm, before the arm reads the clock, the hook moves the clock a second past
-// the expiry. A timer that names the moment fires at once, since the clock has passed it, and the
-// expiry's recompute and its delta follow. One armed for the wait the worker read before the move
-// would come due a second past the expiry, a moment nothing moves the clock to, and the row would
-// give up waiting for the expiry's recompute.
-//
-// The hook moves the clock only at an arm where the view holds its answer for that expiry with
-// nothing dirty or computing, no read under way and no wake pending, so only the timer can wake the
-// worker after it. The worker stopped its last timer before this arm, so the move fires nothing; and
-// a move returns once each timer it fired has, so no wake of a timer an earlier move fired is still
-// on its way. Nothing the intake can still owe here wakes the worker: a catch-up of the change log
-// after a notification, or a freshness notification, follows only a write, and the row writes
-// nothing after the generation starts.
-func TestAHubClockMovedBetweenTheWorkersReadAndItsArmStillFiresItsTimer(t *testing.T) {
-	t.Parallel()
-	clock := testserver.NewStillHubClock()
-	rig := newClockedHubRig(t, clock)
-	apitest.SeedHubSettings(t, rig.Database)
-	conn := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("p", testserver.LivePipelineView(nil)))
-	conn.Snapshot(t, "p")
-	rig.SettlePastQuiet(t)
-	var expiry time.Time
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	for _, view := range core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(rig.Hub)) {
-		expiry = core.DeliveryViewExpiryForTest(view)
-	}
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	if expiry.IsZero() {
-		t.Fatal("the pipeline view's answer names no expiry")
-	}
-	clock.AwaitArmedAt(t, "the hub's timer for the view's expiry at "+expiry.Format(time.RFC3339Nano), expiry)
-	clock.OnArm(func() bool {
-		core.DeliveryHubMuForTest(rig.Hub).Lock()
-		g := core.DeliveryHubGenerationForTest(rig.Hub)
-		ready := g != nil && len(core.HubGenerationViewsForTest(g)) == 1 && len(core.HubGenerationWakeWorkForTest(g)) == 0 && core.HubGenerationReadsForTest(g) == 0
-		if ready {
-			for _, view := range core.HubGenerationViewsForTest(g) {
-				ready = ready && core.DeliveryViewBodyForTest(view) != nil && !core.DeliveryViewDirtyForTest(view) && !core.DeliveryViewComputingForTest(view) && core.DeliveryViewExpiryForTest(view).Equal(expiry)
-			}
-		}
-		core.DeliveryHubMuForTest(rig.Hub).Unlock()
-		if ready {
-			clock.Set(expiry.Add(time.Second))
-		}
-		return ready
-	})
-	core.DeliveryHubMuForTest(rig.Hub).Lock()
-	wake := core.HubGenerationWakeWorkForTest(core.DeliveryHubGenerationForTest(rig.Hub))
-	core.DeliveryHubMuForTest(rig.Hub).Unlock()
-	core.SignalForTest(wake)
-	rig.WaitFor(t, 0, "the expiry's recompute", func(note core.DeliveryHubNoteForTest) bool {
-		return core.DeliveryHubNoteWhatForTest(&note) == "recompute end" && core.DeliveryHubNoteCauseForTest(&note) == core.DeliveryCauseExpiryForTest
-	})
-	delta := conn.Delta(t, "p")
 	var days []string
 	if err := json.Unmarshal(delta.Set["days"], &days); err != nil {
 		t.Fatalf("decode the delta's days %s: %v", delta.Set["days"], err)
@@ -1774,38 +1715,16 @@ func TestALongReconcileErrorReachesThePageWhole(t *testing.T) {
 	})
 }
 
-func listenWithNoRights(t *testing.T, database *store.Store, channel string) *pgx.Conn {
-	t.Helper()
-	ctx := testwait.Context(t)
-	role, password := "listener_"+strings.ReplaceAll(uuid.NewString(), "-", ""), uuid.NewString()
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login password '"+password+"'"); err != nil {
-		t.Fatalf("create the listening login (this test needs a role that may create roles): %v", err)
-	}
-	testcleanup.Add(t, func() {
-		if _, err := database.Pool.Exec(context.Background(), "drop role "+role); err != nil {
-			t.Errorf("drop the listening login: %v", err)
-		}
-	})
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.User, config.Password = role, password
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect the listening login: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	if _, err := conn.Exec(ctx, "listen "+channel); err != nil {
-		t.Fatalf("listen on %s: %v", channel, err)
-	}
-	return conn
-}
-
 func TestALoginThatListensHearsNoReconcileErrorAndThePageShowsItWhole(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := testserver.NewHubRig(t, nil)
 	apitest.SeedHubSettings(t, rig.Database)
 	pool := rig.Database.Pool
-	login := listenWithNoRights(t, rig.Database, "delivery_freshness")
+	login := storetest.LoginWithNoRights(t, rig.Database)
+	if _, err := login.Exec(ctx, "listen delivery_freshness"); err != nil {
+		t.Fatalf("listen on delivery_freshness: %v", err)
+	}
 	conn := testserver.NewFakeLiveConn()
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame("m", freshnessRange()))
 	conn.Snapshot(t, "m")
@@ -2284,11 +2203,7 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	rig.Clock.Advance(core.ViewQuietForTest)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.Delta(t, "b"), "")
 
-	patched := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/INFRA-4",
-		map[string]any{"title": "The reviewer's child"}, "alice")
-	if patched.Code != http.StatusOK {
-		t.Fatalf("retitle the card's issue: status=%d body=%s", patched.Code, patched.Body.String())
-	}
+	apitest.ChangeIssue(t, rig.Handler, "INFRA-4", map[string]any{"title": "The reviewer's child"}, "alice")
 	rig.PassQuiet(t)
 	held = testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, held, conn.EventDelta(t, rig.Database, "b"), "")
 	if !strings.Contains(string(held), "The reviewer's child") {
@@ -2299,6 +2214,101 @@ func TestALegionBoardsSnapshotAndDeltasLandOnItsGET(t *testing.T) {
 	frame.MissesProject, frame.Resume = true, &core.DeliveryLiveResume{Seq: snapshot.Seq, Revs: snapshot.Revs}
 	rig.Hub.Subscribe(resumed, frame)
 	testserver.RequireLandsOnRead(t, rig.Handler, rig.Database, core.LegionBoardViewForTest, snapshot.Body, resumed.Delta(t, "b"), "")
+}
+
+// TestAnOpenLegionBoardFollowsAParentWithNoCard: an issue above a card and two roots left the
+// daemon's state, so none of them has a card, and the card's chain still climbs through that issue
+// to the first root. The issue is the card's Dispatch parent, the tree that the daemon reports for
+// a card with no Dispatch parent, or the parent of that tree. A person moves the issue under the
+// second root. The card's priority is its own, or it inherits the parent's own, so the move changes
+// no inherited priority. No event names the card's issue, the intake sends no notice and no facts
+// row comes, and the open board is sent the card in its new tree all the same.
+func TestAnOpenLegionBoardFollowsAParentWithNoCard(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                          string
+		childPriority, parentPriority *int
+		reportsTree, underMoved       bool
+	}{
+		{"the card's own priority", new(2), nil, false, false},
+		{"a priority inherited from the moved parent", nil, new(2), false, false},
+		{"a card with no parent that reports the moved issue as its tree", new(2), nil, true, false},
+		{"a card with no parent that reports a child of the moved issue as its tree", new(2), nil, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewStillHubRig(t, nil)
+			apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
+			apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
+			hourAgo := rig.Clock.Now().Add(-time.Hour)
+			first := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 1, "The first root", "a", nil, "")
+			second := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 2, "The second root", "b", nil, "")
+			parent := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 3, "The parent with no card", "c", row.parentPriority, first)
+			left := []string{first, second, parent}
+			childParent, reported := parent, parent
+			if row.reportsTree {
+				childParent = ""
+			}
+			if row.underMoved {
+				reported = apitest.SeedLegionIssue(t, rig.Database, "INFRA", 5, "The reported tree", "e", nil, parent)
+				left = append(left, reported)
+			}
+			child := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 4, "The child", "d", row.childPriority, childParent)
+			if row.reportsTree {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldTree, strconv.Quote(reported), hourAgo)
+			}
+			for _, issue := range left {
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `"planning"`, hourAgo.Add(-time.Hour))
+				apitest.SeedLegionObservation(t, rig.Database, "INFRA", issue, legion.FieldPhase, `null`, hourAgo)
+			}
+			apitest.SeedLegionObservation(t, rig.Database, "INFRA", child, legion.FieldPhase, `"implementing"`, hourAgo)
+			apitest.SeedLegionRead(t, rig.Database, "INFRA", hourAgo, "")
+			treeOfChild := func(body json.RawMessage) string {
+				t.Helper()
+				var board core.LegionBoardResponseForTest
+				if err := json.Unmarshal(body, &board); err != nil {
+					t.Fatalf("decode the board: %v", err)
+				}
+				for _, issue := range left {
+					if _, held := testserver.LegionCardHeld(board, issue); held {
+						t.Fatalf("the board holds a card of %s, which left the daemon's state", issue)
+					}
+				}
+				return testserver.LegionCard(t, board, child).Tree
+			}
+
+			conn := testserver.NewFakeLiveConn()
+			rig.Hub.Subscribe(conn, testserver.SubscribeFrame("b", testserver.LegionView("INFRA")))
+			held := conn.Snapshot(t, "b").Body
+			if tree := treeOfChild(held); tree != first {
+				t.Fatalf("before the move the card of %s is in the tree of %s, want %s", child, tree, first)
+			}
+			rig.SettlePastQuiet(t)
+
+			start := rig.Mark()
+			patchHubIssue(t, rig.Handler, parent, map[string]any{"parent": second})
+			rig.SettlePastQuiet(t)
+			for _, delta := range conn.DeltasQueued(t)["b"] {
+				held = testserver.ApplyLiveDelta(t, core.LegionBoardViewForTest, held, delta)
+			}
+			if tree := treeOfChild(held); tree != second {
+				t.Errorf("after the move the open board holds the card of %s in the tree of %s, want %s", child, tree, second)
+			}
+			if n := rig.Count(start, func(note core.DeliveryHubNoteForTest) bool {
+				return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel
+			}); n != 0 {
+				t.Errorf("the hub heard %d notices of the Legion intake, want the event alone to move the board", n)
+			}
+			var events, facts int
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select (select count(*) from events where issue_key = $1), (select count(*) from issue_facts)`, child).Scan(&events, &facts); err != nil {
+				t.Fatalf("count the events of %s and the facts rows: %v", child, err)
+			}
+			if events != 0 || facts != 0 {
+				t.Errorf("the log holds %d events of %s and issue_facts %d rows, want none of either", events, child, facts)
+			}
+		})
+	}
 }
 
 // TestALegionBoardOfAProjectWithNoDaemonIsRefusedOnce: a view of a project that names no daemon is

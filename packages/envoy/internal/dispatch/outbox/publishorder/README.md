@@ -37,7 +37,7 @@ The faults of a run are a rollback, a kill, a hold that runs out under a live ho
 
 ## Recipients
 
-- **Recorded at the commit** (`commit`). Every pass sends the event to the same recipients.
+- **Recorded at the commit** (`commit`). Every pass takes the same recipients, whatever a lookup finds.
 
 - **Looked up** (`commitUnrecorded`). Each pass looks the recipients up again, and the answer can change between two passes (`changeLookup`).
   This is every event while `DISPATCH_RECIPIENTS_AT_COMMIT` is off, which is the default.
@@ -45,12 +45,18 @@ The faults of a run are a rollback, a kill, a hold that runs out under a live ho
 - **A wake** (`changeWakes`). Each pass reads which issues wait, for recorded events too.
   An issue that no longer waits when the marking pass reads gets no wake, and the model does not count that as a loss.
 
+- **Access** (`changeAccess`). Each pass asks whether a session's person may see the owner's project now, for recorded recipients too, and leaves the session's copy out if not (`leaveOutUnseenCopies`).
+  The event is then marked without that copy, and the model does not count that as a loss.
+  One pass judges all events of an owner alike, so access that comes back keeps the order (`accessThatComesBackKeepsTheOrderTest`).
+  Where the question gets no answer, the copy fails as a send with no answer does.
+
 `EARLIER` names the processes of the build that a release replaces.
 That build has the same rules for the hold, for batches and for events sent before.
-It differs in one thing: it looks up the recipients of every event, whatever the commit recorded.
+It does not ask for a session's access, and no instance with that build changes the access.
+It also looks up the recipients of every event, whatever the commit recorded.
 So the setting stays off until no process of that build is left, and the model has the same rule (`RECORDS`).
 Nothing in the server enforces it.
-With the setting off the two builds act alike, so `publish-order-release` and `publish-order-handover` differ from `publish-order-small` only in their stops, their recipients and their planted fault.
+With the setting off and the access unchanged the two builds act alike, so `publish-order-release` and `publish-order-handover` differ from `publish-order-small` only in their stops, their recipients and their planted fault.
 
 ## Properties
 
@@ -61,7 +67,7 @@ With the setting off the two builds act alike, so `publish-order-release` and `p
 | `inOrder` | Each destination holds the events in the owner's order. |
 | `sessionInOrder` | No other key holds an event before the topic holds each earlier one. |
 | `strictOrder` | Both. |
-| `nothingLost` | The stream holds each copy of a marked event that its commit recorded, and each one that the pass that marked it chose. |
+| `nothingLost` | The stream holds each copy of a marked event that its commit recorded, and each one that the pass that marked it chose. A recorded copy for a session is not owed if that pass found that the session's person may not see the project. |
 | `everyEventPublished` | Every committed event is marked in the end. |
 | `directOrder` | `inOrder` without the copies that a role's lane kept. |
 | `settledWhole` | Each copy owed of a marked event is at its destination or was refused for good. |
@@ -78,6 +84,7 @@ Two of them are declared as violations, because the outbox breaks them today:
 - `inOrder` of `publish-order-delivery`.
   `handOverKept` lets an event settle when the handover of its kept copy failed and the connection answers a probe.
   A later event's forward then passes the kept copy (`aFailedKeptHandoverLeavesAnOpenOrderFailureTest`).
+  The outbox's `doc.go` states this limit, and when it can occur.
 
 A repair of the outbox changes the model and the declaration with it.
 
@@ -109,7 +116,7 @@ The others are caught by the entry's searches.
 | `publish-order-delivery` | `refusal-not-settled` | `refusedIsFinal` | `aSecondRefusalIsFinalTest` |
 | `publish-order-role-service` | `another-id-for-each-try` | `once` | `everyTryHasOneIDTest` |
 
-`batch-and-single-id-forms` is the rule of `publishCopy`: a subject has an old and a new form, and a single send goes under the message id that a batch gives the same copy.
+`batch-and-single-id-forms` is the rule of `storedCopy`: a subject has an old and a new form, and a batch and a single send give a copy the message id of its old form.
 
 ## Instances
 
@@ -125,7 +132,7 @@ The others are caught by the entry's searches.
 | `publish_order_release_deep` | The same with 2 faults | Its whole search at `deep`. |
 | `publish_order_handover` | 2 events, 1 fault, 1 stop, one process of the earlier build | Random runs of `publish-order-handover` at `ci`, and its whole search at `deep`. |
 | `publish_order_handover_straight` | The same, straight to the end with no fault | Its witness at `ci`. |
-| `publish_order_lookup` | 2 events, 1 fault, a lookup and a wake that change | Random runs of `publish-order-lookup`. |
+| `publish_order_lookup` | 2 events, 1 fault, a lookup, a wake and an access that change | Random runs of `publish-order-lookup`. |
 | `publish_order_lookup_straight` | The same, straight to the order that a lookup breaks | Its violation. |
 | `publish_order_delivery_ci` | 3 events of 2 owners | Random runs of `publish-order-delivery`. |
 | `publish_order_role_service` | 2 events of 2 owners, 2 projects' roles | Random runs of `publish-order-role-service`. |
@@ -158,6 +165,8 @@ The paths are another owner's progress, a forward to a role retried after a lost
 
 **The listener's drain.**
 `packages/envoy/cmd/listener/publish_order_delivery_model_test.go` replays a kept copy, the role's next holder and the drain of the role's lane on the listener and a real NATS server.
+The listener's tests import no package of Dispatch, so the test takes two copies that the outbox's own test recorded (`testdata/dispatch-kept-copies.json`) and stores them as the outbox does.
+The outbox's own sends to a role are in the replay of the delivery paths.
 
 **Two builds.**
 No test here runs the earlier build, whose code is not in this package.
@@ -207,7 +216,21 @@ The assumptions on NATS come from the source of the pinned nats-server.
 - The hold, the batches and the stream's faults are in the core alone, which has one owner.
   The delivery paths and the role service have several owners and one process.
 
-- The role service has no replay, and no production start sets `Deps.RoleSender`.
+- The access of a session's person is in the core alone, and no replay changes it.
+  Only scripted runs check the order beside it, since `inOrder` of `publish-order-lookup` is a declared violation.
+  `TestARecordedRecipientGetsItsCopyOnlyWhileItsPersonMaySeeTheProject` checks the outbox.
+
+- In the delivery paths each copy has an id of its own.
+  A session's copy of a comment can go under the key of a mention of that comment, and is left out if that mention comes to the session (`decideUndecidedCopy`).
+
+- A pass has one record.
+  The outbox records several owners in one statement, and some owners before the others have ended (`settleOwners`).
+  A session's copy whose answer came too late for the record is named there later, which sends nothing (`lateCopies`).
+
+- It does not have what wakes a pass: a pass can start at any time.
+
+- The role service has no replay.
+  Dispatch uses it where `DISPATCH_ROLE_DELIVERY` is `service`, and otherwise sends to roles as the delivery paths do.
   A copy that a role's lane keeps again under a new id after an hour (`KeptAttemptMsgID`) is outside the module.
   So is a try that lands after the outbox gave up its answer.
 

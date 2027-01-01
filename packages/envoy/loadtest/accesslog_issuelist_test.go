@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"gopkg.in/yaml.v3"
 )
 
 func fixtureText(t *testing.T, name string) []string {
@@ -1451,24 +1453,83 @@ func TestTheV2TenfoldRenderRefusesASkippedStartStateAtTheHead(t *testing.T) {
 	const refusal = "ISSUE_LIST_V2_START_STATE=skip is the base side's alone"
 	for _, side := range []string{"head", "base"} {
 		t.Run(side, func(t *testing.T) {
-			cmd := exec.Command("bash", heapOnlyScript, "render", "v2-tenfold")
-			cmd.Env = append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
-				"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
-				"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
-				"ISSUE_LIST_RUN=v2-tenfold-"+side+"-1", "ISSUE_LIST_SIDE="+side, "ISSUE_LIST_V2_START_STATE=skip", "ISSUE_LIST_QUALITY_REPORT=")
+			cmd := renderIssueListJob("v2-tenfold", side, "ISSUE_LIST_V2_START_STATE=skip")
 			var stderr strings.Builder
 			cmd.Stderr = &stderr
 			err := cmd.Run()
 			refused := strings.Contains(stderr.String(), refusal)
 			if side == "base" {
-				if refused {
-					t.Fatalf("render refused the base side's skip: %s", stderr.String())
+				if err != nil {
+					t.Fatalf("render refused the base side's skip: %v: %s", err, stderr.String())
 				}
 				return
 			}
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() != 2 || !refused {
 				t.Fatalf("render answered %v saying %q, want exit 2 naming %q", err, stderr.String(), refusal)
+			}
+		})
+	}
+}
+
+func renderIssueListJob(mode, side string, env ...string) *exec.Cmd {
+	cmd := exec.Command("bash", heapOnlyScript, "render", mode)
+	cmd.Env = append(append(os.Environ(), "OMP_SESSION_ID=01a239ae-0987-756b-8d82-d93665fcc664",
+		"ISSUE_LIST_IMAGE=registry.example/legion/worker@sha256:"+strings.Repeat("0", 64), "ISSUE_LIST_BUCKET=gs://render-test/out",
+		"ISSUE_LIST_COMMIT="+strings.Repeat("1", 40), "ISSUE_LIST_BASE_COMMIT="+strings.Repeat("2", 40),
+		"ISSUE_LIST_RUN="+mode+"-1", "ISSUE_LIST_SIDE="+side), env...)
+	return cmd
+}
+
+func TestTheRenderKeepsOnlyTheLocalSSDJobsApart(t *testing.T) {
+	apart := map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+		"topologyKey":       "kubernetes.io/hostname",
+		"namespaceSelector": map[string]any{},
+		"labelSelector":     map[string]any{"matchExpressions": []any{map[string]any{"key": "batch.kubernetes.io/job-name", "operator": "Exists"}}},
+	}}}}
+	for _, c := range []struct {
+		mode, side string
+		localSSD   bool
+	}{
+		{"load", "head", true},
+		{"v2-tenfold", "head", true},
+		{"v1-tenfold", "head", true},
+		{"heap-only", "head", false},
+		{"v2-explain", "head", false},
+		{"check-stream", "", false},
+		{"lint-counts", "", false},
+		{"scale-tests", "", false},
+	} {
+		t.Run(c.mode, func(t *testing.T) {
+			var stderr strings.Builder
+			cmd := renderIssueListJob(c.mode, c.side)
+			cmd.Stderr = &stderr
+			rendered, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("render: %v: %s", err, stderr.String())
+			}
+			var job struct {
+				Spec struct {
+					Template struct {
+						Spec struct {
+							Containers []any          `yaml:"containers"`
+							Affinity   map[string]any `yaml:"affinity"`
+						} `yaml:"spec"`
+					} `yaml:"template"`
+				} `yaml:"spec"`
+			}
+			if err := yaml.Unmarshal(rendered, &job); err != nil {
+				t.Fatal(err)
+			}
+			if len(job.Spec.Template.Spec.Containers) != 1 {
+				t.Fatalf("the rendered Job has %d containers, want 1:\n%s", len(job.Spec.Template.Spec.Containers), rendered)
+			}
+			var want map[string]any
+			if c.localSSD {
+				want = apart
+			}
+			if got := job.Spec.Template.Spec.Affinity; !reflect.DeepEqual(got, want) {
+				t.Errorf("the Job of %s has the affinity %v, want %v", c.mode, got, want)
 			}
 		})
 	}

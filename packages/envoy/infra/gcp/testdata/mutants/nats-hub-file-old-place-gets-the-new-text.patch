@@ -4,7 +4,7 @@
 # must fail: TestHubFileWithAccountsStandsInAConfigMapOfItsOwn
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_file.go
-@@ -110,7 +110,7 @@
+@@ -118,7 +118,7 @@
  
  func sharedConfigMapOptions(s clusteredHubSettings, opts pulumi.ResourceOptions) pulumi.ResourceOptions {
  	opts.RetainOnDelete = true
@@ -15,11 +15,11 @@
  	return opts
 --- a/packages/envoy/infra/gcp/clusteredhub_kube.go
 +++ b/packages/envoy/infra/gcp/clusteredhub_kube.go
-@@ -331,6 +331,7 @@
+@@ -457,6 +457,7 @@
  	if s.fileConfigMap == "" {
  		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
  	} else {
 +		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf)}}
  		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
- 		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()
+ 		podTemplate["patch"], container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
  	}

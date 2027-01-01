@@ -17,6 +17,26 @@ module publish_order_lookup_test {
     .then(changeLookup(Set(1, 2)))
     .expect(process.get("p1").recipients == Set(topic(1), topic(2), session(2)) and recorded == Set(topic(1), topic(2)))
 
+  // The session's person loses the access to the project after the commits. The pass leaves the recorded copy out and marks
+  // the events without it, and the access that comes back sends nothing again.
+  run aSessionWithoutAccessGetsNoCopyTest = init.then(commit).then(commit).then(changeAccess).then(read("p1"))
+    .then(changeAccess)
+    .expect(process.get("p1").recipients == Set(topic(1), topic(2)) and recorded.contains(session(2)))
+    .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC))
+    .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC)).then(record("p1"))
+    .expect(published and log == [topic(1), topic(2)] and rows.unseen == Set(1, 2) and strictOrder and nothingLost)
+
+  // The first event waits for its wake while the access is away. Once it is back, the session gets both events in order.
+  run accessThatComesBackKeepsTheOrderTest = init.then(changeLookup(Set(1, 2))).then(commitUnrecorded)
+    .then(changeWakes(Set(1))).then(changeAccess).then(read("p1"))
+    .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC)).then(noAnswer("p1", WAKE)).then(record("p1"))
+    .expect(rows.marked == Set() and rows.got == Set(topic(1)))
+    .then(changeAccess).then(commitUnrecorded).then(comeDue).then(read("p1"))
+    .expect(process.get("p1").out.get(TOPIC).events == Set(2) and process.get("p1").out.get(SESSION).events == Set(1))
+    .then(arrive("p1", SESSION)).then(replicate).then(hear("p1", SESSION))
+    .then(arrive("p1", TOPIC)).then(arrive("p1", SESSION)).then(replicate)
+    .expect(log == [topic(1), session(1), topic(2), session(2)] and strictOrder)
+
   // The event reached its topic, and its wake got no answer. It is not marked before the wake is stored too.
   run anEventSettlesWithItsWakeTest = init.then(commit).then(changeWakes(Set(1))).then(read("p1"))
     .then(arrive("p1", TOPIC)).then(replicate).then(hear("p1", TOPIC)).then(noAnswer("p1", WAKE)).then(record("p1"))

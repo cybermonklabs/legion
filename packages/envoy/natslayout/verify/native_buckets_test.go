@@ -67,22 +67,22 @@ func TestEveryNativeBucketHasAStoreRow(t *testing.T) {
 	require.NoError(t, err)
 	t.Run("head", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, ""), l)
-		require.Contains(t, read, "KV_envoy_session_marks")
+		require.Contains(t, read, "KV_envoy_transfers")
 		require.NotContains(t, read, "KV_bucket_lost")
-		require.Equal(t, []string{"KV_envoy_session_positions"}, missing)
+		require.Empty(t, missing)
 	})
 	t.Run("a-new-bucket", func(t *testing.T) {
 		_, missing := bucketsWithNoRow(nativePackage(t, `const NewBucket = "envoy_new"`), l)
-		require.ElementsMatch(t, []string{"KV_envoy_session_positions", "KV_envoy_new"}, missing)
+		require.Equal(t, []string{"KV_envoy_new"}, missing)
 	})
 	t.Run("a-bucket-loss-reason", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, `const AnotherBucketLost = "another_bucket_lost"`), l)
 		require.NotContains(t, read, "KV_another_bucket_lost")
-		require.Equal(t, []string{"KV_envoy_session_positions"}, missing)
+		require.Empty(t, missing)
 	})
 	t.Run("a-word-that-names-a-bucket", func(t *testing.T) {
 		read, missing := bucketsWithNoRow(nativePackage(t, `const GapBucketGone = "bucket_gone"`), l)
 		require.NotContains(t, read, "KV_bucket_gone")
-		require.Equal(t, []string{"KV_envoy_session_positions"}, missing)
+		require.Empty(t, missing)
 	})
 }

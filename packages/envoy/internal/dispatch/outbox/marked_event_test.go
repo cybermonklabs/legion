@@ -1058,7 +1058,7 @@ func TestTheRecordsOfTwoHoldersWithOppositeResultsAreBothWritten(t *testing.T) {
 	record := func(ended, open int64, holder uuid.UUID) <-chan error {
 		done := make(chan error, 1)
 		go func() {
-			_, err := recordBatch(ctx, deps, []outcome{
+			_, _, err := recordBatch(ctx, deps, []outcome{
 				{id: ended, state: published, reached: []string{fmt.Sprintf("notifications.agent.of-%d", ended)}, unmarked: true},
 				{id: open, state: released, reached: []string{fmt.Sprintf("notifications.agent.beside-%d", ended)}, unmarked: true},
 			}, holder, graphWrite{})

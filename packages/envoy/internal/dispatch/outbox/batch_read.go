@@ -18,28 +18,29 @@ import (
 )
 
 type pendingEvent struct {
-	event         model.Event
-	owner         string
-	due           bool
-	nextAttempt   *time.Time
-	attempts      int
-	destinations  []string
-	marked        bool
-	recipients    []eventRecipient
-	refused       map[string]string
-	slug          string
-	routing       routing
-	candidates    []int64
-	windowSize    int
-	ownerSeq      int
-	failure       error
-	failureLog    string
-	undecoded     error
-	record        *recordIssue
-	mayBeSent     bool
-	asksUnfollow  bool
-	reachesNobody bool
-	anyPrivate    bool
+	event          model.Event
+	owner          string
+	due            bool
+	nextAttempt    *time.Time
+	attempts       int
+	destinations   []string
+	marked         bool
+	recipients     []eventRecipient
+	refused        map[string]string
+	slug           string
+	routing        routing
+	candidates     []int64
+	windowSize     int
+	ownerSeq       int
+	failure        error
+	failureLog     string
+	undecoded      error
+	record         *recordIssue
+	mayBeSent      bool
+	asksUnfollow   bool
+	reachesNobody  bool
+	anyPrivate     bool
+	somebodyMisses bool
 }
 
 func (e *pendingEvent) project() string {
@@ -76,7 +77,7 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey stri
 	       ` + recipients.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
 	       r.window_size, ri.key, ri.project_key, ` + eventRecipientsSQL + `,
-	       ` + access.AnyPrivateProjectSQL + `
+	       ` + access.AnyPrivateProjectSQL + `, ` + access.SomebodyMissesSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)") + `
 	from ` + from + ` r
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -261,6 +262,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.marked,
 		&recorded,
 		&item.anyPrivate,
+		&item.somebodyMisses,
 	); err != nil {
 		item.failure = fmt.Errorf("read event: %w", err)
 		item.failureLog = "dispatch outbox: read event"

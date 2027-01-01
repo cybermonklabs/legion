@@ -12,9 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 func (r *seedRun) writeDocuments(ctx context.Context) error {
@@ -100,7 +102,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	rows := make([][]any, 0, document.Versions)
 	var starts map[string]int
 	drawn, err := r.drawDocument(index, func(number int, markdown string, schemaVersion int) error {
-		if r.form.HasTaskRunStarts() {
+		if versionstest.HasTaskRunStarts(r.form) {
 			ids, err := versions.StoredPlanTaskIDs(markdown)
 			if err != nil {
 				return fmt.Errorf("version %d task run starts: %w", number, err)
@@ -110,7 +112,8 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 				return fmt.Errorf("version %d task run starts: %w", number, err)
 			}
 		}
-		row, err := r.form.CopyRow(
+		row, err := versionstest.CopyRow(
+			r.form,
 			uuidFor("artifact_version", index*versionsPerManyVersionDocument+number),
 			document.ID, number, markdown, "[]", number%7 == 0,
 			versionAt(number), schemaVersion, starts,
@@ -135,7 +138,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		drawn.title, document.Primary, seedActor, created); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
-	if err := r.form.CopyVersions(ctx, tx, rows); err != nil {
+	if err := versionstest.CopyVersions(ctx, tx, r.form, rows); err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
 
@@ -146,7 +149,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		if rendered.number == document.Versions {
 			citations = located
 		}
-		_, won, blockWrite, err := refs.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
+		_, won, blockWrite, err := refsindex.IndexBlocks(ctx, tx, r.form, document.ID, rendered.number, versionAt(rendered.number),
 			rendered.markdown, rendered.blocks, citations, nil, seedOrigins, refs.TypedFacts{})
 		if err != nil {
 			return fmt.Errorf("index blocks: %w", err)

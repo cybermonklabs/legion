@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -989,7 +990,7 @@ func (r *deliveryModelReplay) checkRows() error {
 			case deliveryWake:
 				subject = contracts.DispatchIssueSubject("TT", "T-2", report.TaskDependencyChangedEvent)
 			case deliveryRole, deliveryKept:
-				subject = "notifications.role." + r.role
+				subject = subjectnames.RoleTopic(r.role)
 			}
 			if slices.Contains(r.last.Refused, copy) {
 				if _, ok := row.refused[subject]; !ok || slices.Contains(row.destinations, subject) {

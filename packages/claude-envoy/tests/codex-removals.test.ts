@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { SHUTDOWN_SETTLE_MS } from "@legion/envoy-client/envoy-settings"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
@@ -19,7 +20,7 @@ const TEAM = "notifications.team.deploys"
 const OTHER_TEAM = "notifications.team.reviews"
 const ALICE = { kind: "user", id: "alice" }
 
-const removal: RelayedFrame = {
+const removal = (): RelayedFrame => ({
   subject: legacyAgentSubject(THREAD),
   payload: JSON.stringify({
     event_id: EVENT,
@@ -33,11 +34,12 @@ const removal: RelayedFrame = {
     payload: JSON.stringify({
       issue_key: "CORE-2",
       type: "subscription.removed",
+      created_at: new Date().toISOString(),
       actor: ALICE,
       payload: { session_id: THREAD, by: ALICE, topics: [TOPIC] },
     }),
   }),
-}
+})
 
 const forms = (topics: readonly string[] = []): readonly string[] =>
   FORMS.filter((topic) => topics.includes(topic))
@@ -55,7 +57,7 @@ test.each(["as a message", "in Dispatch's list at the start"] as const)(
     await run.start(journal)
     if (how === "as a message") {
       expect(forms(run.registrations.at(-1)?.topics)).toEqual(FORMS)
-      run.send(removal)
+      run.send(removal())
     }
     await run.until("the report", () => run.unsubscribeReports.length > 0)
     expect(run.releases).toContain(RELEASE)
@@ -75,7 +77,7 @@ async function cutOff() {
   const journal = run.rollout({ made: 1 })
   run.refuseReleases(true)
   await run.start(journal)
-  run.send(removal)
+  run.send(removal())
   await run.until("the unsubscribe at the listener", () => run.releases.includes(RELEASE))
   return { run, journal }
 }
@@ -152,6 +154,7 @@ function followSaveHeldUntilTheStop(directory: string, topic: string) {
     preload,
     `import { writeFileSync } from "node:fs"
 import { open } from "node:fs/promises"
+import { setTimeout as delay } from "node:timers/promises"
 const stopping = Promise.withResolvers()
 const { fetch } = globalThis
 globalThis.fetch = Object.assign((input, init) => {
@@ -170,6 +173,7 @@ handles.write = async function (bytes, ...rest) {
   if (isHeld) {
     writeFileSync(${JSON.stringify(reached)}, "")
     await stopping.promise
+    await delay(${2 * SHUTDOWN_SETTLE_MS})
   }
   return await write.call(this, bytes, ...rest)
 }
@@ -178,7 +182,7 @@ handles.write = async function (bytes, ...rest) {
   return { preload, isReached: () => existsSync(reached) }
 }
 
-test("a follow that waits behind a running save as the server stops holds at the next start", async () => {
+test("a follow that waits behind a slow save as the server stops holds at the next start", async () => {
   useRowGuard(ROW_MS)
   const run = openConversation(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -205,7 +209,7 @@ test("a list of follows that waited behind the save of an unsubscribe does not b
   const saves = followSavesHeldFromTheClaimOn(run.root)
   run.refuseReleases(true)
   await run.start(journal, { preload: saves.preload })
-  run.send(removal)
+  run.send(removal())
   await run.until("the save of the claim", () => saves.isReached(1))
   run.callTool("envoy_subscribe", { topics: [TEAM] }).catch(() => undefined)
   await run.until(

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-type storedCopy struct {
+type streamCopy struct {
 	eventID   string
 	dedupeKey string
 	seq       int
@@ -34,7 +34,7 @@ type storedCopy struct {
 
 func requireCopies(t *testing.T, conn *natsgo.Conn, want map[string][]model.Event, forwarded ...string) {
 	t.Helper()
-	stored := map[string][]storedCopy{}
+	stored := map[string][]streamCopy{}
 	for _, message := range streamMessages(t, conn) {
 		var item contracts.Envelope
 		if err := json.Unmarshal(message.Data, &item); err != nil {
@@ -44,17 +44,17 @@ func requireCopies(t *testing.T, conn *natsgo.Conn, want map[string][]model.Even
 		if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
 			t.Fatalf("decode the event on %s: %v", message.Subject, err)
 		}
-		stored[message.Subject] = append(stored[message.Subject], storedCopy{item.EventID, item.DedupeKey, event.Seq})
+		stored[message.Subject] = append(stored[message.Subject], streamCopy{item.EventID, item.DedupeKey, event.Seq})
 	}
 	for subject, written := range want {
-		copies := make([]storedCopy, len(written))
+		copies := make([]streamCopy, len(written))
 		for index, event := range written {
 			id := fmt.Sprintf("dispatch-%d", event.ID)
 			key := id
 			if slices.Contains(forwarded, subject) {
 				key = contracts.RoleForwardDedupePrefix + key
 			}
-			copies[index] = storedCopy{id, key, event.Seq}
+			copies[index] = streamCopy{id, key, event.Seq}
 		}
 		if !slices.Equal(stored[subject], copies) {
 			t.Fatalf("%s holds %v, want %v", subject, stored[subject], copies)

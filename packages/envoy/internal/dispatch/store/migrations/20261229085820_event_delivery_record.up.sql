@@ -36,13 +36,15 @@ begin
     if refused is not null then
         result.refused_destinations := coalesce(previous.refused_destinations, '{}'::jsonb) || refused;
     end if;
+    if mine then
+        result.attempt_count := coalesce(attempts, previous.attempt_count);
+    end if;
     if marked then
         result.published_at := now();
         result.publish_error := null;
         result.next_attempt_at := null;
     elsif mine then
         if outcome = 'backed_off' then
-            result.attempt_count := attempts;
             result.publish_error := failure;
             result.next_attempt_at := now() + make_interval(secs => delay_seconds);
         elsif outcome = 'blocked' then
@@ -82,5 +84,26 @@ begin
     return query select true, marked,
         exists (select from jsonb_each_text(refused) f where f.value = direct_refusal)
         and not exists (select from jsonb_each_text(previous.refused_destinations) f where f.value = direct_refusal);
+end
+$$;
+
+-- It locks as event_delivery_record does, so its caller too takes the events in the order of their ids.
+create function event_delivery_lock(event_id bigint) returns setof public.event_delivery_state language plpgsql as $$
+declare
+    source public.events%rowtype;
+begin
+    if (select legacy_writes from public.event_delivery_rollout where one)
+       or not exists (select from public.event_delivery_state where id = event_id) then
+        select * into source from public.events where id = event_id for no key update;
+        if source.id is null then
+            return;
+        end if;
+        insert into public.event_delivery_state
+            (id, published_at, attempt_count, next_attempt_at, published_destinations, publish_error, refused_destinations, owed_keys, owed_seq)
+        values (source.id, source.published_at, source.attempt_count, source.next_attempt_at, source.published_destinations,
+                source.publish_error, source.refused_destinations, source.owed_keys, source.owed_seq)
+        on conflict (id) do nothing;
+    end if;
+    return query select * from public.event_delivery_state where id = event_id for no key update;
 end
 $$;

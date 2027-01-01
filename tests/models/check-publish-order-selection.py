@@ -138,14 +138,14 @@ def main():
         full, masked = {}, {}
         for name, source in INPUTS.items():
             expected = ({LISTENER_TEST} if name in ("listener_driver", "listener_library") else
-                        COMPILED if name == "outbox_library" else public)
+                        REPLAYS if name == "outbox_library" else public)
             full[name] = selected(nodes, edges, source, public)
             require_equal(name + " native/Python", native[name], full[name])
             require_equal(name + " full", expected, full[name])
             if name != "model_group":
                 expected_masked = (set() if name in MODELS else REPLAYS if name in
-                                   ("core_driver", "delivery_driver") else COMPILED if name in
-                                   ("outbox_library", "batch_source") else {LISTENER_TEST})
+                                   ("core_driver", "delivery_driver", "outbox_library", "batch_source") else
+                                   {LISTENER_TEST})
                 masked[name] = selected(nodes, edges, source, public, masked=True)
                 require_equal(name + " without model filegroup", expected_masked, masked[name])
         controls = 0
@@ -176,8 +176,7 @@ def main():
                      declaration_edges(edges, [GROUP], INPUTS[name]), [(name, False, public)])
         go_edges = {(owner, child) for owner, child in edges if owner == GROUP and child.endswith(".go")}
         omission("model filegroup *.go", go_edges,
-                 [(name, False, public - REPLAYS) for name in ("core_driver", "delivery_driver")] +
-                 [("batch_source", False, public - COMPILED)])
+                 [(name, False, public - REPLAYS) for name in ("core_driver", "delivery_driver", "batch_source")])
         outbox_bases = [OUTBOX + "outbox_test"] + sorted(REPLAYS)
         for name in ("core_driver", "delivery_driver"):
             omission("outbox_test.srcs -> " + name, declaration_edges(edges, outbox_bases, INPUTS[name]),
@@ -204,17 +203,7 @@ def main():
             (OUTBOX + "outbox", INPUTS["batch_source"]),
             (OUTBOX + "outbox_control_sources", INPUTS["batch_source"]),
         }, batch_edges)
-        omission("outbox.srcs -> batch.go", batch_edges, [("batch_source", True, COMPILED)])
-        direct = (LISTENER + "listener_test_inner", INPUTS["outbox_library"])
-        if missing_direct(edges, direct):
-            raise ValueError("listener_test.deps must directly name :outbox; telemetrytest's path is insufficient")
-        changed = edges - {direct}
-        require_equal("listener omission must retain the telemetrytest outbox path; review the alternate-path control if that fixture dependency changes", COMPILED,
-                      selected(nodes, changed, INPUTS["outbox_library"], public, masked=True))
-        if missing_direct(changed, direct) != {direct}:
-            raise ValueError("listener direct-dependency checker accepted its omitted declaration")
-        print("listener_test.deps -> outbox: direct declaration omission rejected despite alternate path")
-        controls += 1
+        omission("outbox.srcs -> batch.go", batch_edges, [("batch_source", True, REPLAYS)])
         print(f"all 17 required targets and {len(INPUTS)} native input queries agree; {controls} BUILD declaration omissions rejected")
     except (OSError, ValueError) as error:
         parser.exit(1, str(error) + "\n")

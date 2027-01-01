@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -30,7 +32,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		Payload: model.IssueEventPayload{},
 	})
 	historyBox := holding(t, Deps{Store: database})
-	if held, err := recordBatch(t.Context(), historyBox.deps, []outcome{{id: history.ID, state: published}}, historyBox.instance, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(t.Context(), historyBox.deps, []outcome{{id: history.ID, state: published}}, historyBox.instance, graphWrite{}); err != nil || !held {
 		t.Fatalf("complete the idle counter's nonempty setup: held=%t %v", held, err)
 	}
 	lapseHold(t, database, historyBox.instance)

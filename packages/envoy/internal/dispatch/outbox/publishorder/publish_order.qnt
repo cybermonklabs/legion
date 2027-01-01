@@ -49,6 +49,7 @@ module publish_order {
     busy: bool,               // it is in a pass; the fields below are the pass's
     due: Set[int],
     recipients: Set[Copy],
+    sees: bool,               // it found that the session's person may see the project
     alone: Set[Copy],         // the copies that go one at a time
     todo: str -> Set[int],
     out: str -> Flight,
@@ -67,6 +68,8 @@ module publish_order {
     unrecorded: Set[int],     // events whose commit recorded no recipients
     lookup: Set[int],         // the events that a lookup sends to the second destination now
     wakes: Set[int],          // the events that an issue waits for now
+    sees: bool,               // the session's person may see the owner's project now
+    unseen: Set[int],         // the events that were marked by a pass that found that this person may not
     selected: Set[Copy],      // the copies of the marked events that the pass that marked each one sent
   }
 
@@ -83,7 +86,7 @@ module publish_order {
     { to: d, batch: false, old: true, retry: 0, events: Set(), arrived: Set(), skipped: Set(), open: true }
 
   pure val IDLE: Process = {
-    take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), recipients: Set(), alone: Set(),
+    take: 0, waits: false, through: -1, sent: Set(), busy: false, due: Set(), recipients: Set(), sees: true, alone: Set(),
     todo: DESTS.mapBy(_ => Set()), out: DESTS.mapBy(d => none(d)),
     handed: Set(), has: Set(), batched: Set(), fenced: false,
   }
@@ -96,9 +99,13 @@ module publish_order {
   pure def idsOf(events: Set[int], f: Flight): Set[Id] = events.map(e => idOf(f, e))
   pure def idSet(l: List[Id]): Set[Id] = l.indices().map(i => l[i])
 
+  /// The earlier build does not ask whether the session's person may see the project.
+  def finds(p: str): bool = rows.sees or EARLIER.contains(p)
+
   def goesTo(p: str, e: int, d: str): bool =
     if (d == TOPIC) true
     else if (d == WAKE) rows.wakes.contains(e)
+    else if (not(finds(p))) false
     else if (RECORDS and not(EARLIER.contains(p)) and not(rows.unrecorded.contains(e))) SECOND.contains(e)
     else rows.lookup.contains(e)
 
@@ -196,6 +203,11 @@ module publish_order {
     same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
   }
 
+  action changeAccess = all {
+    rows' = { ...rows, sees: not(rows.sees) },
+    same_process, same_stream, faults' = faults, stops' = stops, hold' = hold,
+  }
+
   action rollBack = all {
     rows.next <= EVENTS, faults > 0,
     rows' = { ...rows, next: rows.next + 1 },
@@ -262,7 +274,7 @@ module publish_order {
       mayRead(p), not(q.busy), due != Set(),
       process' = process.set(p, {
         ...q,
-        busy: true, due: due, recipients: recipientsOf(p, due),
+        busy: true, due: due, recipients: recipientsOf(p, due), sees: finds(p),
         alone: DESTS.map(d => copies(alone, d)).flatten(),
         todo: DESTS.mapBy(d => due.filter(e => owes(e, d) and not(heldBack(e, d)))),
         has: rows.got.filter(c => due.contains(c.event)),
@@ -367,6 +379,7 @@ module publish_order {
         ...rows,
         marked: rows.marked.union(marks), got: rows.got.union(counts),
         selected: rows.selected.union(recipientsIn(p, marks)),
+        unseen: if (q.sees) rows.unseen else rows.unseen.union(marks),
         later: (if (mine(p)) rows.later.union(q.due) else rows.later).exclude(marks),
       },
       process' = process.set(p, if (mine(p)) q.passOver(q.sent.union(q.handed).exclude(marks)) else IDLE),
@@ -423,6 +436,7 @@ module publish_order {
         ...rows,
         marked: rows.marked.union(marks), got: rows.got.union(counts),
         selected: rows.selected.union(recipientsIn(p, marks)),
+        unseen: if (q.sees) rows.unseen else rows.unseen.union(marks),
         later: rows.later.union(putOff).exclude(marks),
       },
       hold' = if (mine(p)) { ...hold, live: false } else hold,
@@ -515,7 +529,7 @@ module publish_order {
   action init = all {
     rows' = {
       next: 1, committed: Set(), marked: Set(), got: Set(), later: Set(),
-      unrecorded: Set(), lookup: LOOKUP, wakes: Set(), selected: Set(),
+      unrecorded: Set(), lookup: LOOKUP, wakes: Set(), sees: true, unseen: Set(), selected: Set(),
     },
     hold' = { take: 1, live: true },
     process' = PROCESSES.mapBy(p => if (p == "p1") { ...IDLE, take: 1, through: 0 } else IDLE),
@@ -571,9 +585,10 @@ module publish_order {
   val strictOrder = outOfPlace == Set()
 
   /// Nothing sends a marked event again, so by then the stream holds each copy that the commit
-  /// recorded and each one that the pass that marked it chose.
+  /// recorded and each one that the pass that marked it chose. A recorded copy for the session is
+  /// not owed if that pass found that the session's person may not see the project.
   val nothingLost =
-    recorded.union(rows.selected).filter(c => rows.marked.contains(c.event)).subseteq(stored)
+    recorded.exclude(copies(rows.unseen, SESSION)).union(rows.selected).filter(c => rows.marked.contains(c.event)).subseteq(stored)
 
   /// Every event is committed or rolled back, and each committed one is marked.
   val published = rows.next > EVENTS and rows.committed == rows.marked
@@ -869,7 +884,7 @@ module publish_order_stop_replay {
 }
 
 /// Recipients that no commit recorded, so that each pass looks them up again, beside a wake for the first event's waiting
-/// issue. Both can change between two passes.
+/// issue and the access of the session's person to the project. All three can change between two passes.
 module publish_order_lookup {
   import publish_order(EVENTS = 2, FAULTS = 1, STOPS = 0, SECOND = Set(2), MIN_BATCH = 3, EARLIER = Set(), LOOKUP = Set(2), DESTS = Set("topic", "session", "wake")) as M
   action init = M::init
@@ -878,6 +893,7 @@ module publish_order_lookup {
     all { M::rows.next > 2, M::changeLookup(Set(1, 2)) },
     all { M::rows.committed != Set(), M::changeWakes(Set(1)) },
     all { M::rows.wakes != Set(), M::changeWakes(Set()) },
+    all { M::rows.committed != Set(), M::changeAccess },
     M::step,
   }
   val onlyCommitted = M::onlyCommitted

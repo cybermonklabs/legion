@@ -7,13 +7,14 @@
 // This release mirrors changes to legacy event columns; a later gated state-only phase records
 // settlement without changing a committed event row. See the store README for the release gates.
 //
-// The record of the destinations that an event reached (published_destinations, recordBatch) is
+// The record of the destinations that an event reached (published_destinations) is written by
+// recordBatch, and by nameSessions for a session's copy whose answer came too late for it. It is
 // read outside this package too: the store's recipients' catch-up pass (store.CatchUpRecipients)
 // writes from it the rows of what an older build published. GET /api/v1/agents/{session_id}/answers
 // (sessionanswers.List) lists what a person wrote to a session from two sources. One is the
-// session's event_recipients rows: recordBatch records one for an event with no mark once a copy
-// reached the session, and a broker that records recipients (events.Broker.RecordRecipients) writes
-// them at the commit. The other is the session's mentions and messages: their intents while
+// session's event_recipients rows: recordBatch, or lateCopies once the event is published, records
+// one for an event with no mark once a copy reached the session, and a broker that records
+// recipients (events.Broker.RecordRecipients) writes them at the commit. The other is the session's mentions and messages: their intents while
 // pending, and their attempts once Envoy took them. A reader with commandOutcomes also gets each
 // command that the session accepted and that failed with a recorded outcome or the exact stopped
 // receipt; any other reader gets such a command only where another source lists it. The Claude Code
@@ -44,4 +45,25 @@
 // unpublished in event_delivery. A record locks the same rows first and in the same order, then their
 // delivery state, and reads the marks in a later statement: a statement that waits for a row lock
 // still reads every other table as it stood when the statement began.
+//
+// The expiry pass starts the keeps of one role side by side, so the record of what a batch handed
+// to a holder never moves back to a copy before the one it names (keptHandovers).
+//
+// An event counts as sent once its copy is on the kept lane. So a later event of the same issue,
+// forwarded straight to the role's holder, can pass a copy that the batch left there: where the
+// role's own reads failed or used up their time, until the listener's sweep hands the copy over;
+// where a session claimed the role only after the batch had looked for a holder, until the drain
+// that the claim starts has reached the copy. A publisher that takes over between the two events
+// holds the later one back no more than the one before it.
+//
+// The outbox reads the kept-lane copy that each expiry notice (bus.KeptExpiredSubjectPrefix) names.
+// nats-server's removal by age passes over a message that it cannot read. That message stays the
+// stream's first, and every later one that leaves by age counts as removed from inside the stream.
+// So before the outbox refuses a notice or fails on its copy, it asks for the first message that the
+// server can read (noticedCopy). Where that one lies past the copy, the outbox takes the notice: the
+// copy left, or it is part of a damaged start of the stream, which never leaves by age and would
+// hold back every notice for good. Any other unreadable copy fails the pass: its notice, and every
+// later one behind it, waits for a next pass that can read the copy or finds the first readable
+// message past it. Where another server holds the copy whole, that is the first pass after that
+// server leads the stream.
 package outbox

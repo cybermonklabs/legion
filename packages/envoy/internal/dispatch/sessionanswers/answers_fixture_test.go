@@ -152,8 +152,10 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-3", 3, "The other sessions' work", new("role:reviewer"), nil)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
 	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
+	f.writeEarlierNoise()
 	f.items = f.writeItems()
 	f.writeNoise()
+	f.placeOtherSessions()
 	f.send()
 	pass, err := f.database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
 	switch {
@@ -244,6 +246,12 @@ func (f *answersFixture) writeItems() answersItems {
 	return items
 }
 
+func (f *answersFixture) placeOtherSessions() {
+	for _, table := range []string{"session_projects", "session_reached_projects"} {
+		f.exec(`insert into ` + table + ` (session_id, project_key) select 'session-elsewhere-' || n, 'AN' from generate_series(1, 5000) n`)
+	}
+}
+
 func (f *answersFixture) writeNoise() {
 	followed := f.ask(issueOwner("AN-1"), asker, "Should the queue retry?", f.now.Add(-61*time.Hour))
 	f.follow(followed, answersReader)
@@ -277,12 +285,11 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
 	}
-
-	f.writeEarlierNoise()
 }
 
 const (
 	earlierNoiseEvents   = 20_000
+	earlierNoiseBatch    = 4_000
 	earlierNoiseSessions = 2_000
 	earlierNoiseReceipts = 4_000
 )
@@ -293,24 +300,26 @@ const (
 func (f *answersFixture) writeEarlierNoise() {
 	owner := issueOwner("AN-5")
 	f.seqs[owner.key] = earlierNoiseEvents
-	f.exec(`
-		with noise as (
-			select n, (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5] as type,
-			       'session-earlier-' || lpad((n % $9::int)::text, 4, '0') as session,
-			       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
-			from generate_series(1, $1::int) n
-		), written as (
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-			select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
-			       array[$5 || type, $6 || session]
-			from noise
-			returning id, seq, created_at
-		)
-		insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-		select written.id, $7, noise.session, $8, 1, true, false, written.created_at
-		from written join noise on noise.n = written.seq
-	`, earlierNoiseEvents, f.now, owner.key, f.encode(bob), owner.topicStem, contracts.AgentTopicPrefix,
-		model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions)
+	for first := 1; first <= earlierNoiseEvents; first += earlierNoiseBatch {
+		f.exec(`
+			with noise as (
+				select n, (array['ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved'])[1 + n % 5] as type,
+				       'session-earlier-' || lpad((n % $9::int)::text, 4, '0') as session,
+				       $2::timestamptz - interval '8 days' - make_interval(mins => n * 3) as at
+				from generate_series($1::int, $10::int) n
+			), written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
+				select $3, n, type, $4::jsonb, jsonb_build_object('id', gen_random_uuid()::text), true, at, at,
+				       array[$5 || type, $6 || session]
+				from noise
+				returning id, seq, created_at
+			)
+			insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
+			select written.id, $7, noise.session, $8, 1, true, false, written.created_at
+			from written join noise on noise.n = written.seq
+		`, first, f.now, owner.key, f.encode(bob), owner.topicStem, contracts.AgentTopicPrefix,
+			model.RecipientKindSession, model.RecipientReasonPublished, earlierNoiseSessions, first+earlierNoiseBatch-1)
+	}
 	f.exec(`
 		insert into events (seq, type, actor, payload, notify, created_at, published_at)
 		select 0, 'comment.delivery', $1::jsonb,
@@ -449,7 +458,7 @@ func (f *answersFixture) answer(ask *fixtureAsk, person model.Actor, text string
 	previous := ask.Answer
 	ask.State = "answered"
 	ask.Answer = &model.AskAnswer{User: person.ID, Selected: []string{}, Text: &text, At: at}
-	f.exec(`update asks set state = 'answered', answer = $2 where id = $1`, ask.ID, f.encode(ask.Answer))
+	f.exec(`select by_hand.settle($1, 'answered', $2)`, ask.ID, f.encode(ask.Answer))
 	f.event(ask.owner, "ask.answered", person, model.AskAnsweredEventPayload{
 		AskEventPayload: model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""),
 		PreviousAnswer:  previous,
@@ -461,7 +470,7 @@ func (f *answersFixture) decline(ask *fixtureAsk, person model.Actor, note strin
 	ask.Resolution = &model.AskResolution{
 		Kind: model.AskResolutionDeclined, Reason: note, DispatchWords: model.DeclineDispatchWords, Actor: person, At: at,
 	}
-	f.exec(`update asks set state = 'resolved', resolution = $2 where id = $1`, ask.ID, f.encode(ask.Resolution))
+	f.exec(`select by_hand.settle($1, 'resolved', null, $2)`, ask.ID, f.encode(ask.Resolution))
 	f.event(ask.owner, "ask.resolved", person, model.NewAskEventPayload(ask.Ask, model.ReferenceChanges{}, ""), at, topics...)
 }
 

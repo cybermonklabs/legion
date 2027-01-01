@@ -29,7 +29,11 @@ type ExpiryKey struct {
 }
 
 // ExpirySettled is a consumer's floor with the stream's first sequence at the floor's read. The
-// messages below FirstSequence were gone already, so the floor says nothing of them.
+// messages below FirstSequence were gone already, so the floor says nothing of them. Before a
+// consumer's delete, the listener saves its floor; the saved floor covers no mail before the first
+// message that the position proves (ExpiryProof.From), or before the consumer's start where the
+// position proves nothing, so a consumer that was made again settles no mail from before it (the
+// listener's sessionRelays.judgeStop).
 type ExpirySettled struct {
 	StreamID      string `json:"stream_id"`
 	FirstSequence uint64 `json:"first_sequence"`
@@ -53,8 +57,8 @@ type ExpiryAccessRule struct {
 // ExpiryAccessFacts is what the frame rules read of a message itself. It holds no decision, since a
 // session's access can change between the walk and its return, and no content of the message. Asks is
 // nil where the build that wrote the facts recorded none, so a reader of them cannot know what the
-// message asks. With PrivateRecord the first of Projects is the project of the message's private name, which
-// alone decides who may see it, so the list must keep its order.
+// message asks. With PrivateRecord the first of Projects is the project of the message's private name, so
+// the list must keep its order.
 type ExpiryAccessFacts struct {
 	Projects         []string           `json:"projects,omitempty"`
 	Unread           string             `json:"unread,omitempty"`
@@ -95,16 +99,48 @@ func (a *ExpiryAsks) equal(other *ExpiryAsks) bool {
 		slices.Equal(a.Undelivered, other.Undelivered)
 }
 
+// ExpiryCandidate is a message whose loss the session is told of. Shown is the delivery at which a relay was about to
+// show the session a message that can have been handed out before. Such a message stands for itself alone. Behind are
+// later messages of the same access facts that are owed too, in the stream's order. Noted says that the record names
+// each such message that the expiry walk has passed since. Where it is not set, more can wait behind the last.
 type ExpiryCandidate struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
 	StoredAt    int64             `json:"stored_at,omitempty"`
 	DueAt       int64             `json:"due_at,omitempty"`
 	AccessFacts ExpiryAccessFacts `json:"access_facts"`
+	Shown       *ExpiryDelivery   `json:"shown,omitempty"`
+	Noted       bool              `json:"noted,omitempty"`
+	Behind      []ExpiryBehind    `json:"behind,omitempty"`
+}
+
+// ExpiryBehind is a message that is owed behind another one of its access facts.
+type ExpiryBehind struct {
+	Sequence uint64 `json:"sequence"`
+	StoredAt int64  `json:"stored_at,omitempty"`
 }
 
 func (c ExpiryCandidate) Key() ExpiryKey {
 	return ExpiryKey{StreamID: c.StreamID, Sequence: c.Sequence}
+}
+
+// ShownAfter reports whether a relay has marked the message as shown again after delivery.
+func (c ExpiryCandidate) ShownAfter(delivery ExpiryDelivery) bool {
+	return c.Shown != nil && c.Shown.after(delivery)
+}
+
+// ExpiryDelivery is one delivery of a message by a session's consumer. Created is when the consumer was made, since one
+// that is made again counts its deliveries from 1 again.
+type ExpiryDelivery struct {
+	Created time.Time `json:"created"`
+	Number  uint64    `json:"number"`
+}
+
+func (d ExpiryDelivery) after(other ExpiryDelivery) bool {
+	if !d.Created.Equal(other.Created) {
+		return d.Created.After(other.Created)
+	}
+	return d.Number > other.Number
 }
 
 // DamagedRecordStream is the key stream of the one notice owed when a write replaces a record it
@@ -120,14 +156,26 @@ const (
 // key it has confirmed, and the last message before the front can itself be a loss, so the two never share a key.
 func FrontKeyStream(streamID string) string { return frontKeyPrefix + streamID }
 
+// StartKey is the key of the gap that a start after a loss tells where the session confirmed the stream's front, or a
+// later one, before: a client shows nothing for a key that it confirmed. made is when the start's consumer was made, and
+// the key's sequence is that time in microseconds, which a client reads exactly as a JavaScript number. The key names no
+// front, so its confirmation moves no position. A made that is not known has no key.
+func StartKey(streamID string, made time.Time) *ExpiryKey {
+	at := made.UnixMicro()
+	if at <= 0 {
+		return nil
+	}
+	return &ExpiryKey{StreamID: frontKeyPrefix + "start:" + streamID, Sequence: uint64(at)}
+}
+
 // AfterKeyStream is the key stream of a possible loss, which no message names: what followed an open set's place can
 // have left the stream before it was handed out. Under the stream's own identity it could share a key with a message
 // of a set that the session may not read.
 func AfterKeyStream(streamID string) string { return afterKeyPrefix + streamID }
 
 // ExpiryOpenSet is a set of access facts of which old mail can still wait that the record does not name. Sequence is
-// its place: the session has answered each message of the set through it, or a loss is recorded that stands for it. No
-// message after the place was stored before StoredAt.
+// its place: the session has answered each message of the set through it, or the record names that message, or a loss
+// is recorded that stands for it. No message after the place was stored before StoredAt.
 type ExpiryOpenSet struct {
 	StreamID    string            `json:"stream_id"`
 	Sequence    uint64            `json:"sequence"`
@@ -142,9 +190,15 @@ type ExpiryReport struct {
 	Notices []ExpiryKey `json:"notices,omitempty"`
 }
 
-// NamesMessage reports whether the report knows of a loss from a message itself, and not only from the front that moved.
-func (r ExpiryReport) NamesMessage() bool {
-	return slices.ContainsFunc(r.Losses, func(lost ExpiryKey) bool { return !strings.HasPrefix(lost.StreamID, afterKeyPrefix) })
+// FirstMessage is the lowest number of a lost message that the report names, and 0 where it knows of a loss only from
+// the front that moved.
+func (r ExpiryReport) FirstMessage() (first uint64) {
+	for _, lost := range r.Losses {
+		if !strings.HasPrefix(lost.StreamID, afterKeyPrefix) && (first == 0 || lost.Sequence < first) {
+			first = lost.Sequence
+		}
+	}
+	return first
 }
 
 // ExpiryReportKey is the key of a report that is written over the record at revision. One write lands there, so no
@@ -154,15 +208,16 @@ func ExpiryReportKey(revision uint64) ExpiryKey {
 }
 
 // KnownExpiry is what a session's record holds of its mail near its end. Owed and Lost hold one message for each set of
-// access facts, and Open the sets of which more can wait. Settled are saved positions, which settle the messages they
-// span. Confirmed is, for each key stream, the last confirmed notice that no message stood behind. One of the stream's
-// front counts as the session's position against the stream's first sequence, and settles nothing. Notices are those
-// still to be confirmed. ToldUnder is the consumer that the session had when it was last told of a new notice, by the
-// time at which that consumer was made. Told says that the session was told of a loss and has answered no message
-// since, and Stopped that it has stopped since its last notice and its last answer. Judged is the last sequence that
-// had left the stream when a loss was last recorded: each loss through it is on the record, so a message of it that a
-// server hands out all the same is not lost again. Confirming and Returning are only for a registration's request: the
-// notice that it confirms, and that the session is back after a stop.
+// access facts, and Open the sets of which more can wait. Owed also holds each message that has a mark (Shown), of any
+// age. Settled are saved positions, which settle the messages they span. Confirmed is, for each key stream, the last
+// confirmed notice that no message stood behind. One of the stream's front counts as the session's position against the
+// stream's first sequence, and settles nothing. Notices are those still to be confirmed. ToldUnder is the consumer that
+// the session had when it was last told of a new notice, by the time at which that consumer was made. A notice that
+// leaves out mail which the session may not read does not set it. Told says that the session was told of a loss and has
+// answered no message since, and Stopped that it has stopped since its last notice and its last answer. Judged is the
+// last sequence that had left the stream when a loss was last recorded: each loss through it is on the record, so a
+// message of it that a server hands out all the same is not lost again. Confirming and Returning are only for a
+// registration's request: the notice that it confirms, and that the session is back after a stop.
 type KnownExpiry struct {
 	StreamID        string            `json:"stream_id"`
 	RegisteredAfter uint64            `json:"registered_after,omitempty"`
@@ -185,7 +240,8 @@ type KnownExpiry struct {
 // ExpiryWalk is how far the expiry walk has read a stream: it has accounted for each sequence from KnownFrom through
 // Through. A session whose position is before KnownFrom can have lost mail that no record names. PassedAt is when the
 // last message that the walk passed was stored. EarlyDrop says that a setting of the stream could remove messages
-// before their age when the walk last read it.
+// before their age when the walk last read it. NotedFrom is the first sequence from which each walker has noted what it
+// passed behind an owed message (ExpiryCandidate.Noted). A listener that does not know the field writes none.
 type ExpiryWalk struct {
 	StreamID         string `json:"stream_id"`
 	KnownFrom        uint64 `json:"known_from"`
@@ -194,6 +250,7 @@ type ExpiryWalk struct {
 	PassedAt         int64  `json:"passed_at,omitempty"`
 	StoredAt         int64  `json:"stored_at"`
 	EarlyDrop        bool   `json:"early_drop,omitempty"`
+	NotedFrom        uint64 `json:"noted_from,omitempty"`
 }
 
 func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
@@ -207,7 +264,7 @@ func (e *KnownExpiry) replacedUnread(revision uint64) *KnownExpiry {
 	return &next
 }
 
-func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64) {
+func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedRevision uint64, unreadTopics bool) {
 	requested := k.Expiry
 	k.Expiry = held.Expiry
 	if registration && requested != nil {
@@ -223,7 +280,7 @@ func (k *KnownSession) keepExpiry(held KnownSession, registration bool, damagedR
 				next.StreamID, next.RegisteredAfter, next.Follows = requested.StreamID, 0, nil
 			}
 		}
-		if damagedRevision == 0 {
+		if !unreadTopics {
 			for _, topic := range k.Topics {
 				if known && !slices.Contains(held.Topics, topic) {
 					next.Follows = slices.DeleteFunc(next.Follows, func(f ExpiryFollow) bool { return f.Topic == topic })
@@ -266,25 +323,6 @@ type knownExpiryWrite struct {
 	Previous uint64 `json:"previous"`
 }
 
-type knownPrior struct {
-	record          KnownSession
-	unknown         map[string]json.RawMessage
-	layout          kvchunk.Layout
-	revision        uint64
-	origin          uint64
-	damagedRevision uint64
-}
-
-func headRecord(sessionID string, stored bus.LeaderEntry) KnownSession {
-	var record KnownSession
-	if stored.Kind != bus.LeaderPut || json.Unmarshal(stored.Value, &record) != nil {
-		return KnownSession{}
-	}
-	record.SessionID = sessionID
-	record.keepUnknownHolder(stored.Value)
-	return record
-}
-
 func sameKnownSource(before, after []byte) bool {
 	var read, written map[string]json.RawMessage
 	if json.Unmarshal(before, &read) != nil || json.Unmarshal(after, &written) != nil {
@@ -297,27 +335,52 @@ func sameKnownSource(before, after []byte) bool {
 	return maps.EqualFunc(read, written, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) })
 }
 
-func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownPrior, error) {
-	if stored.Kind != bus.LeaderPut {
-		return knownPrior{revision: stored.Revision, origin: stored.Revision}, nil
+func knownSourceOrigin(stored bus.LeaderEntry, unknown map[string]json.RawMessage, revision uint64) uint64 {
+	if revision != stored.Revision {
+		return 0
 	}
-	record, unknown, layout, revision, err := readKnownWhole(ctx, kv, sessionID, stored)
-	if errors.Is(err, errKnownUndecodable) {
-		return knownPrior{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
-	}
-	if err != nil {
-		return knownPrior{}, err
-	}
-	record.SessionID = sessionID
-	prior := knownPrior{record: record, unknown: unknown, layout: layout, revision: revision, origin: revision}
 	var written knownExpiryWrite
-	if revision == stored.Revision && json.Unmarshal(prior.unknown[knownExpiryWriteKey], &written) == nil &&
+	if json.Unmarshal(unknown[knownExpiryWriteKey], &written) == nil &&
 		written.Origin != 0 && written.Origin <= written.Previous && written.Previous < revision {
 		if previous, err := strconv.ParseUint(stored.Header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64); err == nil && previous == written.Previous {
-			prior.origin = written.Origin
+			return written.Origin
 		}
 	}
-	return prior, nil
+	return revision
+}
+
+func (s *KnownSessions) priorOf(ctx context.Context, kv bus.KeyValue, sessionID string, stored bus.LeaderEntry) (knownHeld, error) {
+	held, err := readStored(ctx, knownHeld{kv: kv}, sessionID, stored)
+	if errors.Is(err, errKnownUndecodable) {
+		return knownHeld{}, fmt.Errorf("%w: the known-session record of %s: %w", kvchunk.ErrDamaged, sessionID, err)
+	}
+	held.record.SessionID = sessionID
+	return held, err
+}
+
+// ReadExpiry is the expiry part of the record that the bucket's leader holds, read from all of its chunks, and nil
+// where the record has none. The listener's own copy can be behind the walk of another listener, and a consumer that
+// starts after a message which the copy does not name yet never sends it. The error is ErrKnownSessionsUnavailable where
+// the store is not open or the bucket is gone, and wraps kvchunk.ErrDamaged where the record cannot be read whole. Any
+// other error leaves it unknown what the record holds.
+func (s *KnownSessions) ReadExpiry(ctx context.Context, sessionID string) (*KnownExpiry, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		return nil, ErrKnownSessionsUnavailable
+	}
+	kv, _ := watcher.Handle()
+	stored, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		if knownBucketGone(ctx, kv) {
+			return nil, ErrKnownSessionsUnavailable
+		}
+		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	}
+	prior, err := s.priorOf(ctx, kv, sessionID, stored)
+	if err != nil {
+		return nil, fmt.Errorf("session: read the known-session record of %s: %w", sessionID, err)
+	}
+	return prior.record.Expiry, nil
 }
 
 // UpdateExpiry runs change on the record the bucket's leader holds and writes what it changed over

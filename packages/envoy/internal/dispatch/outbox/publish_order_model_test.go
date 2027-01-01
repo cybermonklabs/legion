@@ -135,7 +135,7 @@ func sameEvents(a, b []int) bool {
 }
 
 type orderModelSend struct {
-	items   []contracts.Envelope
+	items   []bus.BatchItem
 	batch   bool
 	answers []chan error
 	outcome chan bus.BatchOutcome
@@ -207,7 +207,7 @@ func (w orderModelWindow) PublishAsync(item contracts.Envelope) <-chan error {
 	return w.orderModelPublisher.PublishAsync(item)
 }
 
-func (w orderModelWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
+func (w orderModelWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
 	if w.passed() {
 		outcome := make(chan bus.BatchOutcome, 1)
 		outcome <- bus.BatchOutcome{Err: bus.ErrWindowDeadline}
@@ -216,7 +216,7 @@ func (w orderModelWindow) PublishBatchAsync(ctx context.Context, items []contrac
 	return w.orderModelPublisher.PublishBatchAsync(ctx, items)
 }
 
-func (p *orderModelPublisher) hand(items []contracts.Envelope, batch bool) *orderModelSend {
+func (p *orderModelPublisher) hand(items []bus.BatchItem, batch bool) *orderModelSend {
 	send := &orderModelSend{items: slices.Clone(items), batch: batch, outcome: make(chan bus.BatchOutcome, 1)}
 	for range items {
 		send.answers = append(send.answers, make(chan error, 1))
@@ -229,10 +229,10 @@ func (p *orderModelPublisher) hand(items []contracts.Envelope, batch bool) *orde
 }
 
 func (p *orderModelPublisher) PublishAsync(item contracts.Envelope) <-chan error {
-	return p.hand([]contracts.Envelope{item}, false).answers[0]
+	return p.hand([]bus.BatchItem{{Subject: item.Topic, Item: item, MsgID: bus.StoredMsgID(item)}}, false).answers[0]
 }
 
-func (p *orderModelPublisher) PublishBatchAsync(_ context.Context, items []contracts.Envelope) bus.BatchSends {
+func (p *orderModelPublisher) PublishBatchAsync(_ context.Context, items []bus.BatchItem) bus.BatchSends {
 	send := p.hand(items, true)
 	sends := bus.BatchSends{Outcome: send.outcome}
 	for _, answer := range send.answers {
@@ -724,18 +724,18 @@ func (r *orderModelReplay) expect(p *orderModelOutbox, now orderModelProcess) er
 func (r *orderModelReplay) name(send *orderModelSend) (string, []int, error) {
 	var to string
 	var sent []int
-	for _, item := range send.items {
-		held := orderModelCopy{}
+	for _, message := range send.items {
+		item, id, held := message.Item, message.MsgID, orderModelCopy{}
 		switch {
-		case item.Topic == contracts.LegacyAgentSubject(orderModelSession):
+		case message.Subject == contracts.LegacyAgentSubject(orderModelSession):
 			held.To = orderModelSessionDest
-		case item.Topic == "notifications.dispatch.project.TT.subscription.removed":
+		case message.Subject == "notifications.dispatch.project.TT.subscription.removed":
 			held.To = orderModelTopic
 		default:
-			return "", nil, fmt.Errorf("the replay has no destination for topic %q", item.Topic)
+			return "", nil, fmt.Errorf("the replay has no destination for subject %q", message.Subject)
 		}
-		for event, id := range r.ids {
-			if item.SourceEventID == fmt.Sprint(id) {
+		for event, written := range r.events {
+			if item.SourceEventID == fmt.Sprint(written.ID) {
 				held.Event = event
 			}
 		}
@@ -752,7 +752,6 @@ func (r *orderModelReplay) name(send *orderModelSend) (string, []int, error) {
 			return "", nil, fmt.Errorf("event %d carries id=%d owner=%q seq=%d type=%q envelope=%q; want %+v",
 				held.Event, payload.ID, payload.Project, payload.Seq, payload.Type, item.EventID, written)
 		}
-		id := bus.StoredMsgID(item)
 		if known, ok := r.messages[id]; id == "" || ok && known != held {
 			return "", nil, fmt.Errorf("copy %+v goes under the message id %q of copy %+v", held, id, known)
 		}
