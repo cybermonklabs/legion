@@ -73,12 +73,7 @@ import {
   type OutstandingAnswerWriteOptions,
   useInboxAnswerWrite,
 } from "./outstanding-answers";
-import {
-  askSendReadKey,
-  useInboxAskForm,
-  useInboxSendHold,
-  useSendFormRef,
-} from "./own-send-landing";
+import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import {
   clearReplyDraft,
@@ -88,6 +83,7 @@ import {
   useReplyDraftSelected,
 } from "./reply-drafts";
 import { useAskSubmitGuard } from "./second-press";
+import { useSendFormRef } from "./send-form-landing";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
@@ -520,6 +516,8 @@ export function AskReplyComposer({
   );
 }
 
+export const AFTER_RULED_THREAD = `[:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:border-t [:is([data-ask-thread-ruled],:has(>[data-ask-thread-ruled]))+&]:pt-4 ${borderDefault}`;
+
 export interface AskThreadProps {
   ask: Ask;
   thread: AskThreadQuery;
@@ -619,16 +617,14 @@ export function AskThread({
   );
   const bare = replies.length === 0 && (held || composer === null);
   const inFlow = held ? null : composer;
+  const ruled = !((embedded && !framed) || bare);
 
   return (
     <section
       aria-label="Replies"
-      className={
-        (embedded && !framed) || bare
-          ? "space-y-3"
-          : `mt-4 space-y-3 border-t pt-4 ${borderDefault}`
-      }
+      className={ruled ? `mt-4 space-y-3 border-t pt-4 ${borderDefault}` : "space-y-3"}
       data-ask-thread=""
+      data-ask-thread-ruled={ruled ? "" : undefined}
       data-testid={`thread-${ask.id}`}
       ref={quote?.ref}
     >
