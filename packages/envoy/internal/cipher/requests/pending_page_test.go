@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -12,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -232,20 +232,16 @@ func TestAPageThatReadsOnWaitsForDispatchOnOneClock(t *testing.T) {
 	}
 }
 
-// heldKept is a store that answers a read of a kept project answer once release is closed, and only
-// where the read still has time then.
-type heldKept struct {
-	*store.Store
-	began, release chan struct{}
-}
+// silentDispatch is the way to a Dispatch that answers no question: each ends with its own time.
+type silentDispatch struct{ asked chan struct{} }
 
-func (h heldKept) KeptProjectStanding(ctx context.Context, person, project string) (store.ProjectStanding, bool, error) {
-	h.began <- struct{}{}
-	<-h.release
-	if err := ctx.Err(); err != nil {
-		return store.ProjectStanding{}, false, err
+func (s silentDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
+	select {
+	case s.asked <- struct{}{}:
+	default:
 	}
-	return h.Store.KeptProjectStanding(ctx, person, project)
+	<-r.Context().Done()
+	return nil, r.Context().Err()
 }
 
 func TestAPageHasTimeForAKeptAnswerOnceItsTimeForDispatchIsOver(t *testing.T) {
@@ -257,9 +253,8 @@ func TestAPageHasTimeForAKeptAnswerOnceItsTimeForDispatchIsOver(t *testing.T) {
 		t.Fatalf("while Dispatch answers the list holds %v, want %v", listed, ids)
 	}
 	awaitKept(t, m)
-	dispatch.SetProjectsDown(true)
-	held := heldKept{Store: m.Store, began: make(chan struct{}, 1), release: make(chan struct{})}
-	m.Projects = newKeptProcess(dispatch, held).client
+	silent := silentDispatch{asked: make(chan struct{}, 1)}
+	m.Projects = newKeptProcessOver(&http.Client{Transport: silent}, dispatch, m.Store).client
 	fake := clocktest.New(time.Now())
 	m.Clock = fake
 	ctx := t.Context()
@@ -267,9 +262,8 @@ func TestAPageHasTimeForAKeptAnswerOnceItsTimeForDispatchIsOver(t *testing.T) {
 		rows, _, err := m.PendingPageForApprover(ctx, outsider, bothStates, PendingPage{Limit: 1})
 		return rows, err
 	})
-	testwait.Receive(t, "the page to read the answer that the broker kept", held.began)
+	testwait.Receive(t, "the page's question to reach Dispatch", silent.asked)
 	fake.Advance(listOwnRowsBound)
-	close(held.release)
 	got := testwait.Receive(t, "the page", answered)
 	if want := []string{listing(ids[0], "pending")}; got.err != nil || !slices.Equal(listings(got.value), want) {
 		t.Errorf("the page holds %v, %v; want %v by the kept answer that its project is public", listings(got.value), got.err, want)
