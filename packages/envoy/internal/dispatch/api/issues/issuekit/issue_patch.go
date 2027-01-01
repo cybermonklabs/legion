@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -112,8 +111,6 @@ type IssueWriteResult struct {
 	Wrote           bool                      `json:"-" dispatch:"private"`
 	Appended        []*model.Event            `json:"-" dispatch:"private"`
 	NamedEvents     []int64                   `json:"-" dispatch:"private"`
-	Closed          bool                      `json:"-" dispatch:"private"`
-	Withdrawn       []asks.Ask                `json:"-" dispatch:"private"`
 	Moved           *core.StatusChangeMove    `json:"-" dispatch:"private"`
 	NeedsChange     *core.IssueNeedsChange    `json:"-" dispatch:"private"`
 	ReopenedAbove   reopenedIssues            `json:"-" dispatch:"private"`
@@ -335,9 +332,12 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call core.IssueWriteCall
 		readingClose = true
 		var verifiedRead *verifiedCloseCheckRead
 		if readsChecks {
-			readCtx := requestCtx
-			if call.CloseRetry != nil && call.CloseRetry.Ctx != nil {
-				readCtx = call.CloseRetry.Ctx
+			readCtx := schemaCtx
+			if call.Close != nil {
+				readCtx = requestCtx
+				if call.CloseRetry.Ctx != nil {
+					readCtx = call.CloseRetry.Ctx
+				}
 			}
 			var err error
 			if verifiedRead, err = s.readChecksOfClose(checkkit.WithGitHubFacts(readCtx, facts), &call, read); err != nil {
@@ -1132,10 +1132,9 @@ func (s *Server) PrepareIssueWrite(
 				return IssueWriteResult{}, err
 			}
 		}
-		var withdrawn []asks.Ask
 		appended := append([]*model.Event{}, restoredEvents...)
 		if closing {
-			if withdrawn, appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
+			if appended, err = closingAsks.Write(documentCtx, ledger); err != nil {
 				return IssueWriteResult{}, err
 			}
 		}
@@ -1375,10 +1374,6 @@ func (s *Server) PrepareIssueWrite(
 		if step != nil {
 			switch {
 			case step.Claim != nil:
-				var closedAsks []string
-				if closing && key == step.Named {
-					closedAsks = AskIDs(withdrawn)
-				}
 				if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
 					answered := after
 					answered.LastSeq = appendedIssueLastSeq(key, appended)
@@ -1386,7 +1381,7 @@ func (s *Server) PrepareIssueWrite(
 					entries = movedAbove.AppendEntries(ctx, entries, call.Writer.CallerProject, func(key string) int {
 						return appendedIssueLastSeq(key, appended)
 					})
-					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, closedAsks, &namedEvents)
+					return queueStatusChangeStep(b, step, entries, moved, namedLastSeq, holdsNamed, &namedEvents)
 				}); err != nil {
 					return IssueWriteResult{}, err
 				}
@@ -1427,7 +1422,7 @@ func (s *Server) PrepareIssueWrite(
 			}
 			return IssueWriteResult{
 				Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-				NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+				NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 				ReopenedAbove: movedAbove, Displays: displays,
 			}, nil
 		}
@@ -1483,12 +1478,9 @@ func (s *Server) PrepareIssueWrite(
 		for _, moved := range above.keys() {
 			conversationkit.Of(s.Server).StoreBodyDisplayTrees(ctx, moved, aboveComments[moved])
 		}
-		if closing && (step == nil || !step.SweepsLater) {
-			s.SweepClosedIssueAsks(call.Outliving, key, withdrawn, actor)
-		}
 		return IssueWriteResult{
 			Issue: after, Advice: advice, PreviousLastSeq: before.LastSeq, Wrote: true, Appended: appended,
-			NamedEvents: namedEvents, Closed: closing, Withdrawn: withdrawn, Moved: moved, NeedsChange: needsChange,
+			NamedEvents: namedEvents, Moved: moved, NeedsChange: needsChange,
 			ReopenedAbove: movedAbove, AdmissionReply: admissionReply,
 		}, nil
 	})
@@ -1645,14 +1637,6 @@ func (s *Server) queueInheritedPriorityEvents(
 		queued = append(queued, event)
 	}
 	return queued, nil
-}
-
-func AskIDs(asks []asks.Ask) []string {
-	ids := make([]string, 0, len(asks))
-	for _, ask := range asks {
-		ids = append(ids, ask.ID)
-	}
-	return ids
 }
 
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {

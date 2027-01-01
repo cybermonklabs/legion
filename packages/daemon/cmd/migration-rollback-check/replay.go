@@ -33,7 +33,8 @@ const replayClone = "rollback replay used a candidate-migrated clone"
 const replayDatabases = "LEGION_ROLLBACK_DATABASES"
 const exactCatalogTest = "TestMigrateAppliesNothingASecondTime"
 const catalogEquivalenceTest = "TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase"
-const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + ")$"
+const claimColumnCensusTest = "TestEveryIntegerColumnOfAClaimWriteIsCheckedBeforeTheStatement"
+const replayTestSkip = "^(" + exactCatalogTest + "|" + catalogEquivalenceTest + "|" + claimColumnCensusTest + ")$"
 const replayIndexManifest = ".rollback-indexes.json"
 
 func applyReplayMigrations(ctx context.Context, out io.Writer, dir string) error {
@@ -1137,6 +1138,7 @@ func (suite replaySuite) drawn(schema string) string {
 func compareReplay(out io.Writer, release string, baseline, migrated replaySuite) error {
 	fmt.Fprintf(out, "%s not covered: asserts no newer migration exists\n", exactCatalogTest)
 	fmt.Fprintf(out, "%s not covered: exact catalog-equivalence assertion\nThe private database is upgraded only through the old catalog, so it lacks candidate columns and migration versions.\n", catalogEquivalenceTest)
+	fmt.Fprintf(out, "%s not covered: asserts that no integer column exists that its release does not write\n", claimColumnCensusTest)
 	fmt.Fprintf(out, "The %s\nThe %s\n", baseline.drawn("untouched"), migrated.drawn("candidate-migrated"))
 	var problems []error
 	if err := errors.Join(baseline.validate("untouched"), migrated.validate("candidate-migrated")); err != nil {

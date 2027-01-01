@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -115,8 +114,7 @@ func (f *fixture) sendSubjectsGranted(t *testing.T, key *ecdsa.PrivateKey, token
 		Introspect: func(ctx context.Context, raw string) (oauthwire.Introspection, error) {
 			return f.provider.IntrospectAs(ctx, raw, testReader)
 		},
-		Member: func(context.Context, string) (rights.Member, error) { return rights.MemberFull, nil },
-		Log:    slog.Default(),
+		Log: slog.Default(),
 	}, nil, natscallout.Request{
 		UserNkey: "UUSER", ServerID: "NSERVER", Received: time.Now(), Host: "127.0.0.1", Nonce: nonce, Token: token, Sig: base64.RawURLEncoding.EncodeToString([]byte(proof)),
 	})

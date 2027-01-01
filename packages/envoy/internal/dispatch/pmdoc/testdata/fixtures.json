@@ -95857,6 +95857,211 @@
     }
   },
   {
+    "name": "standalone-issue-queries",
+    "markdown": "# Issue query checks\n\ndispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified\n\n<dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified&status=done>\n\nIn this sentence dispatch://issues?label=inline stays text.\n\n[Named example](dispatch://issues?label=named)\n\n**dispatch://issues?label=bold**\n\n> dispatch://issues?label=quoted\n\n```text\ndispatch://issues?label=code\n```\n\ndispatch://issues?priority=P7\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "attrs": {
+            "id": "",
+            "level": 1,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "Issue query checks"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000002"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000003"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified&status=done",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified&status=done"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000004"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "In this sentence dispatch://issues?label=inline stays text."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000005"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "link",
+                  "attrs": {
+                    "href": "dispatch://issues?label=named",
+                    "title": null
+                  }
+                }
+              ],
+              "text": "Named example"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000006"
+          },
+          "content": [
+            {
+              "type": "text",
+              "marks": [
+                {
+                  "type": "strong",
+                  "attrs": {
+                    "marker": "*"
+                  }
+                }
+              ],
+              "text": "dispatch://issues?label=bold"
+            }
+          ]
+        },
+        {
+          "type": "blockquote",
+          "attrs": {
+            "blockId": "b-000007"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "attrs": {
+                "blockId": "b-000008"
+              },
+              "content": [
+                {
+                  "type": "text",
+                  "text": "dispatch://issues?label=quoted"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "code_block",
+          "attrs": {
+            "language": "text",
+            "blockId": "b-000009"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "dispatch://issues?label=code"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "attrs": {
+            "blockId": "b-000010"
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "dispatch://issues?priority=P7"
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AS8BAAcBC3Byb3NlbWlycm9yAwdoZWFkaW5nBwABAAYEAAEBEklzc3VlIHF1ZXJ5IGNoZWNrcygAAQACaWQBdwAoAAEABWxldmVsAX0BKAABAAdibG9ja0lkAXcIYi0wMDAwMDGHAQADCXBhcmFncmFwaAcAARcGBAABGExkaXNwYXRjaDovL2lzc3Vlcz9wcm9qZWN0PUNPUkUmcHJvamVjdD1PVEhFUiZsYWJlbD1saXN0LWNoZWNrJmxhYmVsPXZlcmlmaWVkKAABFwdibG9ja0lkAXcIYi0wMDAwMDKHARcDCXBhcmFncmFwaAcAAWYGBgABZwRsaW5rcHsiaHJlZiI6ImRpc3BhdGNoOi8vaXNzdWVzP3Byb2plY3Q9Q09SRSZwcm9qZWN0PU9USEVSJmxhYmVsPWxpc3QtY2hlY2smbGFiZWw9dmVyaWZpZWQmc3RhdHVzPWRvbmUiLCJ0aXRsZSI6bnVsbH2EAWhYZGlzcGF0Y2g6Ly9pc3N1ZXM/cHJvamVjdD1DT1JFJnByb2plY3Q9T1RIRVImbGFiZWw9bGlzdC1jaGVjayZsYWJlbD12ZXJpZmllZCZzdGF0dXM9ZG9uZYYBwAEEbGluawRudWxsKAABZgdibG9ja0lkAXcIYi0wMDAwMDOHAWYDCXBhcmFncmFwaAcAAcMBBgQAAcQBO0luIHRoaXMgc2VudGVuY2UgZGlzcGF0Y2g6Ly9pc3N1ZXM/bGFiZWw9aW5saW5lIHN0YXlzIHRleHQuKAABwwEHYmxvY2tJZAF3CGItMDAwMDA0hwHDAQMJcGFyYWdyYXBoBwABgQIGBgABggIEbGluazV7ImhyZWYiOiJkaXNwYXRjaDovL2lzc3Vlcz9sYWJlbD1uYW1lZCIsInRpdGxlIjpudWxsfYQBgwINTmFtZWQgZXhhbXBsZYYBkAIEbGluawRudWxsKAABgQIHYmxvY2tJZAF3CGItMDAwMDA1hwGBAgMJcGFyYWdyYXBoBwABkwIGBgABlAIGc3Ryb25nDnsibWFya2VyIjoiKiJ9hAGVAhxkaXNwYXRjaDovL2lzc3Vlcz9sYWJlbD1ib2xkhgGxAgZzdHJvbmcEbnVsbCgAAZMCB2Jsb2NrSWQBdwhiLTAwMDAwNocBkwIDCmJsb2NrcXVvdGUHAAG0AgMJcGFyYWdyYXBoBwABtQIGBAABtgIeZGlzcGF0Y2g6Ly9pc3N1ZXM/bGFiZWw9cXVvdGVkKAABtQIHYmxvY2tJZAF3CGItMDAwMDA4KAABtAIHYmxvY2tJZAF3CGItMDAwMDA3hwG0AgMKY29kZV9ibG9jawcAAdcCBgQAAdgCHGRpc3BhdGNoOi8vaXNzdWVzP2xhYmVsPWNvZGUoAAHXAghsYW5ndWFnZQF3BHRleHQoAAHXAgdibG9ja0lkAXcIYi0wMDAwMDmHAdcCAwlwYXJhZ3JhcGgHAAH3AgYEAAH4Ah1kaXNwYXRjaDovL2lzc3Vlcz9wcmlvcml0eT1QNygAAfcCB2Jsb2NrSWQBdwhiLTAwMDAxMAA=",
+    "rendered_by_milkdown": "# Issue query checks\n\ndispatch://issues?project=CORE\\&project=OTHER\\&label=list-check\\&label=verified\n\n<dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified&status=done>\n\nIn this sentence dispatch://issues?label=inline stays text.\n\n[Named example](dispatch://issues?label=named)\n\n**dispatch://issues?label=bold**\n\n> dispatch://issues?label=quoted\n\n```text\ndispatch://issues?label=code\n```\n\ndispatch://issues?priority=P7\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "dispatch://issues?project=CORE&project=OTHER&label=list-check&label=verified&status=done"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "In this sentence dispatch://issues?label=inline stays text."
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "Named example"
+        },
+        {
+          "emphasized": [],
+          "strong": [
+            "dispatch://issues?label=bold"
+          ],
+          "struck": [],
+          "text": "dispatch://issues?label=bold"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "dispatch://issues?label=quoted"
+        },
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "dispatch://issues?priority=P7"
+        }
+      ]
+    }
+  },
+  {
     "name": "strikethrough-run-lengths",
     "markdown": "A run of tildes pairs only with a closer of its own length, one or two, and a run directly after\nan escaped tilde may open or close.\n\nPlain ~a~~ text.\n\nPlain ~~a~ text.\n\nPlain ~\\~~ end.\n\nPlain ~~a~~ text.\n\nPlain ~a~ text.\n\n~~a ~b~~ c~\n\n~a ~~b~~ c~\n\n~a~~b~\n\n~a~~ ~~b~\n\n~~a~~~\n\nb ~~~a~~~\n\n| h |\n| --- |\n| ~a~~ |\n\n# ~a~~\n\n[~a~~](u)\n\n![~a~~](u)\n\n[~\\~~](u)\n\n\\~~a~~\n\na\\~~~b~~\n\n~\\~~~\n\nx ~\\~~ y ~\\~~\n\n\\\\~~a~~\n\n\\\\\\~~a~\n\n\\\\\\~~a~~\n\n\\\\\\\\~~a~~\n\n\\~\\~~a~~\n\n\\~~~a~~ b\n\n| h |\n| --- |\n| ~\\~~ |\n",
     "pm_json": {

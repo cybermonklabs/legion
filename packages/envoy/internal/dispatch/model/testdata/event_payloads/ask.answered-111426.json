@@ -65,9 +65,7 @@
     "referenced_by_count": 53,
     "revision": 1,
     "state": "answered",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "urgency": "high"
   }
 }
