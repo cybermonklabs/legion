@@ -1124,7 +1124,7 @@ func (r *rig) cloneHistory(source uuid.UUID, copies []uuid.UUID, minBytes int64,
 		{"output_chunks", `insert into output_chunks (session_id, call_id, n, bytes)
 			select id_copy, call_id, n, bytes
 			from output_chunks cross join unnest($2::uuid[]) as copy(id_copy) where session_id = $1`, []any{source, copies}, chunks},
-		{"workspace and reapers", `update sessions as copied set workspace = src.workspace, reapers = src.reapers from sessions as src
+		{"sessions (workspace and reapers)", `update sessions as copied set workspace = src.workspace, reapers = src.reapers from sessions as src
 			where src.id = $1 and copied.id = any($2::uuid[])`, []any{source, copies}, 1},
 	} {
 		result, err := tx.Exec(s.ctx, copy.sql, copy.args...)
