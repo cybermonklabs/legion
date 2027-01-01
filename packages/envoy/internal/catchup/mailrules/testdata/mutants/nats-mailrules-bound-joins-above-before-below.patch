@@ -3,12 +3,12 @@
 # must fail: TestOneWriteOfMoreLossesThanTheBoundKeepsEachOneToldAndHidesNoneAboveThePlace
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -299,7 +299,7 @@
- 		}
- 		kept = append(kept, next)
+@@ -330,7 +330,7 @@
+ 	for passed < len(noted) && noted[passed].To <= place {
+ 		passed++
  	}
--	above := joinLowestRanges(kept[passed:], notedRangesMax-min(passed, 1))
-+	above := joinLowestRanges(kept[passed:], max(notedRangesMax-passed, 1))
- 	return append(joinLowestRanges(kept[:passed], notedRangesMax-len(above)), above...)
+-	above := joinLowestRanges(noted[passed:], notedRangesMax-min(passed, 1))
++	above := joinLowestRanges(noted[passed:], max(notedRangesMax-passed, 1))
+ 	return append(joinLowestRanges(noted[:passed], notedRangesMax-len(above)), above...)
  }
  
