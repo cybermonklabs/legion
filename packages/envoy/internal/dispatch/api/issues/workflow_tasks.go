@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -209,92 +208,11 @@ func (s *Server) readTaskLaunchHead(ctx context.Context, repository string) (tas
 	return taskLaunchHead{repository: repository, repositoryID: repo.ID, revision: revision}, nil
 }
 
-func taskLaunchOpeningPull(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt) (*report.ResultPullRequest, error) {
-	if workflow.Plan == nil || attempt.PlanID != workflow.Plan.ID {
-		return nil, nil
-	}
-	opening, err := workflow.TaskOpeningPull(workflowstore.PlanTask(attempt.Definition))
-	if errors.Is(err, workflowstore.ErrTaskStale) {
-		return nil, core.ErrReportStale
-	}
-	return opening, err
-}
+//carry:part task_launch_placement.go
 
-func mayTakeNewTaskPlace(a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) bool {
-	latest := a.LatestLaunch()
-	return latest == nil || turn.Next &&
-		(latest.EndResult == report.CheckoutMismatch ||
-			a.Definition.PullRequest > 0 && (workflowstore.GeneratedMerger(a.TaskKey) || workflowstore.IsGeneratedRetro(a)))
-}
+//carry:part task_launch_binding.go
 
-func retainedTaskLaunch(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, turn workflowstore.LaunchTurn) (*workflowstore.AttemptLaunch, error) {
-	latest := a.LatestLaunch()
-	if !mayTakeNewTaskPlace(a, turn) || workflow.ConvertedMerger(a) {
-		return latest, nil
-	}
-	if latest == nil {
-		return nil, nil
-	}
-	imported, err := importedTaskWorktreePlacement(ctx, tx, workflow.Issue, a.ID, latest.Placement)
-	if err != nil || !imported {
-		return nil, err
-	}
-	return latest, nil
-}
-
-func importedTaskWorktreePlacement(ctx context.Context, tx pgx.Tx, issue, attempt string, place *report.Placement) (bool, error) {
-	if place == nil || place.Workspace != "worktree" || place.PlaceKey == "" || place.Repository == "" {
-		return false, nil
-	}
-	placement := *place
-	placement.RepositoryID, placement.PullID = 0, 0
-	var imported bool
-	err := tx.QueryRow(ctx, `select exists (
-		select from workflow_task_attempts a
-		cross join lateral (
-			select imported.attempt
-			from workflow_task_imports i
-			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
-			where i.issue_key = a.issue_key
-			union all
-			select c.contents->'attempt'
-			from workflow_task_import_continuations c
-			where c.issue_key = a.issue_key and c.run_id = a.id
-		) saved(attempt)
-		cross join lateral jsonb_array_elements(saved.attempt->'launches') l(launch)
-		where a.issue_key = $1 and a.id = $2::uuid and saved.attempt->>'id' = a.id::text
-		  and saved.attempt->>'legacy_task' <> '' and (saved.attempt->>'legacy_place')::int > 0
-		  and ((l.launch->'placement') - array['repository_id', 'pull_id']) = $3::jsonb
-	)`, issue, attempt, placement).Scan(&imported)
-	return imported, err
-}
-
-func taskLaunchRepository(workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, requested string) (string, error) {
-	if task.Repository != "" {
-		if requested != "" && !strings.EqualFold(requested, task.Repository) {
-			return "", core.ErrReportStale
-		}
-		return strings.ToLower(task.Repository), nil
-	}
-	if requested == "" && workflow.Repository != nil {
-		return strings.ToLower(*workflow.Repository), nil
-	}
-	return strings.ToLower(requested), nil
-}
-
-func taskLaunchCapabilityRepository(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, requested string) (string, error) {
-	capability := attempt.Authority.Capability
-	if capability == nil {
-		return requested, nil
-	}
-	_, task := workflow.MatchTask(attempt.TaskKey)
-	if task == nil || task.TaskKey() != attempt.TaskKey || task.Role != capability.Role ||
-		!strings.EqualFold(workflow.TaskSourceRepository(*task), capability.Repository) ||
-		requested != "" && !strings.EqualFold(requested, capability.Repository) {
-		return "", core.ErrReportStale
-	}
-	return capability.Repository, nil
-}
+//carry:part task_launch_placement.go
 
 //carry:part task_launch_binding.go
 
