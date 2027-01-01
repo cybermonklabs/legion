@@ -1322,7 +1322,7 @@ func TestRedeliverWebhooksSinceRunsWithNoDispatchServer(t *testing.T) {
 // (main's line 312) is the listener's, kept in its bucket, and reaches Dispatch's counter with the
 // sweep's calls (TestTheListenersSweepCallsCountOnDispatchsGitHubCounter). Fails at a0e4c3ad, whose
 // recordAppHold drops the limit it recorded, and with the control that drops it again
-// (controls/c18-report.patch).
+// (controls/round5/fb8-c18-report.patch).
 func TestAForwardedAppHoldIsInTheAppsGitHubRateMessage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

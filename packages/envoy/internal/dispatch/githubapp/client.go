@@ -118,12 +118,12 @@ func (c *Client) limitWait(ctx context.Context, scope string, read limitRead) (t
 	return read(c.limits, bounded, scope)
 }
 
-// limitEnd is limitWait for shared limits that name the hold's end (LimitEnds), under the same
-// bound.
+// limitEnd is limitWait for shared limits that name the hold's end (LimitEnds), within
+// AppEndHorizon, under the same bound.
 func (c *Client) limitEnd(ctx context.Context, scope string, ends LimitEnds) (time.Duration, time.Time, time.Time, error) {
 	bounded, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return ends.WaitEnd(bounded, scope)
+	return ends.WaitEnd(bounded, scope, AppEndHorizon)
 }
 
 type limitRead func(Limits, context.Context, string) (time.Duration, time.Time, error)
@@ -526,12 +526,13 @@ func WithAppIDScope(id int64) Option {
 // could be early, AppHolds takes the slot, and waits for the release of another call's slot before
 // it answers (one App call of the process at a time), so that a limit GitHub answers that call with
 // holds the next one. It bounds its own reads by AppHoldsTimeout; its wait for a slot lasts as long
-// as ctx allows, which the client bounds by the call's own deadline. The client frees a slot by that
-// deadline and the record's even while its call hangs, and a call whose slot was freed so sends
-// nothing. A wait that ends first answers an error that wraps ErrAppCallNotAdmitted, and the call
-// sends nothing. An error that wraps a *RateLimitError that is Held holds the call as a limit in
-// the shared limits does. Any other error is logged, and the call goes out as the shared limits
-// allow.
+// as ctx allows, which the client bounds by the call's admission deadline (appSlotWait): half the
+// time the call's own deadline and its caller leave it. The client frees a slot by that deadline
+// and the record's even while its call hangs. A wait that ends first answers an error that wraps
+// ErrAppCallNotAdmitted: where the admission deadline ended it, the call goes out without the
+// slot, as main's call went at once; where the call's caller ended it, the call sends nothing. An
+// error that wraps a *RateLimitError that is Held holds the call as a limit in the shared limits
+// does. Any other error is logged, and the call goes out as the shared limits allow.
 type AppHolds func(ctx context.Context) (AppAdmission, error)
 
 // AppAdmission is how AppHolds admits one App call. Release frees the call's slot, with how the
@@ -539,8 +540,10 @@ type AppHolds func(ctx context.Context) (AppAdmission, error)
 // in the shared limits, as the hold's end on their clock (end, which names it; zero where they
 // name no end, LimitEnds) and the wait until that end from when the read began, once for each such
 // read; nil takes none. The wait is not positive where the hold has ended: shared limits that name
-// an end (LimitEnds) answer it after it has passed too, so a process that never read the hold
-// while it held learns that it ended. The end of a hold in the shared limits may come early
+// an end (LimitEnds) answer it after it has passed too, within AppEndHorizon, with how long ago it
+// ended, so a process that never read the hold while it held learns that it ended, and when. The
+// App holds keep each such end for AppEndHorizon past it, no longer. The end of a hold in the shared
+// limits may come early
 // (another process carried it, and measured GitHub's wait on another host's clock), so the App
 // holds let the process's App calls past it go one at a time until GitHub answers one without a
 // refusal, once for each end. Sending admits a call that took no slot once more, after the client's
@@ -555,14 +558,29 @@ type AppAdmission struct {
 }
 
 // LimitEnds is shared limits (Limits) that also answer, with Limits.Wait's wait and recorded from
-// the same read, the end of scope's hold on their clock, whether or not it has passed, and zero
-// where scope has none (ratelimit.Store.WaitEnd). A client whose App holds take the holds it reads
-// (AppAdmission.LedgerHold) reads it in place of Limits.Wait before an App call: one read, as
-// before, which also tells the App holds of a hold that ended before any call of the process read
-// it.
+// the same read, the end of scope's hold on their clock: while it holds, and after it has passed
+// while it ended less than within ago, with wait then negative, how long ago it ended on their
+// clock; zero otherwise (ratelimit.Store.WaitEnd). A client whose App holds take the holds it reads
+// (AppAdmission.LedgerHold) reads it in place of Limits.Wait before an App call, within
+// AppEndHorizon: one read, as before, which also tells the App holds of a hold that ended lately
+// before any call of the process read it, and when it ended.
 type LimitEnds interface {
-	WaitEnd(ctx context.Context, scope string) (wait time.Duration, recorded, end time.Time, err error)
+	WaitEnd(ctx context.Context, scope string, within time.Duration) (wait time.Duration, recorded, end time.Time, err error)
 }
+
+// AppEndHorizon is how long after a hold in the shared limits ended, on their clock, the client
+// still hands the App holds its end (LimitEnds, AppAdmission.LedgerHold), and how long past an end
+// the App holds keep a process's App calls one at a time: so a process's first App call past an end
+// that may have come early goes alone, and no call waits for an end that has long passed. A process
+// whose first App call comes later goes as main's did, with no wait for a slot. The limit this
+// leaves: at most 1 extra refused request per process per App hold that ends early by more than the
+// 1 h horizon, on Dispatch's App JWT, where the process sends one App call at a time. Exactly: past
+// the horizon, GitHub can refuse each App call a Dispatch process sends before GitHub's first
+// refusal of one of them is recorded in the shared limits, so as many as the process sends at once
+// then; every later call reads that record and is held. Main's Dispatch held the App for GitHub's
+// whole wait and sent none of them. Dispatch's App JWT signs every call the App holds admit (the
+// installation lookups and the mints of installation tokens); no installation token does.
+const AppEndHorizon = time.Hour
 
 // AppCallEnd is how an App call that held a slot of the App holds ended, which the client hands
 // the slot's release: Answered where GitHub answered a trip of it, and Refused, the wait GitHub's
@@ -577,23 +595,23 @@ type AppCallEnd struct {
 }
 
 // AppHoldsTimeout bounds one read of the holds AppHolds carries; the wait for another call's
-// slot lasts as long as the context the client gives allows (readAppHolds).
+// slot lasts as long as the context the client gives allows (readAppHolds, appSlotWait).
 const AppHoldsTimeout = 2 * time.Second
 
-// ErrAppCallNotAdmitted is the error of an App call that did not hold a slot of the App holds as it
-// was to go out: AppHolds wraps it where the call waited for another App call's slot and its own
-// deadline or its caller ended first, and the client answers it where the call's slot was freed
-// by its bound before the call could send. The call sends GitHub nothing, spends no budget, and
-// answers the error.
-var ErrAppCallNotAdmitted = errors.New("the App call did not hold the slot of the App call in flight within its own deadline")
+// ErrAppCallNotAdmitted is the error of an App call that waited for another App call's slot of the
+// App holds until its wait ended: AppHolds wraps it where the wait's context ended first. The client
+// answers it only where the call's caller ended that wait; the call then sends GitHub nothing,
+// spends no budget, and answers the error, as main's call ended with its caller. Where the call's
+// admission deadline ended the wait (appSlotWait), the client sends the call without the slot.
+var ErrAppCallNotAdmitted = errors.New("the App call's caller ended while it waited for the slot of the App call in flight")
 
 // WithAppHolds makes the client read holds before each call its App's JWT signs under AppScope,
 // and the shared limits (WithLimits) after them: one read of each for each such call, so the call
 // is held as under a limit recorded there, also one another process carried between the two reads.
 // When the read of holds fails, the call goes out as the shared limits allow, as after a failed
-// read of those limits; a call whose wait for a slot its deadline or its caller ends first sends
-// nothing (ErrAppCallNotAdmitted). AppAdmission.Sending reads neither again. A nil holds changes
-// nothing.
+// read of those limits; a call whose wait for a slot reaches its admission deadline goes out
+// without the slot, and one whose caller ends the wait first sends nothing (ErrAppCallNotAdmitted).
+// AppAdmission.Sending reads neither again. A nil holds changes nothing.
 func WithAppHolds(holds AppHolds) Option {
 	return func(c *Client) {
 		if holds != nil {

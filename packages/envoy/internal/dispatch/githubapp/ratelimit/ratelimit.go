@@ -118,14 +118,18 @@ func (s *Store) SharedWait(ctx context.Context, scope string) (wait time.Duratio
 }
 
 // WaitEnd is Wait for one scope that also answers the end of scope's hold on the database's clock,
-// end, whether or not it has passed, and zero where scope has no row: so a reader learns that a
-// hold ended, as well as that one holds, from one read. The row keeps its end until a later hold
-// replaces it (every write keeps the later until), and Clear, which deletes the row, has no caller
-// in a running Dispatch. wait and recorded are Wait's: zero where the hold has passed.
-func (s *Store) WaitEnd(ctx context.Context, scope string) (wait time.Duration, recorded, end time.Time, err error) {
+// end: while the hold holds, and once it has passed for as long as it ended less than within ago,
+// judged on the database's clock in the same read; zero where the hold ended longer ago than that,
+// or scope has no row. So a reader learns that a hold ended lately, as well as that one holds, from
+// one read. wait and recorded are Wait's while the hold holds; for a hold that ended within, wait
+// is how long ago it ended on the database's clock, as a negative wait, and recorded is zero.
+func (s *Store) WaitEnd(ctx context.Context, scope string, within time.Duration) (wait time.Duration, recorded, end time.Time, err error) {
 	var seconds float64
-	err = s.pool.QueryRow(ctx, `select until, extract(epoch from until - now()), updated_at from github_rate_limits where scope = $1`, scope).
-		Scan(&end, &seconds, &recorded)
+	var lately bool
+	err = s.pool.QueryRow(ctx, `
+		select until, extract(epoch from until - now()), updated_at, until > now() - make_interval(secs => $2)
+		from github_rate_limits where scope = $1
+	`, scope, within.Seconds()).Scan(&end, &seconds, &recorded, &lately)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, time.Time{}, time.Time{}, nil
 	}
@@ -133,7 +137,10 @@ func (s *Store) WaitEnd(ctx context.Context, scope string) (wait time.Duration, 
 		return 0, time.Time{}, time.Time{}, fmt.Errorf("read the GitHub rate limit of %s: %w", scope, err)
 	}
 	if wait = waitDuration(seconds); wait <= 0 {
-		return 0, time.Time{}, end, nil
+		if !lately {
+			return 0, time.Time{}, time.Time{}, nil
+		}
+		return wait, time.Time{}, end, nil
 	}
 	return wait, recorded, end, nil
 }

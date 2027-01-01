@@ -97,30 +97,35 @@ func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.Disp
 // it ran the sweep (githubapp's recordRESTLimit). It hands report the limit it recorded, for the
 // App's github_rate message (githubapp.AppLimitReport), as main's sweep's client reported the limit
 // it recorded at the refusal; a nil report reports nothing. A wait that has run out holds nothing,
-// and report still gets the limit as the sweep met it, from start to until on the sweep's clock,
-// so that a limit Dispatch learns of late keeps the start and end it had at the refusal, where main
-// reported it, and so its hold ID (limitstate.HoldOf names a hold by its start); main read them on
-// the database's clock. A limit with no start (an earlier build) is reported as begun at its end.
+// but the same one write still puts its end in the App's row, now plus wait on the database's
+// clock, unless the row names a later end (every write keeps the later until): so every process
+// reads that the hold ended lately (githubapp.LimitEnds) and lets its first App call past the end
+// go alone, as past the end of a carried hold that held. That end may have come early, as the
+// carry measured GitHub's wait on the sweep's clock (redeliver.CarriedAppHold), and a process that
+// never read the hold while it held learns of it only from that row. report still gets the limit
+// as the sweep met it, from start to until on the sweep's clock, so that a limit Dispatch learns of
+// late keeps the start and end it had at the refusal, where main reported it, and so its hold ID
+// (limitstate.HoldOf names a hold by its start); main read them on the database's clock. A limit
+// with no start (an earlier build) is reported as begun at its end.
 func recordAppHold(ctx context.Context, limits *ratelimit.Store, primary bool, wait time.Duration, start, until time.Time, report func(limitstate.Limit)) error {
 	write, cause := limits.Record, githubrate.CauseSecondaryLimit
 	if primary {
 		write, cause = limits.RecordRESTPrimary, githubrate.CausePrimaryLimit
 	}
-	if wait <= 0 {
-		if report != nil {
-			if start.IsZero() || start.After(until) {
-				start = until
-			}
-			report(limitstate.Limit{Scope: githubapp.AppScope, Until: until, StartedAt: start, Cause: cause, RESTOnly: primary})
-		}
-		return nil
-	}
 	recorded, err := write(ctx, githubapp.AppScope, wait, cause)
 	if err != nil {
 		return err
 	}
-	if report != nil {
-		report(recorded)
+	if report == nil {
+		return nil
 	}
+	if wait <= 0 {
+		if start.IsZero() || start.After(until) {
+			start = until
+		}
+		report(limitstate.Limit{Scope: githubapp.AppScope, Until: until, StartedAt: start, Cause: cause, RESTOnly: primary})
+		return nil
+	}
+	report(recorded)
 	return nil
 }

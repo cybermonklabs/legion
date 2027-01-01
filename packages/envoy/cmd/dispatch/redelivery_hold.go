@@ -134,31 +134,43 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // bucket owes (the process has no NATS client, NATS is not connected, no bucket is there, or a read
 // fails), it lets this process's App calls go out one at a time (blind): each waits until the call
 // before it has ended, every trip of it answered and any limit GitHub gave recorded in the rate
-// limits, before it reads them (githubapp.AppHolds). A call waits at most its own deadline, and
-// then sends nothing (githubapp.ErrAppCallNotAdmitted); a call that hangs frees its slot by its own
-// deadline, and then sends nothing. It also keeps the end of each App limit the process met or
-// carried (held), and holds every App call of the process until then, whether or not the limit's
-// record in the rate limits landed. So while the bucket cannot be read, each refusal holds this
-// process's App calls for GitHub's stated wait, and GitHub refuses at most one App-JWT request of
-// this process per such wait; calls GitHub accepts go out as on main, one after another. It answers
-// nothing from memory past those ends, so no call goes out past a limit the bucket owes that it read.
+// limits, before it reads them (githubapp.AppHolds). A call waits at most until its admission
+// deadline, half the time its own deadline and its caller leave it, and then goes out without the
+// slot, as main's call went at once; only a call whose caller ends while it waits sends nothing
+// (githubapp.ErrAppCallNotAdmitted), and main's call ended with its caller too. A call that hangs
+// frees its slot by its own deadline and the record's. It also keeps the end of each App limit the
+// process met or carried (held), and holds every App call of the process until then, whether or
+// not the limit's record in the rate limits landed. So while the bucket cannot be read, each
+// refusal holds this process's App calls for GitHub's stated wait, and GitHub refuses at most one
+// App-JWT request of this process per such wait, and one more for each call that reached its
+// admission deadline while the call before it had no answer; calls GitHub accepts go out as on
+// main, one after another. It answers nothing from memory past those ends, so no call goes out past
+// a limit the bucket owes that it read.
 //
 // A carried limit's end can come early: the carry measures GitHub's wait on the sweep's clock,
 // which may be more than redeliver's clock allowance apart from Dispatch's. So from the end of each
 // limit the process carried (carried) or met, and of each App hold a call of the process read in
 // the rate limits, which another process may have carried (ledgerHeld), its App calls go out one at
-// a time again until GitHub answers one without a refusal: the first call takes the slot, the
-// others wait for its answer, and a refusal holds them all (held). Then they go out freely again.
-// The rate limits name a hold's end after it has passed too (githubapp.LimitEnds), in the read each
-// App call makes anyway, so this holds in a process that never read the hold while it held: its
-// first App call past the end goes alone, once for each end.
+// a time again until GitHub answers one without a refusal, or until githubapp.AppEndHorizon (1 h)
+// past the end on the rate limits' clock (serial): the first call takes the slot, the others wait
+// for its answer, and a refusal holds them all (held). Then they go out freely again. The rate
+// limits name a hold's end after it has passed too, for the horizon, in the read each App call
+// makes anyway (githubapp.LimitEnds), so this holds in a process that never read the hold while it
+// held: its first App call past the end goes alone, once for each end. A carry writes the end of a
+// limit that has already ended there too (recordAppHold). A process whose first App call comes
+// later than the horizon goes as main's did, with no wait. The limit that leaves is
+// githubapp.AppEndHorizon's: at most 1 extra refused request per process per App hold that ends
+// early by more than the 1 h horizon, on Dispatch's App JWT, where the process sends one App call at
+// a time; exactly, each App call the process sends past the horizon before GitHub's first refusal
+// of one is recorded in the rate limits.
 // A call that took no slot checks again after its last read of a hold, just before it goes out
 // (sending), and takes the slot where such an end is set, come or not: so a call that read the
 // bucket just before the end and the rate limits just past it still goes one at a time. The answer
 // that lets them go freely again also wakes every call that waits for the slot only because they
 // went one at a time (free), and those go at once. That costs at most one App call's round trip of
 // waiting after each such end, and lets GitHub refuse at most one App-JWT request of this process
-// per early end. Each hold a refusal gives ends at GitHub's end, its wait from when the answer came
+// per early end, and one more for each call that reached its admission deadline while the first had
+// no answer. Each hold a refusal gives ends at GitHub's end, its wait from when the answer came
 // (githubapp.AppCallEnd), not from when the call released its slot.
 type listenerAppHolds struct {
 	open   func(context.Context) (bus.KeyValue, error)
@@ -182,7 +194,8 @@ type listenerAppHolds struct {
 	// process learned it. Every App call of the process is held until heldUntil.
 	heldUntil, heldAt time.Time
 	// serialAfter is the end past which the process's App calls go one at a time until GitHub
-	// answers one without a refusal; zero where they go freely.
+	// answers one without a refusal, or until githubapp.AppEndHorizon past it (serial); zero where
+	// they go freely.
 	serialAfter time.Time
 	// free is closed as serialAfter is cleared, to wake every call that waits for the slot only
 	// because the process's App calls went one at a time; nil while serialAfter is zero.
@@ -239,8 +252,10 @@ func newBucketAppHolds(open func(context.Context) (bus.KeyValue, error), limits 
 // Otherwise it waits, as long as ctx allows, until no other such App call of this process is in
 // flight, and answers the release of the slot that lets the next one go, or the hold a limit that
 // call met gave; where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot, and
-// the call sends nothing. An admitted call hands each App hold it then reads in the rate limits
-// to ledgerHeld, and one it let go with no slot is admitted once more before it goes out (sending).
+// the client sends the call without the slot where the call's admission deadline ended ctx, or
+// nothing where its caller did. An admitted call hands each App hold it then reads in the rate
+// limits to ledgerHeld, and one it let go with no slot is admitted once more before it goes out
+// (sending).
 // A call that waits only because the process's App calls go one at a time goes at once with no
 // slot where the answer that ends that wakes it (free).
 func (h *listenerAppHolds) read(ctx context.Context) (githubapp.AppAdmission, error) {
@@ -293,9 +308,10 @@ func (h *listenerAppHolds) sending(ctx context.Context) (githubapp.AppAdmission,
 
 // take waits, as long as ctx allows, until no other App call of the process holds the slot, and
 // answers the release of the slot with err, or the hold a limit the process met or carried gives;
-// where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot. Where free closes
-// first (ended: the process's App calls go freely again), it answers taken false and no slot, and
-// the caller decides again; a nil free never closes.
+// where ctx ends first (the call's admission deadline, or its caller), it answers
+// githubapp.ErrAppCallNotAdmitted and no slot. Where free closes first (ended: the process's App
+// calls go freely again), it answers taken false and no slot, and the caller decides again; a nil
+// free never closes.
 func (h *listenerAppHolds) take(ctx context.Context, err error, free <-chan struct{}) (githubapp.AppAdmission, bool, error) {
 	if h.queued != nil {
 		h.queued()
@@ -337,14 +353,30 @@ func (h *listenerAppHolds) held() *githubapp.RateLimitError {
 // carried, met or read, until GitHub answers one of them without a refusal, with the channel that
 // closes as they go freely again (free). Where armed is true it answers true once such an end is
 // set, whether or not it has come on the process's clock: the end in the rate limits, where another
-// process may have put it, can come first (sending).
+// process may have put it, can come first (sending). An end that passed githubapp.AppEndHorizon ago
+// or more is dropped, whether or not GitHub answered a call past it, and wakes the calls that wait
+// for the slot for it alone: past the horizon the process's App calls go freely, as main's did.
 func (h *listenerAppHolds) serial(armed bool) (bool, <-chan struct{}) {
 	h.ends.Lock()
 	defer h.ends.Unlock()
+	now := h.now()
+	if !h.serialAfter.IsZero() && !now.Before(h.serialAfter.Add(githubapp.AppEndHorizon)) {
+		h.freeLocked()
+	}
 	if h.serialAfter.IsZero() {
 		return false, nil
 	}
-	return armed || !h.now().Before(h.serialAfter), h.free
+	return armed || !now.Before(h.serialAfter), h.free
+}
+
+// freeLocked lets the process's App calls go freely again, and wakes every call that waits for the
+// slot only because they went one at a time (free).
+func (h *listenerAppHolds) freeLocked() {
+	h.serialAfter = time.Time{}
+	if h.free != nil {
+		close(h.free)
+		h.free = nil
+	}
 }
 
 // holdLocked holds the process's App calls until now plus wait, which may have passed, and past
@@ -378,8 +410,10 @@ func (h *listenerAppHolds) armLocked(end time.Time) {
 // (sending), and past the end read takes it too, until GitHub answers one without a refusal, as
 // past the end of a limit this process carried. It does not hold the calls itself, since each reads
 // the rate limits. A wait that is not positive is a hold that has ended, which the rate limits
-// name after its end too (githubapp.LimitEnds): so the first App call of a process that never read
-// the hold while it held still goes alone. It arms each end once (ledgerEnd): a later read of an
+// name after its end too, within githubapp.AppEndHorizon on their clock, with how long ago it ended
+// (githubapp.LimitEnds): so the first App call of a process that never read the hold while it held
+// still goes alone, and the end, armed where it came, lasts the horizon past it on the rate limits'
+// clock and no longer (serial). It arms each end once (ledgerEnd): a later read of an
 // end the process took, or of an earlier one, changes nothing, so the calls go freely again once
 // GitHub has answered one past it, and a read whose answer comes late does not arm it again.
 func (h *listenerAppHolds) ledgerHeld(end time.Time, wait time.Duration) {
@@ -433,11 +467,7 @@ func (h *listenerAppHolds) ended(end githubapp.AppCallEnd) {
 	if !end.Answered || h.serialAfter.IsZero() || now.Before(h.serialAfter) {
 		return
 	}
-	h.serialAfter = time.Time{}
-	if h.free != nil {
-		close(h.free)
-		h.free = nil
-	}
+	h.freeLocked()
 }
 
 func (h *listenerAppHolds) bucket(ctx context.Context) (bus.KeyValue, error) {

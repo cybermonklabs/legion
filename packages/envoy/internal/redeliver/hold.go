@@ -495,7 +495,8 @@ type CarriedAppHold struct {
 // CarryAppHolds hands store each App limit that hook's hold in kv still owes Dispatch: a limit a
 // sweep met whose forward Dispatch did not acknowledge (forwardAppHolds). It hands store a limit
 // that has run out too, so that Dispatch reports it in the App's github_rate message as main's
-// Dispatch, which ran the sweep, reported it at the refusal. Where acknowledge is true it
+// Dispatch, which ran the sweep, reported it at the refusal, and writes its end, which may have
+// come early, where every Dispatch process reads it. Where acknowledge is true it
 // then clears each limit store kept, unless a later limit of that cause replaced it meanwhile, so a
 // limit stays owed until Dispatch holds the App for it, whether or not a sweep runs again. store
 // commits each limit before CarryAppHolds clears it, so a process that reads the bucket and then
