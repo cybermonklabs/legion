@@ -232,6 +232,9 @@ func (p *Pair) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	return frame, nil
 }
 
+// Set answers ErrNoResponder, as NATS.Set does: a session with a plugin takes such a change as a message.
+func (p *Pair) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
 // Connecting is false: a session of this source is asked without a connection of its own.
 func (p *Pair) Connecting(string) bool { return false }
 

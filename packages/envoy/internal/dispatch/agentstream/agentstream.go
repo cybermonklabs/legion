@@ -28,6 +28,7 @@ type Source interface {
 	Replay(ctx context.Context, sessionID string) (Frame, error)
 	History(ctx context.Context, sessionID, before string) (Frame, error)
 	Interrupt(send, reply context.Context, sessionID, turnID, writer string) (Frame, error)
+	Set(ctx context.Context, sessionID, setting, value, writer string) error
 	Watch(sessionID string) error
 	Connecting(sessionID string) bool
 	Disconnected(sessionID string) <-chan struct{}
@@ -42,6 +43,12 @@ var ErrTooManyViews = errors.New("agent stream: too many live views are open")
 var ErrConnecting = errors.New("agent stream: still connecting to the session")
 
 var ErrNoAnswer = errors.New("agent stream: no answer before the deadline")
+
+// The settings that Source.Set changes.
+const (
+	Model    = "model"
+	Thinking = "thinking"
+)
 
 func ValidTurnID(turnID string) bool {
 	return turnID != "" && utf8.RuneCountInString(turnID) <= contracts.AgentStreamTurnIDChars
@@ -213,6 +220,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 	}
 	return frame, nil
 }
+
+// Set answers ErrNoResponder: a session with a plugin takes such a change as a message.
+func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	answers, stop, err := n.sendOrder(send, sessionID, bus.SessionReplySubject(nats.NewInbox(), sessionID), body, requireConnected)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	acp "github.com/coder/acp-go-sdk"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -91,9 +93,10 @@ type planContent struct {
 }
 
 type configOption struct {
-	Category     string         `json:"category"`
-	CurrentValue any            `json:"currentValue"`
-	Options      []configChoice `json:"options"`
+	ID           string                          `json:"id"`
+	Category     acp.SessionConfigOptionCategory `json:"category"`
+	CurrentValue any                             `json:"currentValue"`
+	Options      []configChoice                  `json:"options"`
 }
 
 type configChoice struct {

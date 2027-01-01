@@ -54,6 +54,7 @@ go_test(
         "read_test.go",
         "relay_test.go",
         "sets_test.go",
+        "settings_test.go",
         "tool_test.go",
     ],
     args = [
