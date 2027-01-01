@@ -58,13 +58,6 @@ EOF
 chmod +x "$work/bin/go"
 export FORCED_ORDER_REAL_GO=$real_go PATH=$work/bin:$PATH
 
-early=$work/early-failure.sh
-cat >"$early" <<'EOF'
-#!/usr/bin/env bash
-echo "forced-order.sh: go mod download could not fetch github.com/nats-io/nats-server/v2@v2.15.4" >&2
-exit 1
-EOF
-
 fixture_module() {
   local layout=$1
   envoy=$repo/packages/envoy
