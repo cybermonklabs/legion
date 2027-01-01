@@ -32,6 +32,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 	var retryErr error
 	checks := 0
 	spent := func(attempts int, err error) error {
+		b.gaveUp = true
 		s.logger.Error("ci record exceeded its retry budget",
 			slog.String("owner", identity.Owner),
 			slog.String("repo", identity.Repo),

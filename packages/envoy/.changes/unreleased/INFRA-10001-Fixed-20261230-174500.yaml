@@ -8,6 +8,11 @@ body: |-
   the record existed when the NATS server's answer to the record's creation is lost. Before, the
   message delivered again found the record and left those attempts out, so the head could wait for a
   read of GitHub.
+  Where one write of a head's record carries several webhooks and gives up, because NATS does not
+  answer it, the connection is lost or other writers win each of its tries, only the webhook that
+  leads the write fails. The others are written next, while their own four seconds last. Before, all
+  of them failed. So the field `observations` of the log line `ci record exceeded its retry budget`
+  counts what the write carried, not what failed.
 time: 2026-12-30T17:45:00Z
 custom:
     Issue: INFRA-10001
