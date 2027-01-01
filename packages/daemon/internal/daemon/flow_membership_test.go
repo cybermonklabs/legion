@@ -741,7 +741,7 @@ func (f *flowTaskFront) grant(w http.ResponseWriter, req *http.Request, issue st
 	}
 	plan, _ := f.board.selectedPlanOf(issue)
 	f.mu.Lock()
-	f.takes = append(f.takes, take)
+	f.takes = append(f.takes, dispatch.TaskTake{TeamRun: take.TeamRun, ReadinessRevision: take.ReadinessRevision})
 	if f.attempt == nil {
 		f.attempt = &dispatch.WorkflowAttempt{ID: uuid.NewString(), Task: slot.Key, TaskKey: slot.Key, TeamRun: take.TeamRun,
 			TeamProject: f.board.project, PlanID: plan.ID, Definition: f.task, Inputs: []dispatch.WorkflowInput{},
