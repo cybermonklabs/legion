@@ -826,68 +826,6 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 	return worlds
 }
 
-func (w *window) staleStackWorlds(i int, inputs []replayFact, worlds []replayWorld, verdictIn func(replayWorld) (judgement, bool)) []replayWorld {
-	if len(worlds) == 0 {
-		return worlds
-	}
-	var stale [maxCompletionFacts]bool
-	masked := false
-	for k, f := range inputs {
-		if f.key.kind == replayStack && len(f.members) == 1 && w.prs[f.members[0]].StackUnreadEnded && !w.ownStackLayer(i, f.members[0]) {
-			stale[k], masked = true, true
-		}
-	}
-	if !masked {
-		return worlds
-	}
-	atDefault := func(choices [maxCompletionFacts]int) [maxCompletionFacts]int {
-		for k, on := range stale {
-			if on {
-				choices[k] = 0
-			}
-		}
-		return choices
-	}
-	byChoices := make(map[[maxCompletionFacts]int]replayWorld, len(worlds))
-	for _, world := range worlds {
-		byChoices[world.choices] = world
-	}
-	var defaults []replayWorld
-	for _, world := range worlds {
-		at := atDefault(world.choices)
-		if at == world.choices {
-			defaults = append(defaults, world)
-			continue
-		}
-		d, found := byChoices[at]
-		if !found {
-			return worlds
-		}
-		got, ok := verdictIn(world)
-		want, okd := verdictIn(d)
-		if !ok || !okd || staleHolds(got, want) {
-			return worlds
-		}
-	}
-	return defaults
-}
-
-func staleHolds(got, want judgement) bool {
-	goesOn := func(k VerdictKind) bool { return k == Free || k == Queued || k == WaitsForCap }
-	if !(goesOn(got.kind) && goesOn(want.kind)) &&
-		(got.kind != want.kind || got.kind == WaitsForLayer && got.lowerLayer != want.lowerLayer) {
-		return true
-	}
-	more := func(a, b []int) bool {
-		return slices.ContainsFunc(a, func(n int) bool { return !slices.Contains(b, n) })
-	}
-	return more(holderNumbers(got), holderNumbers(want)) || more(namedHolders(got), namedHolders(want))
-}
-
-func (w *window) ownStackLayer(i, l int) bool {
-	return i == l || w.prs[i].Head == w.prs[l].Head || slices.Contains(w.chain[l], i) || slices.Contains(w.chain[i], l)
-}
-
 func (w *window) differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
 	var unread facts
 	name := func(f replayFact) {

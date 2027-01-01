@@ -28,6 +28,7 @@ go_library(
         "ready.go",
         "running_holder.go",
         "snapshot.go",
+        "stack_wait.go",
         "tail.go",
         "testhooks.go",
         "window.go",
