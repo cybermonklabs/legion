@@ -92,13 +92,13 @@ func fenceCloseAndWaitRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceR
 				t.Errorf("the admitted already-closed request stored %d answers, want two", records)
 			}
 		}},
-		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", also: "a task's wait", request: declare,
+		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}", also: "a task's wait", key: "a-deposed-daemons-wait", request: declare,
 			admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 				if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_waits where issue_key = $1 and ended_at is null`, waiting.Issue.Key); rows != 1 {
 					t.Errorf("the admitted declaration left %d current waits, want one: %s", rows, response.Body.String())
 				}
 			}},
-		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", also: "a task's wait", request: write(http.MethodPut, wait+"/acknowledgement",
+		{route: "PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement", also: "a task's wait", key: "a-deposed-daemons-acknowledgement", request: write(http.MethodPut, wait+"/acknowledgement",
 			map[string]any{"task_wait": proof}), admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
 			if rows := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_waits where issue_key = $1 and ended_at is not null`, waiting.Issue.Key); rows != 1 {
 				t.Errorf("the admitted acknowledgement ended %d waits, want one: %s", rows, response.Body.String())
