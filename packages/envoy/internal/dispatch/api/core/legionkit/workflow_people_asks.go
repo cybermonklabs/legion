@@ -13,14 +13,14 @@ import (
 )
 
 var workflowAsksSQL = `
-	select a.id::text, a.kind, a.row_state, a.author, a.question, a.options, a.multiple, a.row_answer, a.row_resolution,
+	select a.id::text, a.kind, a.row_state, a.author, a.question, a.options, a.multiple,
 	       a.approval, a.person, a.turn,
 	       coalesce(revision.seq, 0), origin.id, origin.seq, origin.created_at, origin.actor,
 	       a.node_answer,
 	       answered.id, answered.seq, answered.created_at, answered.actor
 	from ` + askrows.Judged(
 	askrows.ID, askrows.IssueKey, askrows.CreatedAt, askrows.Kind, askrows.RowState, askrows.Author, askrows.Question,
-	askrows.Options, askrows.Multiple, askrows.RowAnswer, askrows.RowResolution, askrows.Approval, askrows.Person,
+	askrows.Options, askrows.Multiple, askrows.Approval, askrows.Person,
 	askrows.Turn, askrows.NodeAnswer, askrows.AnsweredAtText,
 ) + ` a
 	left join lateral (
@@ -52,24 +52,21 @@ func WorkflowAsksOf(ctx context.Context, q core.Queryer, issue string, id *strin
 	out := []workflowstore.WorkflowAsk{}
 	for rows.Next() {
 		var fact workflowstore.WorkflowAsk
-		var answer, nodeAnswer []byte
+		var nodeAnswer []byte
 		var openedID, answeredID *int64
 		var openedSeq, answeredSeq *int
 		var openedAt, answeredAt *time.Time
 		var opener, answerer *model.Actor
 		if err := rows.Scan(&fact.ID, &fact.Kind, &fact.State, &fact.Author, &fact.Question, &fact.Options, &fact.Multiple,
-			&answer, &fact.Resolution, &fact.Approval, &fact.WaitingOnPerson, &fact.WaitingOn, &fact.Revision,
+			&fact.Approval, &fact.WaitingOnPerson, &fact.WaitingOn, &fact.Revision,
 			&openedID, &openedSeq, &openedAt, &opener, &nodeAnswer, &answeredID, &answeredSeq, &answeredAt, &answerer); err != nil {
 			return nil, fmt.Errorf("read an ask of %s: %w", issue, err)
 		}
-		ask, err := asks.ReadAnswer(fact.ID, fact.State, answer, nodeAnswer)
+		ask, err := asks.ReadAnswer(fact.ID, fact.State, nodeAnswer)
 		if err != nil {
 			return nil, err
 		}
-		if nodeAnswer != nil {
-			fact.Resolution = ask.Resolution
-		}
-		fact.State, fact.Answer = ask.State, ask.Answer
+		fact.State, fact.Answer, fact.Resolution = ask.State, ask.Answer, ask.Resolution
 		fact.Author = workflowstore.WorkflowPublicActor(fact.Author)
 		fact.Link = workflowstore.WorkflowAskLink(issue, fact.ID)
 		fact.Opened = workflowstore.NewWorkflowPeopleSource(openedID, openedSeq, openedAt, opener)

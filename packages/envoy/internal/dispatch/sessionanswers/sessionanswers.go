@@ -26,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -396,11 +395,9 @@ func receiptPost(receipt string) string {
 //
 // Each source names a row by its id, and each kind's ids are a set, so an item reached several ways
 // is one row. Every row is then read at its current words: an ask's current answer as every read
-// of an answer shows it (R3, askrows.NodeAnswerJSONOf) - the answer its node holds on an ask it holds
-// answered, null on an ask it holds otherwise, and the row's own answer where the row names no
-// node, its answer's one record - when that answer's own time is in the window; a comment or
-// message's current body, with its edit time and deletion mark. The answer is read in the
-// statement rather than through the decoder every reader in Go
+// of an answer shows it (R3, askrows.Answer), null on an ask that is not answered, when that answer's
+// own time is in the window; a comment or message's current body, with its edit time and deletion
+// mark. The answer is read in the statement rather than through the decoder every reader in Go
 // shares (asks.NodeAnswer), since the window and the order take its time (the answer arm's
 // `(a.answer->>'at')::timestamptz`), whose cast refuses an answered_at that is no time and so
 // fails the read as that decoder fails it. A decline is read from its ask.resolved event, of which
@@ -421,9 +418,7 @@ func receiptPost(receipt string) string {
 // asks' ask.answered events by their payload id alone (presentAnswerEvents, through
 // events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
 // those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
-// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
-// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
-// other arm.
+// whose predicate the check implies, and reads every entry of that index for each ask.
 //
 // targeted, on the message arm, holds where the message has a target (m.target is not null),
 // whatever that target names. Neither the write's rows of event_recipients nor the outbox give a
@@ -780,9 +775,9 @@ func readableMessage(viewer string, atCut bool) string {
 	  and (m.issue_key is not null or not ` + access.ViewerFlag(viewer, "private") + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
 }
 
-// itemRows reads each item that itemSources lists at its current words, an ask's answer as its
-// node holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes
-// the answer that the ask's newest state event at the cut carries. A message that only a failed
+// itemRows reads each item that itemSources lists at its current words, an ask's answer as the graph
+// holds it (askrows.Answer). At a cut that is the answer that the ask's newest state event at the cut
+// carries. A message that only a failed
 // receipt names is listed where the session's accepted attempt of the command had failed with an
 // outcome or stopped: as of the position's event id bound where bound is not empty
 // (failedCommandAt), else as the attempt, or at a cut its shadow, holds it now, and either way with
@@ -796,7 +791,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	return `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -807,11 +802,11 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
+	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       x.mentioned,
@@ -827,7 +822,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
+	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, false,
 	       null, null,
 	       i.key, i.title, null, null, null,
 	       false, false, false,
@@ -913,7 +908,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, null, false,
+	       null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,
@@ -1116,7 +1111,7 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	var (
 		item                                               model.SessionAnswer
-		author, answer, rowAnswer, deletedBy               []byte
+		author, answer, deletedBy                          []byte
 		deletedAt                                          *time.Time
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
@@ -1125,7 +1120,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
-		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
+		&author, &body, &dispatchWords, &answer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
 		&item.CommandOutcome, &item.Targeted,
@@ -1143,17 +1138,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		var current model.AskAnswer
 		if err := json.Unmarshal(answer, &current); err != nil {
 			return model.SessionAnswer{}, fmt.Errorf("decode ask %s answer: %w", item.ID, err)
-		}
-		// The node holds no act: the answer carries the row's where the node holds the row's answer
-		// (asks.NodeAnswer.Gave), the one test asks.NodeAnswer.ApplyTo lays the act by.
-		if current.Act == nil && len(rowAnswer) > 0 {
-			var row model.AskAnswer
-			if err := json.Unmarshal(rowAnswer, &row); err != nil {
-				return model.SessionAnswer{}, fmt.Errorf("decode ask %s row answer: %w", item.ID, err)
-			}
-			if (asks.NodeAnswer{AnsweredAt: &current.At, AnsweredBy: current.User}).Gave(row) {
-				current.Act = row.Act
-			}
 		}
 		item.Relation = model.SessionAnswerRelationAnsweredAnAsk
 		if owns {

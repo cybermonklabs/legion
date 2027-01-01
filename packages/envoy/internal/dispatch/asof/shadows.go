@@ -36,6 +36,7 @@ var shadows = [...]shadow{
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
 	{Table: "asks", Definition: asksShadow},
+	{Table: "ask_answers", Definition: askAnswersShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "ask_follows", Definition: askFollowsShadow},
 	{Table: "comments", Definition: commentsShadow},
@@ -68,11 +69,12 @@ var shadows = [...]shadow{
 	{Table: "workflow_nodes", Definition: noRowAtAnyCut("workflow_nodes")},
 	// A read at a cut takes no fact off a tuple. It takes each ask's answer state off the asks
 	// shadow, which names no ask node (asksShadow's node_kind, which says why the tuples cannot
-	// give that state), so a statement that reads an ask's node behind its row's node_kind reads no
-	// tuple at a cut; and no other read at a cut reads the store. With no row here, that holds of
-	// every statement that names graph_tuples at a cut, a later one that reads a tuple included: it
-	// reads no tuple, never the present store. A statement that names public.graph_tuples reads the
-	// present store outside the shadows.
+	// give that state), and its answer and its resolution off the ask_answers shadow, so a statement
+	// that reads an ask's node behind its row's node_kind reads no tuple at a cut; and no other read
+	// at a cut reads the store. With no row here, that holds of every statement that names
+	// graph_tuples at a cut, a later one that reads a tuple included: it reads no tuple, never the
+	// present store. A statement that names public.graph_tuples reads the present store outside the
+	// shadows.
 	{Table: "graph_tuples", Definition: noRowAtAnyCut("graph_tuples")},
 }
 

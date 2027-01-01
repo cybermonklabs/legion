@@ -57,7 +57,7 @@ type SaidIssue struct{ Key, Title, Project string }
 
 func saidItem(topIssue func(issue string) string) string {
 	return rows.OwnRoute + ` as ref,
-			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
+			       a.question, a.kind, a.row_state, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
 			       a.project_key, ` + topIssue("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
@@ -110,7 +110,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id
 			join `+rows.Unchecked(rows.ID, rows.IssueKey, rows.Question, rows.Kind, rows.EditedAt,
-		rows.RowState, rows.RowAnswer, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
+		rows.RowState, rows.NodeAnswer, rows.Person, rows.ProjectKey, rows.IssueTitle,
 		rows.DocumentProject, rows.DocumentSlug, rows.DocumentName, rows.DocumentIssue)+` a on a.id = coalesce(c.ask_id, (e.payload->>'id')::uuid)
 			limit $2
 		) item on true
@@ -133,13 +133,13 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		}
 		var said Said
 		var reply SaidReply
-		var answer, act, deletedBy, askAnswer, nodeAnswer []byte
+		var answer, act, deletedBy, nodeAnswer []byte
 		var askState string
 		var replyID, body, issueKey, issueTitle, issueProject, project, slug, name, person, root, scope, replyScope *string
 		var deletedAt *time.Time
 		if err := found.Scan(
 			&total, &said.At, &said.Kind, &said.AskID, &answer, &replyID, &body, &said.Event, &reply.EditedAt, &deletedAt, &deletedBy, &act,
-			&said.Ref, &said.Question, &said.AskKind, &askState, &askAnswer, &nodeAnswer, &said.EditedAt,
+			&said.Ref, &said.Question, &said.AskKind, &askState, &nodeAnswer, &said.EditedAt,
 			&issueKey, &issueTitle, &project, &slug, &name, &person, &issueProject, &root, &scope, &replyScope,
 		); err != nil {
 			return nil, 0, fmt.Errorf("scan what a person answered: %w", err)
@@ -150,7 +150,7 @@ func (r *Reads) SaidBy(ctx context.Context, who model.Actor, viewer model.Viewer
 		} else {
 			said.Document = &model.OpenAskDocument{Project: *project, Slug: *slug, Name: *name}
 		}
-		ask, err := ReadAnswer(said.AskID, askState, askAnswer, nodeAnswer)
+		ask, err := ReadAnswer(said.AskID, askState, nodeAnswer)
 		if err != nil {
 			return nil, 0, err
 		}

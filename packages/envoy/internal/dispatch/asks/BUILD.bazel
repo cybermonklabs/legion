@@ -58,13 +58,14 @@ go_library(
 _ANSWER = [
     "TestARestoredAndRewordedQuestionIsIndexedWithItsNewWords",
     "TestAnAnswerLeavesNoMark",
-    "TestAnswerActIsReadFromTheNodeAndShownFromTheRow",
+    "TestAnswerActIsReadAndShownFromTheNode",
     "TestAnswerActIsThatOfTheNewestAnswer",
     "TestTheEventNamesWhoAnswered",
 ]
 
 _ONE_SOURCE = [
     "TestAFollowWritesItsRowAsTheGraphHasIt",
+    "TestAnswerFromTheGraph",
     "TestFollowFromTheGraph",
     "TestOneSourceFactsAskAnswersFollowTheGraphWhereTheRowDiffers",
     "TestOneSourceFactsAskAnswersKeepEachMemberOfTheRow",
@@ -80,6 +81,7 @@ go_test(
     srcs = [
         "answer_act_test.go",
         "answer_event_test.go",
+        "answer_from_graph_test.go",
         "ask_answers_test.go",
         "ask_follows_test.go",
         "follow_caused_test.go",

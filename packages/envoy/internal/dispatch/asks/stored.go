@@ -134,7 +134,7 @@ func QueueEndings(b *pgx.Batch, ids []string, who model.Actor, viewer model.View
 
 var endingsStatement = sync.OnceValue(func() string {
 	return `
-		select ` + Columns + `, ` + rows.NodeAnswerColumn(`a`) + `, ` + readerScope(`$2`) + `
+		select ` + columnsBesideFacts + `, ` + rows.NodeAnswerColumn(`a`) + `, ` + readerScope(`$2`) + `
 		from asks a where a.id = any($1::uuid[])
 		  and ` + access.ItemOwnerClause(`a.issue_key`, `coalesce(a.artifact_id, a.block_artifact_id)`, `$3`)
 })

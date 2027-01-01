@@ -130,10 +130,34 @@ var (
 
 var AskAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("asks", askEvents)
 
+var (
+	askStateAt      = `coalesce(s.payload->>'state', 'open')`
+	askAnswerAt     = askValueAt(`answer`, `answered`)
+	askResolutionAt = askValueAt(`resolution`, `resolved`)
+)
+
+func askValueAt(value, state string) string {
+	return `case when a.node_kind is null or ` + askStateAt + ` = '` + state + `' then ` + jsonValue(`s.payload->'`+value+`'`) + ` end`
+}
+
+func newestAskEvent(cut string) string {
+	return `
+	cross join lateral (
+		select ev.payload from (` + askEvents("a.id") + `) ev
+		where ev.created_at <= ` + cut + `
+		order by ev.id desc limit 1
+	) s`
+}
+
+func askAnswersShadow(cut string) string {
+	return `select a.id as ask_id,
+		` + askAnswerAt + ` as answer,
+		` + askResolutionAt + ` as resolution
+	from public.asks a` + newestAskEvent(cut)
+}
+
 func asksShadow(cut string) string {
 	question, options := askWordingAt.question, askWordingAt.options
-	answer := jsonValue(`s.payload->'answer'`)
-	state := `coalesce(s.payload->>'state', 'open')`
 	return `select a.id as id,
 		a.issue_key as issue_key,
 		a.author as author,
@@ -142,17 +166,17 @@ func asksShadow(cut string) string {
 		` + askWordingAt.multiple + ` as multiple,
 		` + askWordingAt.urgency + ` as urgency,
 		` + jsonValue(`s.payload->'anchor'`) + ` as anchor,
-		` + state + ` as state,
-		case when a.node_kind is null or ` + state + ` = 'answered' then ` + answer + ` end as answer,
+		` + askStateAt + ` as state,
+		` + askAnswerAt + ` as answer,
 		a.created_at as created_at,
-		case when a.node_kind is null or ` + state + ` = 'resolved' then ` + jsonValue(`s.payload->'resolution'`) + ` end as resolution,
+		` + askResolutionAt + ` as resolution,
 		a.artifact_id as artifact_id,
 		(s.payload->>'edited_at')::timestamptz as edited_at,
 		a.kind as kind,
 		` + jsonValue(`s.payload->'approval'`) + ` as approval,
 		s.payload->>'block_id' as block_id,
 		coalesce((s.payload->'block_artifact'->>'id')::uuid, a.block_artifact_id) as block_artifact_id,
-		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + answer + `))) as search,
+		public.search_vector('', public.search_text(` + question + ` || ' ' || public.ask_search_suffix(` + options + `, ` + jsonValue(`s.payload->'answer'`) + `))) as search,
 		case when a.kind = 'approval' then (
 			select (r.payload->>'id')::uuid
 			from (
@@ -175,12 +199,7 @@ func asksShadow(cut string) string {
 		null::text as node_address,
 		a.project_key,
 		a.turn as turn
-	from public.asks a
-	cross join lateral (
-		select ev.payload from (` + askEvents("a.id") + `) ev
-		where ev.created_at <= ` + cut + `
-		order by ev.id desc limit 1
-	) s`
+	from public.asks a` + newestAskEvent(cut)
 }
 
 func askFollowersShadow(cut string) string {

@@ -65,7 +65,7 @@ var ExpectedItemsQuery = `
 	       coalesce((select i.project_key from issues i where i.key = k.issue_key),
 	                (select a.project_key from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id))),
 	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
-	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
+	       search_text(k.question || ' ' || ask_search_suffix(k.options, (select held.answer from ask_answers held where held.ask_id = k.id))),
 	       coalesce(k.search, ''::tsvector)::text
 	  from asks k
 	union all
