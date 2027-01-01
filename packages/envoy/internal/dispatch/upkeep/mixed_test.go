@@ -53,7 +53,7 @@ func TestAMixedRunKeepsEveryItemAndCount(t *testing.T) {
 // Every write of the mixed run crosses a stop of the work before a batch's commit: the run's writes
 // and an issue no later write touches cross one, then the restarted worker stops after one commit,
 // and the embedder's stored results and dead mark cross another. The embedder runs after a committed
-// drain because, with the kept triggers dropped, only a batch queues the issues it embeds.
+// drain because only a batch queues the issues it embeds.
 func TestAMixedRunAcrossAStoppedWorkerKeepsEveryItemAndCount(t *testing.T) {
 	for _, dropped := range []bool{false, true} {
 		t.Run(fmt.Sprintf("dropped=%t", dropped), func(t *testing.T) {
