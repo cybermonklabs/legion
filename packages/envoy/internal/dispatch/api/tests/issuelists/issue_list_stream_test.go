@@ -380,8 +380,8 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 							if err := <-drained; err != nil {
 								t.Fatalf("drain remainder of body: %v", err)
 							}
-							if read := readsOfStream(sent.Statements()[before:]); read.blocks < 2 || oneFetch != (read.fetches == 1) {
-								t.Fatalf("after release: %+v, want 2 blocks of rows or more, and one fetch: %v", read, oneFetch)
+							if read := readsOfStream(sent.Statements()[before:]); read.blocks < 2 || !read.fetchesKeys(oneFetch) {
+								t.Fatalf("after release: %+v, want 2 blocks of rows or more, and one fetch (%v) or else 2 or more", read, oneFetch)
 							}
 							if !bytes.Equal(fullBuf.Bytes(), wantBytes) {
 								t.Fatalf("streamed (%s) body (%d bytes) differs from one block's (%d bytes)", encoding, fullBuf.Len(), len(wantBytes))
@@ -426,6 +426,13 @@ func readsOfStream(sent []storetest.SentStatement) (read streamReads) {
 		}
 	}
 	return read
+}
+
+func (read streamReads) fetchesKeys(once bool) bool {
+	if once {
+		return read.fetches == 1
+	}
+	return read.fetches >= 2
 }
 
 //go:embed testdata/priority-list-main-ef59383e.sql
@@ -641,8 +648,8 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							declared = query
 						}
 					}
-					if read := readsOfStream(wireStmts); read.declares != 1 || long && (read.blocks < 2 || oneFetch != (read.fetches == 1)) {
-						t.Fatalf("stream statements: %+v, want 1 declare, >= 2 blocks of rows of a list longer than one, and one fetch of it: %v", read, oneFetch)
+					if read := readsOfStream(wireStmts); read.declares != 1 || long && (read.blocks < 2 || !read.fetchesKeys(oneFetch)) {
+						t.Fatalf("stream statements: %+v, want 1 declare, >= 2 blocks of rows of a list longer than one, and one fetch of it (%v) or else >= 2", read, oneFetch)
 					}
 
 					conn, err := rawDB.Pool.Acquire(t.Context())

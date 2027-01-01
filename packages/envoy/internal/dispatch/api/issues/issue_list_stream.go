@@ -145,14 +145,14 @@ func (stream *IssueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		if last && stream.origins == nil {
-			release()
-		}
-		if err := stream.encode(ctx, read.tx, issues, last); err != nil {
+		if err := stream.hideOrigins(ctx, read.tx, issues); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
 		if last {
 			release()
+		}
+		if err := stream.encode(issues, last); err != nil {
+			return accesslog.StreamEndWrite, err
 		}
 		if err := stream.write(ctx, last); err != nil {
 			return accesslog.StreamEndWrite, err
@@ -213,12 +213,7 @@ func (stream *IssueStream) nextRun(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (stream *IssueStream) encode(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary, last bool) error {
-	if stream.origins != nil {
-		if err := stream.hideOrigins(ctx, tx, issues); err != nil {
-			return fmt.Errorf("hide the origins of agents in a streamed listing: %w", err)
-		}
-	}
+func (stream *IssueStream) encode(issues []displaymodel.IssueSummary, last bool) error {
 	if stream.parts == nil {
 		stream.parts = make([]issueStreamPart, min(max(len(issues)/issueStreamPartMinimum, 1), issueStreamParts))
 		if stream.gzipped && len(stream.parts) > 1 {
@@ -276,6 +271,9 @@ func (part *issueStreamPart) deflate(closes bool) {
 }
 
 func (stream *IssueStream) hideOrigins(ctx context.Context, tx pgx.Tx, issues []displaymodel.IssueSummary) error {
+	if stream.origins == nil {
+		return nil
+	}
 	var trees []*[]byte
 	actors := make([]*model.Actor, 0, 3*len(issues))
 	for index := range issues {
@@ -288,7 +286,10 @@ func (stream *IssueStream) hideOrigins(ctx context.Context, tx pgx.Tx, issues []
 			actors = append(actors, &issue.Claim.Actor)
 		}
 	}
-	return stream.origins.Hide(ctx, tx, trees, actors...)
+	if err := stream.origins.Hide(ctx, tx, trees, actors...); err != nil {
+		return fmt.Errorf("hide the origins of agents in a streamed listing: %w", err)
+	}
+	return nil
 }
 
 func (stream *IssueStream) write(ctx context.Context, last bool) error {
