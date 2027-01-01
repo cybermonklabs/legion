@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	"slices"
 	"strings"
@@ -376,8 +377,9 @@ func (c *checkStatesSettler) nextDue(ctx context.Context) (time.Duration, bool, 
 
 func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, failed, owed bool) {
 	ran = duty.ExclusiveFenced(ctx, nil, c.leases, checkStatesLeasePrefix+issue, time.Time{}, 0, func(ctx context.Context) {
+		var giveWay time.Duration
 		for range c.schedule.Rounds {
-			more, err := c.settleRound(ctx, issue)
+			more, err := c.settleRound(ctx, issue, giveWay)
 			if errors.Is(err, docs.ErrSchemaChangedDuringWrite) || docs.IsTransactionSchemaChanged(err) {
 				owed = true
 				return
@@ -392,20 +394,23 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 			if !more {
 				return
 			}
+			giveWay = -1
 		}
 		owed = true
 	})
 	return ran, failed, owed
 }
 
-func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
+func (c *checkStatesSettler) settleRound(ctx context.Context, issue string, giveWay time.Duration) (more bool, err error) {
 	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
 	return docs.UnderTransactionSchema(ctx, func(round context.Context) (bool, error) {
-		return c.settleRoundUnderSchema(round, ctx, issue)
+		first := giveWay
+		giveWay = -1
+		return c.settleRoundUnderSchema(round, ctx, issue, first)
 	})
 }
 
-func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string) (more bool, err error) {
+func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.Context, issue string, giveWay time.Duration) (more bool, err error) {
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err
@@ -489,7 +494,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 		heads = len(computed.heads)
-		settled, err = c.publish(ctx, issue, marks, failures, computed)
+		settled, err = c.publish(ctx, issue, giveWay, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
 		}
@@ -1091,32 +1096,49 @@ func removalWakesFollowers(head headStates, before []string, published map[check
 	return false
 }
 
+var errSettleOver = errors.New("the settle of an issue's check states is over")
+
+func (c *checkStatesSettler) turnOfEachPart(ctx context.Context, issue string, giveWay time.Duration, opening func(context.Context, pgx.Tx, int) error) iter.Seq2[pgx.Tx, error] {
+	return func(yield func(pgx.Tx, error) bool) {
+		for {
+			err := c.pool.InBackground(ctx, store.BackgroundStep{
+				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
+				Opening: opening,
+				Work: func(_ context.Context, tx pgx.Tx) error {
+					if !yield(docs.FenceTransactionSchema(ctx, tx), nil) {
+						return errSettleOver
+					}
+					return nil
+				},
+			})
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			giveWay = -1
+		}
+	}
+}
+
 type checkStatesSettled struct {
 	events, parts int
 	longest       time.Duration
 }
 
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay time.Duration, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
 	var settled checkStatesSettled
 	owner := core.IssueOwner(issue)
 	var tx pgx.Tx
-	defer func() {
-		if tx != nil {
-			_ = tx.Rollback(ctx)
-		}
-	}()
 	var began time.Time
 	var serial int64
 	var taskWorkflow bool
 	var part []model.Event
 	taskHeads := map[checkSetKey]bool{}
-	begin := func() error {
-		next, err := duty.BeginFenced(ctx, c.pool, pgx.TxOptions{})
-		if err != nil {
-			return fmt.Errorf("begin the settle of %s after %d events: %w", issue, settled.events, err)
+	opening := func(ctx context.Context, tx pgx.Tx, _ int) error {
+		began = time.Now()
+		if err := duty.CheckFence(ctx, tx); err != nil {
+			return err
 		}
-		tx, began = next, time.Now()
-		tx = docs.FenceTransactionSchema(ctx, tx)
 		if err := c.events.LockOwners(ctx, tx, owner.Event(model.CheckStatesActor)); err != nil {
 			return err
 		}
@@ -1128,13 +1150,21 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		}
 		if settled.parts > 0 {
 			if stored != serial {
-				return fmt.Errorf("stop the settle of %s after %d events: another settle moved its serial from %d to %d", issue, settled.events, serial, stored)
+				return fmt.Errorf("another settle moved its serial from %d to %d", serial, stored)
 			}
 			if taskWorkflow {
-				return fmt.Errorf("stop the settle of %s after %d events: a task workflow was selected", issue, settled.events)
+				return errors.New("a task workflow was selected")
 			}
 		}
 		serial = stored
+		return nil
+	}
+	nextPart, stop := iter.Pull2(c.turnOfEachPart(ctx, issue, giveWay, opening))
+	defer stop()
+	begin := func() (err error) {
+		if tx, err, _ = nextPart(); err != nil {
+			return fmt.Errorf("stop the settle of %s after %d events: %w", issue, settled.events, err)
+		}
 		return nil
 	}
 	commit := func() error {

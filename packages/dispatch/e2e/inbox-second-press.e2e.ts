@@ -411,8 +411,9 @@ test("the second click on Answer never posts the reply typed on the next item", 
     ((await getAsk(next)).replies ?? []).filter(({ body }) => body === words).length;
 
   const pane = await openThread(page, next);
-  await pane.getByRole("textbox", { name: "Reply" }).fill(words);
-  const reply = pane.getByRole("button", { exact: true, name: "Reply" });
+  const nextCard = pane.locator(`[data-ask-card="${next}"]`);
+  await nextCard.getByRole("textbox", { name: "Reply" }).fill(words);
+  const reply = nextCard.getByRole("button", { exact: true, name: "Reply" });
   const replyBox = await boxOf(reply);
   await selectRow(page, first);
   const card = pane.locator(`[data-ask-card="${first}"]`);
@@ -434,7 +435,7 @@ test("the second click on Answer never posts the reply typed on the next item", 
   await expect.poll(() => stateOf(first)).toBe("answered");
   await page.waitForTimeout(AFTER_THE_HOLD_MS);
   expect(await posted()).toBe(0);
-  await expect(pane.getByRole("textbox", { name: "Reply" })).toHaveValue(words);
+  await expect(nextCard.getByRole("textbox", { name: "Reply" })).toHaveValue(words);
 
   await pressAgain();
   await expect.poll(posted).toBe(1);
