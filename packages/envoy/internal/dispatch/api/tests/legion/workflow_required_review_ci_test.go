@@ -34,7 +34,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
 			const number = 70
-			head := r.Commit(t, r.base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
+			head := r.Commit(t, r.Base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
 			r.Open(t, number, "authored-work", head)
 			r.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false},
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -43,7 +43,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 				insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, mergewindowtest.Repo)
 			apitest.SeedExec(t, r.Database, "record the protected base as current", `
 				insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
-				on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, mergewindowtest.Repo, r.base)
+				on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, mergewindowtest.Repo, r.Base)
 			reviewState := "NONE"
 			if tc.approvalMissing {
 				reviewState = "REVIEW_REQUIRED"
@@ -57,7 +57,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 				        'reviews', jsonb_build_object('approvals', 0), 'policy_at', (select max(recorded_at) from merge_window_readiness_policy_fences where repo = $1)),
 				    'head_checks', jsonb_build_object('commit', $3::text, 'contexts', '[]'::jsonb)))
 				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
-				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)
+				mergewindowtest.Repo, number, head, r.Base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)
 			if tc.readiness == report.GitHubReadinessYes {
 				writePullID := func(pullID int64) {
 					t.Helper()
@@ -98,7 +98,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 				t.Fatalf("the review did not name the missing required check at the bound head: %+v", got.ReviewChecks)
 			}
 
-			settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+			settler := apiDelivery.NewCheckStatesSettlerForTest(r.Deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 			settle := func() {
 				t.Helper()
 				for round := range 5 {
@@ -114,7 +114,7 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 			}
 			if tc.mergeBeforeCI {
 				merge := r.Commit(t, head, "Merge the reviewed change", map[string]string{"merged.txt": "merged\n"})
-				r.writeFact(t, number, "authored-work", head, "merged", merge)
+				r.WriteFact(t, number, "authored-work", head, "merged", merge)
 				apitest.SeedExec(t, r.Database, "advance the base to the merge", `
 					update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp()
 					where repo = $1 and base_ref = 'main'`, mergewindowtest.Repo, merge)

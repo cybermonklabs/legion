@@ -43,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
+		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, runReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
 			{Condition: apicode.RunReportPullUnproved, Code: apicode.RunReportPullIdentityUnavailable},

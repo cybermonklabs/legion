@@ -26,7 +26,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	r := newJoinedInputRig(t)
 	ctx := t.Context()
 	const repo, number = mergewindowtest.Repo, 70
-	head := r.Commit(t, r.base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
+	head := r.Commit(t, r.Base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
 	r.Open(t, number, "authored-work", head)
 	r.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false},
 		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
@@ -35,7 +35,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, repo)
 	apitest.SeedExec(t, r.Database, "record the protected base as current", `
 		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
-		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, repo, r.base)
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, repo, r.Base)
 	apitest.SeedExec(t, r.Database, "observe the required check while it is still running", `
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
@@ -46,7 +46,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 		    'head_checks', jsonb_build_object('commit', $3::text, 'contexts',
 		        '[{"name":"ci-ok","run":9511,"app":42,"state":"IN_PROGRESS"}]'::jsonb)))
 		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
-		repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number))
+		repo, number, head, r.Base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number))
 
 	review := r.Run(t, "review", "rules-edit-review", head, number, "{}")
 	assertDecision := func(stage string, want report.TaskDecision) {
@@ -59,7 +59,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	}
 	assertDecision("before the merge, check running", report.TaskWaiting)
 	merge := r.Commit(t, head, "Merge the reviewed change", map[string]string{"merged.txt": "merged\n"})
-	r.writeFact(t, number, "authored-work", head, "merged", merge)
+	r.WriteFact(t, number, "authored-work", head, "merged", merge)
 	apitest.SeedExec(t, r.Database, "advance the base to the merge", `
 		update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp()
 		where repo = $1 and base_ref = 'main'`, repo, merge)
@@ -98,7 +98,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	assertDecision("after the ruleset edit, check running", report.TaskWaiting)
 
 	rollupReads := 0
-	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+	client := r.H.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/graphql") {
 			return http.DefaultTransport.RoundTrip(req)
 		}
@@ -131,7 +131,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 			"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}})
 		return response.Result(), err
 	})}))
-	window := delivery.NewWindowReconcile(r.Database.Pool, client, r.h.CI, []string{repo}, nil).WithGitHubReadiness([]string{repo})
+	window := delivery.NewWindowReconcile(r.Database.Pool, client, r.H.CI, []string{repo}, nil).WithGitHubReadiness([]string{repo})
 	if err := window.SweepGitHubReadinessForTest(ctx); err != nil {
 		t.Fatalf("sweep GitHub readiness after the check ends: %v", err)
 	}
@@ -141,7 +141,7 @@ func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
 	if evidence, err := core.ReadReviewCIEvidence(ctx, r.Database.Pool, repo, head); err != nil || evidence.Known {
 		t.Fatalf("the check must end only in GitHub's rollup, local evidence=%+v, %v", evidence, err)
 	}
-	settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	settler := apiDelivery.NewCheckStatesSettlerForTest(r.Deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	for range 5 {
 		more, err := apiDelivery.CheckStatesSettlerSettleRoundForTest(settler, ctx, r.Issue.Key)
 		if err != nil {
