@@ -444,10 +444,12 @@ Run each server of a copy that records `off` with `off`: with `all` it writes th
 A server built before cybermonklabs/legion#17938 has no such setting and searches files always, so it fills a copy that records `off` by itself: make a copy for it with `all`.
 
 Keep Dispatch stopped after the multiply, then run `loadgen copy-fills -dsn-file FILE -target cloudsql|incluster -copy-id ID -out DIR -image-migrated -after-copy-fill search_items` with the same target guard flags as `copy`.
-The command runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
+The command drops the secondary indexes of `search_items` and turns off the two insert triggers that write its words, then runs the harness's compiled search fill in bounded transactions, with its cursor in `loadtest_fills`, and prints each committed batch.
 Each batch commits its rows, cursor and removal of those items from `search_items_queue` together.
 It leaves other queued work and entries for items it did not write for the server's workers.
-The target's insert triggers maintain word counts and long-text BM25 terms.
+After the last batch it writes the word counts, then the stored words of long texts, each by one statement over all rows, turns the triggers on, and builds the indexes one after the other.
+`-index-memory-gib` and `-index-workers` give each build's memory and parallel workers; their defaults are those of the multiply's builds.
+Each of these steps is recorded as it commits, so the same command goes on after the last one where a fill was stopped.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.
 `copy-fills.json` records these counts, start and end times, and measured rows per second overall and by kind, uploaded files apart from documents as `file`.
