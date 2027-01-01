@@ -93,7 +93,7 @@ func (s *Server) streamIssues(w http.ResponseWriter, r *http.Request, deadline t
 	}
 	stream := &IssueStream{
 		S: s.Server, w: w, r: r, line: line, listing: listing, arguments: arguments, Reader: newIssueBlock(moved), roster: *roster, now: s.Clock().Now(), deadline: deadline, firstBlocks: firstBlocks,
-		gzipped: core.AcceptsEncoding(r.Header.Get("Accept-Encoding"), core.CompressedEncoding), origins: s.StreamOriginsFor(ctx, w),
+		gzipped: wirekit.AcceptsEncoding(r.Header.Get("Accept-Encoding"), wirekit.CompressedEncoding), origins: s.StreamOriginsFor(ctx, w),
 	}
 	if cause, err := stream.run(ctx, s.IssueStreamBound()); err != nil {
 		stream.fail(ctx, cause, err)
@@ -299,7 +299,7 @@ func (stream *IssueStream) write(ctx context.Context, last bool) error {
 	}
 	if !stream.began {
 		if stream.member != nil {
-			stream.w.Header().Set("Content-Encoding", core.CompressedEncoding)
+			stream.w.Header().Set("Content-Encoding", wirekit.CompressedEncoding)
 		}
 		BeginListingStream(stream.w, stream.line, stream.deadline)
 		stream.began = true
