@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -125,8 +126,7 @@ var planCacheModes = []string{"force_custom_plan", "force_generic_plan"}
 // and graph_tuples_as_of_in alone, and so is the walk of the nodes beneath one node, every step of
 // it a read into a node it reached (storeReads says why).
 //
-// It also prints the bytes a row the store costs at this test's own size (reportBytesARow), a
-// figure the sizing's growth projection does not read.
+// It also prints the bytes a row the store costs at this test's own size (reportBytesARow).
 //
 // The seed's floor (planSeedFloor) is proven only for the 8 plans this test reads, the 4 reads
 // of storeReads under both modes, each compared with its plan on the reference seed of 1,050,322
@@ -157,6 +157,7 @@ func TestEveryCurrentStoreReadRunsThroughTheTupleIndexes(t *testing.T) {
 	requireIndexSetOfTheFirstMigration(t)
 	database := storetest.Open(t)
 	pool := database.Pool
+	facts.LetRowsDiffer(t, pool)
 	requireIndexSetInTheCatalog(t, ctx, pool)
 	seedTupleLog(t, ctx, pool)
 	writeProbeTuples(t, ctx, pool)
@@ -545,9 +546,8 @@ func requirePlanSeedSize(t *testing.T, ctx context.Context, pool *store.Pool) in
 
 // reportBytesARow prints what one tuple costs the database at this test's own size: the row
 // count, the table with its indexes and TOAST (pg_total_relation_size), and the quotient. The
-// sizing's growth projection does not read this figure: it reads measuredBytesARow
-// (graphcensus/sizing.go), measured on a store of 1,050,010 tuples. The test prints all three
-// numbers rather than the quotient alone, so the size the figure is taken at is on the record.
+// test prints all three numbers rather than the quotient alone, so the size the figure is taken
+// at is on the record.
 func reportBytesARow(t *testing.T, ctx context.Context, pool *store.Pool, rows int64) {
 	t.Helper()
 	var total int64
@@ -1189,9 +1189,9 @@ var requiredGraphIndexes = []requiredGraphIndex{
 // pgmigrate/nontransactional.go). graph_nodes_project is the read of one project's nodes by kind
 // (20261116015042 gave graph_nodes its project_key), graph_nodes_proposed the read of the
 // nodes at proposed under one issue (api/node_state.go, issueProposedQuery), which holds the few
-// rows at that state alone, graph_nodes_interaction_live the sweep's read of the runs past the
-// hour whose row is gone (api/going.go, goingRowlessRuns), which holds the interaction nodes of
-// the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
+// rows at that state alone, graph_nodes_interaction_live the sweep's reads of the overdue runs and
+// of the runs past the hour (api/going.go, goingOverdueRuns and goingRunsPastTheHour), which holds
+// the interaction nodes of the source going_requests not gone, about an hour of runs, graph_nodes_hidden the read of
 // the nodes of a kind that refs.VisibleKind can refuse, which each set of hidden nodes of a search
 // at a past time reads (20261207023303, api's searchAsOfHiddenNode), and graph_nodes_unlike_absent
 // the read of the rows of a list of nodes that answer otherwise than a node the store holds no row
@@ -1290,6 +1290,14 @@ var laterGraphTuplesIndexes = []laterGraphTuplesIndex{
 		},
 		migration:        "20261228224100_graph_tuples_requirement_check_in.up.sql",
 		aheadOfItsReader: "graph_edges' arm of requirements and checks, which the next change of INFRA-1253 adds",
+	},
+	{
+		requiredGraphIndex: requiredGraphIndex{
+			name: "graph_tuples_person_nodes_in", table: "graph_tuples",
+			keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
+			predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
+		},
+		migration: "20261231110458_graph_tuples_person_nodes_in.up.sql",
 	},
 }
 

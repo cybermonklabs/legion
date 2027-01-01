@@ -38,7 +38,8 @@ function render(): string {
     "",
   ];
   for (const { code, status, title, meaning } of problemTypes) {
-    const answered = status === "*" ? "the status of the answer that it stands for" : `\`${status}\``;
+    const answered =
+      status === "*" ? "the status of the answer that it stands for" : `\`${status}\``;
     lines.push(
       `## ${code}`,
       "",

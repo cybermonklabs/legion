@@ -68,8 +68,8 @@ export interface SessionNews {
 export interface NewsEntry {
   readonly id: number;
   readonly news: SessionNews;
-  readonly holds?: "host" | "list";
-  readonly endsAsk?: number;
+  readonly holds?: "host" | "list" | undefined;
+  readonly endsAsk?: number | undefined;
 }
 
 export interface SavedList {
@@ -174,6 +174,9 @@ export function wordsAfter(
     ? left.map(({ id, kind }) => ({ id, kind }))
     : left;
 }
+
+export const isMarkedAfter = (stands: boolean, news: SessionNews): boolean =>
+  news.listWasAsked ?? (stands && !endsMark(news));
 
 export function afterSave(before: SavedList | undefined, news: SessionNews): SavedList | undefined {
   const saved = news.list ?? before;

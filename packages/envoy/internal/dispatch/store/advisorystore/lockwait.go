@@ -87,6 +87,17 @@ func (w *liftedPrepare) RewriteQuery(ctx context.Context, conn *pgx.Conn, sql st
 	return sql, args, prepareUnderLift(ctx, conn, w.statements)
 }
 
+// OwnRewriter answers whether arg is one of the two arguments this package puts on the statements
+// around a lock. Both leave the statement and its arguments unchanged, and what a liftedPrepare
+// sends by itself it has rolled back before pgx sends the statement.
+func OwnRewriter(arg any) bool {
+	switch arg.(type) {
+	case *clockArm, *liftedPrepare:
+		return true
+	}
+	return false
+}
+
 const (
 	liftInTransaction = "begin; " + LiftDefaultStatementTimeout
 	endTransaction    = "rollback"

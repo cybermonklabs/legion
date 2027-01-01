@@ -91,12 +91,16 @@ func OpenAPIPathOf(route core.ApiRouteForTest) string {
 	if strings.Contains(route.Pattern, "/_test") {
 		return api.OpenAPITestHooksDocumentPath
 	}
+	if route.AtInternal() {
+		return api.OpenAPIInternalDocumentPath
+	}
 	return api.OpenAPIDocumentPathOfForTest(route.Version)
 }
 
 var committedOpenAPI = map[string]func() ([]byte, error){
 	api.OpenAPIDocumentPath:          committedOpenAPIReader(api.OpenAPIDocumentPath),
 	api.OpenAPIV2DocumentPath:        committedOpenAPIReader(api.OpenAPIV2DocumentPath),
+	api.OpenAPIInternalDocumentPath:  committedOpenAPIReader(api.OpenAPIInternalDocumentPath),
 	api.OpenAPITestHooksDocumentPath: committedOpenAPIReader(api.OpenAPITestHooksDocumentPath),
 }
 

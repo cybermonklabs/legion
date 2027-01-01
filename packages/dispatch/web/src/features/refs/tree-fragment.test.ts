@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
 import type { DisplayTree } from "../../api/types";
+import { storedReading } from "../decision-card/stored-reading";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { WHOLE_TEXT } from "./task-comments";
-import { firstWordedBlock, sameDisplayTree, wordsOf } from "./tree-fragment";
+import { firstWordedBlock, linkedWordsOf, sameDisplayTree, wordsOf } from "./tree-fragment";
 
 function run(text: string, marks: readonly string[] = []): DisplayTree {
   return marks.length === 0
@@ -125,4 +126,12 @@ test("a chip naming a block that opens with a list reads the first item alone", 
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");
+});
+
+test("a block's words hold no more than 500 characters of the address of each link without words", () => {
+  const address = `https://example.com/${"x".repeat(60_000)}`;
+  const reading = storedReading(`${"[ ][long] ".repeat(500)}end\n\n[long]: ${address}`);
+  const words = linkedWordsOf(reading);
+  expect(words.startsWith(`${address.slice(0, 500)} `) && words.endsWith("end")).toBe(true);
+  expect(words.length).toBeLessThan(500 * 510);
 });

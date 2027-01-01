@@ -105,8 +105,8 @@ func TestSetStatusAtKeyedSendsItsKeyAndReadsItsEcho(t *testing.T) {
 
 	echo, status = true, http.StatusOK
 	written, err := client.SetStatusAtKeyed(context.Background(), read, "done", key)
-	if err != nil || written.Status != "done" || sent != key || VerdictOf(err) != Landed {
-		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, key)
+	if err != nil || written.Status != "done" || sent != key+":v2" || VerdictOf(err) != Landed {
+		t.Fatalf("the answer naming the key = %#v, %v, sent key %q; want done, landed, under %q", written, err, sent, key+":v2")
 	}
 	echo = false
 	if _, err = client.SetStatusAtKeyed(context.Background(), read, "done", key); VerdictOf(err) != Unsettled {

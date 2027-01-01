@@ -1,10 +1,131 @@
-import { type BarSize, Chip, type ChipTone, CONTROL_ROW } from "@legion/design/ui";
+import {
+  type BarSize,
+  Chip,
+  ChipText,
+  type ChipTone,
+  ChoiceChips,
+  CONTROL_ROW,
+  CONTROL_WRAP,
+  PaletteScope,
+  type StatedTone,
+} from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Chips";
 
 const SIZES: readonly BarSize[] = ["comfortable", "compact", "toolbar"];
 const TONES: readonly ChipTone[] = ["neutral", "muted", "danger"];
+
+const PALETTE = `[data-palette="sample"] {
+  --color-surface: var(--color-bg);
+  --color-border-strong: var(--color-border-choice);
+  --color-text-muted: var(--color-danger);
+  --color-primary: var(--color-text);
+  --color-surface-muted-strong: var(--color-surface-recessed);
+  --color-surface-hover: var(--color-surface-recessed);
+  --color-border: var(--color-border-choice);
+  --color-ink-muted-strong: var(--color-text);
+  --color-on-primary: var(--color-bg);
+  --color-success: var(--color-text);
+  --color-warning-line: var(--color-danger);
+  --color-attention-tint: var(--color-bg);
+  --color-attention-text: var(--color-text-muted);
+}`;
+
+const CHOICES = ["All", "Failing", "Passing"] as const;
+
+const STATES = [
+  ["Approved", "success"],
+  ["Awaiting approval", "waiting"],
+  ["Changes requested", "refused"],
+] as const satisfies readonly (readonly [string, StatedTone])[];
+
+const LONG_NAME = "Nightly release pipeline on the shared build cluster";
+
+function PageChips({ name, onPress }: { readonly name: string; readonly onPress: () => void }) {
+  const [choice, setChoice] = useState<(typeof CHOICES)[number]>("Failing");
+  return (
+    <section aria-label={name} className="flex flex-col gap-6">
+      <h2 className="font-semibold">{name}</h2>
+      <div className={CONTROL_WRAP} data-row="choices">
+        {CHOICES.map((label, index) => (
+          <Chip
+            key={label}
+            label={label}
+            onClick={() => setChoice(label)}
+            selected={choice === label}
+            size="page"
+            value={index === 0 ? undefined : { value: String(index) }}
+          />
+        ))}
+      </div>
+      <ChoiceChips
+        choices={CHOICES.map((value) => ({ label: value, value }))}
+        marks={{ "data-row": "small choices" }}
+        onChange={setChoice}
+        smallOnPhone
+        value={choice}
+      />
+      <div className="w-28">
+        <ChoiceChips
+          choices={CHOICES.map((value) => ({ label: value, value }))}
+          marks={{ "data-row": "wrapped choices" }}
+          onChange={setChoice}
+          value={choice}
+        />
+      </div>
+      <div className="grid w-48" data-row="wide">
+        <Chip label="Wide" onClick={onPress} selected={false} size="page" />
+      </div>
+      <div className={CONTROL_WRAP} data-row="stated">
+        <Chip label="3 new replies" onClick={onPress} size="page" />
+        <Chip
+          label="Owner"
+          onClick={onPress}
+          size="page"
+          title="Change the owner"
+          value={{ value: "Ada" }}
+          wrap
+        />
+        <Chip
+          label="Planner"
+          onClick={onPress}
+          removable={{ title: "Remove Planner" }}
+          size="page"
+          tone="muted"
+        />
+        <Chip
+          label="Silent"
+          onClick={onPress}
+          removable={{ title: "Remove Silent" }}
+          size="page"
+          tone="danger"
+          wrap
+        />
+      </div>
+      <div className={CONTROL_WRAP} data-row="states">
+        {STATES.map(([label, tone]) => (
+          <Chip
+            key={tone}
+            label={label}
+            onClick={onPress}
+            size="page"
+            title={`Reviews: ${label}`}
+            tone={tone}
+            wrap
+          />
+        ))}
+      </div>
+      <div className={CONTROL_WRAP} data-row="text">
+        <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+      </div>
+      <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
+        <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
+        <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
+      </div>
+    </section>
+  );
+}
 
 export function Page() {
   const [chosen, setChosen] = useState<readonly string[]>([]);
@@ -63,6 +184,11 @@ export function Page() {
           </div>
         </section>
       ))}
+      <style>{PALETTE}</style>
+      <PageChips name="page" onPress={press} />
+      <PaletteScope name="sample">
+        <PageChips name="page palette" onPress={press} />
+      </PaletteScope>
       <fieldset disabled>
         <legend className="font-semibold">Disabled group</legend>
         <Chip label="Off" onClick={press} size="compact" />

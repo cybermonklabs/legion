@@ -356,13 +356,13 @@
 ["TestWarmCodegraphIndexClearsItsRecordOnACompleteIndex"]	300
 ["TestWarmCodegraphIndexCountsExitsAnewUnderAnotherRun"]	300
 ["TestWarmCodegraphIndexDoesNotRepairABuildASignalEnded"]	300
-["TestWarmCodegraphIndexDoesNotRepairABuildThatDiedUnseen"]	300
 ["TestWarmCodegraphIndexDoesNotRepairABuildThatTimedOut"]	300
 ["TestWarmCodegraphIndexEndsABuildAtItsMemoryCap"]	300
 ["TestWarmCodegraphIndexEnvironmentCarriesNoWalDefer"]	300
 ["TestWarmCodegraphIndexGivesCodegraphNoSecretLikeVariable"]	300
 ["TestWarmCodegraphIndexHoldsACrossProcessLease"]	300
 ["TestWarmCodegraphIndexHoldsASecondNonZeroExit"]	300
+["TestWarmCodegraphIndexHoldsTheSecondBuildInARowThatDiedUnseen"]	300
 ["TestWarmCodegraphIndexInBackgroundNeverWaitsAndBuildsOncePerWorkspace"]	300
 ["TestWarmCodegraphIndexInBackgroundRunsAHostsBuildWithoutThePodsGuard"]	300
 ["TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectory"]	300

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type leaseAnswerEntry struct {
@@ -43,6 +44,7 @@ type leaseAnswerStore struct {
 	sequence uint64
 	taken    map[string]bool
 	created  time.Time
+	gone     leaseAnswerEntry
 }
 
 func (s *leaseAnswerStore) latest() leaseAnswerEntry {
@@ -94,6 +96,9 @@ func (s *leaseAnswerStore) add(boot string, value []byte) uint64 {
 }
 
 func (s *leaseAnswerStore) remake() {
+	if len(s.entries) > 0 {
+		s.gone = s.latest()
+	}
 	s.entries, s.sequence = nil, 0
 	s.created = s.created.Add(time.Nanosecond)
 }
@@ -110,7 +115,7 @@ func (s *leaseAnswerStore) write(value []byte, last uint64) leaseAnswer {
 	record := s.decode(value)
 	take := !record.Released
 	if take && current.revision != 0 {
-		previous := s.decode(current.value)
+		previous, _ := decodeLeaseRecord(current.value)
 		take = previous.Released || previous.id() != record.id()
 	}
 	if take {
@@ -229,6 +234,7 @@ type leaseAnswerRig struct {
 	handedOver bool
 	forsaken   string
 	terms      int
+	names      bool
 }
 
 func newLeaseAnswerRig(t *testing.T) *leaseAnswerRig {
@@ -236,6 +242,8 @@ func newLeaseAnswerRig(t *testing.T) *leaseAnswerRig {
 	clock := newFakeLeaseClock()
 	r := &leaseAnswerRig{t: t, clock: clock, store: &leaseAnswerStore{t: t, clock: clock, taken: map[string]bool{}, created: clock.now()}}
 	r.a, r.b = r.pod("pod-a"), r.pod("pod-b")
+	r.a.SetDeliverSubject("deliver-to-pod-a")
+	r.b.SetDeliverSubject("deliver-to-pod-b")
 	return r
 }
 
@@ -264,6 +272,9 @@ func (r *leaseAnswerRig) check() {
 		}
 		pod.heldTerm = status.Term
 		record := r.store.record()
+		if r.names {
+			r.requireBetween(pod, status)
+		}
 		if record.Boot != pod.boot || record.Released {
 			r.t.Fatalf("%s holds %+v over the record %+v", pod.instance, status, record.leaseFields)
 		}
@@ -342,7 +353,8 @@ func (r *leaseAnswerRig) requireReleased(pod *leaseAnswerPod) {
 
 func (r *leaseAnswerRig) begin(start string) {
 	r.t.Helper()
-	former := leaseFields{Holder: "pod-former", Boot: "former", AcquisitionID: "former-take"}
+	r.names = true
+	former := leaseFields{Holder: "pod-former", Boot: "former", AcquisitionID: "former-take", DeliverSubject: "deliver-to-former"}
 	switch start {
 	case "absent":
 	case "released":
@@ -1550,4 +1562,192 @@ func (k legacyLeaseWatch) Update(ctx context.Context, key string, value []byte, 
 
 func boundedLegacyLeaseKV(kv bus.KeyValue, legacy natsgo.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(legacy, legacyLeaseWatch{KeyValue: kv.WatchHandle(), legacy: legacy}, kv.Streams())
+}
+
+func (r *leaseAnswerRig) requireBetween(pod *leaseAnswerPod, status leaseStatus) {
+	r.t.Helper()
+	var want *leaseBetween
+	previous := r.store.gone
+	for _, entry := range r.store.entries {
+		if entry.boot == pod.boot && previous.boot != "" && previous.boot != pod.boot {
+			want = &leaseBetween{deliverSubject: r.store.decode(previous.value).DeliverSubject, readAt: entry.created}
+		}
+		previous = entry
+	}
+	got := status.Between
+	if got != nil && got.unread {
+		got = nil
+	}
+	switch {
+	case want == nil && got != nil:
+		r.t.Errorf("%s's term %d names a holder between, %+v, and its bucket shows none", pod.instance, status.Term, *got)
+	case want != nil && got == nil:
+		r.t.Errorf("%s's term %d names no holder between, want %+v", pod.instance, status.Term, *want)
+	case want != nil && got.deliverSubject != want.deliverSubject:
+		r.t.Errorf("%s's term %d names the holder between by subject %q, want %q", pod.instance, status.Term, got.deliverSubject, want.deliverSubject)
+	case want != nil && !got.readAt.Equal(want.readAt):
+		r.t.Errorf("%s's term %d gives the holder between the time %s, want the write that replaced it, %s", pod.instance, status.Term, got.readAt, want.readAt)
+	}
+}
+
+func TestALeaseNamesTheHolderBetweenAcrossAnOutage(t *testing.T) {
+	t.Parallel()
+	for _, start := range []string{"released", "released with flags", "expired waiter", "expired subscriber"} {
+		for _, down := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, receive connection down %t", start, down), func(t *testing.T) {
+				t.Parallel()
+				r := newLeaseAnswerRig(t)
+				r.begin(start)
+				up := true
+				setReceiveSignal(r.a.lease, func() bool { return up })
+				writes := 0
+				r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+					if call.write && writes == 0 {
+						writes++
+						through()
+					}
+					if writes > 0 {
+						return leaseAnswer{err: natsgo.ErrTimeout}
+					}
+					return through()
+				}
+				r.step(r.a)
+				if writes != 1 || r.a.Holding() {
+					t.Fatal("control: the take was not applied with its answer lost")
+				}
+				up = !down
+				for range 8 {
+					r.advance(leaseStandbyPoll)
+					r.step(r.a)
+				}
+				r.a.link.fault = nil
+				r.step(r.a)
+				up = true
+				for range 30 {
+					if r.a.Holding() {
+						return
+					}
+					r.advance(leaseStandbyPoll)
+					r.step(r.a)
+				}
+				t.Fatalf("pod-a never held again: %+v", r.a.Status())
+			})
+		}
+	}
+}
+
+func TestAMarkMadeOnceTheLeaseKnowsItsTakeStands(t *testing.T) {
+	t.Parallel()
+	const sessionID = "ses_marked_after_the_take"
+	for _, row := range []struct {
+		knownBy string
+		take    func(through func() leaseAnswer) leaseAnswer
+	}{
+		{knownBy: "the take's answer", take: func(through func() leaseAnswer) leaseAnswer { return through() }},
+		{knownBy: "the read after the take's conflict", take: func(through func() leaseAnswer) leaseAnswer {
+			through()
+			return through()
+		}},
+		{knownBy: "a poll after the take's lost answer", take: func(through func() leaseAnswer) leaseAnswer {
+			through()
+			return leaseAnswer{err: natsgo.ErrTimeout}
+		}},
+	} {
+		t.Run(row.knownBy, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.begin("released")
+			holder, met := &bindEvidenceHolder{}, metrics.New()
+			marks := &relayMoveMarks{epoch: holder.holderEpoch}
+			gaps := &gapNotices{epoch: holder.holderEpoch, delivery: &sessionDelivery{outcomes: newDeliveryOutcomes(met)}}
+			r.a.heldBetween = holder.heldBetween
+			known := func() bool {
+				r.a.mu.Lock()
+				defer r.a.mu.Unlock()
+				return r.a.claim != nil && r.a.claim.landed
+			}
+			taken, marked := false, false
+			r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+				if !marked && known() {
+					marked = true
+					if r.a.Holding() {
+						t.Error("UNKNOWN: the lease is held before the first call that follows its take")
+					}
+					marks.cacheChanged(sessionID)
+					gaps.registrationBegins(sessionID)
+					gaps.registrationEnds(sessionID, true, 1)
+				}
+				if call.write && !taken {
+					taken = true
+					return row.take(through)
+				}
+				return through()
+			}
+			for range 30 {
+				if r.step(r.a); r.a.Holding() {
+					break
+				}
+				r.advance(leaseStandbyPoll)
+			}
+			if status := r.a.Status(); !marked || !status.Holding || status.Between == nil || status.Between.deliverSubject != "deliver-to-former" {
+				t.Fatalf("the lease = %+v (a mark made: %t), want it held after the former pod, with a mark made on the way", status, marked)
+			}
+			if epoch := holder.holderEpoch(); epoch != 1 {
+				t.Errorf("one take advanced the bind epoch %d times, want once", epoch)
+			}
+			if !marks.take(sessionID, holder.holderEpoch()) {
+				t.Error("the mark of a session that came once the take was known no longer stands")
+			}
+			gaps.frameSent(sessionID, true)
+			if got := seriesValue(t, met, gapSeries); got != 1 {
+				t.Errorf("a gap answered once the take was known, and told by the next frame, counts %g notices, want 1", got)
+			}
+		})
+	}
+}
+
+func TestALeaseNamesTheWriteThatReplacedTheHolder(t *testing.T) {
+	t.Parallel()
+	for _, start := range []string{"released", "expired subscriber"} {
+		t.Run(start, func(t *testing.T) {
+			t.Parallel()
+			r := newLeaseAnswerRig(t)
+			r.begin(start)
+			lost := 0
+			r.a.link.fault = func(call leaseAnswerCall, through func() leaseAnswer) leaseAnswer {
+				if call.write && lost < 2 {
+					lost++
+					through()
+					return leaseAnswer{err: natsgo.ErrTimeout}
+				}
+				return through()
+			}
+			for range 30 {
+				r.step(r.a)
+				if r.a.Holding() {
+					if lost != 2 {
+						t.Fatalf("control: %d answers were lost, want the take's and the first renewal's", lost)
+					}
+					return
+				}
+				r.advance(leaseStandbyPoll)
+			}
+			t.Fatalf("pod-a never held: %+v", r.a.Status())
+		})
+	}
+}
+
+func TestALeaseReadsNoHolderInARecordItCannotDecode(t *testing.T) {
+	t.Parallel()
+	r := newLeaseAnswerRig(t)
+	r.names = true
+	r.store.add("", []byte("not a record"))
+	for range 30 {
+		r.step(r.a)
+		if r.a.Holding() {
+			return
+		}
+		r.advance(leaseStandbyPoll)
+	}
+	t.Fatalf("pod-a never took the unreadable record: %+v", r.a.Status())
 }

@@ -4,7 +4,7 @@ import type { SessionAnswer, SessionRequest } from "./types";
 
 /** @internal How many calls of one kind in a row that named one mailbox have heard of another one, and when the last of them did.
  * Calls that were out together may count once or each. `newest` is the newest call when that count last grew, and `last` the newest
- * one that has heard so. */
+ * one that has heard so. `link` is the connection on which one of them last heard so or went. */
 export interface Elsewhere {
   readonly at: number;
   readonly least: number;
@@ -71,17 +71,27 @@ export function hearsElsewhere(
   };
 }
 
-/** @internal When the next call of this kind may go to this mailbox, and when it has to. A new connection lets a receipt and a refusal
- * go at once, one time. The pause of the reads runs on, since the first read of the connection names no mailbox. */
+/** @internal The one receipt or refusal that a new connection lets go within the pause has gone. */
+export function sentElsewhere(facts: Facts, request: SessionRequest): Facts {
+  const name = namingOf(request)?.name;
+  const known = name === undefined ? undefined : facts.elsewhere.get(name);
+  return name === undefined || known === undefined || known.link === facts.link
+    ? facts
+    : { ...facts, elsewhere: new Map(facts.elsewhere).set(name, { ...known, link: facts.link }) };
+}
+
+/** @internal When the next call of this kind may go to this mailbox, and when it has to. On a new connection a receipt and a refusal may
+ * go at once, one time, or wait. The pause runs on for all others, since the first read of the connection names no mailbox. */
 export function elsewhereUntil(
   { elsewhere, link }: Pick<Facts, "elsewhere" | "link">,
   kind: Kind,
   store: string
 ): { readonly least: number; readonly most: number } {
   const known = elsewhere.get(nameOf(kind, store));
-  if (known === undefined || (kind !== "mail" && known.link !== link)) return { least: 0, most: 0 };
+  if (known === undefined) return { least: 0, most: 0 };
+  const isFree = kind !== "mail" && known.link !== link;
   return {
-    least: known.at + pauseOf({ tries: known.least }),
+    least: isFree ? 0 : known.at + pauseOf({ tries: known.least }),
     most: known.at + pauseOf({ tries: known.most }) * LONGEST_PART,
   };
 }

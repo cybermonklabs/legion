@@ -394,7 +394,7 @@ func TestRegistrationRollbackKeepsEveryRowAndCommitWritesOrDeletesThemAll(t *tes
 			requireRows(database.Pool, procA.ID, "committed Deregister", false)
 			requireRows(database.Pool, procB.ID, "Deregister of procA leaves procB", true)
 
-			ageHeartbeat(t, database, procB.ID, PruneAge+time.Second)
+			processestest.AgeHeartbeat(t, database, procB.ID, PruneAge+time.Second)
 			rolledBack(t, database, func(tx pgx.Tx) {
 				prunedCount, err := prune(ctx, tx)
 				if err != nil || prunedCount != 1 {

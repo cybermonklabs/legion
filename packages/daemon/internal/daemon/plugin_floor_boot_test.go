@@ -335,7 +335,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 	noticesTaken := func(r *pauseDaemonRig, issue string, token claim.Token) int {
 		n := 0
 		for _, published := range r.envoy.publishedTo(token) {
-			if published.message == noticeSummary(record.OwnerStepNotice, issue) {
+			if published.Message == noticeSummary(record.OwnerStepNotice, issue) {
 				n++
 			}
 		}

@@ -63,12 +63,8 @@ func (u *Unsent) held() bool {
 }
 
 func (u *Unsent) refusal() error {
-	switch {
-	case u == nil:
+	if u == nil {
 		return writequeue.ErrNoQueue
-	// kept for one release: decisions-step
-	case u.writes.AtOnce():
-		return nil
 	}
 	return u.writes.Refusal()
 }

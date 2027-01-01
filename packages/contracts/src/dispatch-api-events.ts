@@ -54,6 +54,7 @@ import type {
   IssuePullRequestAttributionEventPayload,
   IssuePullRequestClosedEventPayload,
   IssueReleasedEventPayload,
+  IssueRoleFailedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
   NodeChangedEventPayload,
@@ -149,7 +150,6 @@ export const PlanRecordSchema = /* @__PURE__ */ lazySchema("PlanRecordSchema", (
     generation: z.number().int().positive(),
     source: z.enum(["default", "owner"]),
     plan_group: z.enum(["owner", "default", "owner-alone"]).optional(),
-    production_check_role: z.string().optional(),
     artifact_id: z.string().nullable(),
     version: z.number().int().positive().nullable(),
     text_edit_base_version: z.number().int().optional(),
@@ -391,6 +391,10 @@ export type DispatchEvent =
       readonly payload: IssueRoleHoldersChangedEventPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "issue.role_failed";
+      readonly payload: IssueRoleFailedEventPayload;
+    })
+  | (DispatchEventBase & {
       readonly type: "issue.deployed";
       readonly payload: IssueDeployedEventPayload;
     })
@@ -554,7 +558,7 @@ export type DispatchEvent =
         readonly result_id: string;
         readonly supersedes: string;
         readonly check_block_id: string;
-        readonly commit_sha: string;
+        readonly commit_sha?: string;
       };
     })
   | (DispatchEventBase & {

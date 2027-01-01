@@ -52,9 +52,7 @@
     "resolved_at": null,
     "resolved_by": null,
     "artifact_name": "",
-    "thread_logins": [
-      "alice@example.com"
-    ],
+    "thread_logins": ["alice@example.com"],
     "suppress_route": false,
     "thread_root_id": "6bb0160a-a8fc-47e0-a4c1-284a5f8bad4b",
     "references_changed": [

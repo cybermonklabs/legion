@@ -212,7 +212,7 @@ func TestGhReadGrammarNamesEachOptionAsItsHelpDoes(t *testing.T) {
 			if name == "web" || name == "help" || strings.Contains(strings.ToLower(flag.description), "browser") {
 				t.Errorf("gh %s's read grammar names %s (%q), which opens a browser or prints help", leaf, spelling, flag.description)
 			}
-			if _, sends := sentFileOptions[name]; sends {
+			if slices.Contains([]string{"body-file", "notes-file", "input", "from-file", "field"}, name) {
 				t.Errorf("gh %s's read grammar names %s, whose value can name a file gh sends", leaf, spelling)
 			}
 		}
