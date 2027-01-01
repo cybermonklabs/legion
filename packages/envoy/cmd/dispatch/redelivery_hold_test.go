@@ -858,7 +858,7 @@ func TestADispatchAppCallGoesOutWhileTheBucketCannotBeRead(t *testing.T) {
 // the report (controls/item4.patch).
 func TestTheListenersSweepCallsCountOnDispatchsGitHubCounter(t *testing.T) {
 	t.Parallel()
-	// The sweep asks GitHub to redeliver 151 failed deliveries: more calls than one report request
+	// The sweep asks GitHub to redeliver 281 failed deliveries: more calls than one report request
 	// of bus.DispatchRedeliveryRequestBytes holds, so the listener reports them in several requests.
 	// The listener's transport fails three POSTs as main's native receipts tell them apart: a network
 	// timeout, a cancellation and a reset connection. Dispatch's counter must record each call once,
@@ -915,19 +915,36 @@ func TestTheListenersSweepCallsCountOnDispatchsGitHubCounter(t *testing.T) {
 // the calls not yet counted are at most one batch, the one the listener was filling. Fails with the
 // control that reports the calls only when the sweep ends (controls/round3/counter-report-only-at-end.patch)
 // and with the one that drops the second full batch (controls/round3/counter-drop-one-batch.patch).
+//
+// The stop comes from the batches, not from a count of requests: the test holds the first POST the
+// sweep sends after Dispatch has counted three report requests of calls, so at least three full
+// batches went out before the stop whatever a batch holds (about 55 calls in 8 KiB), and a batch
+// dropped between the first and the third leaves a gap in the calls' X-RateLimit-Used. The sweep
+// has 281 deliveries to ask for, past four batches, so the stop also comes with a batch dropped.
 func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
 	t.Parallel()
-	sweep := startCountedSweep(t, nil, 100)
+	const stopAfter = 3
+	sweep := startCountedSweep(t, nil, stopAfter)
 	select {
 	case <-sweep.faults.held:
 	case <-time.After(30 * time.Second):
-		t.Fatalf("UNKNOWN: the sweep sent %d POSTs in 30 seconds, want the 100th held", sweep.faults.posts.Load())
+		t.Fatalf("the sweep sent %d POSTs in 30 seconds and Dispatch counted %d report requests of calls, want a POST held after %d: the listener did not report its batches as they filled",
+			sweep.faults.posts.Load(), sweep.requests.Load(), stopAfter)
 	}
 	// The listener sends each batch it fills, and Dispatch counts it, before the sweep sends its
-	// next request: what Dispatch has counted while the 100th POST is open is what a listener killed
+	// next request: what Dispatch has counted while the held POST is open is what a listener killed
 	// now leaves counted.
 	counted, before := sweep.recorded.Load(), sweep.faults.sent.Load()-1
 	reports := sweep.countedReports()
+	full := 0
+	for _, report := range reports {
+		if report.calls > 0 {
+			full++
+		}
+	}
+	if full < stopAfter {
+		t.Fatalf("UNKNOWN: Dispatch counted %d report requests of calls before the held POST, want at least %d full batches", full, stopAfter)
+	}
 	sweep.stop()
 	sweep.cancel()
 	<-sweep.done
@@ -946,7 +963,7 @@ func TestAListenerStoppedMidSweepLeavesItsReportedBatchesCounted(t *testing.T) {
 		}
 	}
 	if len(reports) == 0 || counted != int64(len(used)) || before-counted < 0 || before-counted > int64(largest) {
-		t.Fatalf("Dispatch counted %d calls (%d carried) in %d report requests while the 100th POST was open, after %d calls, want every call but those of the batch the listener was filling, at most %d",
+		t.Fatalf("Dispatch counted %d calls (%d carried) in %d report requests while the held POST was open, after %d calls, want every call but those of the batch the listener was filling, at most %d",
 			counted, len(used), len(reports), before, largest)
 	}
 	if got := sweep.recorded.Load(); got != counted {
@@ -997,7 +1014,7 @@ func TestAReportSentAgainCountsOnceAcrossDispatchProcesses(t *testing.T) {
 	}
 }
 
-// countedSweep is one sweep of the listener's over 151 failed deliveries, which reports its calls
+// countedSweep is one sweep of the listener's over 281 failed deliveries, which reports its calls
 // to a Dispatch webhook redelivery service that counts them on its own GitHub rate counter.
 type countedSweep struct {
 	h        *handoff
@@ -1034,17 +1051,21 @@ func (s *countedSweep) countedReports() []countedReport {
 	return slices.Clone(held.counted)
 }
 
-func startCountedSweep(t *testing.T, fail map[int64]error, hold int64) *countedSweep {
+// startCountedSweep starts the sweep. fail names the POSTs to fail, counted from 1; with holdAfter
+// above 0, the first POST the sweep sends once Dispatch has counted holdAfter report requests of
+// calls is held until the listener stops.
+func startCountedSweep(t *testing.T, fail map[int64]error, holdAfter int64) *countedSweep {
 	t.Helper()
 	ctx := t.Context()
 	h := newHandoff(t, "")
 	h.webhook.SetRateBudget(5000)
-	for i := range 150 {
+	for i := range 280 {
 		h.webhook.Record(githubtest.Attempt{GUID: "guid-batch-" + strconv.Itoa(i), Event: "check_run", Payload: []byte(`{}`)}, "completed", 7,
 			http.StatusServiceUnavailable, h.clock.Now().Add(-time.Minute))
 	}
 	sweep := &countedSweep{h: h, counter: githubrate.NewCounter(), done: make(chan struct{}),
-		faults: &sweepCallFaults{base: http.DefaultTransport, fail: fail, hold: hold, held: make(chan struct{})}}
+		faults: &sweepCallFaults{base: http.DefaultTransport, fail: fail, held: make(chan struct{})}}
+	sweep.faults.holdWhen = func() bool { return holdAfter > 0 && sweep.requests.Load() >= holdAfter }
 	listener, err := githubapp.New(&auth.AppConfig{ClientID: handoffClientID, PEM: h.pem}, h.webhook.URL(),
 		githubapp.WithHTTPClient(&http.Client{Transport: sweep.faults}), githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), h.clock.Now)))
 	if err != nil {
@@ -1118,13 +1139,14 @@ func startCountedSweep(t *testing.T, fail map[int64]error, hold int64) *countedS
 	return sweep
 }
 
-// sweepCallFaults carries the listener's requests to GitHub's stand-in, and fails or holds the POSTs
-// whose number it names, counted from 1. sent counts the requests it carried, and answered those
+// sweepCallFaults carries the listener's requests to GitHub's stand-in, fails the POSTs whose
+// number it names, counted from 1, and holds the first POST sent once holdWhen answers true. sent counts the requests it carried, and answered those
 // the stand-in answered, the free /rate_limit aside.
 type sweepCallFaults struct {
 	base                  http.RoundTripper
 	fail                  map[int64]error
-	hold                  int64
+	holdWhen              func() bool
+	holding               atomic.Bool
 	held                  chan struct{}
 	sent, answered, posts atomic.Int64
 }
@@ -1137,7 +1159,7 @@ func (f *sweepCallFaults) RoundTrip(request *http.Request) (*http.Response, erro
 	if request.Method == http.MethodPost {
 		n := f.posts.Add(1)
 		err, failed := f.fail[n]
-		if n == f.hold {
+		if f.holdWhen != nil && f.holdWhen() && f.holding.CompareAndSwap(false, true) {
 			close(f.held)
 			<-request.Context().Done()
 			err, failed = request.Context().Err(), true
