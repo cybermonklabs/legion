@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -349,7 +350,8 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 		apitest.CreateSearchIssue(t, handler, project, "Host thread", "")
 	}
 	apitest.DrainSearchItems(t, t.Context(), base)
-	settings := []string{"fsync=on", "full_page_writes=on", "synchronous_commit=on", "shared_buffers=2GB", "max_wal_size=16GB", "maintenance_work_mem=512MB", "track_io_timing=on"}
+	settings := []string{"fsync=on", "full_page_writes=on", "synchronous_commit=on", "shared_buffers=2GB", "max_wal_size=16GB", "maintenance_work_mem=512MB", "track_io_timing=on",
+		"log_autovacuum_min_duration=0", "autovacuum_naptime=15s", "log_recovery_conflict_waits=on", "deadlock_timeout=100ms"}
 	first := startStandby(t, base, settings...)
 	l := &lagTrial{t: t, notes: notes, primary: first.open(t, nil)}
 	if promoted := l.text(l.primary, `select pg_promote()::text`); promoted != "true" {
@@ -408,9 +410,17 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 	beside.Go(func() { l.sampling(ctx) })
 	beside.Go(func() { l.saving(ctx) })
 	beside.Go(func() { l.searching(ctx, search) })
+	conflicts := func() string {
+		return l.text(l.watch, `select concat_ws(', ', 'snapshot ' || confl_snapshot, 'lock ' || confl_lock, 'bufferpin ' || confl_bufferpin, 'deadlock ' || confl_deadlock) from pg_stat_database_conflicts where datname = current_database()`)
+	}
 	phase := func(name string, run func()) {
-		from := time.Now()
+		from, before := time.Now(), conflicts()
 		run()
+		defer func() {
+			if after := conflicts(); after != before {
+				notes.add("conflicts on the standby, %s: from %s to %s", name, before, after)
+			}
+		}()
 		to := time.Now()
 		l.report(name, from, to)
 		testwait.Span(t, 3*time.Second, "the standby's way back is read by its position alone")
@@ -435,7 +445,15 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 		}
 	}
 	steps("the first steps")
-	phase("50,000 more rows", func() { l.seed(50_000) })
+	phase("50,000 more rows by the worker", func() { l.comments(50_000) })
+	for _, sql := range []string{`alter system set hot_standby_feedback = on`, `select pg_reload_conf()`} {
+		if _, err := l.watch.Pool.Exec(t.Context(), sql); err != nil {
+			notes.add("%s: %v", sql, err)
+		}
+	}
+	testwait.Span(t, 15*time.Second, "the primary hears the standby's oldest snapshot within its status interval")
+	notes.add("hot_standby_feedback on the standby is %s; the primary knows the standby's oldest snapshot: %s", l.text(l.watch, `show hot_standby_feedback`), l.text(l.primary, `select string_agg(coalesce(backend_xmin::text, 'none'), ', ') from pg_stat_replication`))
+	phase("50,000 more rows by the worker, with hot_standby_feedback", func() { l.comments(50_000) })
 	phase("their write-out", l.writeOut)
 	steps("after the write-out")
 	for _, name := range []string{"search_items_bm25", "search_items_comment_bm25"} {
@@ -463,19 +481,37 @@ func TestTrialOfTheLagDuringAJoin(t *testing.T) {
 	stop()
 	beside.Wait()
 	notes.add("at the end: %s; levels %s", l.sizes(), l.levels())
-	l.record(second)
-	refused := map[string]int{}
+	refused, waiting := map[string]int{}, false
+	file := regexp.MustCompile(`for (\S+?):.*?rel \d+/\d+/(\d+)`)
 	for line := range strings.SplitSeq(second.server.Output.String(), "\n") {
-		if _, text, found := strings.Cut(line, "ERROR:  "); found && !strings.Contains(text, "INSERT in a read-only") {
-			refused[text]++
+		for _, level := range []string{"ERROR:  ", "FATAL:  ", "DETAIL:  "} {
+			if _, text, found := strings.Cut(line, level); found && !strings.Contains(text, "INSERT in a read-only") && !strings.Contains(text, "Conflicting process") {
+				refused[level+text]++
+			}
 		}
-		if _, text, found := strings.Cut(line, "FATAL:  "); found {
-			refused["FATAL "+text]++
+		if _, text, found := strings.Cut(line, "LOG:  recovery still waiting after "); found {
+			waiting = true
+			_, kind, _ := strings.Cut(text, ": ")
+			refused["replay waits: "+kind]++
+		}
+		if _, text, found := strings.Cut(line, "CONTEXT:  WAL redo at "); found && waiting {
+			waiting = false
+			if at := file.FindStringSubmatch(text); at != nil {
+				refused[fmt.Sprintf("replay waits at %s of %s", at[1], l.text(l.standby, `select coalesce(pg_filenode_relation(0, $1::text::oid)::text, $1::text)`, at[2]))]++
+			} else {
+				refused["replay waits at "+text]++
+			}
+		}
+	}
+	for line := range strings.SplitSeq(first.server.Output.String(), "\n") {
+		if strings.Contains(line, "automatic vacuum of table") {
+			notes.add("the primary: %.200s", line)
 		}
 	}
 	for _, line := range slices.Sorted(maps.Keys(refused)) {
 		notes.add("the standby said %d times: %.200s", refused[line], line)
 	}
+	l.record(second)
 	if errors.Is(t.Context().Err(), context.Canceled) {
 		notes.add("the trial was cut off")
 	}
