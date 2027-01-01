@@ -492,6 +492,9 @@ only the restore Job reads the dump bucket.
 `cluster.sh run-job` submits each manifest as the account that runs it;
 the Cloud SQL shape campaign (`cloudsql-shapes.md`) runs it from INFRA's issue pod as `legion-infra-worker`, which RoleBinding `dispatch-scratch` admits.
 Production data goes to no shared build namespace or bucket; single-machine checks without it (`stack.sh`) run in the build namespace.
+A campaign's `-prewarm-at`, and `--prewarm-at` of `shape`, count from the start of a restart step's replay, its warm-up included.
+Both are refused unless they are at least 3 minutes past the warm-up and less than the warm-up and `-prewarm-duration` together: 35m fits a warm-up of 30m and a window of 30m, 20m does not.
+The 3 minutes are for the load's set-up, which takes about a minute before the window opens, and for a window beside a neighbour load, which waits for the next full minute.
 Campaign recall checks require `-recall-launcher` with `-recall-command` and the launcher's three original `-recall-input` files.
 The [campaign guide](cloudsql-shapes.md#prepared-recall-binding-and-retained-claims) describes the prepared build, session bounds and retained private evidence.
 Before each shared run, and again as of its replay's start, a campaign checks with `loadgen neighbour-hours` that the calibrated hour still stands for the other databases' load; `-neighbour-releases` names the releases that changed that load, and a shared run whose second reading is missing or does not hold is void.
