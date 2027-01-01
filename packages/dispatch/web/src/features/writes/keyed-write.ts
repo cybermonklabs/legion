@@ -1,6 +1,5 @@
 import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
 import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
-import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
   AnswerNotKeptError,
@@ -13,6 +12,7 @@ import {
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
+  refusedOutright,
   requestTimeoutMessage,
   type SentRequest,
   UnreadableAnswerError,
@@ -386,8 +386,7 @@ export async function writeUnderKey<T>(
         }
         const wait = retryAfter(error, backoff);
         if (wait === undefined) throw endingOf(error, unseen);
-        const answered =
-          error instanceof ApiError && !mayHaveReachedServer(error.status) && !isKeyInFlight(error);
+        const answered = refusedOutright(error);
         if (!answered) wentUnseen();
         else if (unseen === undefined) {
           underKey = null;

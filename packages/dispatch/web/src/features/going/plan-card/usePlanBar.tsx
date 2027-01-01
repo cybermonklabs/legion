@@ -11,7 +11,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { isKeyInFlight, isRefusal } from "../../../api/client";
+import { refusedOutright } from "../../../api/client";
 import { approvalModeQuery } from "../../../api/queries";
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
@@ -158,7 +158,18 @@ export interface BarHint {
   readonly words: string;
 }
 
+// Words asked from outside the bar's box, as the panel's first question: the bar's one start
+// sends them, with their send key kept for a Retry until the server answers or refuses it.
+export interface BarAsk {
+  readonly level: RunLevel;
+  readonly line: RunLine;
+  readonly mode: ApprovalMode | undefined;
+  readonly place: RunPlace;
+  readonly words: string;
+}
+
 export interface PlanBar {
+  readonly ask: (asked: BarAsk) => void;
   readonly head:
     | {
         readonly first: string | undefined;
@@ -211,6 +222,7 @@ interface Ticket {
   readonly card: Card;
   readonly continues: string | undefined;
   readonly key: string;
+  readonly level: RunLevel;
   readonly line: LineOf;
   readonly mode: ApprovalMode | undefined;
   readonly said: readonly string[];
@@ -261,6 +273,7 @@ interface Start {
   readonly level?: RunLevel;
   readonly lostPlan?: boolean;
   readonly line: LineOf;
+  readonly mode?: ApprovalMode;
   readonly place?: RunPlace;
   readonly said?: readonly string[];
   readonly typed: string;
@@ -1153,6 +1166,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     level: levelAsked,
     line,
     lostPlan = false,
+    mode: modeAsked,
     place = input.place,
     said,
     typed,
@@ -1170,8 +1184,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       continues,
       held: false,
       key,
+      level: levelAsked ?? level,
       line,
-      mode: mode.sent,
+      mode: modeAsked ?? mode.sent,
       moved: false,
       said: said ?? [words],
       typed,
@@ -1204,7 +1219,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
             context: place.context,
             continues: continued,
             key,
-            level: levelAsked ?? level,
+            level: ticket.level,
             line,
             mode: ticket.mode,
             words,
@@ -1261,7 +1276,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         return made.id;
       },
       (error: unknown) => {
-        if (ticket.cancelled && (!isRefusal(error) || isKeyInFlight(error))) stopLost();
+        if (ticket.cancelled && !refusedOutright(error)) stopLost();
         return undefined;
       }
     );
@@ -1302,7 +1317,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
           return;
         }
         const failed = errorWords(error, "Dispatch could not start the change.");
-        const retryKey = isRefusal(error) && !isKeyInFlight(error) ? undefined : key;
+        const retryKey = refusedOutright(error) ? undefined : key;
         setShown((current) =>
           current?.ticket === ticket ? { ...current, error: failed, retryKey } : current
         );
@@ -1475,6 +1490,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         continues: undefined,
         held: false,
         key: newSendKey(),
+        level,
         line: "do",
         mode: undefined,
         moved: false,
@@ -1505,6 +1521,19 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     openNow.current(wanted, asNew);
   }, [wantedOpen]);
 
+  const askFromOutside = ({ level: asked, line, mode: chosen, place, words: said }: BarAsk) => {
+    begin(freshFacts());
+    start({
+      continues: undefined,
+      earlier: [],
+      level: asked,
+      line,
+      mode: chosen,
+      place,
+      typed: said,
+      words: said,
+    });
+  };
   const words = input.words;
   const step = (line: RunLine): StepRow | undefined =>
     input.canChange && shown === undefined && words.length >= 2
@@ -1582,6 +1611,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   if (shown === undefined) {
     return {
+      ask: askFromOutside,
       askBelow: doLeads ? askRow : undefined,
       box: undefined,
       foot: onTop === row ? undefined : row,
@@ -1683,6 +1713,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                   earlier: shown.earlier,
                   from: ticket,
                   key: shown.retryKey,
+                  level: ticket.level,
                   line: ticket.line,
                   lostPlan: shown.lostPlan,
                   said: ticket.said,
@@ -1850,6 +1881,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     />
   ));
   return {
+    ask: askFromOutside,
     askBelow: undefined,
     head: {
       first:

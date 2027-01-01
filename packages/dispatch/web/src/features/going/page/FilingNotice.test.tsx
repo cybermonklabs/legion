@@ -78,8 +78,14 @@ function undoAnswer(ok: boolean) {
   };
 }
 
-function show(run: ChangeRun, barOpen = false, undone = true) {
-  const sent: { method: string; path: string; body: unknown }[] = [];
+function show(
+  run: ChangeRun,
+  barOpen = false,
+  undone = true,
+  started: () => Promise<unknown> = () =>
+    Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) })
+) {
+  const sent: { method: string; path: string; body: unknown; key: string | undefined }[] = [];
   let served = run;
   let gets = 0;
   const spies = [
@@ -87,22 +93,31 @@ function show(run: ChangeRun, barOpen = false, undone = true) {
       gets += 1;
       return Promise.resolve(structuredClone(served));
     }) as unknown as typeof api.get),
-    spyOn(api, "send").mockImplementation(((request: {
-      readonly body: unknown;
-      readonly method: string;
-      readonly path: string;
-    }) => {
-      sent.push({ body: request.body, method: request.method, path: request.path });
+    spyOn(api, "send").mockImplementation(((
+      request: {
+        readonly body: unknown;
+        readonly method: string;
+        readonly path: string;
+      },
+      bounds?: { readonly key?: string }
+    ) => {
+      sent.push({
+        body: request.body,
+        key: bounds?.key,
+        method: request.method,
+        path: request.path,
+      });
       if (request.path.endsWith("/reversal")) {
         return Promise.resolve(undoAnswer(undone));
       }
-      return Promise.resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+      return started();
     }) as unknown as typeof api.send),
   ];
   const held = holdStreams();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   act(() =>
     keepFiling({
+      mode: undefined,
       context: PLACE.context,
       login: LOGIN,
       place: PLACE,
@@ -332,4 +347,48 @@ test("a filing that filed nothing says why and offers Try again, which files the
     line: "file",
     words: WORDS,
   });
+});
+
+const filedNothing = changeRun({
+  line: "file",
+  plan: changePlan(
+    [
+      planRow(0, {
+        after: { title: "Write down the sextant rota" },
+        class: "create_plain",
+        issue: undefined,
+        item: "DEMO",
+        reason: "possible duplicate of DEMO-7",
+        state: "failed",
+      }),
+    ],
+    { state: "done" }
+  ),
+  state: "failed",
+  words: WORDS,
+});
+
+test("a Try again whose answer is lost says the issue may have been made, and the next Try again sends the same key", async () => {
+  let answers = 0;
+  let release: () => void = () => undefined;
+  const { sent } = show(filedNothing, false, true, () => {
+    answers += 1;
+    if (answers === 1) return Promise.reject(new TypeError("the connection was lost"));
+    return new Promise((resolve) => {
+      release = () => resolve({ ...changeRun({ id: "run-2", line: "file" }) });
+    });
+  });
+  await notice();
+  await act(async () => screen.getByRole("button", { name: "Try again" }).click());
+  expect(screen.getByTestId("going-filing").textContent).toContain("The issue may have been made");
+  await act(async () => {
+    screen.getByRole("button", { name: "Try again" }).click();
+    screen.getByRole("button", { name: "Try again" }).click();
+  });
+  const starts = sent.filter((one) => one.path === "/api/v2/going-runs");
+  expect(starts).toHaveLength(2);
+  const [first, second] = starts;
+  expect(first?.key).toBeString();
+  expect(second?.key).toBe(first?.key);
+  await act(async () => release());
 });
