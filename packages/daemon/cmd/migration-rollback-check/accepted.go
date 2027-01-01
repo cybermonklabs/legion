@@ -33,11 +33,12 @@ import (
 // any previous release, but only the PostgreSQL replay can pass the check. The replay applies the
 // recorded migration alone to the previous release's migrated test template, in a transaction that
 // rolls back, and requires the schema it reads after to equal the one it read before, in every
-// namespace, with the roles, settings and privileges of the database and a count of the rows of each
-// catalog it reads; catalogSchema in proof.go says which rows it reads and counts, and which it leaves
-// out and why. Without -replay, the check refuses. Such a record suits a migration that changes
-// nothing in the schema of each previous release that it can meet, such as one that makes an object
-// only where it is missing.
+// namespace, with the roles, settings and privileges of the database, a count of the rows of each
+// catalog it reads, and a count of the rows of each shared catalog that refer to an object that does
+// not exist, where its rows refer to other objects; catalogSchema in proof.go says which rows it reads
+// and counts, and which it leaves out and why. Without -replay, the check refuses. Such a record suits
+// a migration that changes nothing in the schema of each previous release that it can meet, such as
+// one that makes an object only where it is missing.
 // A record with both forms or neither accepts nothing and fails every check.
 type acceptedMigration struct {
 	version                    int
