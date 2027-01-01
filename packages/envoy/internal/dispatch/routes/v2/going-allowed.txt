@@ -67,7 +67,6 @@ GET /api/v1/comments/{id}
 GET /api/v1/comments/{id}/blocks
 GET /api/v1/comments/{id}/followers
 GET /api/v1/comments/{id}/history
-GET /api/v1/covered-repositories
 GET /api/v1/credential-grants
 GET /api/v1/credential-requests
 GET /api/v1/credentials/capabilities
@@ -76,7 +75,6 @@ GET /api/v1/deploys
 GET /api/v1/events/log
 GET /api/v1/github/app-installation/{owner}/{repo}
 GET /api/v1/going/capability
-GET /api/v1/going/catalogue
 GET /api/v1/handoffs/{id}
 GET /api/v1/inbox
 GET /api/v1/issues
@@ -126,7 +124,6 @@ GET /api/v1/merge-window/repos/{owner}/{name}/tail
 GET /api/v1/messages/{id}
 GET /api/v1/messages/{id}/blocks
 GET /api/v1/messages/{id}/history
-GET /api/v1/near-copy-checks
 GET /api/v1/people
 GET /api/v1/people/{login}/nodes
 GET /api/v1/priorities
@@ -142,7 +139,6 @@ GET /api/v1/projects/{key}/artifacts/{slug}/summary
 GET /api/v1/projects/{key}/artifacts/{slug}/text
 GET /api/v1/projects/{key}/artifacts/{slug}/versions/{number}
 GET /api/v1/projects/{key}/asks/waiting-count
-GET /api/v1/projects/{key}/controller
 GET /api/v1/projects/{key}/legion/board
 GET /api/v1/projects/{key}/legion/daemon
 GET /api/v1/projects/{key}/membership
@@ -157,12 +153,10 @@ GET /api/v1/references/questions
 GET /api/v1/related-checks
 GET /api/v1/repositories/{owner}/{repo}/snippet
 GET /api/v1/request-keys/{key}/received
-GET /api/v1/schema/blocks
 GET /api/v1/search
 GET /api/v1/search-records
 GET /api/v1/search/coverage
 GET /api/v1/search/results
-GET /api/v1/server-processes
 GET /api/v1/settings/architecture-sources
 GET /api/v1/settings/delivery
 GET /api/v1/settings/new-issue
