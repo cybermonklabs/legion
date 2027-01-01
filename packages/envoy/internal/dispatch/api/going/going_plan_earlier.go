@@ -94,7 +94,7 @@ func (b *PlanBackend) releaseEarlierRow(ctx context.Context, row *goingplan.Row)
 	if item == "" || item != row.Item || issue != row.Issue {
 		return PlanTargetRefusal()
 	}
-	return row.FilterRelationships(ctx, b.VisibleIssues)
+	return b.withholdUnseen(ctx, &row.Observation)
 }
 
 func (b *PlanBackend) earlierItem(ctx context.Context, under, id string) (string, string, error) {

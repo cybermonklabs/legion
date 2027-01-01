@@ -226,7 +226,6 @@ type documentQuestionsRead struct {
 	queued        bool
 	blocks        []pmdoc.QuestionBlock
 	cachedByNum   map[int32]cachedVersionBlocks
-	generation    uint64
 	sql           string
 	args          []any
 	row           pgx.Row
@@ -243,6 +242,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
+	cache = cache.testHooks.aroundRead(cache)
 	read := documentQuestionsRead{who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
 	if canonical, ok := canonicalUUID(doc); ok {
 		read.cacheKey = canonical
@@ -252,7 +252,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 		markdown, read.queued = read.pending.PendingMarkdown(doc)
 	}
 	if read.queued {
-		cache.recordParse()
+		cache.testHooks.beforeParse()
 		if read.blocks = pmdoc.QuestionBlocks(markdown); len(read.blocks) == 0 {
 			return documentQuestionsRead{}, false
 		}
@@ -268,7 +268,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
+		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`
@@ -393,7 +393,7 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 		}
 		meta.version = int(*versionNumber)
 		var err error
-		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum, r.generation); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {

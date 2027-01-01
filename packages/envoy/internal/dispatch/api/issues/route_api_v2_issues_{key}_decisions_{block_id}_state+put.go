@@ -38,12 +38,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		IDs: &routing.IDRoute{Reason: "a decision's block id, which names a block of one of the issue's documents; " +
 			"the path names no document to resolve a prefix within"},
-		Refusals: core.DocumentRefusals(
+		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, documentkit.BlockMissingRefusal, core.DocumentDeletedRefusal,
-			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
-			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
-		),
-		RefusalForm: routing.RefusalProblem,
-		Going:       goingapi.Declared{Own: goingapi.OwnApproval, Row: "Keep", Words: map[string]string{"text_sha256": "fingerprint of the decision text"}, Arms: []goingapi.Arm{{Value: "kept", Example: "keep the decision to use Postgres"}}},
+			{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
+			{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
+		},
+		Going: goingapi.Declared{Own: goingapi.OwnApproval, Row: "Keep", Words: map[string]string{"text_sha256": "fingerprint of the decision text"}, Arms: []goingapi.Arm{{Value: "kept", Example: "keep the decision to use Postgres"}}},
 	}
 })

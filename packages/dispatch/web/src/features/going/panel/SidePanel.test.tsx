@@ -437,7 +437,7 @@ test("widening keeps the conversation and the words not yet sent", async () => {
 });
 
 test("the panel is no modal dialog, so the page beside it stays usable", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     expect(panel().getAttribute("aria-modal")).toBeNull();
@@ -493,7 +493,7 @@ async function toAnotherPage(shell: Shell): Promise<void> {
 }
 
 test("words that wait for a run's end go with the page they were typed on, not the page open when they leave", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     await followUp(shell, "set this issue to P1");
@@ -513,7 +513,7 @@ test("words that wait for a run's end go with the page they were typed on, not t
 });
 
 test("waiting words from two pages go as two follow-ups in the order typed, each with its page, the later after the earlier's run", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await askAtTheSide();
     await followUp(shell, "set this issue to P1");
@@ -543,7 +543,7 @@ async function waitOnTwoPages(shell: Shell): Promise<void> {
 }
 
 test("when the stop before the waiting words fails, every waiting line comes back to the box", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     shell.answers.set("PUT /api/v2/going-runs/run-1/state", () => {
@@ -559,7 +559,7 @@ test("when the stop before the waiting words fails, every waiting line comes bac
 });
 
 test("waiting lines of another page outlive a failed start of the line before them and go after its Try again", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     const makes = shell.answers.get("POST /api/v2/going-runs");
@@ -584,7 +584,7 @@ test("waiting lines of another page outlive a failed start of the line before th
 });
 
 test("after a failed start, Try again keeps the page it was sent from, and new words go with the page open when they are typed", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     shell.answers.set("POST /api/v2/going-runs", () => {
       throw new ApiError(500, { code: "INTERNAL", error: "down" });
@@ -603,7 +603,7 @@ test("after a failed start, Try again keeps the page it was sent from, and new w
 });
 
 test("Continue after a Stop of a waiting line's start that had no run yet keeps the later page's line waiting", async () => {
-  const shell = openShell();
+  const shell = openShell({ bar: false });
   try {
     await waitOnTwoPages(shell);
     const makes = shell.answers.get("POST /api/v2/going-runs");

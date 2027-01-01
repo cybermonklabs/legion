@@ -49,6 +49,8 @@ export const ICONS = {
     "M13 8A2 2 0 0 1 11 10 2 2 0 0 1 9 8 2 2 0 0 1 11 6 2 2 0 0 1 13 8z",
     "M9 12A2 2 0 0 1 7 14 2 2 0 0 1 5 12 2 2 0 0 1 7 10 2 2 0 0 1 9 12z",
   ],
+  "triangle-right": ["M5 4l6 4-6 4z"],
+  "triangle-down": ["M12 5 8 11 4 5z"],
   check: ["m3.25 8.5 3 3 6.5-7"],
   "check-box": [BOX, "m5.25 8.25 1.9 1.9 3.6-4.15"],
   grip: [
@@ -90,4 +92,6 @@ export const SOLID_ICONS: ReadonlySet<IconName> = new Set([
   "grip",
   "info",
   "sliders",
+  "triangle-down",
+  "triangle-right",
 ]);

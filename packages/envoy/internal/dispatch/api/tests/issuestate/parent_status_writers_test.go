@@ -200,6 +200,28 @@ func TestEveryWriteOfAStatusOrAParentKeepsTheRule(t *testing.T) {
 			})
 		}
 	})
+	t.Run("outage-end of a protected child", func(t *testing.T) {
+		rig.Broker.Says("outage-daemon", testserver.LiveDaemonToken(agent.Jkt))
+		path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages"
+		opened := rig.Serve(agent.Presenting(t, http.MethodPost, path, "outage-daemon", apitest.OutageJoin(3, 1, "dispatch", "start failed")))
+		outage := apitest.DecodeBody[core.LegionOutageRecordForTest](t, apitest.WantStatus(t, "open the outage", opened, http.StatusOK)).Issue
+		root := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the Legion root", rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": apitest.BrokerTestProject, "title": "A Legion root", "labels": []string{"legion"},
+		}), http.StatusCreated)).Key
+		apitest.WantStatus(t, "move the outage's issue under the root, in triage", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+outage,
+			map[string]any{"parent": root, "status": "triage"}), http.StatusOK)
+		end := func(effect int) *httptest.ResponseRecorder {
+			return rig.Serve(agent.Presenting(t, http.MethodPost, path, "outage-daemon", map[string]any{"action": "end", "item": 3, "effect": effect}))
+		}
+		if refused := end(2); refused.Code != http.StatusForbidden || apitest.RefusalCode(refused.Body.Bytes()) != "STATUS_WRITE_NOT_PERMITTED" {
+			t.Fatalf("the daemon's end of a triage child: %d %s, want 403 STATUS_WRITE_NOT_PERMITTED", refused.Code, refused.Body)
+		}
+		if _, ended, found, err := core.ReadOutageItemForTest(t.Context(), rig.Database.Pool, apitest.BrokerTestProject, 3); err != nil || !found || ended {
+			t.Fatalf("read refused outage end: ended=%t found=%t err=%v", ended, found, err)
+		}
+		apitest.WantStatus(t, "move the outage's issue to todo", rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+outage, map[string]any{"status": "todo"}), http.StatusOK)
+		apitest.WantStatus(t, "the daemon's end of a todo child", end(3), http.StatusOK)
+	})
 	t.Run("outage-end", func(t *testing.T) {
 		rig.Broker.Says("outage-daemon", testserver.LiveDaemonToken(agent.Jkt))
 		path := "/api/v2/projects/" + apitest.BrokerTestProject + "/legion-outages"

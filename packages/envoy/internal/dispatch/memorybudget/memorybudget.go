@@ -12,13 +12,43 @@ const Ceiling = 1 << 30
 
 const Divisor = 16
 
+const GoLimitPercent = 75
+
+var startGoLimit = debug.SetMemoryLimit(-1)
+
+func StartGoLimit() int64 { return startGoLimit }
+
+// SetGoLimit shares the container's memory limit (cgroup v2 memory.max, or in a testhooks build the
+// limit that LimitEnv sets) between the server and its agent process with SplitOf, and sets the Go
+// memory limit to the split's Server where setting, the value of GOMEMLIMIT, is empty. It returns
+// the process's memory limit (Limit), the Go memory limit the process then runs with, and the split.
+func SetGoLimit(setting string) (memory, goLimit int64, split Split) {
+	split = setGoLimit(setting, containerLimit(readCgroupMemoryMax), debug.SetMemoryLimit)
+	return Limit(), debug.SetMemoryLimit(-1), split
+}
+
+func setGoLimit(setting string, container int64, setLimit func(int64) int64) Split {
+	split := SplitOf(container)
+	if limit := goLimitFor(setting, split.Container); limit > 0 {
+		setLimit(limit)
+	}
+	return split
+}
+
+func goLimitFor(setting string, memory int64) int64 {
+	if setting != "" {
+		return 0
+	}
+	return SplitOf(memory).Server
+}
+
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 func Limit() int64 {
 	if limit, set := limitForTest(); set {
 		return limit
 	}
-	return limitOf(debug.SetMemoryLimit(-1), readCgroupMemoryMax)
+	return limitOf(startGoLimit, readCgroupMemoryMax)
 }
 
 func readCgroupMemoryMax() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) }
@@ -34,7 +64,9 @@ func containerLimit(readCgroup func() ([]byte, error)) int64 {
 // it above its ceiling.
 const AgentCeilingMost = 4 << 30
 
-// Split shares one container's memory limit between the server and its agent process.
+// Split shares one container's memory limit between the server and its agent process. Server is
+// the Go memory limit the server sets itself where GOMEMLIMIT sets none, AgentCeiling the memory
+// above which the server kills its agent, and AgentLimit the agent's own Go memory limit.
 type Split struct {
 	Container    int64
 	AgentCeiling int64
@@ -42,41 +74,23 @@ type Split struct {
 	Server       int64
 }
 
-// SplitOf shares a container memory limit of container bytes, 0 for none.
+// SplitOf shares a container memory limit of container bytes, 0 for none. The server's share is
+// GoLimitPercent of the container's, and the agent's ceiling two thirds of what that share leaves,
+// at most AgentCeilingMost, so the two together stay under the container's limit.
 func SplitOf(container int64) Split {
 	split := Split{Container: max(container, 0), AgentCeiling: AgentCeilingMost}
 	if split.Container > 0 {
-		split.AgentCeiling = min(AgentCeilingMost, split.Container/6)
-		rest := split.Container - split.AgentCeiling
-		split.Server = rest/10*9 + rest%10*9/10
+		split.Server = split.Container / 100 * GoLimitPercent
+		split.AgentCeiling = min(AgentCeilingMost, (split.Container-split.Server)/3*2)
 	}
 	split.AgentLimit = split.AgentCeiling/4*3 + split.AgentCeiling%4*3/4
 	return split
 }
 
-// SetFromContainer reads the container's memory limit (cgroup v2 memory.max, or in a testhooks
-// build the limit that LimitEnv sets) and shares it with SplitOf. It sets the server's Go memory
-// limit to the split's Server where GOMEMLIMIT sets none; where GOMEMLIMIT is set, it sets nothing
-// and the split's Server is 0, as it is with no container limit.
-func SetFromContainer() Split {
-	return setFromContainer(os.Getenv, debug.SetMemoryLimit, readCgroupMemoryMax)
-}
-
 // ContainerLimit is the container's memory limit in bytes (cgroup v2 memory.max), 0 where it has
-// none: the limit SetFromContainer shares, whatever Go memory limit this process has.
+// none: the limit SetGoLimit shares, whatever Go memory limit this process has.
 func ContainerLimit() int64 {
 	return limitOf(math.MaxInt64, readCgroupMemoryMax)
-}
-
-func setFromContainer(getenv func(string) string, setLimit func(int64) int64, readCgroup func() ([]byte, error)) Split {
-	split := SplitOf(containerLimit(readCgroup))
-	if getenv("GOMEMLIMIT") != "" {
-		split.Server = 0
-	}
-	if split.Server > 0 {
-		setLimit(split.Server)
-	}
-	return split
 }
 
 func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {

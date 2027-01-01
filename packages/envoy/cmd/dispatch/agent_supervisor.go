@@ -148,7 +148,8 @@ func (state *startupState) waitAgent() {
 }
 
 func agentModelSettings(env settingValues) []string {
-	names := append(settingsSet(env, commandBarModelSpec.prefix), deploymentQuotasSetting, "DISPATCH_TEST_MODEL_URL", "DISPATCH_TEST_HOOKS", clockOffsetSetting)
+	names := append(settingsSet(env, commandBarModelSpec.prefix), deploymentQuotasSetting)
+	names = append(names, agentTestSettings()...)
 	var settings []string
 	for _, name := range names {
 		if value := env.get(name); strings.TrimSpace(value) != "" {

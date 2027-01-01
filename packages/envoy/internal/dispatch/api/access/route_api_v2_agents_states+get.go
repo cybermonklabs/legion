@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"machine_label where the session's registration named one, roles, "+
 			"capabilities, state (live or unresponsive, as the listener judges the session's last registration) and "+
 			"last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive one, so a "+
-			"heartbeat changes no answer. "+core.AgentFromRecordText+" "+
+			"heartbeat changes no answer. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+
 			"A missing row does not tell the caller whether the session is running. "+
 			"limit 1 to %d (default %d, so one page holds every answer) and offset; {items, total, limit, "+
 			"offset}, total the sessions listed. No value, more than %d, an empty value, or a value longer than %d "+

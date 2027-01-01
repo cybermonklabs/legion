@@ -31,7 +31,7 @@ func (s *Server) serializeGoingWrites(ctx context.Context, id string) (release f
 	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return nil, core.Errorf(apicode.DatabaseUnavailable, "database unavailable")
 	}
-	take := advisorystore.LockGoingPlanWrites(id, advisorystore.Session)
+	take := advisorystore.TakeOf(&advisorystore.GoingPlanWrites, advisorystore.Exclusive, advisorystore.Session, id)
 	lock, args := take.Fragment()
 	unlock, _ := take.Unlock().SQL()
 	conn, err := s.Deps.Store.Pool.Acquire(ctx)
@@ -234,7 +234,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 			if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
 				return none, refusal
 			}
-			return l.Answer, nil
+			return backend.landedAnswer(l.Answer), nil
 		}
 		if sameRow && !sameKey {
 			_, waits, err := a.filedRouteWaits(ctx, pool, request.Run, l)
@@ -245,7 +245,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 				if refusal := a.routeFiled(ctx, request, caller, try, l); refusal != nil {
 					return none, refusal
 				}
-				return l.Answer, nil
+				return backend.landedAnswer(l.Answer), nil
 			}
 		}
 		if sameRow || sameKey {

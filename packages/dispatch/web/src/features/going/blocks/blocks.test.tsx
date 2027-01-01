@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
+import type { GoingBlockData } from "@legion/contracts";
 import { screen, within } from "@testing-library/react";
-
 import { renderWithQueries } from "../../../__tests__/query-provider";
-import type { GoingBlockData } from "../../../api/types";
 import { clockWords } from "../../../lib/clock-words";
 import { AnswerBlock, blockCaption } from "./AnswerBlock";
 

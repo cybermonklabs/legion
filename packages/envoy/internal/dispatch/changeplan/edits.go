@@ -87,6 +87,7 @@ type document struct {
 	Markdown    string          `json:"markdown"`
 	DeleteCount int             `json:"delete_count"`
 	Version     int             `json:"version"`
+	Token       string          `json:"token"`
 	Blocks      []documentRange `json:"blocks"`
 }
 
@@ -700,6 +701,8 @@ func (f *filler) editByOps(doc document, blocks []block, change documentChange, 
 	f.body["ops"] = ops
 	if guarded := blockPreconditions(doc.Blocks); len(guarded) != 0 {
 		f.body["precondition"] = map[string]any{"blocks": guarded}
+	} else if doc.Token != "" {
+		f.body["precondition"] = map[string]any{"document": doc.Token}
 	}
 	if doc.DeleteCount != 0 {
 		f.body["delete_count"] = float64(doc.DeleteCount)
