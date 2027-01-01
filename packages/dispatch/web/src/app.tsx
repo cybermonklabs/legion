@@ -167,7 +167,7 @@ import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import { focusPageMain } from "./lib/page-main";
 import "./features/writes/kinds";
 import { KeptWrites } from "./features/writes/KeptWrites";
-import { doubtedNote } from "./features/writes/keyed-write";
+import { doubtedNote, SendStoppedError } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
