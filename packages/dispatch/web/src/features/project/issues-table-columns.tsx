@@ -135,22 +135,15 @@ const renderings = (
       Number(issueNumber(a.original.issue.key)) - Number(issueNumber(b.original.issue.key)),
     cell: ({ row }) => {
       const key = row.original.issue.key;
-      const number = issueNumber(key);
       return (
-        <span className="flex flex-wrap items-center gap-1 font-semibold">
+        <span className="flex items-center gap-1 font-semibold whitespace-nowrap">
           <Link
             aria-label={key}
             className={`${linkText} ${linkHoverText}`}
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
-            {issueProject(key)}
-            {number === "" ? null : (
-              <>
-                -<wbr />
-                {number}
-              </>
-            )}
+            {key}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
             <UnreadDot />

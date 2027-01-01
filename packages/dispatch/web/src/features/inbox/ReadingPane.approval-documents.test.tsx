@@ -2292,7 +2292,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names, and the documents stand right after the thread whose line they repeat`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation in the pane's foot, under the documents it names`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -2302,14 +2302,12 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
         "[data-ask-documents]"
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
-      const before = documents.previousElementSibling;
       expect({
-        after: before === thread || thread.parentElement === before,
+        inFoot: thread.closest("[data-held-foot]") !== null,
         nested: thread.contains(documents) || documents.contains(thread),
-        ruled: thread.hasAttribute("data-ask-thread-ruled"),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ after: true, nested: false, ruled: true, threadFirst: true });
+      }).toEqual({ inFoot: true, nested: false, threadFirst: false });
     } finally {
       view.unmount();
     }
