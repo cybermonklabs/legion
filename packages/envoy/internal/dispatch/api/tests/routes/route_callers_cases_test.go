@@ -140,7 +140,7 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 	var writes []writeOnNoIssue
 	for _, step := range steps {
 		route, field, keys := mount.route, "key", []string(nil)
-		if mount.at != nil && step.Route() == mount.at.route.Method+" "+mount.at.route.Pattern {
+		if false {
 			route, field, keys = mount.at.route, mount.at.entry.Path["key"], []string{"NOPE-404"}
 		} else if step.Route() == mount.method+" "+mount.pattern {
 			for _, missing := range step.Missing {

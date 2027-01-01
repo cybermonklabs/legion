@@ -62,7 +62,7 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 		response := httptest.NewRecorder()
 		mux.ServeHTTP(response, caller.presentingProbe(t, table, route, presented))
 		if token.Listed(route) {
-			listed[name] = true
+			listed[name+" at "+served.Pattern] = true
 			if _, known := token.ListAnswers[name]; !known {
 				t.Errorf("%s is on the list of %s and the walk names no answer for it", name, token.Kind)
 			}
