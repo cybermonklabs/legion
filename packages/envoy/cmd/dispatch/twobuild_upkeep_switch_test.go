@@ -3,12 +3,15 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -125,17 +128,6 @@ func migrateUpkeepSwitchBesideEarlier(t *testing.T, run *upkeepSwitchBuilds) {
 	requireUpkeepSwitchState(t, run.database, activated)
 }
 
-func activateUpkeepSwitch(t *testing.T, run *upkeepSwitchBuilds) {
-	t.Helper()
-	run.turnOn()
-	waitForUpkeepGate(t, run.database, true)
-	upkeepWaitFor(t, run.database, "a real upkeep worker to record the first switch", `select
-		exists (select from public.search_upkeep_switched where id) and public.search_upkeep_has_switched()`)
-	waitForNoUpkeepMarks(t, run.database)
-	requireUpkeepSwitchState(t, run.database, true)
-	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier, run.head)
-}
-
 func requireUpkeepSwitchState(t *testing.T, database *store.Store, switched bool) {
 	t.Helper()
 	var recorded, reported, legacy bool
@@ -208,8 +200,20 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText(t *testing.T) {
 	for _, p := range []*dispatchProcess{run.earlier, run.head} {
 		requireSwitchIssueTitle(t, p, run.issue.Key, switchIssueTitleB)
 	}
-	activateUpkeepSwitch(t, run)
+	activateScratchByEarlier(t, run)
 	requireSwitchPending(t, run.database, "issue", run.issue.Key, textA, textB, nil, true)
+	upkeepTitle(t, run.head, run.issue.Key, switchIssueTitleA)
+	waitForNoUpkeepMarks(t, run.database)
+	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
+	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleB)
+	requireScratchQueued(t, run, textA, textB, "the earlier build's write beside the head")
+	upkeepTitle(t, run.head, run.issue.Key, switchIssueTitleA)
+	waitForNoUpkeepMarks(t, run.database)
+	requireSwitchVector(t, run.database, "issue", run.issue.Key, textA, embed.BedrockModel, nil)
+	upkeepTitle(t, run.head, run.issue.Key, switchIssueTitleB)
+	requireScratchQueued(t, run, textA, textB, "the head's write beside the earlier build")
+	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier, run.head)
+	t.Log("both builds wrote after the first activation while both ran")
 	stop(t, run.head)
 	upkeepTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
 	waitForNoUpkeepMarks(t, run.database)
@@ -218,11 +222,32 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedIssueText(t *testing.T) {
 	requireSwitchIssueTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 
-	recordUpkeepSwitchModelWrites(t, run.database)
+	textC := switchIssueTitleC + "\n\n" + switchIssueSpec
+	stop(t, run.earlier)
+	hold := takeUpkeepLaneHold(t, run.database)
+	run.earlier = run.startPrevious(t, switchWithoutEmbedder())
+	upkeepExec(t, run.database, `delete from search_upkeep_enqueues`)
+	for _, title := range []string{switchIssueTitleB, switchIssueTitleA, switchIssueTitleC} {
+		upkeepTitle(t, run.earlier, run.issue.Key, title)
+	}
+	var queuedAt string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select m.written_at::text from search_upkeep_marks m
+		where m.source = 'issue_text' and m.key = $1 order by m.id desc limit 1`, run.issue.Key).Scan(&queuedAt))
+	upkeepRequire(t, hold.Release(testwait.Context(t)))
+	requireScratchQueued(t, run, textA, textC, "beta, alpha, gamma in one drain on the contracted schema")
+	if !upkeepSQLBool(t, run.database, `select pending_since = $2::text::timestamptz from embedding_queue where kind = 'issue' and id = $1`, run.issue.Key, queuedAt) {
+		t.Fatal("the final gamma edit lost its pending time")
+	}
+	var outcomes []string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select array_agg(outcome order by written_at)
+		from search_upkeep_enqueues where kind = 'issue' and id = $1`, run.issue.Key).Scan(&outcomes))
+	if !slices.Equal(outcomes, []string{"queued", "satisfied", "queued"}) {
+		t.Fatalf("beta, alpha, gamma gave the outcomes %v", outcomes)
+	}
 	identity := changeEarlierSwitchModel(t, run)
-	waitForSwitchModelVector(t, run, "issue", run.issue.Key, textA, identity, nil)
-	requireSwitchModelWrites(t, run.database, "issue", run.issue.Key, textA, identity)
-	requireSwitchIssueTitle(t, run.earlier, run.issue.Key, switchIssueTitleA)
+	waitForSwitchModelVector(t, run, "issue", run.issue.Key, textC, identity, nil)
+	t.Log("gamma after a satisfied alpha was queued with its own time and embedded by the earlier build")
+	requireSwitchIssueTitle(t, run.earlier, run.issue.Key, switchIssueTitleC)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 }
 
@@ -474,14 +499,14 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 		first: model.BlockEmbeddingPending, replaced: model.BlockEmbeddingPending, incoming: model.BlockEmbeddingPending,
 		heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier, run.head)
-	activateUpkeepSwitch(t, run)
+	activateScratchByEarlier(t, run)
 	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
 		first: model.BlockEmbeddingPending, replaced: model.BlockEmbeddingPending, incoming: model.BlockEmbeddingPending,
 		heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier, run.head)
 
 	apart := createUpkeepIssue(t, run.earlier, switchWindowTitle)
-	pending := createSwitchComment(t, run.earlier, apart.Key, "A newly queued window on the switched schema.")
+	pending := createSwitchComment(t, run.head, apart.Key, "A newly queued window on the switched schema.")
 	waitForSwitchCommentWindows(t, run, pending.ID)
 	pendingBlocks := readSwitchBlocks(t, run.earlier, pending.ID)
 	if len(pendingBlocks.Blocks) != 1 {
@@ -528,12 +553,39 @@ func TestTheUpkeepSwitchKeepsTheEarlierBuildsReturnedWindowTextAndCovers(t *test
 	}
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
 
+	const windowC = "A fixed opening.\n\nThe absolute passage."
+	textC := switchWindowTitle + "\n\n" + windowC
+	returned := readSwitchBlocks(t, run.earlier, comment.ID)
+	var again []map[string]any
+	for _, block := range returned.Blocks {
+		again = append(again, map[string]any{"id": block.ID, "from": block.From})
+	}
+	var beforeC string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select clock_timestamp()::text`).Scan(&beforeC))
+	run.earlier.call(t, http.MethodPatch, "/api/v1/comments/"+comment.ID,
+		jsonBody(t, map[string]any{"body": windowC + "\n\n" + switchWindowKept, "base_revision": *returned.Revision, "blocks": again}), http.StatusOK)
+	waitForSwitchCommentWindows(t, run, comment.ID)
+	var state string
+	upkeepRequire(t, run.database.Pool.QueryRow(testwait.Context(t), `select format('queue text=%s hash=%s covers=%s own time=%s; stored text hash=%s vector=%s',
+		q.text_snapshot = $2, q.content_hash = $3, q.covers = $4::text[], q.pending_since > $5::text::timestamptz, e.embedded_hash = $6, e.embedding is not null)
+		from embedding_queue q join embeddings e using (kind, id) where kind = 'comment_block' and id = $1`,
+		window, textC, switchTextHash(textC), []string{first, incoming}, beforeC, switchTextHash(textA)).Scan(&state))
+	if want := "queue text=t hash=t covers=t own time=t; stored text hash=t vector=t"; state != want {
+		t.Fatalf("the window's gamma after a returned alpha: %s, want %s", state, want)
+	}
+	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
+		first: model.BlockEmbeddingPending, incoming: model.BlockEmbeddingPending, heading: model.BlockEmbedded, kept: model.BlockEmbedded,
+	}, run.earlier)
+	requireSwitchVersion(t, run.database, unchanged, unchangedVersion)
 	recordUpkeepSwitchModelWrites(t, run.database)
 	identity := changeEarlierSwitchModel(t, run)
-	waitForSwitchModelVector(t, run, "comment_block", window, textA, identity, []string{first, incoming})
+	waitForSwitchModelVector(t, run, "comment_block", window, textC, identity, []string{first, incoming})
+	t.Log("the window's gamma after a returned alpha was queued with its own time and embedded by the earlier build")
 	pendingText := switchWindowTitle + "\n\nA newly queued window on the switched schema."
 	waitForSwitchModelVector(t, run, "comment_block", pendingWindow, pendingText, identity, []string{pendingBlock})
-	requireSwitchModelWrites(t, run.database, "comment_block", window, textA, identity)
+	upkeepWaitFor(t, run.database, "the earlier build to embed the unchanged window under its new model", `select exists (
+		select from embeddings where kind = 'comment_block' and id = $1 and embedding is not null and model = $2)
+		and not exists (select from embedding_queue where kind = 'comment_block' and id = $1)`, unchanged, identity)
 	requireSwitchBlockStates(t, run.database, comment.ID, map[string]string{
 		first: model.BlockEmbedded, incoming: model.BlockEmbedded, heading: model.BlockEmbedded, kept: model.BlockEmbedded,
 	}, run.earlier)
@@ -597,5 +649,52 @@ func requireSwitchModelWrites(t *testing.T, database *store.Store, kind, id, tex
 		Scan(&writes, &valid))
 	if !valid {
 		t.Fatalf("the model change did not queue and store only alpha for %s %s: %v", kind, id, writes)
+	}
+}
+
+func activateScratchByEarlier(t *testing.T, run *upkeepSwitchBuilds) {
+	t.Helper()
+	other := createUpkeepIssue(t, run.earlier, "The issue before the open write")
+	waitForNoOwnerOwedWindows(t, run.database)
+	stop(t, run.head)
+	const openTitle = "The write open across the first activation"
+	ctx := testwait.Context(t)
+	open, err := run.database.Pool.Begin(ctx)
+	upkeepRequire(t, err)
+	defer func() { _ = open.Rollback(context.Background()) }()
+	_, err = open.Exec(ctx, `update issues set title = $2 where key = $1`, other.Key, openTitle)
+	upkeepRequire(t, err)
+	run.turnOn()
+	testwait.Eventually(t, "the earlier build's activation to wait for the open write", func() bool {
+		return strings.Contains(run.earlier.Output.String(), "activation waits for the transactions open when marking began")
+	})
+	time.Sleep(time.Second)
+	if _, activated := readUpkeepState(t, run.database); activated {
+		t.Fatal("the first activation did not wait for the open write")
+	}
+	upkeepRequire(t, open.Commit(ctx))
+	waitForUpkeepGate(t, run.database, true)
+	waitForNoUpkeepMarks(t, run.database)
+	openText := openTitle + "\n\n" + switchIssueSpec
+	if !upkeepSQLBool(t, run.database, `select exists (select from embedding_queue
+		where kind = 'issue' and id = $1 and text_snapshot = $2 and content_hash = $3)`, other.Key, openText, switchTextHash(openText)) {
+		t.Fatal("the text written across the first activation does not wait in the queue")
+	}
+	t.Log("the write open across the earlier build's first activation waits in the queue")
+	requireUpkeepSwitchState(t, run.database, true)
+	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier)
+	t.Log("the earlier build alone did the first activation on the contracted schema")
+	run.head = run.startCurrent(t, switchWithoutEmbedder())
+	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), run.earlier, run.head)
+}
+
+func requireScratchQueued(t *testing.T, run *upkeepSwitchBuilds, before, text, what string) {
+	t.Helper()
+	waitForNoUpkeepMarks(t, run.database)
+	if !upkeepSQLBool(t, run.database, `select
+		exists (select from embedding_queue where kind = 'issue' and id = $1 and text_snapshot = $2 and content_hash = $3)
+		and exists (select from embeddings where kind = 'issue' and id = $1 and text_snapshot = $4 and content_hash = $5 and embedded_hash = $5)`,
+		run.issue.Key, text, switchTextHash(text), before, switchTextHash(before)) {
+		t.Fatalf("%s: the queue does not hold %q beside the stored %q", what, text, before)
 	}
 }
