@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An agent that answers a question while its own work is stopped is also refused a `dispatch comment`
+  that names a block of the answered thread through a document with `#` in its name, such as
+  `dispatch://PROJECT/artifact/C# notes.md/comment/<id>#b-<block id>`. The daemon posts the answer
+  there itself, and it did not recognize the thread in such a reference.
+time: 2027-01-01T00:15:00Z
+custom:
+  Issue: INFRA-10471

@@ -154,19 +154,24 @@ type blockReader struct {
 }
 
 func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
+	from, unclosed := frontMatterEnd(body)
+	return readBlocks(body, from, unclosed, nil)
+}
+
+func readBlocks(body string, from int, unclosed bool, cut *fenceCut) (blocks []CodeRange, breaks []int, quoted []quotedLine) {
 	var reader blockReader
 	leaf := noLeaf
 	start, last := 0, 0
 	var fenceChar byte
 	fenceWidth := 0
 	var html HTMLBlockKind
-	from, unclosed := frontMatterEnd(body)
 	if from > 0 {
 		breaks = append(breaks, from)
 	}
 
 	for at := from; at < len(body); {
 		end, next := lineBounds(body, at)
+		nothingOpen := len(reader.stack) == 0 && !reader.paragraph && leaf != indentedLeaf
 		reader.before, reader.row = reader.row, readRow(body, at, end)
 		line := lineCursor{body: body, end: end, at: at}
 		matched, sameList := reader.match(&line)
@@ -177,12 +182,16 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 		case fencedLeaf:
 			if open {
 				if width <= 3 && ClosesFence(body[indent:end], fenceChar, fenceWidth) {
+					cut.close(next)
 					blocks = append(blocks, CodeRange{Start: start, End: next, Block: true})
 					leaf = noLeaf
+				} else {
+					cut.content(body[line.at:next])
 				}
 				at = next
 				continue
 			}
+			cut.close(at)
 			blocks = append(blocks, CodeRange{Start: start, End: at, Block: true})
 			leaf = noLeaf
 		case htmlLeaf:
@@ -322,6 +331,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 			switch {
 			case ok:
 				leaf, start, fenceChar, fenceWidth = fencedLeaf, at, char, run
+				cut.open(&line, at, end, next, strings.Trim(body[indent+run:end], " \t"), nothingOpen && depth == 0)
 			case isATXHeading(body, indent, end):
 				ends, heading = true, true
 			case html != NoHTMLBlock:
@@ -377,6 +387,7 @@ func codeBlocks(body string) (blocks []CodeRange, breaks []int, quoted []quotedL
 	case htmlLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: len(body)})
 	case fencedLeaf:
+		cut.close(len(body))
 		blocks = append(blocks, CodeRange{Start: start, End: len(body), Block: true})
 	case indentedLeaf:
 		blocks = append(blocks, CodeRange{Start: start, End: last, Block: true})

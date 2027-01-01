@@ -72,7 +72,6 @@ func Run(ctx context.Context, deps Deps) {
 func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	deps.proven = newProof()
-	deps.ready = &readiness{}
 	if deps.enqueued == nil {
 		deps.enqueued = make(chan struct{}, 1)
 	}
@@ -100,7 +99,7 @@ func runHeld(parent context.Context, deps Deps, hold *duty.Hold) error {
 				cancel(duty.ErrHoldLost)
 				return
 			case <-ticker.C:
-				if err := deps.askReady(ctx, deps.Leases); err != nil {
+				if err := deps.askMayRun(ctx, deps.Leases); err != nil {
 					cancel(err)
 					return
 				}
@@ -176,16 +175,10 @@ func scan(ctx context.Context, deps Deps) error {
 	after := scanStart
 	for !stop || running != 0 {
 		if !stop && !exhausted && running < cap(results) && !c.Now().Before(next) {
-			ready, err := deps.batchReady(ctx)
-			var rows []pendingRow
-			var scanned, settled int
-			if err == nil && ready {
-				var last scanCursor
-				rows, last, err = scanPending(ctx, deps, inFlight, after)
-				scanned = len(rows)
-				if scanned == limit {
-					after = last
-				}
+			rows, last, err := scanPending(ctx, deps, inFlight, after)
+			scanned, settled := len(rows), 0
+			if scanned == limit {
+				after = last
 			}
 			if err == nil {
 				rows, err = withoutHeldOwners(ctx, deps, rows)
