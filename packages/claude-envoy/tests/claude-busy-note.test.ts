@@ -44,7 +44,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { A_SECOND_MS, heldClock, holdsRequest, startMod } from "./started-mod"
+import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -1459,12 +1459,7 @@ async function overARestart(terminal: Pick<ProcessOptions, "isOutsideTmux"> = {}
     async starts(): Promise<void> {
       server = await restarted(at, options)
       link = await mod.startServer()
-      let left = A_LONG_WAIT_MS
-      await until("the mod's time to find the new server", () => {
-        passes(RECONNECT_MS)
-        left -= RECONNECT_MS
-        return link.connected() || left <= 0
-      })
+      await untilItComes(passes, () => link.connected())
     },
     async ends(turnId: string): Promise<void> {
       const how = { answer: "", durationMs: 1, isAborted: false, reason: "answer" }
@@ -1789,17 +1784,12 @@ test.each([
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    const comes = (what: string, isThere: () => boolean): Promise<true> =>
-      until(what, () => {
-        passes(A_SECOND_MS)
-        return isThere()
-      })
-    await comes("the end of the first sending", () => isOver(sent))
+    await untilItComes(passes, () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await comes("the message in the second terminal", () => isShown || isOver(last))
+    await untilItComes(passes, () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await comes("the end of the message", () => isOver(last))
+    await untilItComes(passes, () => isOver(last))
     const rows = await at.showing(WORDS)
     expect({ isDone: last.state.done, repeats: rows.map(saysRepeat) }).toEqual({
       isDone: true,

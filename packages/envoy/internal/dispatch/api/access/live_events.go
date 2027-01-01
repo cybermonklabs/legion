@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -48,7 +49,7 @@ func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, 
 }
 
 func (s *Server) StartEventsSubscription(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
-	return runSubscription(ctx, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
+	return s.RunSubscription(ctx, &s.Subscriptions, func(ctx context.Context) { s.feedEvents(ctx, stream, sub, since) })
 }
 
 func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub string, since *int64) {
@@ -261,7 +262,7 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		}
 		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
 	}
-	sessions, readable, unread := d.server.ReadEventNames(d.ctx, viewer, shown)
+	sessions, readable, unread := checkkit.Of(d.server).ReadEventNames(d.ctx, viewer, shown)
 	for _, session := range sessions {
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
@@ -525,7 +526,7 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 	for i, frame := range frames {
 		ids[i] = frame.Position
 	}
-	rows, err := d.server.ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
+	rows, err := Of(d.server).ReadEventRows(core.WithHeldViewer(d.ctx, *model.ServerViewer), model.Actor{}, core.EventSelect+`
 		where e.id > $1 and e.id <= $2
 		  and exists (select 1 from events c where c.id = $2 and c.created_at = $3)
 		  and e.id = any($4)

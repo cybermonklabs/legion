@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    An agent whose process died during a declared wait gets its next launch when the time of the
+    wait is over. Before, the daemon wrote to the dead session then. If Envoy refused that message
+    or had an outage, the wait never ended and the task stood still. The daemon now ends such a
+    wait and sends nothing to the dead session.
+time: 2027-01-01T00:07:44Z
+custom:
+    Issue: INFRA-8609

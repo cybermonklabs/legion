@@ -19,5 +19,5 @@ func (d *Decider) Reachable(ctx context.Context) bool {
 }
 
 func (d *Decider) Decide(ctx context.Context, questions map[string]agentloop.Question, state json.RawMessage) (agentloop.DecideResult, error) {
-	return d.decide(ctx, questions, state, func(context.Context) error { return nil })
+	return d.DecideForAPI(ctx, questions, state, func(context.Context) error { return nil })
 }

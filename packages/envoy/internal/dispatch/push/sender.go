@@ -55,7 +55,6 @@ type Config struct {
 	}
 	Leases                                        duty.Holds
 	WaitingPairs                                  func(context.Context, store.Queryer, []string, time.Time) ([]WaitingPair, error)
-	AskWaitsOn                                    func(context.Context, store.Queryer, string, string, time.Time) (bool, error)
 	ConfirmMembership                             func(context.Context, string) error
 	Key                                           *ecdsa.PrivateKey
 	CanonicalOrigin                               string

@@ -379,7 +379,7 @@ func newCIParityListener(t *testing.T) *ciParityListener {
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
-	reader, err := cirecord.OpenReader(conn, js)
+	reader, err := cirecord.OpenReader(t.Context(), conn, js)
 	if err != nil {
 		t.Fatalf("open a reader of the listener's CI record: %v", err)
 	}

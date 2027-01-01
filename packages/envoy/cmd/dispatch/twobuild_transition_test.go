@@ -268,13 +268,15 @@ func TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone(t *testin
 // document open when its first linked picture arrives writes on, and the picture keeps its link
 // beside what the page types, until the page connects again. A page that knows the link writes
 // there, before and after. A page that does not know it stands beside those of the two builds,
-// since the previous release can know the link.
+// since the previous release can know the link. This build serves alone: the rule is its own, and
+// what the previous release's page sends stands in the files of that build.
 func TestAPageThatWouldDropAPicturesLinkIsReadOnlyWhereTheDocumentHoldsOneAsItConnects(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuilds(t)
-	dispatchSlots.reserve(t, 2)
-	builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	builds := &twoBuilds{dispatchPair: newPair(t), build: openPreviousBuild(t)}
+	dispatchSlots.reserve(t, 1)
+	builds.b = builds.startProcess(t, map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickFleetHeartbeat.String()})
+	current := builds.current()
+	current.waitHealthy(t)
 	project := uniqueProjectKey(t, "LPG")
 	current.createProject(t, project, "A linked picture and two pages")
 	const linked = "[![x](i.png \"t\")](https://u.com \"lt\")"

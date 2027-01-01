@@ -43,7 +43,7 @@ const ciCopyStream = cievidence.CopiesStream
 func (c *Client) requestStoreStep(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, PublishBound)
 	defer cancel()
-	return c.requestRead(ctx, subject, data, PublishBound/2)
+	return c.requestRead(ctx, subject, data, readTry{again: PublishBound / 2})
 }
 
 var errCICopyUnfenced = errors.New("a CI copy is published only fenced to an epoch of the copy stream, and none was given")

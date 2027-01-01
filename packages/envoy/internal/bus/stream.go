@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,14 +86,16 @@ const (
 	// webhook's failed deliveries (internal/dispatch/redeliver).
 	WebhookRedeliveryBucket = topology.WebhookRedeliveryBucket
 	// ListenerStateBucket is for a machine's delivery lease (ListenerLeaseKey), the clean-hand-back
-	// marks of its stopping pods (ListenerHandBackPrefix) and its delivery ledger
+	// marks of its stopping pods (ListenerHandBackPrefix), the standby marks of its pods that
+	// delivered without a lease (ListenerStandbyPrefix) and its delivery ledger
 	// (ListenerLedgerPrefix). The listener opens it for the lease (cmd/listener) and keeps its keys
 	// 20 minutes past their last write (topology.ListenerStateMaxAge); no listener of this
 	// build writes the marks or the ledger yet. Like LastSeenBucket it is in no ListenerBuckets
 	// list: its grant is narrower than KVWrite (natsgrant.ListenerState). The topology table owns
 	// its name and declares the same retention policy. Each pod of a machine also keeps there the
 	// failed renewals of role claims it recorded (ListenerRenewalFailurePrefix), which every pod of
-	// the machine reads.
+	// the machine reads. Its keys also name the standby marks of pods that deliver without the lease
+	// (ListenerStandbyPrefix), which no listener of this build writes yet.
 	ListenerStateBucket = topology.ListenerStateBucket
 	// LastSeenBucket is for each session's last-seen record (LastSeenPrefix). No listener of this
 	// build opens it yet; the listener of dispatch://INFRA-557 and dispatch://INFRA-6344 will, so
@@ -228,6 +231,12 @@ func CopiedBucketConfig(bucket string, replicas int) (nats.KeyValueConfig, bool)
 // A key scoped to the writing machine would leave such a read with no record to find.
 const LastSeenPrefix = "seen."
 
+// LastSeenKey is sessionID's last-seen record's key in LastSeenBucket: LastSeenPrefix and the
+// session's token (SessionKeyToken).
+func LastSeenKey(sessionID string) string {
+	return LastSeenPrefix + SessionKeyToken(sessionID)
+}
+
 // ListenerLeaseKey is the key for machine machineID's delivery lease in ListenerStateBucket. By a
 // key write, the listener's grant (natsgrant.ListenerState) allows a write of this key and of no
 // other machine's lease key. The machine's token in it is its durable's name in the bucket's
@@ -262,6 +271,19 @@ func RefusalPrefix(durable string) string {
 // listenerStateToken spells it.
 func ListenerHandBackPrefix(durable string) string {
 	return "handback." + listenerStateToken(durable) + "."
+}
+
+// ListenerStandbyPrefix begins each standby mark in ListenerStateBucket of the listeners that bind
+// durable (ListenerDurable): the key `standby.<durable>.<holder boot>` is for a mark that a pod
+// which delivered without a lease writes when it stands by for the pod that holds the lease, named
+// for the boot that the lease record names. No listener of this build writes or reads one yet. In
+// the listener of dispatch://INFRA-557 and dispatch://INFRA-6344, the holder's relays will wait for
+// that mark before they restart a session's consumer. By a key write, the listener's grant
+// (natsgrant.ListenerState) allows a write of its own machine's marks and of no other machine's,
+// and the MaxAge that listener gives the bucket removes a mark nobody reads. durable is spelled in
+// the key as listenerStateToken spells it.
+func ListenerStandbyPrefix(durable string) string {
+	return "standby." + listenerStateToken(durable) + "."
 }
 
 // ListenerRenewalFailurePrefix begins each record in ListenerStateBucket of a failed renewal of a
@@ -306,6 +328,21 @@ func listenerStateToken(durable string) string {
 	return b.String()
 }
 
+var plainSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// SessionKeyToken is the session's token in a delivery ledger key of ListenerStateBucket
+// (ListenerLedgerPrefix, internal/dedupe) and in a last-seen key of LastSeenBucket (LastSeenKey):
+// the id itself when plainSessionID holds, so an operator reading the bucket sees whose record it
+// is, else "=" and id.Keyed of the id, since an id can hold a character a KV key refuses (a dot
+// splits a token, `:` leaves nats.go's key alphabet) or run past the key bound. A plain id holds
+// no "=", so the two forms never meet.
+func SessionKeyToken(sessionID string) string {
+	if plainSessionID.MatchString(sessionID) {
+		return sessionID
+	}
+	return "=" + id.Keyed(sessionID)
+}
+
 // NotificationTopicPrefix begins every notification topic: the subjects the stream carries, the
 // role lanes and the exception lanes.
 const NotificationTopicPrefix = "notifications."
@@ -313,6 +350,10 @@ const NotificationTopicPrefix = "notifications."
 // ExceptionTopicPrefix begins a delivery's exception lane: a failed or refused delivery is reported
 // on ExceptionTopicPrefix followed by its original topic.
 const ExceptionTopicPrefix = NotificationTopicPrefix + "envoy.exceptions."
+
+// DeliveryExceptionDedupePrefix begins the dedupe key of a delivery exception the listener
+// publishes on an ExceptionTopicPrefix topic: the key is this prefix and the exception's id.
+const DeliveryExceptionDedupePrefix = "envoy.exception."
 
 // DispatchTopicPrefix begins Dispatch's lane: every topic Dispatch publishes an issue's, a
 // document's or a project's events on, the Legion records of a run of an issue, and its own
@@ -376,14 +417,19 @@ const (
 // callers (IsLegionWakeSubject).
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
-// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, or a project's,
-// notifications.legion.<token>.wake for exactly one token, which is not empty, whatever the token,
+// IsLegionWakeSubject reports whether topic is a wake subject: LegionWakeTopic, a project's,
+// notifications.legion.<token>.wake, or a private project's, private.<token>. before LegionWakeTopic
+// (PrivateLegionWakeSubjects). The token is exactly one, which is not empty, whatever the token,
 // a wildcard included: a message stored on notifications.legion.*.wake reaches each consumer that
 // filters that place with a wildcard, as a daemon reading every project's wakes would. A Legion
-// daemon acts on a report it reads on either, waking the pod it names, so the listener's publish
+// daemon acts on a report it reads on any of them, waking the pod it names, so the listener's publish
 // route refuses each to every caller. A topic with a token after the wake
 // (notifications.legion.wake.more) is another subject.
 func IsLegionWakeSubject(topic string) bool {
+	if rest, private := strings.CutPrefix(topic, contracts.PrivatePrefix); private {
+		token, wrapped, _ := strings.Cut(rest, ".")
+		return token != "" && wrapped == LegionWakeTopic
+	}
 	if topic == LegionWakeTopic {
 		return true
 	}
@@ -582,7 +628,7 @@ const (
 // than its frame's; the token is random so that no session can guess the subject of a request
 // made of another, since it is derived from nothing a session can see, and a session's grant
 // reads no other session's relay or control subject. A session's own grant, the one the NATS auth
-// service gives it (natsgrant.Session), publishes SessionReplies in place of every _INBOX.
+// service gives it (natsgrant.Session or natsgrant.NativeSession), publishes SessionReplies in place of every _INBOX.
 // subject, so a session on that grant can neither answer a request made of another session nor
 // guess the subject of one. The relay moves a frame only on a reply whose subject names the
 // session the frame was sent to (sessionRelays.onReply), and logs the first reply that names
@@ -757,6 +803,7 @@ var streamSubjects = []string{
 	"notifications.github.>",
 	"notifications.slack.>",
 	"notifications.legion.>",
+	PrivateLegionWakeSubjects(),
 	"notifications.ghostwispr.>",
 	"notifications.whatsapp.>",
 	"notifications.team.>",
@@ -952,8 +999,9 @@ func OverlapsPrivateStreamSubject(topic string) bool {
 	return slices.ContainsFunc(privateStreamSubjects, func(private string) bool { return subjectsOverlap(topic, private) })
 }
 
-// StreamSubjects reports the notification subjects the stream carries (streamSubjects) and the two
-// envoy lanes it does not carry yet (streamFilterLanes). The listener's own kept, resume and
+// StreamSubjects reports the notification subjects the stream carries (streamSubjects), one of them
+// private (PrivateLegionWakeSubjects), and the two envoy lanes it does not carry yet
+// (streamFilterLanes). The listener's own kept, resume and
 // takeover lanes are not in it. The listener's durable takes every subject instead (cmd/listener
 // consumerFilterAll). The GitHub rate lane is not in it either, and a session can follow that lane
 // explicitly. The stream's own list is StreamCarriedSubjects.
@@ -977,19 +1025,27 @@ func StreamCapturableSubjects() []string {
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary
-// compiles into the stream matches it. Every such subject is a literal prefix followed by `.>`
-// (TestEveryStreamSubjectIsALiteralPrefixAndWildcard), which matches a literal topic exactly when
-// the topic extends that prefix by at least one token, so no subject is split. A topic is read
+// compiles into the stream matches it. It allocates nothing, and no subject is split. A topic is read
 // literally: a `*` or `>` in it is a character of the topic, not a wildcard, which is what nats.go
 // publishes it as.
 func StreamCaptures(topic string) bool {
-	for _, subject := range streamCarriedSubjects {
-		prefix := strings.TrimSuffix(subject, ">")
-		if len(topic) > len(prefix) && strings.HasPrefix(topic, prefix) {
-			return true
+	return slices.ContainsFunc(streamCarriedSubjects, func(subject string) bool { return takesLiteral(subject, topic) })
+}
+
+func takesLiteral(subject, topic string) bool {
+	for {
+		literal, after, star := strings.Cut(subject, "*")
+		if !star {
+			prefix, open := strings.CutSuffix(literal, ">")
+			return strings.HasPrefix(topic, prefix) && (len(topic) > len(prefix)) == open
 		}
+		rest, begins := strings.CutPrefix(topic, literal)
+		token, _, _ := strings.Cut(rest, ".")
+		if !begins || token == "" {
+			return false
+		}
+		subject, topic = after, rest[len(token):]
 	}
-	return false
 }
 
 func subjectsCapture(subjects []string, topic string) bool {
@@ -1017,10 +1073,10 @@ func readStreamSubjects(js nats.JetStreamContext) ([]string, error) {
 	return info.Config.Subjects, nil
 }
 
-// streamConfigGeneration is stamped on the stream by every write of this build. From this
-// generation the writer keeps allow_batched as the stream holds it, which a writer of a lower
-// generation drops, so such a writer leaves the stream alone (newerBuild).
-const streamConfigGeneration = 10
+// streamConfigGeneration is stamped on the stream by every write of this build. From generation 10
+// the writer keeps allow_batched as the stream holds it, which a writer of a lower generation drops.
+// A writer leaves the stream of a higher generation alone (newerBuild).
+const streamConfigGeneration = 11
 
 const streamGenerationKey = "dispatch.stream-generation"
 
@@ -1134,15 +1190,16 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 func consumerFilterSubjects(subjects []string) []string {
 	lanes := slices.Concat(listenerOwnStreamLanes, readerOwnStreamLanes)
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
-		return slices.ContainsFunc(lanes, func(lane string) bool {
+		return !strings.HasPrefix(subject, NotificationTopicPrefix) || slices.ContainsFunc(lanes, func(lane string) bool {
 			return subjectsOverlap(subject, lane)
 		})
 	})
 }
 
 // migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
-// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
-// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// is notifications.>, which took the role lanes, to those of subjects that begin with notifications.,
+// which alone it took before, without the listener's own lanes (consumerFilterSubjects). It lists the
+// stream's consumers first, every page through pages within
 // ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
 // any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
 // legacy one, updated through js, and the first read or update that fails, a refusal of a consumer

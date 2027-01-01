@@ -55,9 +55,26 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/httpoutage"
 )
+
+// IsDeliveryMode reports whether value is one of the targeted delivery modes - aside, btw and
+// steer - which a frame's delivery.mode names and a session's capabilities declare. The listener
+// reads the modes that a session's record declares with it (DeclaresDeliveryMode).
+// DELIVERY_CAPABILITIES in packages/contracts/src/dispatch-api-constants.ts names the same three
+// for the TypeScript clients.
+func IsDeliveryMode(value string) bool {
+	return value == "aside" || value == "btw" || value == "steer"
+}
+
+// DeclaresDeliveryMode reports whether capabilities declare a delivery mode (IsDeliveryMode).
+// Capabilities are an open list - ["send", "subscribe"] is one - so a list that holds none of the
+// modes declares none, as an empty one does.
+func DeclaresDeliveryMode(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, IsDeliveryMode)
+}
 
 const MaxSessionQueryIDs = 200
 
@@ -184,8 +201,9 @@ const (
 	CodeStoreConflict = "store_conflict"
 	// CodeStreamFull: the stream is full and stored nothing.
 	CodeStreamFull = "stream_full"
-	// CodeNotSent: the deployed stream does not capture the subject of the message, so nothing was
-	// sent; the same message may be sent again once the stream captures it.
+	// CodeNotSent: nothing was sent, since the deployed stream does not capture the subject of the
+	// message, or the lookup of a copy stored under the message's key did not answer; the same
+	// message may be sent again, for an uncaptured subject once the stream captures it.
 	CodeNotSent = "not_sent"
 	// CodeStoredCopyUnread: the stream already knew this message's id, and the listener has no copy
 	// it can answer with: it could not read one, found none at the sequence the stream named, or,
@@ -422,6 +440,7 @@ type SessionInfo struct {
 	PluginVersion    string       `json:"plugin_version,omitempty"`
 	Delivery         string       `json:"delivery"`
 	ClientInstanceID string       `json:"client_instance_id,omitempty"`
+	FromRecord       bool         `json:"from_record,omitempty"`
 }
 
 type StoppedSessionInfo struct {
@@ -431,6 +450,7 @@ type StoppedSessionInfo struct {
 	Title        string   `json:"title"`
 	Capabilities []string `json:"capabilities"`
 	Topics       []string `json:"topics"`
+	FromRecord   bool     `json:"from_record"`
 }
 
 const LiveMoveRegistrationView = "live-move-registration"

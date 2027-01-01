@@ -187,7 +187,7 @@ func requireStoredOnceInOrder(t *testing.T, adminURL, issue string, written []mo
 
 func serveReadyz(database *store.Store, outbox outboxStatus) (int, readyzResponse, error) {
 	response := httptest.NewRecorder()
-	readyzHandler(database, nil, outbox).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	readyzHandler(database, nil, outbox, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	var body readyzResponse
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		return 0, body, fmt.Errorf("decode /readyz %s: %w", response.Body, err)
