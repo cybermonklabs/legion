@@ -1070,6 +1070,7 @@ The default of 500,000 is for a copy at ten times, so give a small database a sm
 Another later migration links each follow of a comment's thread to its session, and refuses a follow that no event explains or whose last event says the opposite.
 Both programs count these follows before each later build, as long as the database has not had that migration.
 If there is one, the program ends before the build touches the database, and the clone stays as it is for a person to look at.
+A masked copy without any follow ends it too, since such a copy shows nothing about them; a `-trial` goes on.
 
 A migration or a newer server can also open steps of the fill of the stored keys again, mostly with a pause, and `-check-complete` then refuses the copy.
 So after each start with a worker the program counts every open step as ended and lets none of them run, since almost every row has its keys from the copy.

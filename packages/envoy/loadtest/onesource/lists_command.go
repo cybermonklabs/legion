@@ -185,7 +185,7 @@ func (in *listsInputs) checked() error {
 		return Refuse("-head is graph or fill")
 	}
 	if in.masked {
-		in.expected.Logs = SilentLogs
+		in.expected.Logs, in.expected.Follows = SilentLogs, !in.trial
 		if in.runs < runsLeast {
 			return Refuse("-runs is at least 30 on masked clones")
 		}

@@ -202,7 +202,9 @@ func (h *Here) client(ctx context.Context, build Build) (*Client, error) {
 }
 
 // Followed stops before a later build that refuses the follows of this clone.
-func (h *Here) Followed(ctx context.Context) error { return Followed(ctx, h.Log, h.Database) }
+func (h *Here) Followed(ctx context.Context) error {
+	return Followed(ctx, h.Log, h.Database, h.Expected.Follows)
+}
 
 // Held asks the build that serves for the rows of each item.
 func (h *Here) Held(ctx context.Context) (Before, error) {

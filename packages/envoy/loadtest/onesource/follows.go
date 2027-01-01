@@ -30,8 +30,8 @@ var ErrUntold = Refuse("some follows of a thread have no event or the opposite o
 
 // Followed stops a run before a build that gives each follow of a comment's thread its link (20270101041500) meets a follow
 // that no event explains, or whose last event says the opposite: that migration refuses the database. It looks as long as
-// the database has not had the migration.
-func Followed(ctx context.Context, log *Log, config *pgx.ConnConfig) error {
+// the database has not had the migration. Where some are expected, none at all stops it too.
+func Followed(ctx context.Context, log *Log, config *pgx.ConnConfig, some bool) error {
 	return onDatabase(ctx, config, func(db *pgx.Conn) error {
 		owed, err := column(ctx, db, `select 'yes' where to_regclass('public.comment_thread_follows') is not null`)
 		if err == nil && len(owed) > 0 {
@@ -47,6 +47,9 @@ func Followed(ctx context.Context, log *Log, config *pgx.ConnConfig) error {
 		log.Say("the follows of the threads and their events", Count("follows", all), Count("without_event", without), Count("opposite_event", opposite))
 		if without+opposite > 0 {
 			return ErrUntold
+		}
+		if some && all == 0 {
+			return failure{said: "the copy of production holds no follow of a thread, so nobody knows whether a later migration refuses one", cause: ErrUntold}
 		}
 		return nil
 	})

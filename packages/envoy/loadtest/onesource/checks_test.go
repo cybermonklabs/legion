@@ -746,6 +746,11 @@ func TestOnMaskedClonesOnlyATrialTakesWhatATrialNeeds(t *testing.T) {
 			t.Errorf("a trial on masked clones with %q: %v, and it names %q", args, err, trial.OfATrial)
 		}
 	}
+	for option, want := range map[string]bool{"-masked": true, "-trial": false} {
+		if got, err := onesource.ExpectedOf("-masked", option, "-dir", "x"); err != nil || got.Follows != want {
+			t.Errorf("with %s the clones have to hold follows: %v (%v)", option, got.Follows, err)
+		}
+	}
 	if _, err := onesource.OptionsOf("-trial", "-dir", "x"); err == nil {
 		t.Error("-trial says nothing without -masked, and nobody refuses it")
 	}

@@ -28,9 +28,10 @@ func TestAFollowWithoutItsEventStopsTheRunBeforeTheBuildThatLinksIt(t *testing.T
 		mustExec(t, conn, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
 			select 'ONE-1', 1 + count(*), 'thread.follower_' || $2, '{"kind": "user", "id": "alice"}', jsonb_build_object('comment_id', '`+thread+`', 'session_id', $1::text), false, $3::timestamptz from events`, session, what, at)
 	}
+	some := false
 	look := func() (string, error) {
 		var log bytes.Buffer
-		err := onesource.Followed(context.Background(), onesource.NewLog(&log, time.Now), conn.Config())
+		err := onesource.Followed(context.Background(), onesource.NewLog(&log, time.Now), conn.Config(), some)
 		return log.String(), err
 	}
 	wants := func(when string, good bool, numbers string) {
@@ -39,6 +40,9 @@ func TestAFollowWithoutItsEventStopsTheRunBeforeTheBuildThatLinksIt(t *testing.T
 			t.Errorf("%s: %v, %s; want %s", when, err, said, numbers)
 		}
 	}
+	wants("a made-up copy has no follow", true, `"follows":0,"without_event":0,"opposite_event":0`)
+	some = true
+	wants("a copy of production has no follow", false, `"follows":0,"without_event":0,"opposite_event":0`)
 	follow("stays", true)
 	follow("left", false)
 	event("stays", "added", "2026-12-01T10:59:59Z")

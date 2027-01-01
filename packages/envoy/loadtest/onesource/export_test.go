@@ -27,18 +27,29 @@ func EveryStatement(ctx context.Context, db *pgx.Conn) (map[string]Statement, er
 
 // OptionsOf gives what loadgen one-source-lists hands to its run.
 func OptionsOf(args ...string) (Options, error) {
+	options, _, err := optionsAndExpected(args)
+	return options, err
+}
+
+// ExpectedOf gives what loadgen one-source-lists expects of its clones.
+func ExpectedOf(args ...string) (Expected, error) {
+	_, expected, err := optionsAndExpected(args)
+	return expected, err
+}
+
+func optionsAndExpected(args []string) (Options, Expected, error) {
 	var in listsInputs
 	fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
 	in.flags(fs)
 	if err := fs.Parse(args); err != nil {
-		return Options{}, err
+		return Options{}, Expected{}, err
 	}
-	expected, err := stepHours(in.steps)
+	hours, err := stepHours(in.steps)
 	if err != nil {
-		return Options{}, err
+		return Options{}, Expected{}, err
 	}
 	err = in.checked()
-	return in.options(expected), err
+	return in.options(hours), in.expected, err
 }
 
 // SeeOthers is what the requests of a route without a list send, and how many of them send nothing.

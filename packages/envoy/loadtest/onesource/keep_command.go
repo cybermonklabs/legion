@@ -136,7 +136,7 @@ func (in *keptInputs) keep(log *Log, names map[string]bool) (*Keep, error) {
 		if err := encrypted(station.Database); err != nil {
 			return nil, err
 		}
-		keep.Expected.Logs = SilentServer
+		keep.Expected.Logs, keep.Expected.Follows = SilentServer, true
 	}
 	if in.reader != "" {
 		if keep.Saver.Reader, err = contentOf("-reader-file", in.reader); err != nil {

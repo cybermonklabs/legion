@@ -20,6 +20,7 @@ import (
 
 // Expected is what a clone has to show before its first server starts.
 type Expected struct {
+	Follows                  bool
 	Machine, Given           string
 	SharedBuffers, CacheSize float64
 	Logs                     map[string]string
