@@ -1,6 +1,15 @@
 import { Button, ToolbarButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  lazy,
+  type ReactNode,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Link, useNavigate } from "react-router-dom";
 
@@ -87,24 +96,30 @@ export function ProjectPage(): ReactNode {
 function FinishedProjectPage({ project }: { project: string }): ReactNode {
   const [request, setRequest] = useState(() => ({ id: crypto.randomUUID(), offset: 0 }));
   const pageChange = useRef<{ press: WritePress } | null>(null);
-  const focusHeading = useCallback((heading: HTMLHeadingElement | null) => {
+  const heading = useRef<HTMLHeadingElement | null>(null);
+  const focusHeading = useCallback((drawn: HTMLHeadingElement | null) => {
+    heading.current = drawn;
     const change = pageChange.current;
-    if (heading === null || change === null) return;
+    if (drawn === null || change === null) return;
     queueMicrotask(() => {
-      if (!heading.isConnected || pageChange.current !== change) return;
+      if (!drawn.isConnected || pageChange.current !== change) return;
       pageChange.current = null;
-      if (focusLost() || focusOnHeldControlLanding(change.press, heading)) focusOnMount(heading);
+      if (focusLost() || focusOnHeldControlLanding(change.press, drawn)) focusOnMount(drawn);
     });
   }, []);
   const options = projectPlansQuery(project, request.offset);
   const query = useQuery({ ...options, queryKey: [...options.queryKey, request.id], gcTime: 0 });
   const denied =
     query.error instanceof ApiError && (query.error.status === 403 || query.error.status === 404);
+  const readAgain = query.data === undefined && query.isFetched && !query.isError;
+  useLayoutEffect(() => {
+    if (readAgain && focusLost() && heading.current !== null) focusOnMount(heading.current);
+  });
   useDocumentTitle("Finished · Dispatch", !denied && !query.isSuccess);
   if (denied) {
     return <NotFoundPage />;
   }
-  if (query.isSuccess) {
+  if (query.isSuccess || readAgain) {
     return (
       <ProjectPageContent
         finishedPages={{

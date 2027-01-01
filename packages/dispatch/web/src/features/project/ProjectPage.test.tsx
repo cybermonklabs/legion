@@ -25,6 +25,7 @@ import { answerRequests } from "../../__tests__/network";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import {
   membersQuery,
   projectAccessQuery,
@@ -32,6 +33,7 @@ import {
   projectAsksWaitingCountQuery,
 } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, queryRetry } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
 import type { ArchitectureSource, IssueSummary } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -2150,5 +2152,101 @@ test("a move refused on one project's board leaves no refusal above the board th
     page.restore();
     restoreViewport();
     window.localStorage.removeItem(viewKey);
+  }
+});
+
+function finishedAnswer(title: string) {
+  return Response.json({
+    items: [
+      {
+        issue: "CORE-2",
+        title,
+        plan: null,
+        plans: [],
+        attempts: 1,
+        duration_seconds: 10,
+        failures: 0,
+        fixes: 0,
+        ratings: [],
+      },
+    ],
+    limit: 1,
+    offset: 0,
+    total: 2,
+  });
+}
+
+test("after the connection is lost, an open Finished page keeps the project, says that its finished issues load with the focus on its heading, and shows only the issues read again", async () => {
+  let reads = 0;
+  const again = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", async () => {
+      reads++;
+      if (reads === 1) return finishedAnswer("Export invoices");
+      await again.promise;
+      return finishedAnswer("Export invoices again");
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    const link = await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => link.focus());
+
+    act(() => refreshQueries(client, accessSensitiveReads));
+    expect(await screen.findByText("Loading finished issues…")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
+    expect(reads).toBe(2);
+
+    await act(async () => again.resolve());
+    await screen.findByRole("link", { name: "CORE-2 Export invoices again" });
+    expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Core" })).toHaveFocus();
+  } finally {
+    again.resolve();
+    page.restore();
+  }
+});
+
+test("after the connection is lost, an open Finished page that the reader may no longer read says that the page is not found", async () => {
+  let reads = 0;
+  answerRequests(
+    http.get("/api/v2/projects/CORE/plans", () => {
+      reads++;
+      return reads === 1
+        ? finishedAnswer("Export invoices")
+        : Response.json({ code: "PROJECT_NOT_FOUND" }, { status: 404 });
+    })
+  );
+  const client = new QueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+  const page = renderPage(
+    "/projects/CORE/finished",
+    undefined,
+    "alice",
+    0,
+    [],
+    "full",
+    undefined,
+    client
+  );
+  try {
+    await screen.findByRole("link", { name: "CORE-2 Export invoices" });
+    act(() => refreshQueries(client, accessSensitiveReads));
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(screen.queryByRole("link", { name: /Export invoices/u })).not.toBeInTheDocument();
+    expect(screen.queryByText("Loading finished issues…")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });

@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useRef } from "react";
 import type { DispatchEvent } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
+import { useReadAgainFocus } from "../../components/read-again-focus";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
@@ -17,6 +18,7 @@ interface PinnedTabProps {
   asksStatus?: PinnedAsksStatus | undefined;
   conversations: PinnedConversationCard[];
   events: DispatchEvent[];
+  eventsLoading?: boolean | undefined;
   onUnpin(eventId: number): void;
   onUnpinConversation(id: string): void;
   pinnedIds: string[];
@@ -26,13 +28,16 @@ export function PinnedTab({
   asksStatus,
   conversations,
   events,
+  eventsLoading = false,
   onUnpin,
   onUnpinConversation,
   pinnedIds,
 }: PinnedTabProps): ReactNode {
   const retryAsks = asksStatus?.retry;
+  const root = useRef<HTMLDivElement>(null);
+  const focus = useReadAgainFocus(eventsLoading, root, root, "data-pinned-event");
   return (
-    <div className="pt-3">
+    <div className="pt-3 outline-none" {...focus} ref={root} tabIndex={-1}>
       {retryAsks !== undefined ? (
         <QueryError
           message="Could not load this issue's asks."
@@ -79,8 +84,17 @@ export function PinnedTab({
           </div>
         </article>
       ))}
+      {eventsLoading ? (
+        <p className={`text-sm ${textMutedOnSurface}`} role="status">
+          Loading pinned events…
+        </p>
+      ) : null}
       {events.map((event) => (
-        <article className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={event.id}>
+        <article
+          className={`rounded-lg border p-3 text-sm ${borderDefault}`}
+          data-pinned-event={event.id}
+          key={event.id}
+        >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
               <EventBody event={event} />

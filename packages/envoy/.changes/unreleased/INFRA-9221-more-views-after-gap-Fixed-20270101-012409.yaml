@@ -1,0 +1,5 @@
+kind: Fixed
+body: When the page loses its connection to Dispatch for a moment, an open Finished page of a project keeps the project and says that its finished issues load, the round steps of an issue's Dashboard keep the reader's place, and the margin's Pinned tab no longer shows pinned events read before the gap. It says that they load and keeps the reader's place.
+time: 2027-01-01T01:24:09Z
+custom:
+  Issue: INFRA-9221

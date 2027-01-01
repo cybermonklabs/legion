@@ -10,7 +10,9 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
+import { accessSensitiveReads } from "../../api/event-refresh";
 import { whoAmIQuery } from "../../api/queries";
+import { refreshQueries } from "../../api/query-refresh";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -387,7 +389,10 @@ const pinnedMessage: MessageWithTrees = {
   ...messageCorrectionFields(),
 };
 
-function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]) {
+function openPinnedTab(
+  pins: readonly string[],
+  events: readonly DispatchEvent[] | (() => Promise<DispatchEvent[]>)
+) {
   let failing = false;
   const refusing =
     <T,>(answer: T) =>
@@ -408,7 +413,9 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "getComment").mockImplementation(refusing({ comment: pinnedComment, replies: [] })),
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
-    spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
+    spyOn(api, "getIssueEvents").mockImplementation(
+      typeof events === "function" ? events : refusing([...events])
+    ),
   ];
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -429,6 +436,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       <PinnedTab
         conversations={items.pinnedConversations}
         events={items.pinned}
+        eventsLoading={items.pinnedLoading}
         onUnpin={() => {}}
         onUnpinConversation={() => {}}
         pinnedIds={items.pinnedIds}
@@ -444,6 +452,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
   );
   return {
     cards: () => [...view.container.querySelectorAll("article")].map((card) => card.textContent),
+    client,
     deliver: feed.deliver,
     fail: () => {
       feed.start();
@@ -455,6 +464,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
       client.clear();
       for (const stub of stubs) stub.mockRestore();
     },
+    root: () => view.container.firstElementChild,
   };
 }
 
@@ -567,6 +577,45 @@ test("a pinned comment's and message's events whose refetch fails read as edited
       ])
     );
   } finally {
+    tab.restore();
+  }
+});
+
+test("after the connection is lost, the pinned events draw no words read before, say that they load with the focus in the Pinned tab, and take the focus back to the same Unpin once read again", async () => {
+  const again = Promise.withResolvers<void>();
+  let reads = 0;
+  const tab = openPinnedTab(["event:1"], async () => {
+    reads += 1;
+    if (reads === 1) return [messageEvent];
+    await again.promise;
+    return [
+      {
+        ...messageEvent,
+        payload: { ...messageEvent.payload, body: "Pinned message read again" },
+      } as DispatchEvent,
+    ];
+  });
+  try {
+    await waitFor(() => expect(tab.cards()).toEqual([expect.stringContaining("Pinned message")]));
+    const unpin = screen.getByRole("button", { name: "Unpin" });
+    await userEvent.setup().tab();
+    expect(unpin).toHaveFocus();
+
+    act(() => refreshQueries(tab.client, accessSensitiveReads));
+    expect(await screen.findByText("Loading pinned events…")).toBeVisible();
+    expect(tab.cards()).toEqual([]);
+    expect(screen.queryByText(/Pinned message/u)).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(tab.root()?.contains(document.activeElement)).toBe(true);
+
+    await act(async () => again.resolve());
+    await waitFor(() =>
+      expect(tab.cards()).toEqual([expect.stringContaining("Pinned message read again")])
+    );
+    expect(screen.queryByText("Loading pinned events…")).toBeNull();
+    expect(screen.getByRole("button", { name: "Unpin" })).toHaveFocus();
+  } finally {
+    again.resolve();
     tab.restore();
   }
 });

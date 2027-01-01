@@ -1303,7 +1303,9 @@ export const accessSensitiveReads: readonly RefreshTarget[] = [
   { queryKey: ["handoff"], discardData: true },
   {
     queryKey: ["events"],
-    matchesKey: (key) => key.length === 3 && key[2] === "history",
+    matchesKey: (key) =>
+      (key.length === 3 && key[2] === "history") ||
+      (key.length === 4 && key[2] === "margin-pinned"),
     discardData: true,
   },
   {

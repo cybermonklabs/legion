@@ -18,6 +18,7 @@ import {
   TableRow,
   TableShell,
 } from "../../components/TableShell";
+import { textMutedOnCanvas } from "../../theme/classes";
 import { linkText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 
@@ -86,11 +87,14 @@ function FinishedIssueRow({ issue }: { issue: FinishedIssue }): ReactNode {
 }
 
 export interface FinishedIssuePage {
-  page: PageOfFinishedIssue;
+  page: PageOfFinishedIssue | undefined;
   setOffset: (offset: number) => void;
 }
 
 export function ProjectFinishedIssues({ page, setOffset }: FinishedIssuePage): ReactNode {
+  if (page === undefined) {
+    return <p className={textMutedOnCanvas}>Loading finished issues…</p>;
+  }
   const issues = page.items ?? [];
   const nextOffset = page.offset + page.limit;
   return (
