@@ -110,7 +110,7 @@ func TestTextEditionsFill(t *testing.T) {
 		expect("a comment that no index has read", "comment", id)
 		created("A")
 		w.save(func(s *editionsSave) { s.reword(id, "B") })
-		expect("a comment whose index is behind", "comment", id)
+		expect("a comment whose index is behind", "comment", id, "to_build revision")
 
 		var ask *model.Ask
 		w.save(func(s *editionsSave) { ask = s.open("Q", "a", "b") })
@@ -240,6 +240,51 @@ func TestTextEditionsOfALongComment(t *testing.T) {
 		w.expect("after "+step.during, "comment", id, step.want...)
 	}
 	w.requireEqual("at the end")
+}
+
+// TestTheJobOfTextEditionsHoldsAnOwnerUntilOneDeadline reads how long a statement may still take when it
+// writes text_editions, after another one under the same lock took its time.
+func TestTheJobOfTextEditionsHoldsAnOwnerUntilOneDeadline(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	var comment string
+	var ask *model.Ask
+	w.save(func(s *editionsSave) { comment = s.post("A"); s.index(comment); ask = s.open("Q", "a") })
+	w.exec(`create sequence delete_left`)
+	w.exec(`create sequence insert_left`)
+	w.exec(`create function take_time() returns trigger language plpgsql as $$
+		begin
+			perform setval(lower(tg_op) || '_left', ceil(1000 * extract(epoch from current_setting('statement_timeout')::interval))::bigint);
+			perform pg_sleep(0.1);
+			return null;
+		end $$`)
+	w.exec(`create trigger take_time after insert or delete on text_editions for each row execute function take_time()`)
+	w.exec(`create or replace function text_edition_sum(words text) returns text language plpgsql immutable as $$
+		begin perform pg_sleep(0.1); return encode(sha256(convert_to(words, 'UTF8')), 'hex'); end $$`)
+	const hold, took = time.Minute, 100 * time.Millisecond
+	for kind, of := range map[ItemKind]struct {
+		id     string
+		before map[string]time.Duration
+	}{
+		ItemComment: {comment, map[string]time.Duration{"delete": took, "insert": 2 * took}},
+		ItemAsk:     {ask.ID, map[string]time.Duration{"delete": 0, "insert": took}},
+	} {
+		w.exec(`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', $1, $2, 'to_build', '')`, string(kind), of.id)
+		if err := w.step(func(tx pgx.Tx) error {
+			return (&TextEditions{hold: hold}).Again(t.Context(), tx, store.OpenTableCopyItem{Kind: string(kind), ID: of.id, Why: store.TableCopyToBuild})
+		}); err != nil {
+			t.Fatal(err)
+		}
+		for write, before := range of.before {
+			left, err := strconv.Atoi(w.read(`select last_value::text from ` + write + `_left`)[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if most := hold - before; time.Duration(left)*time.Millisecond > most {
+				t.Errorf("%s: the %s may take %d ms, want at most %s of %s", kind, write, left, most, hold)
+			}
+		}
+	}
 }
 
 // TestTextEditionsOfACommentThatChangesDuringItsBuild has each way in which a comment can change between

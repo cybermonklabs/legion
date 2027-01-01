@@ -17,8 +17,9 @@
 -- The lists of parts all have the order of the parts. part_made and part_changed are the editions in
 -- which a part was made and got its present text, and part_made is 0 where nobody recorded the first.
 -- part_from and part_to are the places of a comment's part in its words, in characters. They are empty
--- for a part without a recorded text, and always for a question. An edition is an integer, as in the
--- tables that it comes from, and so is each place, since none passes the length of a text.
+-- for a part without a recorded text, for each part of an edition whose words are lost or do not hold
+-- its parts, and always for a question. An edition is an integer, as in the tables that it comes from,
+-- and so is each place, since none passes the length of a text.
 --
 -- text_editions_follow makes the rows of one text right again. The triggers of the old tables call it
 -- at the commit (the four migrations text_editions_follow_*), and so does the job that copies the rows
@@ -27,14 +28,22 @@
 -- marks the text 'failed' with the code of the error. It lets through the errors of a server that is
 -- short of something or ends a statement, and those that end a transaction for good.
 --
+-- A comment can have words that no index has read. It is 'behind' then, and needs no mark while the newest
+-- edition here is the one that the old tables have. A comment of more than 2,000 parts always goes to the
+-- job: to find the places of very many parts takes seconds, and the save holds the lock of its issue
+-- meanwhile.
+--
 -- A save writes one row for each part, and each one calls the trigger at the commit, while the save holds
 -- the lock of its issue. So a transaction remembers in dispatch.text_editions_followed which texts it has
--- followed, whatever came of it, and forgets them at each later write that calls the trigger.
+-- followed, whatever came of it, and forgets them at each later write that calls the trigger. It also
+-- forgets them after each 80 texts, so that the list stays short, and can then follow one a second time.
 --
 -- text_editions_comment_parts finds the places of the parts from the last one to the first: each ends
 -- where the one behind it begins, less the white space between them. It reads the body in pieces, since
 -- PostgreSQL counts the characters of a text from its start each time. Only a part that ends in white
 -- space is read from the body itself. A question has no such places.
+-- A connection keeps the plan that it made for a statement, and can have made it while a table was empty.
+-- Each part would then read the whole table, so text_editions_follow and what it calls read by an index.
 -- text_editions_follow_ask finds the words of each earlier edition in the events of the question: the
 -- first one behind that of the edition before with the same parts and the same person, and with another
 -- order or another person than that edition had.
@@ -195,16 +204,18 @@ declare
   owed boolean;
   closes boolean;
   first_place integer;
+  unread text;
 begin
   select * into state from public.comment_block_state s where s.comment_id = of_comment;
   if not found then
     delete from public.text_editions e where e.comment_id = of_comment;
     return 'right';
   end if;
-  if state.revision = 0 or state.body_sha256 is null then
-    return 'behind';
-  end if;
   select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item';
+  unread := case when coalesce(present.number, 0) = state.revision then 'behind' else 'revision' end;
+  if state.revision = 0 or state.body_sha256 is null then
+    return unread;
+  end if;
   select coalesce(max(e.correction_id), 0) into last_correction from public.text_editions e where e.comment_id = of_comment;
   if present.number = state.revision and present.next_part = state.next_block and present.text_sha256 = state.body_sha256
     and not exists (select from public.post_body_history h where h.comment_id = of_comment and h.id > last_correction) then
@@ -217,13 +228,16 @@ begin
 
   select c.body, c.created_at, c.edited_at, c.deleted_at into item from public.comments c where c.id = of_comment;
   if not found or public.text_edition_sum(item.body) <> state.body_sha256 then
-    return 'behind';
+    return unread;
   end if;
   if to_regclass('public.comment_block_texts_owed') is not null then
     execute 'select exists (select from public.comment_block_texts_owed o where o.comment_id = $1)' into owed using of_comment;
     if owed then
       return 'comment_block_texts_owed';
     end if;
+  end if;
+  if (select count(*) from public.comment_blocks b where b.comment_id = of_comment and b.position is not null) > 2000 then
+    return 'parts';
   end if;
 
   select * into present from public.text_editions e where e.comment_id = of_comment and e.words_in = 'item' for update;
@@ -359,10 +373,10 @@ begin
     delete from public.text_editions e where e.ask_id = of_ask;
     return 'right';
   end if;
-  if state.revision = 0 or state.body_sha256 is null then
-    return 'behind';
-  end if;
   select * into present from public.text_editions e where e.ask_id = of_ask and e.words_in = 'item' for update;
+  if state.revision = 0 or state.body_sha256 is null then
+    return case when coalesce(present.number, 0) = state.revision then 'behind' else 'revision' end;
+  end if;
   if present.number > state.revision or present.number = state.revision and present.text_sha256 <> state.body_sha256 then
     delete from public.text_editions e where e.ask_id = of_ask;
     present := null;
@@ -433,7 +447,7 @@ end;
 $$;
 
 create function public.text_editions_follow(of_kind text, of_id uuid) returns text
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off
 as $$
 declare
   outcome text;

@@ -595,7 +595,7 @@ func (t *comparedText) checkTime(place int) {
 }
 
 func (t *comparedText) savedEarlier(row *comparedRow) bool {
-	if t.Item.DeletedAt != nil {
+	if t.Item.DeletedAt != nil || slices.ContainsFunc(t.rows, func(other comparedRow) bool { return other.At != nil && other.At.After(*row.At) }) {
 		return false
 	}
 	if slices.ContainsFunc(row.Saves, func(save comparedItem) bool { return save.Truncated || t.wordsOf(save).sum == t.present.sum }) {
@@ -617,25 +617,19 @@ func (t *comparedText) newestText(block string, edition int) *comparedBlockText 
 }
 
 func (t *comparedText) checkParts(row *comparedRow, present bool) {
-	words, edition, end := row.says, *row.Number, 0
+	words, edition := row.says, *row.Number
 	stands := map[string]bool{}
-	var stored []string
-	unplaced := 0
-	var characters []rune
-	if words != nil {
-		characters = words.characters
-		t.check(t.kind == ItemComment || len(words.parts) == len(row.PartIDs), t.wordsColumn(row))
-	}
+	texts := make([]*string, len(row.PartIDs))
+	t.check(words == nil || t.kind == ItemComment || len(words.parts) == len(row.PartIDs), t.wordsColumn(row))
 	for index, id := range row.PartIDs {
 		t.check(!stands[id], "part_ids")
 		stands[id] = true
 		block, known := t.blocks[id]
 		newest := t.newestText(id, edition)
 		made, changed := 1, 1
-		var recorded *string
 		switch {
 		case newest != nil && newest.Text != nil:
-			made, changed, recorded = t.texts[id][0].Revision, newest.Revision, newest.Text
+			made, changed, texts[index] = t.texts[id][0].Revision, newest.Revision, newest.Text
 			if block.MadeAt == nil && !t.Item.Moved {
 				made = 0
 			}
@@ -646,29 +640,13 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 		t.check(row.PartMade[index] != nil && (*row.PartMade[index] == made || t.Item.Moved && *row.PartMade[index] == 1), "part_made")
 		t.check(row.PartChanged[index] == changed && (!present || block.ChangedRevision == changed), "part_changed")
 		t.check(!present || row.PartTypes[index] == block.Type, "part_types")
-		switch {
-		case t.kind == ItemAsk && words != nil && index < len(words.parts):
-			t.check(samePartText(words.parts[index].Text, *recorded), t.wordsColumn(row))
+		if t.kind == ItemAsk && words != nil && index < len(words.parts) {
+			t.check(samePartText(words.parts[index].Text, *texts[index]), t.wordsColumn(row))
 			t.check(words.parts[index].Type == row.PartTypes[index], "part_types")
-		case t.kind == ItemComment && (words != nil || row.WordsIn == comparedWordsLost):
-			end = t.checkPlace(row, index, end, characters, recorded)
-			if recorded != nil {
-				stored = append(stored, *recorded)
-				if row.PartFrom[index] == nil {
-					unplaced++
-				}
-			}
 		}
 	}
-	if words != nil && unplaced > 0 {
-		if unplaced == len(stored) && !holdsEach(string(characters), stored) {
-			t.counts["parts_without_places"] += int64(unplaced)
-		} else {
-			t.check(false, "part_from")
-		}
-	}
-	if t.kind == ItemComment && words != nil && !slices.Contains(row.PartFrom, nil) {
-		t.check(isBlank(characters[end:]), "part_from")
+	if t.kind == ItemComment {
+		t.checkPlaces(row, texts)
 	}
 	for id := range t.texts {
 		newest := t.newestText(id, edition)
@@ -686,18 +664,38 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 	}
 }
 
-func (t *comparedText) checkPlace(row *comparedRow, index, end int, characters []rune, recorded *string) int {
-	from, to := row.PartFrom[index], row.PartTo[index]
-	switch {
-	case from == nil && to == nil:
-	case from == nil || to == nil || recorded == nil || *from < end || *to < *from || *to > len(characters):
-		t.check(false, "part_from")
-	default:
-		t.check(samePartText(string(characters[*from:*to]), *recorded), "part_from")
-		t.check(isBlank(characters[end:*from]) || slices.Contains(row.PartFrom, nil), "part_from")
-		return *to
+func (t *comparedText) checkPlaces(row *comparedRow, texts []*string) {
+	if row.says == nil {
+		t.check(row.WordsIn != comparedWordsLost || !slices.ContainsFunc(slices.Concat(row.PartFrom, row.PartTo), func(place *int) bool { return place != nil }), "part_from")
+		return
 	}
-	return end
+	characters, end, gaps := row.says.characters, 0, slices.Contains(row.PartFrom, nil)
+	var stored []string
+	unplaced := 0
+	for index, text := range texts {
+		from, to := row.PartFrom[index], row.PartTo[index]
+		if text != nil {
+			stored = append(stored, *text)
+		}
+		switch {
+		case from == nil && to == nil:
+			if text != nil {
+				unplaced++
+			}
+		case from == nil || to == nil || text == nil || *from < end || *to < *from || *to > len(characters):
+			t.check(false, "part_from")
+		default:
+			t.check(samePartText(string(characters[*from:*to]), *text), "part_from")
+			t.check(gaps || isBlank(characters[end:*from]), "part_from")
+			end = *to
+		}
+	}
+	t.check(gaps || isBlank(characters[end:]), "part_from")
+	if unplaced > 0 && unplaced == len(stored) && !holdsEach(string(characters), stored) {
+		t.counts["parts_without_places"] += int64(unplaced)
+	} else {
+		t.check(unplaced == 0, "part_from")
+	}
 }
 
 func holdsEach(words string, texts []string) bool {

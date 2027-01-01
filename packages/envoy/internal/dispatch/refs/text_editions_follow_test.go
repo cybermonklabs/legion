@@ -2,10 +2,13 @@ package refs
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -209,6 +212,110 @@ func TestAnErrorOfTextEditionsRefusesNoSave(t *testing.T) {
 	w.expect("the edit done again", "ask", ask.ID, `1 e1 event ask.opened b1:1/1 b2:1/1 @2`, `2 e2 item b1:1/2 b2:1/1 @4`)
 }
 
+// TestTheFollowOfTextEditionsReadsNoWholeTable: a connection keeps the plans that it made while the tables
+// were empty. With one that reads a whole table for each part, a save would hold the lock of its issue
+// longer with each row that any text adds.
+func TestTheFollowOfTextEditionsReadsNoWholeTable(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	w.exec(`vacuum analyze comments, asks, events, comment_blocks, comment_block_state, comment_block_texts, ask_blocks, ask_block_state, ask_block_texts, post_body_history, text_editions, table_copy_open`)
+	var posted, edited, removed string
+	var asked, reworded *model.Ask
+	w.save(func(s *editionsSave) {
+		edited, removed = s.post("A\n\nB"), s.post("A")
+		s.index(edited)
+		s.index(removed)
+	})
+	w.save(func(s *editionsSave) { reworded = s.open("Q", "a", "b") })
+	w.save(func(s *editionsSave) { s.reword(edited, "A"); s.index(edited) })
+	w.before(func() {
+		w.save(func(s *editionsSave) { posted = s.post("A\n\nB"); s.index(posted) })
+		w.save(func(s *editionsSave) { asked = s.open("Q", "a", "b") })
+		w.save(func(s *editionsSave) { s.reword(edited, "C\n\nB"); s.index(edited); s.remove(removed) })
+		w.save(func(s *editionsSave) { s.rewordAsk(reworded, "Q2", "b", "c") })
+	})
+	if err := pgx.BeginFunc(t.Context(), w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), `set local plan_cache_mode = force_generic_plan`); err != nil {
+			return err
+		}
+		whole := func() (tables map[string]int) {
+			if err := tx.QueryRow(t.Context(), `select coalesce(json_object_agg(relname, seq_scan) filter (where seq_scan > 0), '{}') from pg_stat_xact_user_tables`).Scan(&tables); err != nil {
+				t.Fatal(err)
+			}
+			return tables
+		}
+		follow := func(kind, id string) (outcome string, read map[string]int) {
+			before := whole()
+			if err := tx.QueryRow(t.Context(), `select text_editions_follow($1, $2::uuid)`, kind, id).Scan(&outcome); err != nil {
+				t.Fatal(err)
+			}
+			read = whole()
+			maps.DeleteFunc(read, func(table string, scans int) bool { return before[table] == scans })
+			return outcome, read
+		}
+		for _, text := range []struct{ what, kind, id string }{
+			{"a new comment", "comment", posted}, {"an edit of a comment", "comment", edited}, {"a deleted comment", "comment", removed},
+			{"a new question", "ask", asked.ID}, {"an edit of a question", "ask", reworded.ID},
+		} {
+			if outcome, read := follow(text.kind, text.id); outcome != "right" || len(read) > 0 {
+				t.Errorf("%s: the follow says %q and read these tables whole: %v", text.what, outcome, read)
+			}
+		}
+		control, err := tx.Begin(t.Context())
+		if err != nil {
+			return err
+		}
+		for _, statement := range []string{
+			`alter function text_editions_follow(text, uuid) reset enable_seqscan`, `discard plans`, `delete from text_editions where part_ids = '{b1,b2}'`,
+		} {
+			if _, err := control.Exec(t.Context(), statement); err != nil {
+				return err
+			}
+		}
+		if outcome, read := follow("comment", posted); outcome != "right" || read["comment_block_texts"] == 0 {
+			t.Errorf("without its setting the follow says %q and reads these tables whole: %v, so this test shows nothing", outcome, read)
+		}
+		return control.Rollback(t.Context())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.requireEqual("after the follow")
+}
+
+// TestTextEditionsLeavesACommentOfVeryManyPartsToTheJob: a save holds the lock of its issue while the
+// commit finds the place of each part, and the fill holds it too.
+func TestTextEditionsLeavesACommentOfVeryManyPartsToTheJob(t *testing.T) {
+	t.Parallel()
+	w := newEditionsWorld(t)
+	for parts, mark := range map[int]string{2000: "", 2001: "to_build parts"} {
+		var id string
+		post := func(s *editionsSave) { id = s.post(manyParts("A", parts-1)); s.index(id) }
+		for what, write := range map[string]func(){
+			"a save": func() { w.save(post) },
+			"an edit of one part": func() {
+				w.save(func(s *editionsSave) { s.reword(id, manyParts("B", parts-1)); s.index(id) })
+			},
+			"the fill": func() {
+				w.before(func() { w.save(post) })
+				if _, err := w.fill(); err != nil {
+					t.Fatal(err)
+				}
+			},
+		} {
+			if what == "an edit of one part" {
+				w.save(post)
+				w.again()
+			}
+			write()
+			if got := w.marks(id); got != mark {
+				t.Errorf("%s with %d parts leaves the mark %q, want %q", what, parts, got, mark)
+			}
+			w.again()
+			w.requireEqual(fmt.Sprintf("after %s with %d parts and the job", what, parts))
+		}
+	}
+}
+
 // TestAChangeOfKeysAloneWritesNoEdition changes the columns that say who may read a text, and the marks
 // of owed work.
 func TestAChangeOfKeysAloneWritesNoEdition(t *testing.T) {
@@ -284,7 +391,7 @@ func TestACommitFollowsEachTextOfTextEditionsOnce(t *testing.T) {
 		s.index(refused)
 		return refused
 	})
-	follows("a comment whose last words no index has read", 1, "", func(s *editionsSave) string {
+	follows("a comment whose last words no index has read", 1, "to_build revision", func(s *editionsSave) string {
 		id := post(manyParts("A", 5))(s)
 		s.reword(id, "B")
 		return id

@@ -717,7 +717,10 @@ The four share one module, which pins their dependency versions, and one image; 
   A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
   Triggers on the old tables make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
   They do so once for each text of a commit, whatever comes of it, because the save holds the lock of its issue meanwhile and writes a row for each part.
-  The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the copy's job (`table_copy_open`), and a fault in it refuses no save either.
+  Only a commit of more than 80 texts can read one of them twice.
+  For the same reason they leave a comment of more than 2,000 parts to the copy's job.
+  The function never guesses: where it cannot tell which words an edition had, it changes no row and leaves the text to the job (`table_copy_open`), and a fault in it refuses no save either.
+  Once the copy is compared and equal, each text that lacks an edition of the old tables stands in `table_copy_open`, so a reader asks that table first.
   The job finds the edition of each earlier wording of a comment by its parts (`matchTextEditions`), since no old table says it.
   The comparison (`refs.TextEditions.Compare`) reads the words of each part through its places, as a later reader will, and is written apart from the function and the job, because it has to find their mistakes.
   It shares with the job only the sum of a text, the names that a column can hold and those of the old tables.

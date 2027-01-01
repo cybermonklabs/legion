@@ -574,6 +574,10 @@ func TestTextEditionsCompareWordsSavedAgain(t *testing.T) {
 		s.exec(`update comment_block_state set revision = 2 where comment_id = $1`, w.ids["read anew"])
 	})
 	w.edit("read anew", "A")
+	swapped := w.ask("swapped", "Q", "a", "b")
+	for _, labels := range [][]string{{"b", "a"}, {"a", "b"}, {"b", "a"}} {
+		w.save(func(s *editionsSave) { s.rewordAsk(swapped, "Q", labels...) })
+	}
 	order := w.ask("order", "Q", "a", "b")
 	w.save(func(s *editionsSave) { s.rewordAsk(order, "Q", "b", "a") })
 	w.save(func(s *editionsSave) { s.rewordAsk(order, "Q", "b", "a") })
@@ -608,6 +612,9 @@ func TestTextEditionsCompareWordsSavedAgain(t *testing.T) {
 	compare("a question's time between two saves", 0, "ask order at", "comment read anew at", "comment spaces at")
 	at("order", `(select b.at from text_editions b where b.ask_id = e.ask_id and b.number = 1)`)
 	compare("a question's time that is that of the edition before", 0, "ask order at", "comment read anew at", "comment spaces at")
+
+	at("swapped", `(select b.at from text_editions b where b.ask_id = e.ask_id and b.number = 2)`)
+	compare("a question's time that is that of an earlier run of the same words", 0, "ask order at", "ask swapped at", "comment read anew at", "comment spaces at")
 
 	w.exec(`delete from text_editions`)
 	if _, err := w.fill(); err != nil {

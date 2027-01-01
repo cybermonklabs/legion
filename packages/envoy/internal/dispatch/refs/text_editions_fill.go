@@ -31,11 +31,11 @@ const (
 // TextEditions copies the editions of comments and questions that stood in comment_blocks,
 // comment_block_texts, post_body_history, ask_blocks and ask_block_texts before the triggers of
 // text_editions, and compares both places. All wordings of a long comment with many editions take
-// hundreds of megabytes, so each side reads and checks them one after another. To build such a comment
-// takes seconds, for which no save may wait: Fill leaves it to Again, and Again builds it before it asks
-// for the lock of its owner. The server ends a session that is silent within a transaction for
-// store.IdleTransactionTimeout, so a build sends a statement now and then. A TextEditions is for one
-// caller at a time.
+// hundreds of megabytes, so each side reads and checks them one after another. To build such a comment,
+// or one of very many parts, takes seconds, for which no save may wait: Fill leaves it to Again, and Again
+// builds it before it asks for the lock of its owner. The server ends a session that is silent within a
+// transaction for store.IdleTransactionTimeout, so a build sends a statement now and then. A TextEditions
+// is for one caller at a time.
 type TextEditions struct {
 	ahead *builtComment
 	hold  time.Duration
@@ -258,7 +258,7 @@ func copyEditions(ctx context.Context, tx pgx.Tx, texts []editedText, counts map
 	}
 	rows, err := tx.Query(ctx, `
 		select o.kind, o.id, o.why, o.detail from table_copy_open o
-		where o.copy = $1 and o.kind = 'comment' and o.id = any($2) and o.why = $3
+		where o.copy = $1 and o.kind = 'comment' and o.id = any($2) and o.why = $3 and o.detail <> 'parts'
 			and (select coalesce(sum(octet_length(h.body)), 0) from post_body_history h where h.comment_id = o.id::uuid) <= $4
 		order by o.id`, TextEditionsCopy, ids, store.TableCopyToBuild, textEditionsMostHeld)
 	if err != nil {
@@ -301,6 +301,11 @@ func holdEditedTexts(ctx context.Context, tx pgx.Tx, kind ItemKind, kinds, ids [
 }
 
 func writeOpenComment(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem, built *builtComment, deadline *time.Time, counts map[string]int) error {
+	if deadline != nil {
+		if err := limitStatements(ctx, tx, *deadline); err != nil {
+			return err
+		}
+	}
 	switch {
 	case built.gone:
 		if _, err := tx.Exec(ctx, `delete from text_editions where comment_id = $1::uuid`, item.ID); err != nil {
@@ -389,6 +394,9 @@ func (c *TextEditions) againHeld(ctx context.Context, tx pgx.Tx, item store.Open
 		if _, err := tx.Exec(ctx, `delete from text_editions where ask_id = $1::uuid`, item.ID); err != nil {
 			return fmt.Errorf("delete the editions of the question %s: %w", item.ID, err)
 		}
+		if err := limitStatements(ctx, tx, deadline); err != nil {
+			return err
+		}
 	}
 	var outcome string
 	if err := tx.QueryRow(ctx, `select public.text_editions_follow($1, $2::uuid)`, item.Kind, item.ID).Scan(&outcome); err != nil {
@@ -413,8 +421,8 @@ func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 		return false, deadline, fmt.Errorf("read since when %s %s is held: %w", kind, id, err)
 	}
 	deadline = deadline.Add(cmp.Or(c.hold, textEditionsHold))
-	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
-		return false, deadline, fmt.Errorf("limit how long %s %s is held: %w", kind, id, err)
+	if err := limitStatements(ctx, tx, deadline); err != nil {
+		return false, deadline, err
 	}
 	owner, found, err := sourceOwner(ctx, tx, string(kind), id)
 	if err != nil || owner != nil && lock.Covers(tx, *owner) != nil {
@@ -425,7 +433,17 @@ func (c *TextEditions) holdText(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 			return false, deadline, err
 		}
 	}
-	return true, deadline, holdEditedTexts(ctx, tx, kind, []string{string(kind)}, []string{id})
+	if err := holdEditedTexts(ctx, tx, kind, []string{string(kind)}, []string{id}); err != nil {
+		return false, deadline, err
+	}
+	return true, deadline, limitStatements(ctx, tx, deadline)
+}
+
+func limitStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
+	if _, err := tx.Exec(ctx, stopStatementsAt, deadline); err != nil {
+		return fmt.Errorf("limit how long the owner of a text is held: %w", err)
+	}
+	return nil
 }
 
 // Equal compares one text again that table_copy_open names as different, and holds until tx ends the

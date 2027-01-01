@@ -258,7 +258,7 @@ To read where it stands:
 
 - `select why, detail, count(*) from table_copy_open where copy = 'text_editions' group by why, detail`: the texts that the table does not have right yet.
   `failed` is a text whose trigger met an error, with its code in `detail`, and `to_build` one that the triggers left to the job.
-  The fill also leaves a comment with more than 1 MiB of replaced wordings as `to_build`, because it would hold up the saves of its issue.
+  A comment with more than 2,000 parts is always left to the job (`parts`), and the fill leaves it one with more than 1 MiB of replaced wordings too, because either would hold up the saves of its issue.
   The job does both again each 30 seconds.
   A comment keeps its mark while no index has read its last edit, and the job builds it after that index.
   It holds the saves of an issue for less than 3 seconds to write one text.

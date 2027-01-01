@@ -368,18 +368,36 @@ func TestTextEditionsFillReadsTheIndexInSlices(t *testing.T) {
 func TestACommentWhoseIndexIsBehindKeepsTheGateClosed(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
+	gate := func(what, want string) {
+		t.Helper()
+		if gate := w.read(`select case when compared_at >= copied_at and not exists (select from table_copy_open) then 'open' else 'closed' end from table_copies where copy = $1`, TextEditionsCopy)[0]; gate != want {
+			t.Errorf("%s: the gate is %s, want %s", what, gate, want)
+		}
+	}
 	run := func(what, want string) {
 		t.Helper()
 		if err := w.run(&TextEditions{}); err != nil {
 			t.Fatalf("%s: %v", what, err)
 		}
-		if gate := w.read(`select case when copied_at is not null and compared_at is not null and not exists (select from table_copy_open) then 'open' else 'closed' end from table_copies where copy = $1`, TextEditionsCopy)[0]; gate != want {
-			t.Errorf("%s: the gate is %s, want %s", what, gate, want)
-		}
+		gate(what, want)
 	}
-	var id string
-	w.save(func(s *editionsSave) { id = s.post("A"); s.index(id) })
-	run("a comment with its only edition", "open")
+	var id, other string
+	w.save(func(s *editionsSave) { id, other = s.post("A"), s.post("A"); s.index(id); s.index(other) })
+	run("two comments with their only edition", "open")
+
+	w.save(func(s *editionsSave) { s.reword(other, "B") })
+	gate("an edit that no index has read, of a comment that has each edition of the old tables", "open")
+	w.save(func(s *editionsSave) { s.index(other) })
+	gate("the index of that edit", "open")
+	w.save(func(s *editionsSave) { s.reword(other, "C"); s.index(other); s.reword(other, "D") })
+	gate("an edition and an edit that no index has read, in one save", "closed")
+	run("the job after that save", "closed")
+	w.save(func(s *editionsSave) { s.index(other) })
+	w.exec(`update table_copies set place = place - 'compare_ended_at' where copy = $1`, TextEditionsCopy)
+	run("the index of that save", "open")
+	if editions := len(w.editions("comment", other)); editions != 4 {
+		t.Errorf("the comment has %d editions, want 4", editions)
+	}
 
 	w.save(func(s *editionsSave) {
 		s.reword(id, "B")
