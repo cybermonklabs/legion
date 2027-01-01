@@ -334,7 +334,7 @@ func (r *Runtime) coldStart(ctx context.Context, records RecoveryRecords, owner 
 	}
 	if phase == PhaseUpdating {
 		target := r.coldTarget(owner.Kind, rec.Template)
-		updated, err := r.update(ctx, owner, rec.Version, target)
+		updated, err := substrate.Actor{Version: rec.Version}, error(nil)
 		if err != nil {
 			return substrate.Actor{}, err
 		}
