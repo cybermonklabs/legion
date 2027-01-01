@@ -412,7 +412,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The record permits the listener to delete the old consumer only after it holds the place and the topics, and from then on the move goes only forward.
   A record that holds a part of a way back to the old path has a version of its own (`native.Transfer.Version`).
   The read service takes both versions: it goes by where the new path begins, with which topics, and since when that place has been known.
-  The listener and the command refuse that version until they act on those parts: the listener would serve from a wrong place, and the command would take the move over and close it without its place.
+  The listener takes both versions too: where the record brings a session back, its place and its topics count, and none that the listener holds from before.
+  The command refuses the other version until it acts on those parts: it would take the move over and close it without its place.
   The command never takes silence for an answer: where the sign-in service has not said which path it stores, the output says so, and the move stays open.
   A run that ends without a result speaks from the stored record, which it reads once more: a later run can have ended the move, and a write without an answer can still go through.
   `internal/sessionmove` holds the steps and every word of the output, and imports no network package, so its tests cut a run at each call; `internal/sessionmove/live` reads the hub and asks the sign-in service.
@@ -794,6 +795,7 @@ The four share one module, which pins their dependency versions, and one image; 
   For a limited member each other project that they don't see counts too, unless the session also works in a project of theirs (`access.HiddenSessionClause`).
   A personal token proves a person and not a session, so a stricter rule would take its own answers from an agent that works with one.
   The same rule leaves a post on a file of such a session's conversation out of the answers of another session that the post was delivered to.
+  Where the request's person may not name the session because it is a Legion daemon's, the refusal comes before that rule: the session's name holds a project's key, so every such name gets one refusal (`core.NamesDaemonSession`).
   The unsubscribe requests of a session close by that rule too, to each caller whose credential proves no session, but not for a session that now acts for the caller's own person: its program has to end what it follows in a project that this person no longer sees.
   For the same callers the list of any other session leaves out a request about an issue or a document of a project that is hidden from them.
   Each direct message in the answers goes by its parties (`access.DirectMessageClause`), as in the conversation itself.
@@ -932,7 +934,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A page that holds asks sends its reply-side stage even where no ask has a reply; only the read of one ask skips an empty one.
   The read of the listener's stored answer, which judges the asks' routes, is the last statement of that stage: where it alone fails, every other row is already read, so the read answers with the routes unknown although its transaction has ended.
   Where PostgreSQL does not prepare that statement, since it refuses it or the connection is lost, none of the stage has run.
-  A read whose stages share a snapshot, `GET /api/v1/inbox` or `GET /api/v2/asks`, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
+  A read whose stages share a snapshot, `GET /api/v1/inbox`, `GET /api/v2/asks` or a list of the asks of an issue or a document, then runs whole once more in a new transaction without that statement, so its rows still come from one snapshot; any other read sends that stage again without it.
   A call to the listener itself waits until the transaction is over.
   This holds for `GET /api/v1/inbox`; `GET /api/v2/me/inbox` still reads that answer in a round trip of its own.
   It also reads when the failed deliveries of its replies were tried in one more round trip, where a reply on the page has one.
@@ -968,6 +970,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Both agents lists, `GET /api/v1/agents/states`, `GET /api/v2/agents/states` and the agent pods read wait until that storage has ended; after a failed store they answer from what the listener gave.
   The answer holds its session ids in both orders of the agents lists, sorted once when it is built.
   `GET /api/v2/agents` keeps the ids its caller may see, cuts its page from them and only then reads open asks and last activity, so those two reads name at most one page of sessions however many are listed.
+  With `ids` or `role` it asks the database about the sessions that they name alone, and it looks for a record of each of those that the answer does not list.
+  With `include=pod` it reads the pods first and then decides the list with the caller's projects read again, since the pods can take many seconds.
   An issue-list stream without `route_status` also waits for storage before it opens its cursor, so a one-connection pool can store the answer without waiting for the stream's connection.
   A process stores one answer at a time and keeps only the newest answer waiting behind it; readers of a superseded answer wait for its successor's storage.
   A storage reader takes the answer it waited for if that answer was valid at its first query, and otherwise reads the stored answer again and waits for one that was fetched after that query.
@@ -1279,16 +1283,16 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/dispatch/api/testdata/v1-routes/` holds one empty file for each `/api/v1` route that is left, and a test refuses any other, so that list only gets shorter.
   The file of a route that goes moves to `testdata/v1-ended/`.
 
-- `internal/dispatch/routes/v2/final/` holds one empty file for each route that `/api/v2` is meant to have, served yet or not.
-  A pull request that adds one says which routes there come nearest and why none of them fits, and names the route that goes for it, and its reviewer decides.
-  `internal/dispatch/routes/v2/going/` holds one file for each other route that `/api/v2` still serves, whose one line says what takes its place: the final routes, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
-  The file of a route that goes moves to `ended/` beside them, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
+- `internal/dispatch/routes/v2/going/` holds one file for each route of `/api/v2` that is on its way out.
+  Its one line says what takes the route's place: one or more routes of `/api/v2`, each with the query that it needs, or `for programs:` and a route below `/api/internal`, or `none`.
+  The folder gets emptier until the last of these routes is gone, and a new route needs no file there.
+  The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place.
   There the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
-  A test refuses a served `/api/v2` route that is in neither folder, a served route of either version that has ended, and an allowed one that is not served and has no such file, so a deleted route does not come back unseen.
-  `internal/dispatch/routes/v2/going-allowed.txt` names the routes that may be in `going/`, the `/api/v1` routes that may still be served, and the addresses below `/api/` of neither version, such as `/api/csp-reports`.
-  Tests refuse any other, also one that `cmd/dispatch` mounts itself, so a new route has to be in `final/`, or below `/api/internal`.
-  A route that goes leaves its line in that list, so only a new name changes the list.
-  `internal/dispatch/api/testdata/v2-address-faults/` names the final routes that break a rule for addresses, such as the rule against action words, and a test refuses any other.
+  `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
+  Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`: without one, its callers would get a bare `404`.
+  A test also refuses a route that is served and has a file in one of these two, and a new route of `/api/v1`, which is ending.
+  A route that goes leaves its line in that list.
+  A route that is to stay after all leaves the list with its file.
   A case that many `/api/v2` routes meet, such as a question that is missing, has one condition and one code: `shared` declares the two together in `internal/dispatch/api/apicode`, beside the condition.
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
@@ -1351,7 +1355,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A daemon's write with a borrowed token records it later, after the fence's first check.
   A read at a past time records the use too, because the agent gets what its credential may see now.
   A direct conversation that is read as a session records the use before the request answers anything, once the session is known to belong to it.
-  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person (`ReadThroughSession`, `internal/dispatch/api/core/session_use.go`), whether or not the agent is in the conversation.
+  A personal token that reads an agent's answers, or a conversation with `?session=`, records the use unless the agent is known to act for another person or is a Legion daemon (`ReadThroughSession`, `internal/dispatch/api/core/session_use.go`), whether or not the agent is in the conversation.
   A person's look at a colleague's agent is no use of it, and the token's projects would hide the agent from everybody who does not see them.
   A browser records nothing, because its person looks at agents and does not go on as one.
   The empty list of answers that a hidden agent gives records nothing either, and neither does a read of the answers that is refused for its query.
@@ -1482,9 +1486,8 @@ The four share one module, which pins their dependency versions, and one image; 
   The settlement after the typing puts them right, because it writes a new version or marks the document again.
   In a full document whose text is ahead, no version can be written, so its windows keep the block IDs of the latest version until it has room.
 
-- An issue that a PATCH names and its first read does not find stays missing for the whole request, also when a deadlock makes the write run again.
-  Every attempt then gives the same refusal, whoever creates that issue in between.
-  Only its locks can differ: a later attempt also locks the tree of an issue that was created in between.
+- An issue that a PATCH names and its first read does not find stays missing for that attempt of the request, whoever creates the issue in between.
+  A new attempt, after a conflict in the database, reads again and can find it.
 
 - Dispatch resolves any listener data a write needs before opening the write transaction (`ResolveThenLock` in `internal/dispatch/api/core/envoy_resolve.go`).
   A transaction appending events for several owners takes all their locks with `events.Broker.LockOwners` before its first `Append`, so concurrent writers take locks in the same order.
@@ -1534,6 +1537,7 @@ The four share one module, which pins their dependency versions, and one image; 
   Its credential resolution contributes to the request's one authentication-time observation; the preceding wait does not.
   A write that takes its turn (`Pool.BeginInTurn`) runs the check once, before it waits: the check can ask the broker, and a write whose turn is up holds up each later write of its issue.
   Only a transaction that commits a write completes this check for the request; a rollback or failed commit leaves it due after another wait.
+  Each further run of a write after a conflict is held to the same second.
   The same check asks once more just before the write commits, because a write can wait after it: in memory for its turn, or for a lock with its transaction already open (`store.WithBeforeWrite`, `going.CredentialStandsOn`).
   A transaction whose record holds no write, such as one of a request's own books, is not asked again there.
   It asks only when the last answer is more than four seconds old, or one second for a broker token.
@@ -1716,7 +1720,7 @@ The four share one module, which pins their dependency versions, and one image; 
   The write holds an issue's tree before it reads the issue's parent, children, blockers or plan to decide, also where that read finds nothing, and keeps it until its commit.
   So of two writes that would close a ring together, one waits for the other and then sees what it wrote, and two writes on unrelated trees do not wait for each other's dependency locks.
   The graph itself names the next tree to read, so a write locks what it knows, walks, and starts another round when the walk leaves those trees; after three rounds it answers `503 WRITE_CONFLICT` and has changed nothing.
-  It gives the same answer when a check under the locks meets an issue created after them, and when PostgreSQL ends it as a deadlock.
+  It gives the same answer when a check under the locks meets an issue created after them; neither runs the write again, as a deadlock does.
   Every such write also takes the deployment's dependency lock shared, because an earlier build and the database functions that confirm or fence a rollout take that lock exclusive, and each must wait for the other.
 
 - The issue workflow route reads a single PostgreSQL snapshot of the selected plan, attempts, launches, standing reports, check states and recorded delivery.
@@ -1921,6 +1925,10 @@ The four share one module, which pins their dependency versions, and one image; 
   Addresses that stand in text keep their punctuation with their digits masked, so PostgreSQL reads the surrounding text in the same context without matching a number inside the address.
   Candidate selection, parsing and paging share one snapshot and one deadline, and the split adds no cap beyond the existing list depths.
   Other searches use the shared ranking pieces in one final statement.
+
+- A reranked search sends the reranker only what its caller may read in the snapshot that answers the search: the search statement itself reads each hit's text for the reranker (`searchPresentPageAndTail`), so no second read can lend it another snapshot's text or an item that the caller cannot read.
+  The reranker only orders the first 50 hits (`SearchRerankDepth`), and the issues that the query names by key stay first; a reranker that fails, answers no result, answers a position twice or one that is no hit of the page, or is out of time, leaves the fused order (`rerank_fallback`).
+  A search whose every word is a key of a project its caller can read is never reranked: the statement that reads the query tests the keys' projects, the answering transaction tests them again where the first test failed, and both reads count in the request's access time.
 
 - A kept attempt to deliver a message goes back to a caller who may not read what became of it (`access.AttemptClause`) as the message's first attempt, as that was committed: the agent that wrote the message still reads it after the one that it wrote to is hidden.
   A new attempt gets the same answer, because its number and its time tell whether the first was still open; for the same reason a route that names a later attempt answers such a caller as if there were none.
@@ -2184,6 +2192,19 @@ The four share one module, which pins their dependency versions, and one image; 
   Otherwise a check keeps its row only where its text is the row's, differs from it in `branches` alone, or is one that the settlement's rule takes for another renderer's spelling; no recorded result counts for any other check.
   An edit that only an open room holds can still be lost, so a pass counted for it could leave the issue closed on other words.
   A `PUT /api/v2/issues/{key}/state` that writes the document in its own transaction compares the words that it writes.
+
+- A write that Postgres ends with a serialization failure or a deadlock runs again from the request as it arrived, for at most three runs in all, and is then answered `503 WRITE_CONFLICT`.
+  The server gives that answer earlier if the time for the request ends first, a document room that an attempt failed does not come back, the request's body could not be kept, or the client leaves.
+  The whole handler runs again, not one transaction, because what a handler read before its transaction can be stale too.
+  It runs again only before it made anything durable or sent a byte of its answer, so no repeat stores a write twice.
+  The attempts of one request share the claim of its `Idempotency-Key`, the facts of its admission and the bytes of a prepared upload that a handler has read, and nothing else that a handler or a callback sets.
+
+- For a request's write and for a document's settlement, a commit that is not proven to have stored nothing (`store.CommitStoredNothing`) fails each document room that it wrote or flushed.
+  A repair that was put into the open room and then not stored fails or closes that room, also where its transaction rolled back before the commit.
+  Any other commit of theirs that stored nothing, and any other rollback of theirs before the commit, gives back the rooms' writer slots and fails no room.
+  A room's own append of a browser's updates fails or closes its room whenever its commit fails, also when that commit stored nothing.
+  A failed room is evicted, and the next access loads the stored state.
+  A new attempt waits, with no transaction open, for the rooms that the last one failed.
 
 - Dispatch's CI intake writes a Postgres CI record from the listener's copies of GitHub's CI deliveries on `ENVOY_CI_COPIES`, its receipt of each copy on `ENVOY_CI_RECEIPTS` and the repair's answers on the GitHub lane, through the durables `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`.
   The intake binds the `dispatch-ci` and `dispatch-ci-receipts` the topology declares and creates `dispatch-ci-notifications` itself;
@@ -2781,6 +2802,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - An answer about another stream is no answer, and neither is a message of another subject or number than the one asked for (`bus.ErrOtherAnswer`).
   The bus compares both for each read of a stream's info, each open of a bucket and each read of a stored message that goes through it, and `presence`, `publish` and the role service's stores compare them in the reads that they send themselves.
+  `FirstStoredMessageSince` passes by a message from before its time and reads on behind it: that can be a right answer too, where a new leader's clock is behind.
   An error names no stream, so a "not found" that answers another question is taken for the answer wherever the reader does not look at the answer's type; a key list and a page of `presence.ReadSession`'s key list look at it.
   The ordinary `Get`, `GetWithin` and `GetRevision` of a bucket compare nothing, because nats.go puts the asked key on whatever message comes.
   nats.go's `StreamInfo` and its open of a bucket end the program on a successful answer of another type, before the bus can compare it.
@@ -3148,6 +3170,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The bucket's leader says what that is, and where it does not answer, no consumer is made, since a consumer never sends what lies before its start.
   The walk records nothing for a session once the record of its move permits the delete of the old consumer, since the new side delivers its mail and nothing on the old side says what it has read.
   Until then the move can still go back to the old side with the old consumer's place, so the walk counts the session's mail as before.
+  When the session comes back, an open set from its new place on stands for the mail that the walk has passed meanwhile, so a loss of that mail is told too.
   One listener walks the stream for every session, and the walk's place and its lease hold the server's time, so a listener whose own clock is wrong neither passes mail early nor takes the walk from another.
 
 - A session can still be told that mail may be missing which it had answered, among others in these orders:
@@ -4615,6 +4638,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The pool refuses a text that begins or ends a transaction, and a `DO` block, whose statements it cannot read.
   The server refuses a `DATABASE_URL` that sets a query mode in which Postgres runs a part of a batch before it has parsed the rest.
 
+- Work of a write route outside its own transactions and before its last commit, such as a call to another service or a write under `store.AsideFromRequest`, is done again by each new attempt (`writeAttempts`, `internal/dispatch/api/write_attempts.go`).
+  A pull request that adds such work says why a new attempt can do it again.
+  Work that goes on after the request starts through `GoDetached`, or through `core.GoReserved` where the handler reserved its place before the write.
+  Both end the attempts.
+
+- A new attempt of a write route finds what the last one left in a variable, a pointer or a context value, though Postgres rolled that attempt back.
+  So a value that the handler, a commit callback or a row callback sets is made inside the attempt.
+  Compare `core.AdmittedIssueClose` (`internal/dispatch/api/core/route_api_v2_issues_{key}_close+post.go`), a value of which each attempt changes its own copy.
+
 - Every line of the log of Dispatch's server and its subcommands is one JSON object on standard error, in the form of `logging.NewCloudHandler`, so that Cloud Logging reads its severity and its message.
   That handler masks each credential whose form `internal/credentialform` lists, in every string of the line.
   Where a text also gets another form (`serverlog.NewHandler`), its credentials are masked first, since a placeholder in the middle of one would leave a rest that no mask knows.
@@ -4686,6 +4718,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - No message reaches two service imports of one account.
   The server gives an account with JetStream its own import of `$JS.API.>`, so such an account imports no `$JS.API.` call but a direct get and a pull's next, which that import does not take.
+  The verifier's rule `operator-import` refuses these two as well where they come from another account with JetStream.
   An account imports a service under its own name, and the render's check refuses a service import with a `to`.
 
 - The read service signs in with one token as `catchup-store`, whose grant reads and writes the stores, and as `catchup-answer`, whose grant answers the sessions, so the login that answers holds no right on a store.
@@ -4764,6 +4797,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Two paths that serve one session deliver each message twice, so the record comes before what the session's token says of its path, and no answer about a token that permits the old side is kept for a later act.
   What is kept, until the record changes and for at most 24 hours, is that a token named another path, since a repair and a relay have no token to ask by.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
+  A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.
+  The mark also outlasts a record that the listener reads and that names no change, since such a record says nothing of the path.
   The mark names the registration that it follows and counts for that one alone, so the next registration that a listener accepts ends it everywhere, also where an older build copies the field into the new entry.
   Without an answer the listener keeps what stands for the session, makes nothing new, and tells the program to try again: an outage of the records stops no delivery that runs.
   A side that is not the old one stays so until another answer is known, since the outage would else start what the listener has stopped.
@@ -4771,6 +4806,21 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The old consumer is deleted only where the open record permits it, after another read of the leader, and also while the registration stands.
   A listener that alone holds a session's start, since the server has no consumer from which to read it, writes it down before it lets the session go.
   A host's listener reads no record of moves: its user has no right to them, since the host's sessions share that user, and it gives no session a consumer.
+
+- A session that comes back from the native path begins where the record of its move says, with the topics that the record names (`bus.SessionReturn`, `sessionRelays.finishReturnOnce`).
+  Its consumer, the note of a deleted one, its row of topics and its known-session record each bear the number of the stay.
+  One with another number, or with none, is of a time before the native path served the session: its place would skip mail or repeat it, and its topics would bring back one that the agent has ended.
+  A topic that only such a consumer lacks is no lost one, since the native path brought that topic's mail.
+  The listener takes the record's topics over before it plans the first registration of the stay or ends a topic of the session, and once, since the agent follows and leaves topics from then on.
+  A row that had nothing to keep and was deleted since gets none of them again: the known-session record still tells that they were taken over.
+  While that record cannot be read, the listener makes no row in place of one that is gone, and tells the program to try again.
+  It ends no topic either while its last answer is that another path serves the session and the record of its move cannot be read: the session can have come back since, and the topic would come back with it.
+  Once a consumer of the stay stands, the listener tells the session's project that its deliveries reach it again (`listenerwire.DeliveryReady`), and it tells the session in one letter what may be missing.
+  The report says since when mail may be missing, which is the earliest time that the record names.
+  Where nobody knows what the session had read, the stored time of the first message that the consumer can bring counts too, and the letter names it.
+  It holds the letter back while the command can still find another loss, and sends a second one only where the end of the session's list on the native path, which can come late, names a new loss.
+  The record can name that loss while the session sleeps and has no consumer, so each registration compares the record with the last letter.
+  The letter's identity is written down before the letter is first sent, so two listeners, or one that was cut, send the same letter, and a host shows it once.
 
 - The role service's stores sit in `JETSTREAM` at the first hold and in `ROLELEASES`, `ROLESUCCESSION`, `MAILBOXES` and `STORE` at the containment cut, where `CLIENTS` imports of their requests only those that a listener's entry allows (`natsgrant.RoleListener`): the info of each, and the stored-message get of the two copies of the records that say who serves a role.
   The declaration makes these imports from that grant and keeps no list of its own, because a right without an import gets no answer, and a listener that cannot read who serves a role answers each call for one with "try again".
@@ -4909,7 +4959,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A batch commits only while the block schema that its pass began to read under is still served; after an install the document stays owed, and the next pass writes again each block that the new schema spells otherwise.
   A write that would hold the owner's lock for much of an index leaves the blocks of its version to the pass (`indexPart` in `internal/dispatch/docs/reference_excerpts.go`).
   An upload and a settlement do so where the version holds over 2,000 blocks, and where its index takes over 4,000 rows and links, as when a large document loses most of its blocks.
-  An edit does so where an index of over 2,000 blocks is still owed, and where its own changes take over 500 rows and links; else the blocks that it adds can be named at once.
+  An edit does so where an index of over 2,000 blocks is still owed, where its own changes take over 500 rows and links, and where it gives over 5,000 stored blocks another number; else the blocks that it adds can be named at once.
+  The pass leaves gaps between the numbers, so the next edit moves no block, unless an edit deletes the old first block while the pass runs: the numbers then rise without gaps, and the next insertion at the top leaves the index again.
   Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
   While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.

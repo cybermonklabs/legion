@@ -30,6 +30,7 @@ const RUN = {
 };
 
 const WEIGHTS: Readonly<Partial<Record<ModelEvent["kind"], number>>> = {
+  access: 0.4,
   "add-first": 1.5,
   "add-last": 0.7,
   answer: 5,
