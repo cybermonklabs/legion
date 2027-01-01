@@ -42,6 +42,8 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
+var WarmSearchPagesForTest = warmSearchPages
+
 var DrainSearchItemsQueueForTest = drainSearchItemsQueue
 
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine

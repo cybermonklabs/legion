@@ -176,6 +176,7 @@ The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
 Without free workers and with its pages on the disk, a phrase whose words stand in very many rows can take longer than a search may: so can a second large phrase beside the build of a meaning graph, and with uploaded files the slowest phrase that was measured.
+So after each start of the database one `worker` process reads the pages that a phrase needs into the memory of the database's machine ([the pass](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#the-pages-of-a-phrase-after-a-restart)).
 A kind with at most 1,000 of them (`searchConditionListed`) takes its best 100 from those and is not scanned.
 For documents that number is 250, because the exact score of a long text costs as much as many steps of a scan.
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
