@@ -684,7 +684,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
       if (!isPhone(page)) await wide(page);
       await page.goto(`${presetPath(seed.key, "dashboard")}?issue_page=new`);
       return {
-        card: page.getByTestId(`dashboard-item-question-${long}`),
+        card: page.locator("[data-dashboard]").getByTestId(`dashboard-item-question-${long}`),
         question: LONG_QUESTION,
       };
     },

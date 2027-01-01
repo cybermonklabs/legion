@@ -138,6 +138,7 @@ test("on a touch screen the controls of Details' parent, claim and route take a 
       const details = marginShell(page);
       if (!(await details.isVisible())) await detailsControl(page).tap();
       await expect(details.getByRole("link", { name: "TOUCH-1" })).toBeVisible();
+      await expect(details.getByText("Nobody holds it right now")).toHaveCount(1);
       for (const control of [
         CONTROL_LABELS.edit_parent,
         `Release the claim on ${key}`,
