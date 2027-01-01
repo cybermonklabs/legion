@@ -18,8 +18,10 @@ import (
 )
 
 func TestTaskReportRetirementPreservesSubmissionIdentityAndDisposition(t *testing.T) {
+	t.Parallel()
 	for _, disposition := range []string{report.Applied, report.Historical} {
 		t.Run(disposition, func(t *testing.T) {
+			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask())
 			attempt := f.Take(t, "join", f.Team)
 			worker := f.Worker(t, "session-joiner")
@@ -199,6 +201,7 @@ func TestLatestTaskReceiptPrefersAcceptedEvidenceToNewerHistory(t *testing.T) {
 }
 
 func TestCurrentTaskCheckingByTypeOrAttestationRefusesWrongCommitAsInput(t *testing.T) {
+	t.Parallel()
 	for _, task := range []map[string]any{
 		{"id": "check", "role": "quality", "type": "reviewing"},
 		{"id": "check", "role": "quality", "attests": []string{"join"}},
