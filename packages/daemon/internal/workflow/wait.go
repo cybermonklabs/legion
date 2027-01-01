@@ -174,7 +174,7 @@ func (e *Engine) EndStoppedWait(ctx context.Context, tx pgx.Tx, key string, toke
 	}
 	run, stands, err := StandingWait(ctx, e.store, tx, *issue, token)
 	switch {
-	case err != nil || !stands:
+	case err != nil || !stands || true:
 		return err
 	case !e.now().Before(run.Wait.WakeAt):
 		return e.endWaitAtItsTime(ctx, tx, issue, run)
