@@ -40,7 +40,7 @@ func storedTuples(rows, project string) string {
 
 func placementAnswersFor(row string) string {
 	return `(` + row + `.from_kind = '` + blockKind + `' and ` + row + `.asserted and ` + row + `.source_event <> ` + strconv.FormatInt(NoEvent, 10) + `
-			and (` + row + `.kind = '` + tupleInDocument + `' and ` + row + `.to_kind = '` + KindArtifact + `'
+			and (` + row + `.kind = '` + tupleInDocument + `' and ` + row + `.to_kind = '` + KindArtifact + `' and ` + row + `.to_id = split_part(` + row + `.from_id, '#', 1)
 			     or ` + row + `.kind = '` + AttributeState + `' and ` + row + `.to_kind = '` + KindValue + `' and ` + row + `.to_id = '` + StateLive + `'))`
 }
 

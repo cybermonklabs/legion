@@ -175,6 +175,8 @@ func TestABlocksFirstStateAndJoinAreLeftToItsFirstPlacement(t *testing.T) {
 	}{
 		{"placed and joined", "", []step{{StateLive, first, []Tuple{join, place}}},
 			[]string{"part_of@1"}, []string{"in_document@1", "live@1"}},
+		{"joined to another document beside its own", "", []step{{StateLive, first, []Tuple{join, tuple(tupleInDocument, other, blockValuesAt, blockValuesWho), place}}},
+			[]string{"in_document@1", "part_of@1"}, []string{"in_document@1", "live@1"}},
 		{"joined at another time than its placement", "", []step{{StateLive, first, []Tuple{joinLater, place}}},
 			[]string{"in_document@1", "part_of@1"}, []string{"live@1"}},
 		{"joined by another writer than its placement's", "", []step{{StateLive, first, []Tuple{joinByBob, place}}},
