@@ -569,12 +569,6 @@ func (x *valueIndex) Pop() any {
 // and answer from what it kept, so concurrent first uses cost one read and one mint of each name.
 // Each call is a use of the entry, which keeps it from leaving for valueUnusedFor.
 func (s *Server) valuesFor(ctx context.Context, grant requests.AirlockConnection) (map[string]requests.AirlockSecret, error) {
-	return s.readValues(ctx, grant, true)
-}
-
-var errValuesRefreshInProgress = errors.New("a grant value refresh is already in progress")
-
-func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnection, waitForRefresh bool) (map[string]requests.AirlockSecret, error) {
 	// Read before the cache's lock is taken, so that a clock that panics leaves no lock of the
 	// cache held.
 	now := s.clock.Now()
@@ -589,11 +583,7 @@ func (s *Server) readValues(ctx context.Context, grant requests.AirlockConnectio
 		return values, nil
 	}
 
-	if waitForRefresh {
-		held.read.Lock()
-	} else if !held.read.TryLock() {
-		return nil, errValuesRefreshInProgress
-	}
+	held.read.Lock()
 	defer held.read.Unlock()
 	// Both read again: the read this request waited for can have run under a newer policy version
 	// than the one above, and its answer is this request's too.
