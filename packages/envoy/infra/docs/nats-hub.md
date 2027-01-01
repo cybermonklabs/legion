@@ -2787,6 +2787,7 @@ The logins stand in seven accounts without stores:
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.
 The operator's `service` only reads, and the operator's user of the account that holds a store of the role service deletes it by its name.
+Who moves a reader's leader with the login in `STEPDOWN` right after the reader was made can get `consumer not found` from a server that has not heard of the reader yet, and the move can happen all the same, so look at the reader's leader before you try again.
 
 What the read service and the role service send a session crosses from `CLIENTS` to `SESSION` as services that `SESSION` offers.
 nats-server carries no answer of its own through a service import, so nobody can have the server's answer to a question delivered to a session by naming one of these subjects as its reply address.
