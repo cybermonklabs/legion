@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-var runnerFixtures = []string{"bad-input.json", "catalogue.json", "inbox.json", "interest.json", "socketless.json", "unknown-tools.json", "unsubscribe.json", "whoami-socketless.json"}
+var runnerFixtures = []string{"bad-input.json", "broadcast.json", "catalogue.json", "inbox.json", "interest.json", "socketless.json", "unknown-tools.json", "unsubscribe.json", "whoami-socketless.json"}
 
 func routeOf(t *testing.T, route string) (string, string) {
 	t.Helper()

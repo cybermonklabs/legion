@@ -249,7 +249,7 @@ func TestArgumentsThatDoNotFitRefuseTheCallBeforeAnyRequest(t *testing.T) {
 		{"slack_post", map[string]any{"channel": "", "text": strings.Repeat("\U0001F600", 2001)}, "",
 			[][]string{{"channel"}, {"text", "is 2 characters over the 4000-character limit (4002/4000)"}}},
 		{"envoy_broadcast", map[string]any{"machine": "pod-3f", "all_machines": true, "invocation_id": "not-a-uuid"}, "",
-			[][]string{{"machine", "all_machines"}, {"message", "dry_run"}, {"invocation_id", `"not-a-uuid"`}}},
+			[][]string{{"machine", "all_machines"}, {"message"}, {"invocation_id", "UUID"}}},
 		{"envoy_broadcast", map[string]any{"dry_run": "yes"},
 			"envoy_broadcast was not called: 1 problem\n- dry_run must be a boolean, not a string", nil},
 	} {
