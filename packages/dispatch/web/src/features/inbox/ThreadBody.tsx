@@ -553,6 +553,10 @@ function ThreadTurns({
     const turn = left.hasAttribute(BOX_BEFORE_READ) ? firstTurn() : null;
     return turn == null ? undefined : ownStopOf(turn);
   });
+  const checkInLeft = useFocusHandOff(() => {
+    const pane = turns.current?.closest<HTMLElement>("[data-inbox-thread-card]") ?? turns.current;
+    return pane === null ? undefined : ownStopOf(pane);
+  });
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, shown } = useSteadyThreadLayout(held, threadId, {
     collapse: true,
@@ -579,7 +583,7 @@ function ThreadTurns({
     const lines =
       after === undefined ? null : (
         <Suspense fallback={null}>
-          <CheckInDivider reminders={after} unanswered={newest} />
+          <CheckInDivider ref={checkInLeft} reminders={after} unanswered={newest} />
         </Suspense>
       );
     return (
@@ -619,10 +623,6 @@ function ThreadTurns({
         {composer}
       </div>
     );
-  const checkInLeft = useFocusHandOff(() => {
-    const pane = turns.current?.closest<HTMLElement>("[data-inbox-thread-card]") ?? turns.current;
-    return pane === null ? undefined : ownStopOf(pane);
-  });
   const foot =
     checkInFoot === undefined ? null : (
       <Suspense fallback={null}>
@@ -854,10 +854,13 @@ function CommentThreadBody({
   const checkIn =
     shown.kind === "refused" || checkInRead.replaced ? undefined : checkInAnswer.data?.check_in;
   const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
-  const reminders = useQuery({
-    ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
+  const remindersQuery = threadRemindersQuery(issueKey ?? "", thread.thread_id);
+  const remindersAnswer = useQuery({
+    ...remindersQuery,
     enabled: issueKey !== undefined && hereCheckIn !== undefined,
-  }).data;
+  });
+  const remindersRead = usePageRead(remindersQuery.queryKey, remindersAnswer);
+  const reminders = remindersRead.replaced ? undefined : remindersAnswer.data;
   const checkInLines = useMemo(
     () =>
       root === undefined || hereCheckIn === undefined || reminders === undefined

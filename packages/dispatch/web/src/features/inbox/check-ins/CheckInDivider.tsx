@@ -1,6 +1,6 @@
 import type { CheckInReminderView } from "@legion/contracts/dispatch-api-v2";
 import { TextButton } from "@legion/design/ui";
-import { type ReactNode, useId, useState } from "react";
+import { type ReactNode, type Ref, useId, useState } from "react";
 
 import { Timestamp, timeTitle, useRelativeTimeTick } from "../../../components/list/age";
 import { textMutedOnCanvas } from "../../../theme/classes";
@@ -35,9 +35,11 @@ function Unanswered({ at }: { at: string }): ReactNode {
 }
 
 export function CheckInDivider({
+  ref,
   reminders,
   unanswered,
 }: {
+  ref?: Ref<HTMLDivElement>;
   reminders: readonly CheckInReminderView[];
   unanswered: boolean;
 }): ReactNode {
@@ -46,7 +48,7 @@ export function CheckInDivider({
   const first = reminders[0];
   if (first === undefined) return null;
   return (
-    <div data-check-in-count={reminders.length} data-check-in-line={first.id}>
+    <div data-check-in-count={reminders.length} data-check-in-line={first.id} ref={ref}>
       <DividerLine>
         <span className="flex min-w-0">
           <TextButton

@@ -47,6 +47,8 @@ export function savingPriorityTriggerName(
   return `${withoutEllipsis(words.ANSWER_LINES.saving_priorities)} ${words.CONTROL_LABELS.control_name_of} ${issueKey}`;
 }
 
+const SAVING_PRIORITIES = "Saving priorities…";
+
 const PRIORITY_TRIGGER_AFTER_CHIP =
   "max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:-ml-3 max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:justify-start max-md:not-any-pointer-coarse:[[data-layout-group=advances]:has(>a:last-child)+&]:pl-2";
 
@@ -155,9 +157,11 @@ export function IssuePriorityLine({
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
   const triggerName =
-    savingWords === null
-      ? priorityTriggerName(issue.key, addWords !== null)
-      : savingPriorityTriggerName(issue.key, savingWords);
+    savingWords !== null
+      ? savingPriorityTriggerName(issue.key, savingWords)
+      : saving
+        ? SAVING_PRIORITIES
+        : priorityTriggerName(issue.key, addWords !== null);
 
   const picker = (
     <MultiSelect
@@ -181,12 +185,12 @@ export function IssuePriorityLine({
       triggerAriaLabel={triggerName}
       triggerClassName={
         page === null
-          ? `${dsGhostControl} w-7 justify-center px-0 max-md:relative pointer-coarse:w-9 ${PRIORITY_TRIGGER_AFTER_CHIP}`
+          ? `${dsGhostControl} ${saving ? "whitespace-nowrap" : "w-7 justify-center px-0 pointer-coarse:w-9"} max-md:relative ${PRIORITY_TRIGGER_AFTER_CHIP}`
           : `ds-control inline-flex ${dsHeight} shrink-0 items-center rounded-md px-2 text-sm whitespace-nowrap outline-none ${addWords === null ? "" : "-ml-2 "}${pageMutedText} not-refused:hover:bg-page-mark not-refused:hover:text-page-ink refused:cursor-not-allowed`
       }
     >
       {page === null ? (
-        <span>+</span>
+        <span>{saving ? SAVING_PRIORITIES : "+"}</span>
       ) : (
         <span {...page.pageChrome}>
           {savingWords === null ? (addWords ?? "+") : savingWords.ANSWER_LINES.saving_priorities}

@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { realClock } from "../../__tests__/fake-clock";
+import { expectWords } from "../../__tests__/held-press";
 import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -292,9 +293,8 @@ test("a remove carries the revision it was read at, and a stale one's refusal is
   const view = renderLine([{ id: "evals-now", inherited: false }]);
   const refusal =
     "advances revision 41 is not the revision this issue holds, 57: read the issue again and write the set you mean against 57";
-  view.patchIssue.mockRejectedValue(
-    new ApiError(409, { code: "ADVANCES_REVISION", error: refusal })
-  );
+  const answer = Promise.withResolvers<never>();
+  view.patchIssue.mockReturnValue(answer.promise);
   try {
     await user.click(view.trigger());
     const listbox = await view.picker();
@@ -308,6 +308,14 @@ test("a remove carries the revision it was read at, and a stale one's refusal is
       { advances: [], advances_revision: REVISION },
       keyedAttempt
     );
+    const saving = await view.q.findByRole("button", { name: "Saving priorities…" });
+    expectWords(saving, { words: "Saving priorities…" });
+    expect(saving).toHaveAttribute("aria-disabled", "true");
+    expect(saving).toHaveFocus();
+    await act(async () =>
+      answer.reject(new ApiError(409, { code: "ADVANCES_REVISION", error: refusal }))
+    );
+    expectWords(saving, { name: "Edit priorities", words: "+" });
     expect((await view.q.findByRole("alert")).textContent).toBe(refusal);
     expect(writesOf(view.queryClient).rows()).toEqual([]);
     expect(view.invalidations).toHaveBeenCalledWith({ queryKey: ["issue"] });

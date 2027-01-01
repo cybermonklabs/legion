@@ -31,7 +31,17 @@ const checkIn = {
   thread_id: "comment-1",
 } as const;
 
-function holdMove() {
+const sessionPost = {
+  comment: {
+    ...comment,
+    author: { id: "planner", kind: "session" },
+    body: "Shipped.",
+    id: "comment-2",
+  },
+  replies: [],
+} as never;
+
+function holdMove(live: typeof checkIn | null = checkIn, beside?: ReactNode) {
   const user = userEvent.setup();
   const started = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
@@ -51,7 +61,8 @@ function holdMove() {
   );
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: checkIn });
+  client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: live });
+  client.setQueryData(commentQuery("comment-2").queryKey, sessionPost);
   const view = render(
     <QueryClientProvider client={client}>
       <HeadMenuSectionContext
@@ -74,6 +85,7 @@ function holdMove() {
         />
       </HeadMenuSectionContext>
       <textarea aria-label="Reply" />
+      {beside}
     </QueryClientProvider>
   );
   return {
@@ -83,8 +95,8 @@ function holdMove() {
     more: screen.getByRole("button", { name: "More" }),
     sent,
     user,
-    async start() {
-      const move = await screen.findByRole("menuitem", { name: "Move it here" });
+    async start(name = "Move it here") {
+      const move = await screen.findByRole("menuitem", { name });
       await user.click(move);
       await started.promise;
       return move;
@@ -182,15 +194,7 @@ function holdRefusal(part: ReactNode, live: typeof checkIn | null) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(issueCheckInQuery(issue.key).queryKey, { check_in: live });
-  client.setQueryData(commentQuery("comment-2").queryKey, {
-    comment: {
-      ...comment,
-      author: { id: "planner", kind: "session" },
-      body: "Shipped.",
-      id: "comment-2",
-    },
-    replies: [],
-  } as never);
+  client.setQueryData(commentQuery("comment-2").queryKey, sessionPost);
   const view = render(<QueryClientProvider client={client}>{part}</QueryClientProvider>);
   return {
     refuse: () => act(async () => answer.resolve()),
@@ -299,5 +303,53 @@ test("the pressed row of the More menu stays with the focus while its write is o
     expect(more).toHaveFocus();
   } finally {
     await moveWrite.unmount();
+  }
+});
+
+test.each([
+  ["a move", "Move it here", "Moving it here…", checkIn],
+  ["a new check-in", "Every 2 hours", "Every 2 hours: saving…", null],
+] as const)(
+  "More opened again while %s is out says so on the pressed row alone, and keeps that row with the focus until the answer, also through the live event",
+  async (_what, name, words, live) => {
+    const write = holdMove(live);
+    const { client, more, user } = write;
+    try {
+      await user.click(more);
+      await write.start(name);
+      await user.click(more);
+      await user.click(more);
+      const row = await screen.findByRole("menuitem", { name: words });
+      const saying = screen.getAllByRole("menuitem").filter((each) => /…$/.test(each.textContent));
+      expect(saying).toEqual([row]);
+      act(() => row.focus());
+      act(() => {
+        client.setQueryData(issueCheckInQuery(issue.key).queryKey, {
+          check_in: { ...checkIn, thread_id: "comment-2" },
+        });
+      });
+      expect(row).toHaveFocus();
+
+      write.finish();
+      await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
+      expect(more).toHaveFocus();
+    } finally {
+      await write.unmount();
+    }
+  }
+);
+
+test("while Pause of a check-in's line is out, Move it here in More is held with its own words", async () => {
+  const pause = holdMove(checkIn, <CheckInFoot checkIn={checkIn} issueKey={issue.key} />);
+  const { more, sent, user } = pause;
+  try {
+    await user.click(screen.getByRole("button", { name: /^(Next check-in|Check-in due)/ }));
+    await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    await user.click(more);
+    const move = await screen.findByRole("menuitem", { name: "Move it here" });
+    expect(move).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    await pause.unmount();
   }
 });
