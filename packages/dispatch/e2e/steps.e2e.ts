@@ -502,6 +502,15 @@ test("a visible run loses its conversation link when the private grant is revoke
     await (await stale).finished();
     await page.clock.runFor(MIN_REFETCH_INTERVAL_MS + 50);
     await refreshed;
+    // The page tells its views of an answer on a zero-delay timer (TanStack's notify scheduler),
+    // which the paused clock holds when the answer lands after the run above ends. Once no read is
+    // out, every answer has landed, and one tick of the clock tells them.
+    await expect
+      .poll(() => page.evaluate(() => window.__dispatchQueryActivity?.().fetching), {
+        message: "a read of the page is still out after the refreshed steps answer",
+      })
+      .toBe(0);
+    await page.clock.runFor(1);
     expect(feed).toEqual(["events_start", "ended", "events_start"]);
     await expect(table.getByText(name, { exact: true })).toBeVisible();
     await expect(table.getByRole("link", { name })).toHaveCount(0);
