@@ -652,9 +652,11 @@ export async function typeInBar(shell: Shell, words: string): Promise<void> {
 
 export async function answered(server: StandIn, run: string, text: string): Promise<void> {
   await give(server, run, "reply", { text });
+  // The server keeps the reply with the run, so a later read of the run shows it.
   server.runs.set(run, {
     ...runOf(server, run),
     finished_at: "2026-12-28T20:00:10Z",
+    reply: text,
     state: "done",
   });
   await give(server, run, "end", { reason: "", state: "done" });

@@ -335,6 +335,48 @@ function readOf(): GoingConversationRead {
   } as GoingConversationRead;
 }
 
+test("an earlier question that a later turn answered says Done, not that it waits for an answer", async () => {
+  const asked = changeRun({
+    id: "run-1",
+    line: "ask",
+    reply: "Which project should hold the new issue?",
+    state: "done",
+    words: "Log a bug: exports time out on big boards.",
+  });
+  const answer = changeRun({
+    continues: "run-1",
+    id: "run-2",
+    line: "ask",
+    reply: "Filed in DEMO.",
+    state: "done",
+    words: "DEMO",
+  });
+  const read = {
+    ...conversation({ state: "done", turn_count: 2 }),
+    turns: [asked, answer].map((run) => ({
+      ...run,
+      context: null,
+      frames: [],
+      steps: [],
+    })),
+  } as GoingConversationRead;
+  const runs = new Map<string, ChangeRun>([
+    ["run-1", asked],
+    ["run-2", answer],
+  ]);
+  const page = open({ read, runs }, "/command-bar/run-1");
+  try {
+    await flush();
+    const earlier = document.querySelector('[data-plan-earlier="run-1"]');
+    if (!(earlier instanceof HTMLElement)) throw new Error("the earlier turn is not drawn");
+    expect(earlier.textContent).toContain("Which project should hold the new issue?");
+    expect(earlier.textContent).not.toContain("Waits for your answer");
+    expect(earlier.textContent).toContain("Done");
+  } finally {
+    page.restore();
+  }
+});
+
 test("a conversation reopens with its earlier turns, and Undo reverses the earlier one", async () => {
   const read = readOf();
   const runs = new Map<string, ChangeRun>([
