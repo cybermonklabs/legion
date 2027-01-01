@@ -527,6 +527,9 @@ func scopedCodexIssueInANewTree(t *testing.T, ready, carried bool) {
 		if write.name == name && write.resource == "sandboxes" && write.verb == "patch" &&
 			modePatched(t, write.patch, modeSuspended) && strings.Contains(write.patch, labelPatchPath(labelTree)) {
 			relabels++
+			if !strings.Contains(write.patch, `{"op":"test","path":"/metadata/resourceVersion"`) {
+				t.Errorf("the relabel-and-suspend patch %s tests no resourceVersion, want it fenced to the Sandbox it read", write.patch)
+			}
 		}
 	}
 	if relabels != 1 {
