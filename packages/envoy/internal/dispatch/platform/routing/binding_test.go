@@ -10,6 +10,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -52,6 +53,49 @@ func boundOperation(path string) Operation[boundInput, boundOutput] {
 	return Operation[boundInput, boundOutput]{
 		Huma:  huma.Operation{Method: http.MethodPost, Path: path},
 		Query: boundQuery{},
+		Body:  RequestBody{Kind: BodyJSON, Type: boundBody{}},
+	}
+}
+
+// TestTheCompositionRefusesAnOperationThatStatesOtherTypesThanItsHandlers: the decoder and the
+// document read the types that an operation states, and its handler the ones it is compiled with.
+func TestTheCompositionRefusesAnOperationThatStatesOtherTypesThanItsHandlers(t *testing.T) {
+	t.Parallel()
+	composed := func(binding Binding) error {
+		return Compose(humago.New(http.NewServeMux(), huma.DefaultConfig("routing test", "1")), testLayer(nil, func(*http.Request) *Request { return &Request{} }, nil), []Binding{binding})
+	}
+	bound := func(change func(*Operation[boundInput, boundOutput])) Binding {
+		operation := boundOperation("/stated")
+		operation.Answers.Response = boundAnswer{}
+		change(&operation)
+		return Bind(operation, func(context.Context, *boundInput) (*boundOutput, error) { return &boundOutput{}, nil }, Hooks{})
+	}
+	type pointerOutput struct{ Body *boundAnswer }
+	nullable := func(stated bool) Binding {
+		return Bind(Operation[In[struct{}, struct{}], pointerOutput]{
+			Huma: huma.Operation{Method: http.MethodGet, Path: "/stated"}, Answers: AnswerSet{Response: boundAnswer{}, Nullable: stated},
+		}, func(context.Context, *In[struct{}, struct{}]) (*pointerOutput, error) { return &pointerOutput{}, nil }, Hooks{})
+	}
+	for _, c := range []struct {
+		name    string
+		binding Binding
+		refusal string
+	}{
+		{"its handler's types", bound(func(*Operation[boundInput, boundOutput]) {}), ""},
+		{"another query", bound(func(op *Operation[boundInput, boundOutput]) { op.Query = boundBody{} }), "it states the query routing.boundBody, and its handler has routing.boundQuery"},
+		{"no query", bound(func(op *Operation[boundInput, boundOutput]) { op.Query = nil }), "it states the query struct {}, and its handler has routing.boundQuery"},
+		{"another body", bound(func(op *Operation[boundInput, boundOutput]) { op.Body.Type = boundQuery{} }), "it states the body routing.boundQuery, and its handler has routing.boundBody"},
+		{"no body", bound(func(op *Operation[boundInput, boundOutput]) { op.Body = RequestBody{} }), "it states the body struct {}, and its handler has routing.boundBody"},
+		{"a union with an arm of another type", bound(func(op *Operation[boundInput, boundOutput]) {
+			op.Body = RequestBody{Kind: BodyStateUnion, Arms: map[string]reflect.Type{"dry": reflect.TypeFor[boundBody](), "wet": reflect.TypeFor[boundQuery]()}}
+		}), "it states the body wet routing.boundQuery, and its handler has routing.boundBody"},
+		{"another answer", bound(func(op *Operation[boundInput, boundOutput]) { op.Answers.Response = boundBody{} }), "it states the answer routing.boundBody, and its handler has routing.boundAnswer"},
+		{"an answer that can be null", nullable(true), ""},
+		{"an answer that it does not state as null", nullable(false), "it states the answer routing.boundAnswer, and its handler has *routing.boundAnswer"},
+	} {
+		if err := composed(c.binding); (err == nil) != (c.refusal == "") || err != nil && !strings.HasSuffix(err.Error(), c.refusal) {
+			t.Errorf("an operation that states %s is refused with %v, want %q", c.name, err, c.refusal)
+		}
 	}
 }
 
@@ -112,6 +156,7 @@ func send(t *testing.T, method, url string, header http.Header) (int, http.Heade
 }
 
 func TestABoundOperationReadsItsRequestValue(t *testing.T) {
+	t.Parallel()
 	op := boundOperation("/bound/{id}")
 	binding := Bind(op, func(_ context.Context, in *boundInput) (*boundOutput, error) {
 		caller, _, err := in.Callers().Optional()
@@ -164,6 +209,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 }
 
 func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
+	t.Parallel()
 	called := false
 	binding := Bind(boundOperation("/bound"), func(context.Context, *boundInput) (*boundOutput, error) {
 		called = true
@@ -178,6 +224,7 @@ func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
 }
 
 func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
+	t.Parallel()
 	optionalCalls, personCalls := 0, 0
 	refusal := errors.New("no person acts here")
 	callers := NewCallers(
@@ -207,6 +254,7 @@ func TestTheCallersResolveOnceWhenFirstAsked(t *testing.T) {
 type rawOperationInput = In[struct{}, struct{}]
 
 func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	binding := Bind(op, func(context.Context, *rawOperationInput) (*Raw, error) {
 		return &Raw{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", ContentDisposition: `attachment; filename="a.txt"`, Body: []byte("a & b\n")}, nil
@@ -230,6 +278,7 @@ func (recorder *flushRecorder) Flush() {
 }
 
 func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
 	binding := Bind(op, func(context.Context, *rawOperationInput) (*Stream, error) {
 		return &Stream{Body: func(ctx huma.Context) {
@@ -254,6 +303,7 @@ func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
 }
 
 func TestACallSendsItsRequestAndDecodesTheAnswer(t *testing.T) {
+	t.Parallel()
 	op := boundOperation("/bound/{id}")
 	var seen *http.Request
 	var sentBody []byte
@@ -315,7 +365,24 @@ type optionalQuery struct {
 	State string `query:"state"`
 }
 
+type defaultedQuery struct {
+	Mentions bool `query:"mentions" default:"true"`
+	Closed   bool `query:"closed" default:"false"`
+	Days     int  `query:"days" default:"7" min:"1"`
+}
+
+// TestACallSendsAFalseWhoseDefaultIsTrue: the server would read a false that is left out as true.
+func TestACallSendsAFalseWhoseDefaultIsTrue(t *testing.T) {
+	t.Parallel()
+	for query, want := range map[defaultedQuery]string{{}: "mentions=false", {Mentions: true, Closed: true, Days: 3}: "closed=true&days=3&mentions=true"} {
+		if values, err := encodeQuery(query); err != nil || values.Encode() != want {
+			t.Errorf("the query %+v is sent as %q, %v, want %q", query, values.Encode(), err, want)
+		}
+	}
+}
+
 func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
+	t.Parallel()
 	op := Operation[In[optionalQuery, struct{}], struct{}]{
 		Huma: huma.Operation{Method: http.MethodDelete, Path: "/bound"}, Query: optionalQuery{},
 	}
@@ -339,6 +406,7 @@ func TestACallSendsAPointersZeroValueAndLeavesOutWhatIsNotSet(t *testing.T) {
 }
 
 func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{http.StatusNoContent, http.StatusNotModified} {
 		answer, err := boundOperation("/bound").Decode(status, http.Header{"Etag": {`"v2"`}}, nil)
 		if err != nil || answer.Output == nil || answer.Output.Status != status || answer.Header.Get("ETag") != `"v2"` {
@@ -347,7 +415,20 @@ func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
 	}
 }
 
+// TestAProblemAtASuccessStatusIsARefusal: a repeat whose first answer is not kept is answered a problem with the
+// first answer's status.
+func TestAProblemAtASuccessStatusIsARefusal(t *testing.T) {
+	t.Parallel()
+	_, err := boundOperation("/bound").Decode(http.StatusCreated, http.Header{"Content-Type": {"application/problem+json"}},
+		[]byte(`{"type":"about:blank","title":"Answer Not Kept","status":201,"detail":"it is not kept","code":"ANSWER_NOT_KEPT","error":"it is not kept"}`))
+	problem, refused := errors.AsType[*Problem](err)
+	if !refused || problem.Code() != "ANSWER_NOT_KEPT" || problem.GetStatus() != http.StatusCreated || problem.Error() != "it is not kept" {
+		t.Errorf("the answer decoded with %v, want the refusal ANSWER_NOT_KEPT at 201", err)
+	}
+}
+
 func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
+	t.Parallel()
 	type fields struct {
 		Title  string   `json:"title"`
 		Labels []string `json:"labels"`
@@ -391,6 +472,7 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 // states, as a newer server does to a client already shipped: the call gives the rest of the answer,
 // or of the refusal, and the strict decode of the same answer names the member.
 func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
+	t.Parallel()
 	op := boundOperation("/bound/{id}")
 	answers := map[string]string{
 		"at the top": `{"title":"t","extra":1}`,
@@ -427,6 +509,7 @@ func TestACallPassesOverAMemberThatADecodeRefuses(t *testing.T) {
 // TestAWritesRecipientsDecodeApartFromItsAnswer decodes the member that the server adds to a write's
 // answer, which no output type states: a write gives it beside its body, and a read refuses it.
 func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
+	t.Parallel()
 	header := http.Header{"Content-Type": {"application/json"}}
 	write := boundOperation("/bound/{id}")
 	answer, err := write.Decode(http.StatusCreated, header, []byte(`{"title":"a & b","id":"ISS 1","write_recipients":{"known":true,"items":[]}}`))
@@ -444,6 +527,7 @@ func TestAWritesRecipientsDecodeApartFromItsAnswer(t *testing.T) {
 }
 
 func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Raw]{Huma: huma.Operation{Method: http.MethodGet, Path: "/raw"}}
 	answer, err := op.Decode(http.StatusOK, http.Header{"Content-Type": {"text/plain"}}, []byte("a & b"))
 	if err != nil || answer.Output == nil || !bytes.Equal(answer.Output.Body, []byte("a & b")) || answer.Output.ContentType != "text/plain" {
@@ -452,6 +536,7 @@ func TestADecodedRawAnswerKeepsItsBytes(t *testing.T) {
 }
 
 func TestExplicitDocumentBodiesDoNotMakeHumaReadDecodedInput(t *testing.T) {
+	t.Parallel()
 	for _, version := range []int{1, 2} {
 		for _, generated := range []bool{false, true} {
 			t.Run(fmt.Sprintf("v%d/generated=%t", version, generated), func(t *testing.T) {

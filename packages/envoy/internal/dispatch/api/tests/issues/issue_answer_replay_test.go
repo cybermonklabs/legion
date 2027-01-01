@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -801,7 +802,7 @@ func TestARepeatedOutageRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) 
 
 func TestEachKeptRefusalThatNamesIssuesHidesWhatItsCallerMayNotSee(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
 	rig.MakePrivate(t)
 	kept := map[string]string{

@@ -27,6 +27,7 @@ func windowOperation(path string, undecoded bool) Operation[windowInput, windowO
 }
 
 func TestAnUndecodedOperationReadsItsInputThroughItsReader(t *testing.T) {
+	t.Parallel()
 	reads := 0
 	binding := Bind(windowOperation("/window", true), func(_ context.Context, in *windowInput) (*windowOutput, error) {
 		read, err := in.ReadInput()
@@ -59,6 +60,7 @@ func TestAnUndecodedOperationReadsItsInputThroughItsReader(t *testing.T) {
 }
 
 func TestTheCompositionRefusesAReaderThatDoesNotMatchTheDecoder(t *testing.T) {
+	t.Parallel()
 	handler := func(context.Context, *windowInput) (*windowOutput, error) { return &windowOutput{}, nil }
 	reader := func(*http.Request) (any, error) { return nil, nil }
 	cases := []struct {

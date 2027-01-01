@@ -104,6 +104,7 @@ const (
 )
 
 func TestTheHumaPartStatesEachOperationAsItsFactsSay(t *testing.T) {
+	t.Parallel()
 	const idParameter = `{"name":"id","in":"path","required":true,"schema":{"type":"string"}}`
 	part, err := Build(2, testInputs(2))
 	if err != nil {
@@ -152,6 +153,7 @@ func TestTheHumaPartStatesEachOperationAsItsFactsSay(t *testing.T) {
 }
 
 func TestTheHumaPartsSchemasKeepTheDocumentsRules(t *testing.T) {
+	t.Parallel()
 	part, err := Build(2, testInputs(2))
 	if err != nil {
 		t.Fatal(err)
@@ -188,6 +190,7 @@ func TestTheHumaPartsSchemasKeepTheDocumentsRules(t *testing.T) {
 // TestAnAnswerWithNoNameIsStatedInItsOperation has no component to refer to, and the server still adds
 // the recipients of a write to it.
 func TestAnAnswerWithNoNameIsStatedInItsOperation(t *testing.T) {
+	t.Parallel()
 	inputs := testInputs(2)
 	inputs.Operations = inputs.Operations[:2]
 	inputs.Operations[0].Responses = []routing.ResponseEntry{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: []struct {
@@ -258,6 +261,7 @@ type exportQuery struct {
 // query, so that a limit has the bounds of its own tags, which the decoder takes from the list
 // bounds and refuses on a field; and an upload that takes no JSON body.
 func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("exports", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
 		Huma:   huma.Operation{Method: http.MethodGet, Path: "/exports", Description: "Export."},
@@ -310,6 +314,7 @@ func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 // that streams: each media type is stated with no schema, and nothing of the schema or the
 // Content-Type header that Huma derives from the output type is left.
 func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("files", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], routing.Raw]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/files/raw", Description: "Read a file."},
@@ -344,6 +349,7 @@ func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 // recipients nor the plain refusal: the two schemas that the document adds follow the rules of the
 // version as every other does, open in /api/v1 with no keyword and closed in /api/v2.
 func TestTheDocumentsOwnSchemasFollowTheVersionsRules(t *testing.T) {
+	t.Parallel()
 	for version, closed := range map[int]string{1: "", 2: `"additionalProperties":false,`} {
 		inputs := testInputs(version)
 		inputs.Operations = nil
@@ -374,6 +380,7 @@ func TestTheDocumentsOwnSchemasFollowTheVersionsRules(t *testing.T) {
 // and each refusal, the default one among them, has room for the steps of its invocation. A write
 // that keeps none states neither.
 func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("keyed", routing.Policy{})
 	for _, path := range []string{"/keyed/{id}", "/unkeyed/{id}"} {
 		routing.Declare(set, routing.Operation[routing.In[noteQuery, struct{}], noteOutput]{
@@ -457,6 +464,7 @@ func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
 }
 
 func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("problems", routing.Policy{})
 	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], noteOutput]{
 		Huma:   huma.Operation{Method: http.MethodPost, Path: "/kept/{id}", Description: "Keep a note."},
@@ -509,6 +517,7 @@ func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
 // TestTheHumaPartStatesAnAnswersHeaders states an answer's headers as the route table's emitter
 // does, with the style that its library writes on each.
 func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("lines", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], noteOutput]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/lines", Description: "Read lines."},
@@ -533,6 +542,7 @@ func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
 }
 
 func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing.T) {
+	t.Parallel()
 	set := routing.NewSet("uploads", routing.Policy{})
 	explicit := &huma.RequestBody{Content: map[string]*huma.MediaType{
 		"application/json": {Schema: &huma.Schema{

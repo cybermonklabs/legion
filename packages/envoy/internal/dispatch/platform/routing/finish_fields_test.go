@@ -160,6 +160,7 @@ type closedForms struct {
 }
 
 func TestAClosedSetIsListedWithNullOnlyWhereTheFieldIsNotRequired(t *testing.T) {
+	t.Parallel()
 	ClosedSets["finish_fields_test"] = []string{"a", "b"}
 	t.Cleanup(func() { delete(ClosedSets, "finish_fields_test") })
 	for version, later := range map[int]string{1: `{"type": ["string", "null"]}`, 2: `{"type": ["string", "null"], "enum": ["a", "b", null]}`} {

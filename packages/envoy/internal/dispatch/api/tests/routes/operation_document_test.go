@@ -22,7 +22,7 @@ import (
 func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 	body := route.Body
 	body.WritesContent = route.WritesContent
-	return humaserve.StampedOperation{Version: route.Version, ApproveStates: route.ApproveStates, Facts: routing.Operation[struct{}, struct{}]{
+	return humaserve.StampedOperation{Version: route.Version, Facts: routing.Operation[struct{}, struct{}]{
 		Huma:   huma.Operation{Method: route.Method, Path: strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version)), Description: route.Description},
 		Policy: route.Policy(), Query: route.Query, Body: body, Answers: api.AnswerSetOfForTest(route.Shape),
 	}.Facts()}

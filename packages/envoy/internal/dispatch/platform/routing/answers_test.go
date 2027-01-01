@@ -26,6 +26,7 @@ type versionJSON struct {
 type versionInput = In[versionQuery, struct{}]
 
 func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T) {
+	t.Parallel()
 	op := Operation[versionInput, RawOrJSON]{
 		Huma:    huma.Operation{Method: http.MethodGet, Path: "/versions/{number}"},
 		Query:   versionQuery{},
@@ -68,6 +69,7 @@ func TestAnAnswerOfJSONOrBytesByRequestIsWrittenAndDecodedBothWays(t *testing.T)
 }
 
 func TestAStreamDecodesIntoItsFrames(t *testing.T) {
+	t.Parallel()
 	op := Operation[rawOperationInput, Stream]{Huma: huma.Operation{Method: http.MethodGet, Path: "/stream"}}
 	frames := []string{"id: 1\ndata: one\n\n", "id: 2\ndata: two & more\n\n", "data: last"}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

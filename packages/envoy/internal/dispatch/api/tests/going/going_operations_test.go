@@ -41,22 +41,24 @@ func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
 		},
 	} {
 		t.Run(called.method+" "+called.path, func(t *testing.T) {
-			operation := testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
-				operation.Huma.Method, operation.Huma.Path = called.method, called.path
-				operation.Policy = called.policy
-				operation.Policy.Caller = routing.Caller{Kind: routing.CallerSignedIn}
-				operation.Policy.Sight, operation.Policy.Versions = routing.SightPath, routing.OnlyV2
-				if called.body == "" {
-					operation.Body = routing.RequestBody{}
-				}
-			})
+			policy := called.policy
+			policy.Caller = routing.Caller{Kind: routing.CallerSignedIn}
+			policy.Sight, policy.Versions = routing.SightPath, routing.OnlyV2
 			ran := 0
-			binding := routing.Bind(operation, func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) {
+			red := func() (*testserver.PaintOutput, error) {
 				ran++
 				return &testserver.PaintOutput{Status: http.StatusOK, Body: testserver.Paint{Colour: "red"}}, nil
-			}, routing.Hooks{
+			}
+			hooks := routing.Hooks{
 				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
-			})
+			}
+			binding := routing.Bind(testserver.PaintReadOperation(called.method, called.path, policy),
+				func(context.Context, *testserver.UnpaintedInput) (*testserver.PaintOutput, error) { return red() }, hooks)
+			if called.body != "" {
+				binding = routing.Bind(testserver.PaintOperation(func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+					operation.Huma.Method, operation.Huma.Path, operation.Policy = called.method, called.path, policy
+				}), func(context.Context, *testserver.PaintInput) (*testserver.PaintOutput, error) { return red() }, hooks)
+			}
 			modules := apptest.Replacing([]routing.Binding{binding}, called.method+" /api/v2"+called.path)
 			background := app.Build(modules, rig.Deps()).Mount(http.NewServeMux(), t.Context())
 			testcleanup.Add(t, background.Wait)

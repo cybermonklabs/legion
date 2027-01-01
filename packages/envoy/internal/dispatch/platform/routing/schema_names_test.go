@@ -43,6 +43,7 @@ func (testPage[T]) SchemaName() (string, reflect.Type) {
 }
 
 func TestANameMethodNamesOnlyItsOwnType(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name   string
 		typ    reflect.Type

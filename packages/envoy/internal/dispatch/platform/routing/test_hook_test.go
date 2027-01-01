@@ -12,10 +12,21 @@ import (
 )
 
 func hookOperation(path string) Operation[windowInput, windowOutput] {
-	return Operation[windowInput, windowOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path}, Policy: Policy{TestHook: true}}
+	return hookThatTakes[struct{}, struct{}](path, nil, RequestBody{})
+}
+
+func hookThatTakes[Q, B any](path string, query any, body RequestBody) Operation[In[Q, B], windowOutput] {
+	return Operation[In[Q, B], windowOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: path}, Policy: Policy{TestHook: true}, Query: query, Body: body,
+	}
+}
+
+func answersNothing[Q, B any](context.Context, *In[Q, B]) (*windowOutput, error) {
+	return &windowOutput{}, nil
 }
 
 func TestATestHookIsServedAtItsTwinUnderV2(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct{ path, v1, v2, id string }{
 		{"/github/_test/age", "/api/v1/github/_test/age", "/api/v2/_test/github/age", "postApiV2TestGithubAge"},
 		{"/artifacts/{id}/_test/block-cut", "/api/v1/artifacts/{id}/_test/block-cut", "/api/v2/_test/artifacts/{id}/block-cut", "postApiV2TestArtifactsByIdBlockCut"},
@@ -48,6 +59,7 @@ func composeHooks(t *testing.T, hooks bool, bindings ...Binding) (*http.ServeMux
 }
 
 func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
+	t.Parallel()
 	hook := hookOperation("/artifacts/{id}/_test/window")
 	answers := func(_ context.Context, in *windowInput) (*windowOutput, error) {
 		output := &windowOutput{}
@@ -76,24 +88,23 @@ func TestATestHookIsServedOnlyWithTheTestHooksFlag(t *testing.T) {
 }
 
 func TestATestHookThatTakesInputNeedsAReader(t *testing.T) {
-	handler := func(context.Context, *windowInput) (*windowOutput, error) { return &windowOutput{}, nil }
+	t.Parallel()
 	reader := func(*http.Request) (any, error) { return nil, nil }
-	bare, queried, bodied := hookOperation("/_test/bare"), hookOperation("/_test/queried"), hookOperation("/_test/bodied")
-	queried.Query = versionQuery{}
-	bodied.Body = RequestBody{Kind: BodyJSON, Type: boundBody{}}
+	queried := hookThatTakes[versionQuery, struct{}]("/_test/queried", versionQuery{}, RequestBody{})
+	bodied := hookThatTakes[struct{}, boundBody]("/_test/bodied", nil, RequestBody{Kind: BodyJSON, Type: boundBody{}})
 	for _, test := range []struct {
 		name    string
 		binding Binding
 		refused bool
 	}{
-		{"no query and no body", Bind(bare, handler, Hooks{}), false},
-		{"a query and no reader", Bind(queried, handler, Hooks{}), true},
-		{"a body and no reader", Bind(bodied, handler, Hooks{}), true},
-		{"a query and a reader", Bind(queried, handler, Hooks{}).WithInputReader(reader), false},
+		{"no query and no body", Bind(hookOperation("/_test/bare"), answersNothing, Hooks{}), false},
+		{"a query and no reader", Bind(queried, answersNothing, Hooks{}), true},
+		{"a body and no reader", Bind(bodied, answersNothing, Hooks{}), true},
+		{"a query and a reader", Bind(queried, answersNothing, Hooks{}).WithInputReader(reader), false},
 	} {
 		_, err := composeHooks(t, true, test.binding)
-		if refused := err != nil; refused != test.refused || refused && !strings.Contains(err.Error(), test.binding.Facts().Ref.Path) {
-			t.Errorf("a hook with %s: the composition answered %v, want a refusal naming it: %t", test.name, err, test.refused)
+		if refused := err != nil; refused != test.refused || refused && !(strings.Contains(err.Error(), test.binding.Facts().Ref.Path) && strings.Contains(err.Error(), "reader")) {
+			t.Errorf("a hook with %s: the composition answered %v, want a refusal naming it and the reader: %t", test.name, err, test.refused)
 		}
 	}
 }

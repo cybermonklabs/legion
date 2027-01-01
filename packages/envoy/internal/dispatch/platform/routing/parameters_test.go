@@ -28,6 +28,7 @@ type paintsQuery struct {
 }
 
 func TestTheParametersStateWhatTheDecoderReads(t *testing.T) {
+	t.Parallel()
 	compiled := func(query any) QuerySchema {
 		schema, err := CompileQuery(reflect.TypeOf(query))
 		if err != nil {
@@ -83,6 +84,7 @@ type windowQueryParams struct {
 }
 
 func TestTheParametersOfAnUndecodedOperationAreItsStructs(t *testing.T) {
+	t.Parallel()
 	registry := NewRegistry(nil)
 	stated, err := UndecodedQueryParameters(registry, windowQueryParams{})
 	if err != nil {

@@ -15,8 +15,9 @@ import (
 // decide (Stamped) and the module's hooks.
 //
 // It is mounted as a row of the route table is: a path that names an issue, a project or another
-// project's item is held to that project where the operation states no other (ProjectOf). A computation stores nothing, so it reports no
-// write's recipients. A /api/v1 route's successor is the same operation at /api/v2.
+// project's item is held to that project where the operation states no other (ProjectOf). A
+// computation stores nothing, so it reports no write's recipients. A /api/v1 route's successor is the
+// same operation at /api/v2.
 func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRoute, bool) {
 	registered, served := facts.Registration(int(version))
 	if !served {
@@ -52,30 +53,23 @@ func NeedsOf(route core.ApiRoute, holdsHiddenDocument bool) routing.HookNeeds {
 	}
 }
 
-// StampedOperation is a module's operation at one version of the API with what the declarations of
-// the other routes decide for it. It holds values alone, so what the document states of it is
-// derived with no server and no handler.
+// StampedOperation is a module's operation at one version of the API with the description that the
+// server stamped on its route. It holds values alone, so what the document states of it is derived
+// with no server and no handler.
 type StampedOperation struct {
-	Facts         routing.OperationFacts
-	Version       core.ApiVersion
-	ApproveStates []string
+	Facts   routing.OperationFacts
+	Version core.ApiVersion
 }
 
 // Stamped is the operation of facts with what the server stamped on route, the operation's route at
 // one version.
 func Stamped(facts routing.OperationFacts, route core.ApiRoute) StampedOperation {
 	facts.Huma.Description = route.Description
-	facts.Policy.ApproveOnly, facts.Policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
-	facts.Policy.Delegation, facts.Policy.DelegationState = route.Delegation, route.DelegationState
-	return StampedOperation{Facts: facts, Version: route.Version, ApproveStates: route.ApproveStates}
+	return StampedOperation{Facts: facts, Version: route.Version}
 }
 
 // Route is the operation's stamped route at the version it was stamped at.
 func (operation StampedOperation) Route() core.ApiRoute {
 	route, _ := RouteAt(operation.Facts, operation.Version)
-	policy := operation.Facts.Policy
-	route.ApproveOnly, route.ApproveApprovalAsks = policy.ApproveOnly, policy.ApproveApprovalAsks
-	route.Delegation, route.DelegationState = policy.Delegation, policy.DelegationState
-	route.ApproveStates = operation.ApproveStates
 	return route
 }

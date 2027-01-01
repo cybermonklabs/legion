@@ -71,6 +71,7 @@ func notePart() Part {
 }
 
 func TestTheJoinKeepsTheOldDocumentsBytesWhereHumaStatesNothing(t *testing.T) {
+	t.Parallel()
 	joined, err := Join([]byte(oldDocument), Part{Schemas: notePart().Schemas}, nil)
 	if err != nil || string(joined) != oldDocument {
 		t.Errorf("the join of a part with no operation is %v and changed the document:\n%s", err, joined)
@@ -78,6 +79,7 @@ func TestTheJoinKeepsTheOldDocumentsBytesWhereHumaStatesNothing(t *testing.T) {
 }
 
 func TestTheJoinedDocumentHoldsBothParts(t *testing.T) {
+	t.Parallel()
 	joined, err := Join([]byte(oldDocument), notePart(), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -134,6 +136,7 @@ func TestTheJoinedDocumentHoldsBothParts(t *testing.T) {
 }
 
 func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
+	t.Parallel()
 	both := notePart()
 	both.Paths["/api/v2/asks"] = map[string]json.RawMessage{"get": json.RawMessage(`{"operationId":"getApiV2Asks"}`)}
 	changed := func(note string) Part {
@@ -171,6 +174,7 @@ func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
 // TestTheJoinKeepsTheRecipientsThatOnePartStates joins parts of which one writes a note and the
 // other reads it, so that the server's member stands in the schema of one alone.
 func TestTheJoinKeepsTheRecipientsThatOnePartStates(t *testing.T) {
+	t.Parallel()
 	const member = `"write_recipients":{"$ref":"#/components/schemas/WriteRecipients"}`
 	old := func(more string) string {
 		return `{"paths":{"/api/v2/notes":{"get":{}}},"components":{"schemas":{"Note":{"type":"object","properties":{"id":{"type":"string"}` + more + `}}}}}`
@@ -215,6 +219,7 @@ func TestTheJoinKeepsTheRecipientsThatOnePartStates(t *testing.T) {
 
 // TestAPathKeepsTheOrderOfItsMethods moves one operation of a path, whose others stay rows.
 func TestAPathKeepsTheOrderOfItsMethods(t *testing.T) {
+	t.Parallel()
 	const document = `{"paths":{"/notes":{"get":{},"post":{},"patch":{}}},"components":{"schemas":{}}}`
 	joined, err := Join([]byte(document), Part{Paths: map[string]map[string]json.RawMessage{
 		"/notes": {"delete": json.RawMessage(`{}`), "put": json.RawMessage(`{}`)},

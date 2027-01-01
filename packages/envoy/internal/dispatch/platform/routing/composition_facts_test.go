@@ -12,6 +12,7 @@ import (
 // The server reads the version and the served pattern of an operation from its Huma path, so its chain
 // is built from the path that the operation is registered at.
 func TestTheLayerGetsTheOperationAtEachVersionItServes(t *testing.T) {
+	t.Parallel()
 	op := boundOperation("/things/{id}")
 	chained := map[string]OperationFacts{}
 	mux := compose(t, func(facts OperationFacts) func(http.Handler) http.Handler {
@@ -37,6 +38,7 @@ func TestTheLayerGetsTheOperationAtEachVersionItServes(t *testing.T) {
 }
 
 func TestABindingGivesTheCompositionItsHooksAndWhetherItIsHandled(t *testing.T) {
+	t.Parallel()
 	typed := boundOperation("/typed")
 	generated := Generated(Operation[generatedInput, generatedOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/generated"}})
 	hooks := Hooks{Project: func(context.Context, PathValues) (string, bool, error) { return "CORE", true, nil }}

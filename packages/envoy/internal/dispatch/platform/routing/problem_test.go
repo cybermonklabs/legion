@@ -25,6 +25,7 @@ type plainRefusal struct {
 }
 
 func TestAProblemIsWrittenAsTheRefusalItHolds(t *testing.T) {
+	t.Parallel()
 	refilling := NewProblem(http.StatusServiceUnavailable, "ENVOY_REFILLING", "refilling & busy",
 		plainRefusal{Code: "ENVOY_REFILLING", Error: "refilling & busy"},
 		http.Header{"Retry-After": {"7"}})
@@ -109,6 +110,7 @@ func TestAProblemIsWrittenAsTheRefusalItHolds(t *testing.T) {
 }
 
 func TestAProblemCarriesItsCodeAndMessage(t *testing.T) {
+	t.Parallel()
 	problem := NewProblem(http.StatusNotFound, "NOT_FOUND", "not found", plainRefusal{Code: "NOT_FOUND", Error: "not found"}, nil)
 	if problem.Error() != "not found" || problem.Code() != "NOT_FOUND" || problem.GetStatus() != http.StatusNotFound {
 		t.Fatalf("problem = %q, %q, %d; want not found, NOT_FOUND, 404", problem.Error(), problem.Code(), problem.GetStatus())
