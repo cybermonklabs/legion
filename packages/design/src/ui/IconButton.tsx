@@ -12,6 +12,7 @@ export type IconButtonProps = Omit<PressProps, "aria-label" | "aria-labelledby">
   readonly label: string;
   readonly icon: IconName;
   readonly variant?: IconButtonVariant;
+  readonly fill?: boolean;
 } & (
     | { readonly count: IconCount; readonly "aria-description"?: never }
     | { readonly count?: never }

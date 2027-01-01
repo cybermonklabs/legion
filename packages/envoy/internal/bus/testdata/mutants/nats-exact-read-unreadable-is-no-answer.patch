@@ -3,7 +3,7 @@
 # must fail: TestTheRawExactReadSendsOnlyTheNumber/unreadable
 --- a/packages/envoy/internal/bus/stream_values.go
 +++ b/packages/envoy/internal/bus/stream_values.go
-@@ -73,7 +73,7 @@
+@@ -81,7 +81,7 @@
  	value, err := storedValue(ctx, api, stream, struct {
  		Seq uint64 `json:"seq"`
  	}{seq})
@@ -11,4 +11,4 @@
 +	if errors.Is(err, jetstream.ErrMsgNotFound) {
  		return ExactReading{}, ErrNoMessage
  	}
- 	if err != nil {
+ 	if err != nil && !errors.Is(err, ErrBrokenHeader) {
