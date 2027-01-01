@@ -48,6 +48,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     deadline = 60,  # keep
+    shards = 4,  # keep
     deps = [
         ":accountgate",
         "//packages/envoy/clock",

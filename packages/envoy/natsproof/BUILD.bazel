@@ -33,6 +33,7 @@ go_test(
     ],
     data = ["//packages/envoy/infra/core:authorization_goldens"],  # keep
     embed = [":natsproof"],
+    shards = 3,  # keep
     deps = [
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

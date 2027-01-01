@@ -36,6 +36,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":natscensus"],
+    shards = 2,  # keep
     deps = [
         "//packages/envoy/internal/bus/signedrecord",
         "//packages/envoy/internal/cipher/config",
