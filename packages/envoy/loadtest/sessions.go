@@ -202,26 +202,22 @@ func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 				topics = append(topics, projectIssueTopicOf(st.sf.Issues[at-len(docs)]))
 			}
 		}
-		return registrationFieldsOf(st.ids[i], topics, false)
+		return registrationFieldsOf(st.ids[i], topics)
 	}
 	topics := []string{}
 	for _, p := range st.pops {
 		topics = append(topics, p.topics(p.sessions[i])...)
 	}
-	return registrationFieldsOf(st.ids[i], topics, st.cfg.mentionFrac > 0)
+	return registrationFieldsOf(st.ids[i], topics)
 }
 
-func registrationFieldsOf(id string, topics []string, mentions bool) listenerwire.SubscribeRequest {
-	capabilities := []string{messageDelivery}
-	if mentions {
-		capabilities = append(capabilities, mentionDelivery)
-	}
+func registrationFieldsOf(id string, topics []string) listenerwire.SubscribeRequest {
 	return listenerwire.SubscribeRequest{SessionID: id, Dir: "/work/" + id, Title: "load " + id,
-		Topics: topics, SelfSubscribed: true, Capabilities: capabilities}
+		Topics: topics, SelfSubscribed: true, Capabilities: []string{"aside", messageDelivery, mentionDelivery}}
 }
 
-func registrationBody(id string, topics []string, mentions bool) []byte {
-	b, _ := json.Marshal(registrationFieldsOf(id, topics, mentions))
+func registrationBody(id string, topics []string) []byte {
+	b, _ := json.Marshal(registrationFieldsOf(id, topics))
 	return b
 }
 
@@ -428,7 +424,7 @@ type censusRegistrar struct {
 }
 
 func (r *censusRegistrar) register(ctx context.Context, id string, topics []string) error {
-	body := registrationFieldsOf(id, topics, false)
+	body := registrationFieldsOf(id, topics)
 	body.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: id}
 	ans, err := r.listener.Subscribe(ctx, body)
 	if err != nil {

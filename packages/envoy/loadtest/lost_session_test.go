@@ -48,7 +48,7 @@ func TestASessionTheListenerLostRegistersAgainWithinOneHeartbeat(t *testing.T) {
 		reg := &registrar{listener: &listenerclient.Client{URL: "http://listener", HTTP: &http.Client{Transport: listener}},
 			relay: newRelaySessions(len(st.ids), 1, false)}
 		for _, id := range st.ids {
-			reg.bodies = append(reg.bodies, registrationFieldsOf(id, []string{"topic." + id}, false))
+			reg.bodies = append(reg.bodies, registrationFieldsOf(id, []string{"topic." + id}))
 		}
 		ctx, stop := context.WithCancel(t.Context())
 		st.startHeartbeat(ctx, reg)

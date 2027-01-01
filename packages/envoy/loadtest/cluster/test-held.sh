@@ -662,15 +662,35 @@ for line in "early|it is not ready to use yet" "other|it holds no label dispatch
 done
 FAKE_PVCS="data-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
 { ((RC != 0)) && grep -qF 'still holds the claim data-postgres-0 of another copy' "$tmp/out" && [ ! -f "$fake/lock.json" ]; } || fail "tenfold --from-snapshot started beside another copy's claim: exit $RC: $(tail -n 3 "$tmp/out")"
-run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+local migrate_image mark failed fallback again at_limit='migrate: decisions-phase-1: read the ask rows their marker does not mark: ERROR: canceling statement due to statement timeout (SQLSTATE 57014)'
+migrate_image=ghcr.io/example/envoy@sha256:$(printf 'e%.0s' {1..64})
+mark=$(wc -l <"$fake/kubectl.log")
+FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch \
+  run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name" --migrate-image "$migrate_image"
 ((RC == 0)) || fail "tenfold --from-snapshot exited $RC: $(tail -n 8 "$tmp/out")"
+failed=$(job_event poll migrate-dispatch "$mark" Failed)
+fallback=$(job_event poll migrate-image-dispatch "$mark" Complete)
+again=$(job_event poll migrate-again-dispatch "$mark" Complete)
+{ [ -n "$failed" ] && [ -n "$fallback" ] && [ -n "$again" ] && ((failed < fallback && fallback < again)); } ||
+  fail "a start from a snapshot whose migrate Job met the object read's limit did not run --migrate-image and then its own image again (failed ${failed:-none}, fallback ${fallback:-none}, again ${again:-none})"
 grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/applied.yaml" || fail "the Postgres claim is not made from the snapshot: $(grep -n -A3 storageClassName "$fake/applied.yaml")"
 grep -q '^ *storage: 20Gi$' "$fake/applied.yaml" || fail "the claim has not the snapshot's restore size, 20Gi: $(grep -n 'storage:' "$fake/applied.yaml")"
 { [ ! -e "$fake/restore-runs" ] && [ "$(held_starts copy-multiply)" = 0 ] && [ "$(held_starts replay-mix-tf)" = 1 ]; } || fail "tenfold --from-snapshot did not run its window alone: $(cat "$fake/runner-starts")"
 role=$(cat "$fake/snapshot-role")
 [[ $role =~ ^alter\ role\ dispatch\ password\ \'([0-9a-f]+)\'\;$ ]] || fail "the snapshot's database was not given the run's password: $role"
 ! grep -qF "${BASH_REMATCH[1]}" "$fake/kubectl.log" || fail "a recorded command line holds the run's Postgres password"
-pass "tenfold --from-snapshot makes the claim from a ready snapshot that cluster.sh took, at its restore size, gives its database the run's password on standard input, reads the copy's records back from the disk and runs its window with no load and no multiply; it refuses any other snapshot before it takes the lock"
+pass "tenfold --from-snapshot makes the claim from a ready snapshot that cluster.sh took, at its restore size, gives its database the run's password on standard input, reads the copy's records back from the disk, runs --migrate-image where its own migrate Job met the object read's limit, and runs its window with no load and no multiply; it refuses any other snapshot before it takes the lock"
+
+FAKE_MIGRATE=carries FAKE_MIGRATE_FAIL=$at_limit FAKE_MIGRATE_FAIL_JOBS=migrate-dispatch held_start --from-snapshot "$name" --hold-before-window
+held_until
+grep -qF 'HOLD: step start failed with status 1' "$tmp/held-out" || fail "a start from a snapshot whose migrate Job failed is not held: $(tail -n 5 "$tmp/held-out")"
+run_cluster next --namespace "$ns" -- go-on
+wait_for "the failed step to be passed over and the hold before the window, or the end" grep -qE 'HOLD: the copy is ready, and --hold-before-window|exiting with status' "$tmp/held-out"
+grep -qF 'HOLD: the copy is ready, and --hold-before-window' "$tmp/held-out" || fail "go-on over a failed step ended the held run: $(tail -n 5 "$tmp/held-out")"
+jq -e '.steps.start | .passed_over and .ended_at != null' "$run_dir/state.json" >/dev/null || fail "state.json does not say that the step start was passed over: $(jq -c .steps.start "$run_dir/state.json")"
+run_cluster next --namespace "$ns" -- down --discard-copy
+held_ended
+pass "go-on passes over a failed step: the run keeps its hold, and its record says so"
 
 run_cluster snapshot --namespace "$ns" --delete other
 { ((RC != 0)) && [ -f "$fake/snapshot.other.json" ]; } || fail "snapshot --delete took a snapshot cluster.sh did not take: exit $RC: $(cat "$tmp/out")"
