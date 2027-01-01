@@ -148,10 +148,7 @@ _JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
 
 _GO_DATA = _RIG_DATA + _SUITE_GO + ["//:go_work"]
 
-_GO_TOOLS = [
-    "go",
-    "platform_python",
-] + _PLUGIN_TOOLS
+_GO_TOOLS = ["go"] + _PLUGIN_TOOLS
 
 _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
     "//:.gitignore",
@@ -547,7 +544,6 @@ bun_test(
     tools = _PLUGIN_TOOLS + [
         "git",
         "jq",
-        "platform_python",
     ],
 )
 
@@ -587,7 +583,6 @@ bun_test(
     tools = _PLUGIN_TOOLS + [
         "git",
         "jq",
-        "platform_python",
     ],
 )
 

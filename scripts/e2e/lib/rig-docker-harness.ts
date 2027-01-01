@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
@@ -20,12 +20,10 @@ export const ENDED_AT_BOUND_S = 20;
 export const rigServices = path.join(import.meta.dir, "rig-services.sh");
 export const dockerCallFile = path.join(import.meta.dir, "docker-call.sh");
 export const dockerCallSource = `source ${shellQuote(dockerCallFile)}`;
-const testPython = process.env.LEGION_TEST_DOCKER_PYTHON;
-if (process.env.TEST_SRCDIR && (!testPython || !existsSync(testPython))) {
-  throw new Error("the test target must declare its Python interpreter");
-}
+const testPython = Bun.which("python3") ?? "";
+if (!testPython) throw new Error("the bounded Docker runner's tests need python3 on PATH");
 export const dockerTestPath = (client: string) =>
-  [client, testPython && path.dirname(testPython), "/usr/bin", "/bin"].filter(Boolean).join(":");
+  [client, path.dirname(testPython), "/usr/bin", "/bin"].join(":");
 export const rigFunctions = scriptFunctions(
   rigServices,
   path.join(import.meta.dir, "tmux-deployment.sh"),

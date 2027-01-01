@@ -102,7 +102,7 @@ test("build_envoy_image refuses an image inspect that does not answer, and build
 });
 
 test("image inspection cannot authorize a build with a NUL in its result kind", () => {
-  const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+  const python = Bun.which("python3");
   if (!python) throw new Error("Python is required for the runner fixture");
   const outcomes = [
     ["exit", "1"],

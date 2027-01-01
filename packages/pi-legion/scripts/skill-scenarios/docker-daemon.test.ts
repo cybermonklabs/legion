@@ -18,7 +18,7 @@ const probes = {
 } as const;
 const down =
   "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?";
-const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+const python = Bun.which("python3");
 if (!python) throw new Error("the Docker probe fixtures require python3");
 const pythonDir = path.dirname(python);
 

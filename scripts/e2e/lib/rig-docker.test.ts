@@ -754,7 +754,7 @@ ln -sfnT "$target" "$3/result"`,
 ] as const) {
   test(`a ${damage} runner record cannot authorize use of output`, () => {
     const dir = scene("printf payload");
-    const python = process.env.LEGION_TEST_DOCKER_PYTHON ?? Bun.which("python3");
+    const python = Bun.which("python3");
     if (!python) throw new Error("Python is required for the runner fixture");
     writeFileSync(
       path.join(dir, "bin/python3"),

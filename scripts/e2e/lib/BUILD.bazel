@@ -310,7 +310,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tools = ["platform_python"],
 )
 
 bun_test(
@@ -328,7 +327,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tools = ["platform_python"],
 )
 
 bun_test(
@@ -347,7 +345,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tools = ["platform_python"],
 )
 
 bun_test(
@@ -365,7 +362,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tools = ["platform_python"],
 )
 
 bun_test(
@@ -485,7 +481,6 @@ bun_test(
     ],
     directory = "",
     script = None,
-    tools = ["platform_python"],
 )
 
 bun_test(
