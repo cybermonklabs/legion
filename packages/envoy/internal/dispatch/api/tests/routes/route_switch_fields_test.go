@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// clearedText tells a member that is null from one that is missing.
 type clearedText struct {
 	Text string
 	Null bool
@@ -92,7 +91,6 @@ type holderPost struct {
 	Colour *string     `json:"colour"`
 }
 
-// holdersRow takes its case from two fields, one of which asks for something when it is null.
 func holdersRow() core.RouteRowForTest {
 	held := faultEntry(http.MethodPost, "/issues/{key}/made-up-holders", holderPost{})
 	freed := faultEntry(http.MethodPost, "/issues/{key}/made-up-releases", struct{}{})
@@ -118,7 +116,6 @@ type noticeQuery struct {
 	Issue *string `query:"issue"`
 }
 
-// noticesRow takes its target from the query and the rest from the body.
 func noticesRow() core.RouteRowForTest {
 	entry := faultEntry(http.MethodPost, "/issues/{key}/made-up-notices", faultNote{})
 	entry.Handler = echoed

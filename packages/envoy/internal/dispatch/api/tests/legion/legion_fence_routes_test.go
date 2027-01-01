@@ -114,9 +114,6 @@ type fenceWrite struct {
 	body map[string]any
 }
 
-// fenceWritesOf is the walk's write to route, and for a route with cases one to each of its
-// entries, at the route's own address: an entry can have the name of a row that is served beside
-// it, whose fence says nothing of the chain that the route gives the entry.
 func fenceWritesOf(route core.ApiRouteForTest, fixture apitest.ProjectFixture) []fenceWrite {
 	path := fenceWalkPath(route, fixture)
 	if !route.HasCases() {

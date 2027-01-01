@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -120,6 +121,19 @@ func BesideRows(served *api.ServerForTest, old http.Handler, rows ...core.RouteR
 // WithParameters is the query of a row with more parameters, as a route states it that reads a
 // case's target beside the query of the case. Each of them holds one text.
 func WithParameters(query any, names ...string) any {
+	tags := make([]reflect.StructTag, len(names))
+	for index, name := range names {
+		tags[index] = reflect.StructTag(`query:"` + name + `"`)
+	}
+	return withFields(query, tags)
+}
+
+// WithKinds is query with the parameter kind beside its own, which takes one of kinds.
+func WithKinds(query any, kinds ...string) any {
+	return withFields(query, []reflect.StructTag{reflect.StructTag(`query:"kind" enum:"` + strings.Join(kinds, ",") + `"`)})
+}
+
+func withFields(query any, tags []reflect.StructTag) any {
 	var fields []reflect.StructField
 	if query != nil {
 		for _, field := range reflect.VisibleFields(reflect.TypeOf(query)) {
@@ -128,8 +142,8 @@ func WithParameters(query any, names ...string) any {
 			}
 		}
 	}
-	for _, name := range names {
-		fields = append(fields, reflect.StructField{Name: "Switched" + name, Type: reflect.TypeFor[*string](), Tag: reflect.StructTag(`query:"` + name + `"`)})
+	for index, tag := range tags {
+		fields = append(fields, reflect.StructField{Name: "Switched" + strconv.Itoa(index), Type: reflect.TypeFor[*string](), Tag: tag})
 	}
 	return reflect.New(reflect.StructOf(fields)).Elem().Interface()
 }

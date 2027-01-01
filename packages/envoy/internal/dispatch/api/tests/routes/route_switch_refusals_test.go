@@ -92,11 +92,14 @@ func TestARefusalOfASwitchReadsTheBodyAndNamesTheEndOfTheToken(t *testing.T) {
 func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 	t.Parallel()
 	rig := newSwitchRig(t)
-	row := faultList()
-	changeCase(&row, "all", func(held *core.Case) {
+	list, posts := faultList(), faultPosts()
+	for _, name := range []string{"all", "issue"} {
+		changeCase(&list, name, func(held *core.Case) { held.Entry.Read = core.ReadNoHistory })
+	}
+	changeCase(&posts, "vote", func(held *core.Case) {
 		held.Entry.Scope, held.Entry.ProjectOf = core.ScopeDeploymentForAPI, core.ProjectPathNone
 	})
-	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, row)
+	rig.Handler = testserver.BesideRows(rig.Served, rig.Handler, list, posts)
 	const called = "GET /api/v2/made-up-things"
 	cut := asof.CutAt(time.Now())
 	caller, past := testserver.NewBrokerCaller(t), "token-"+uuid.NewString()
@@ -110,8 +113,8 @@ func TestARefusalBehindASwitchNamesTheAddressThatWasCalled(t *testing.T) {
 	says, tied := apitest.PersonScopedTokenAnswer(caller.Jkt), "token-"+uuid.NewString()
 	says.Projects = []string{repeatsOpen}
 	rig.Broker.Says(tied, says)
-	requireRefused(t, "a token for one project at the case of the deployment", rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/made-up-things", tied, nil)),
-		http.StatusForbidden, "PROJECT_SCOPE_DEPLOYMENT", called+" belongs to the deployment")
+	requireRefused(t, "a token for one project at the case of the deployment", rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/made-up-posts", tied, map[string]any{"kind": "vote", "issue": rig.issue})),
+		http.StatusForbidden, "PROJECT_SCOPE_DEPLOYMENT", "POST /api/v2/made-up-posts belongs to the deployment")
 }
 
 // A route with cases answers under /api/internal too, alone there or beside its public address. A

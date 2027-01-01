@@ -157,7 +157,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		serving := handler
 		if route.Ref.Entry {
-			// An entry has no address of its own, so its chain is asked for itself.
 			alone := http.NewServeMux()
 			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
 			serving = alone
