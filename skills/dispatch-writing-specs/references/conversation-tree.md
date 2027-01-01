@@ -23,8 +23,9 @@ Write the spec as a conversation with the person in the issue's conversation tre
    Keep at most one of your requirements, new or changed, waiting under each answer or post: propose its next once the person accepts, edits or rejects that one.
    Write requirement and check text in `skill://asd-ste100`'s strict mode.
    A requirement is a sentence of the spec: it stands alone in the Spec view, with no word about questions, answers or this conversation, and no part still open.
-   When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and say in one line under it what the person will now see differently. Add that answer to the requirement's `--informed-by` list too, with each address it held before.
+   When a later answer makes an accepted requirement wrong or out of date, change its text and each of its checks that the change makes wrong, and say in one line under it what the person will now see differently. Add that answer to the requirement's `--informed-by` list too.
    When a later answer or post of the person's bears on a requirement it does not stand under, add it to that requirement's `--informed-by` list. This alone leaves an accepted requirement accepted.
+   An edit of that list replaces it whole. Read the conversation first: it prints the requirement's `informed by` addresses and its revision. Then give that `--revision`, and one `--informed-by` for each address to keep and for each new one.
 
 5. **Propose its first check in the same command.** Give what it shows, the command or the tests that run it (also tests not yet written), where it looks, and a fault that, traced through the check, makes it fail. Run it after the merge only when it cannot run before.
    When one pull-request CI job runs the check, name that job in place of a command, never `ci-ok`.
@@ -56,6 +57,6 @@ Write no `verification.md` and no `:::requirement` or `:::check` block: the view
 
 When the person asks to approve sooner, or says they are done, ask nothing more and change no accepted node. Propose together each requirement their words settled, without what an open question decides, and each check that an accepted requirement lacks. Then write the memo and request the approval at once, whatever still waits.
 
-In the plan, put in each task's `serves` the address of each requirement of the tree that the task covers, as the tree read prints it: `:::plan_task{#t1 serves="dispatch://requirement/<uuid>"}`, with the uuid in lower case and one space between two addresses. Dispatch takes a requirement of the plan's issue or of an issue above it that you can read, and refuses any other one, also one that is deleted or rejected.
+In the plan, put in each task's `serves` the address of each requirement of the tree that the task covers, as the tree read prints it: `:::plan_task{#t1 serves="dispatch://requirement/<uuid>"}`, with the uuid in lower case and one space between two addresses. When you add an address, Dispatch takes a requirement of the plan's issue or of an issue above it that you can read, and refuses any other one, also one that is deleted or rejected. A task keeps an address it already held when that requirement is deleted later: take it out yourself.
 
 Act on a node only once the person has accepted it and approved `spec.md`. A node they accept after the request, new or changed, needs no new request.
