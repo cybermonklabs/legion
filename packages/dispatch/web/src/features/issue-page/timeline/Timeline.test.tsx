@@ -11,7 +11,7 @@ import {
 import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { contrastRatio } from "@legion/design/checks/contrast";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, type RenderResult, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -2592,19 +2592,20 @@ test("a row's details open for a press of the main button that lifts where it we
   }
 });
 
-test("a press opens a row's details while words it did not select stay selected, and not when it ends a selection of its own", () => {
+test("a press opens a row's details while words it did not select stay selected, and not when it ends a selection of its own", async () => {
+  const user = userEvent.setup();
   const view = renderTimeline(timelineRead([timelineTask("a"), timelineTask("b")]));
   try {
     const track = rowOf(view, "a").querySelector<HTMLElement>("[data-timeline-track]");
     const words = rowOf(view, "b").querySelector<HTMLElement>("[data-node-words]");
     if (track === null || words === null) throw new Error("the rows draw no track or no words");
-    const at = { button: 0, clientX: 100, clientY: 100 };
-    fireEvent.pointerDown(track, at);
+    track.addEventListener("mousedown", (event) => event.preventDefault());
+    const press = { coords: { clientX: 100, clientY: 100 }, target: track };
+    await user.pointer({ ...press, keys: "[MouseLeft>]" });
     act(() => window.getSelection()?.selectAllChildren(words));
-    fireEvent.click(track, at);
+    await user.pointer({ ...press, keys: "[/MouseLeft]" });
     expect(shutOf(view, "a"), "a press that ends a selection opens the details").toBe(true);
-    fireEvent.pointerDown(track, at);
-    fireEvent.click(track, at);
+    await user.pointer({ ...press, keys: "[MouseLeft]" });
     expect(shutOf(view, "a"), "words selected before the press stop it opening the details").toBe(
       false
     );
