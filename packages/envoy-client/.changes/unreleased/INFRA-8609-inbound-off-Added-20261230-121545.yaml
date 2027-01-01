@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `ENVOY_INBOUND` and `envoy.inbound` take the value `off`: the session receives no messages, and its settings say that this is a choice.
+time: 2026-12-30T12:15:46Z
+custom:
+  Issue: INFRA-8609
