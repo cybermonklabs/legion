@@ -181,8 +181,8 @@ export class Machine {
     return (await this.texts()).filter((text) => text.startsWith(STOP_NOTE)).length
   }
 
-  #records() {
-    return createClaudeHostRecords({ binding: PEOPLE, configDir: this.configDir })
+  #records(binding = PEOPLE) {
+    return createClaudeHostRecords({ binding, configDir: this.configDir })
   }
 
   async outcome(attempt = 1): Promise<string | undefined> {
@@ -191,8 +191,9 @@ export class Machine {
       .at(-1)?.outcome.kind
   }
 
-  async #view() {
-    const read = await this.#records().read(PEOPLE)
+  async #view(session = SESSION) {
+    const binding = { sessionId: session, journalId: session }
+    const read = await this.#records(binding).read(binding)
     if (read.kind === "unavailable") throw new Error(read.reason)
     return read.kind === "found" ? read.value : undefined
   }
@@ -202,8 +203,8 @@ export class Machine {
     return Array.from(attributions, ({ queueOutcome }) => queueOutcome)
   }
 
-  async completions() {
-    return (await this.#view())?.completions ?? []
+  async completions(session = SESSION) {
+    return (await this.#view(session))?.completions ?? []
   }
 
   async owed() {
@@ -279,7 +280,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
     findNamedRow: unless(reads, records.findNamedRow),
-    isEmpty: unless(reads, records.isEmpty),
+    isFirstStart: unless(reads, records.isFirstStart),
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
@@ -316,6 +317,7 @@ interface Claude {
   readonly endTurn: (reason?: ModTurnReason) => Promise<void>
   readonly escapeAsAStepBegins?: () => Promise<void>
   readonly changeMod?: () => void
+  readonly endSession?: () => void
   readonly passModTime?: () => void
   readonly reachLimit?: () => void
   readonly reachOpenLimits?: () => void
@@ -823,6 +825,7 @@ function terminal(around: Around): Claude {
       writer = newWriter()
       seat.givesUp()
     },
+    endSession: () => writer.sessionEnded(),
     passModTime() {
       for (const wake of sleeping.splice(0)) wake()
     },
@@ -852,6 +855,7 @@ export async function claudeProcess(
     readonly command?: () => Promise<string>
     readonly claudeVersion?: string
     readonly lateRowMs?: number
+    readonly claudeStartedAt?: number
     readonly clockOffset?: () => number
     readonly keepsRecords?: boolean
     readonly plugin?: Claude["nextPlugin"]
@@ -973,6 +977,7 @@ export async function claudeProcess(
               const { configDir } = machine
               const records = createClaudeHostRecords({
                 binding,
+                claudeStartedAt: options.claudeStartedAt,
                 configDir,
                 steps: {
                   ...steps,
@@ -1016,6 +1021,7 @@ export async function claudeProcess(
     identity,
     async change(next: string, reason: "clear" | "resume"): Promise<void> {
       session.observe({ kind: "session-end", reason })
+      claude.endSession?.()
       await writeSessionHandoff(handoff, next)
       await until(`the session to be ${next}`, () => identity.id === next)
     },

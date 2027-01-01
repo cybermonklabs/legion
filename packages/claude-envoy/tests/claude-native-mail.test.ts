@@ -470,6 +470,26 @@ test("a session whose record file is gone hears that once, and what comes again 
   expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(1)
 })
 
+test.each([
+  { row: "a prompt typed as Claude Code started", isNew: true, wholeList: [] },
+  { row: "a line from before", writtenMs: -1, isNew: false, wholeList: "not-known" },
+  { row: "a line of its parent", forkedFrom: {}, isNew: false, wholeList: "not-known" },
+])(
+  "a conversation with no record and $row is a new session: $isNew",
+  async ({ writtenMs = 1, forkedFrom, isNew, wholeList }) => {
+    const machine = await new Machine().create()
+    const claudeStartedAt = Date.now()
+    const timestamp = new Date(claudeStartedAt + writtenMs).toISOString()
+    await appendRow(machine, { type: "user", uuid: "first", parentUuid: null, timestamp, forkedFrom })
+
+    const { envoy } = await startNative({ machine, claudeStartedAt })
+
+    const { host, start } = envoy.library.options
+    expect(start.isNew).toBe(isNew)
+    expect(await host.wholeList()).toEqual(wholeList)
+  },
+)
+
 test("a person's message that is given again on purpose shows again", async () => {
   const { envoy, machine } = await startNative()
   const raw = personMail()
@@ -1734,15 +1754,50 @@ test("a saved card that another session handled shows on the relay after a resta
   await killed.process.kill()
   expect(await machine.texts()).toEqual([])
 
-  const { envoy } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  const { envoy, process } = await startSession({ envoy: new StandInEnvoy("legacy"), machine })
+  const line = process.holdLine("quiet-")
   await relayOpens(envoy)
-  const completed = async () => (await machine.completions()).length
-  await until("the saved card's record", async () => (await completed()) === 1)
+  await line.reached
+  const copy = { subject: legacyAgentSubject(SESSION), seq: 1, raw: agentMail("quiet-4") }
+  envoy.relay.emitRelay(SESSION, { ...copy, reply: "_INBOX.copy" })
+  line.letIn()
+  expect(await envoy.relay.settled("_INBOX.copy")).toBe("done")
+  expect(await machine.completions()).toHaveLength(1)
   expect(await machine.owed()).toEqual([])
   const texts = await machine.texts()
   expect(texts).toEqual([expect.stringContaining("Another session has handled this message")])
   expect(texts[0]).toContain(wordsOf("quiet-4"))
 })
+
+test.each(["the native path", "the relay"])(
+  "a saved card that another session handled shows once in the session after a /clear, on %s",
+  async (path) => {
+    const { envoy, machine, process } = await startNative()
+    const old = envoy.library
+    const line = process.holdLine("quiet-")
+    const given = Array.from({ length: 5 }, (_, index) => `quiet-${index}`).map((name) =>
+      old.give(name, agentMail(name), { mail: { handled_elsewhere: "yes" } }),
+    )
+    expect(await given[4]).toBe("handled")
+    if (path === "the relay") {
+      await envoy.moveToRelay()
+      await relayOpens(envoy)
+    }
+    await process.change(ELSEWHERE, "clear")
+    line.letIn()
+
+    const saved = async (session: string): Promise<readonly string[]> =>
+      (await machine.texts(session)).filter((text) => text.includes(wordsOf("quiet-4")))
+    await until("the saved card's line", async () => (await saved(ELSEWHERE)).length > 0)
+    await until("the saved card's record", async () =>
+      (await machine.completions(ELSEWHERE)).some(({ identity }) => identity.eventId === "quiet-4"),
+    )
+    expect(await saved(ELSEWHERE)).toEqual([
+      expect.stringContaining("Another session has handled this message"),
+    ])
+    expect(await saved(SESSION)).toEqual([])
+  },
+)
 
 test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
   const machine = await new Machine().create()

@@ -1,7 +1,7 @@
 import { renderInbound } from "../delivery";
 import { messageFor } from "../errors";
 import type { NativeClock } from "../native/clock";
-import type { HandledIdentity } from "./identity";
+import { type HandledIdentity, isSameMessage } from "./identity";
 import { bound, createDeliveryCoordinator, type StoreHold } from "./record-delivery";
 import type { DurableEffect, RecordView } from "./records";
 import { inConversation, refusedFor, type SavedCard, savedCardOf } from "./saved-card";
@@ -24,7 +24,13 @@ export interface SavedCardsSetup {
   readonly log: (line: string) => void;
 }
 
-export function showSavedCards(setup: SavedCardsSetup): { close(): Promise<void> } {
+export interface SavedCards {
+  show(): void;
+  untilEnded(identity: HandledIdentity): Promise<void> | undefined;
+  close(): Promise<void>;
+}
+
+export function openSavedCards(setup: SavedCardsSetup): SavedCards {
   const { clock, harness, log } = setup;
   const now = (): number => Math.floor(clock.now());
   const closing = new AbortController();
@@ -73,27 +79,45 @@ export function showSavedCards(setup: SavedCardsSetup): { close(): Promise<void>
     });
     return { admitted: placed.admitted, effect: effect.finally(() => waiting.delete(placed)) };
   };
-  const showAll = async (): Promise<void> => {
+  const showCard = async (card: SavedCard): Promise<void> => {
+    if (setup.isWaiting(card.identity)) return;
     const { binding, hold, records } = await setup.mail();
-    const { owed } = await setup.view();
-    const coordinator = createDeliveryCoordinator({ records, now, hold });
-    for (const card of owed.flatMap((saved) => savedCardOf(saved) ?? [])) {
-      const { id: messageId, identity, storedAt: logStoredAt } = card;
-      if (setup.isWaiting(identity)) continue;
-      const show = () =>
-        coordinator.deliver({
-          binding,
-          identity,
-          signal,
-          effect: () => place(card, binding.sessionId),
-          facts: () => ({ messageId, logStoredAt }),
-        });
-      untilDone(() => bound(show().effect, signal)).catch(failed);
+    const { effect } = createDeliveryCoordinator({ records, now, hold }).deliver({
+      binding,
+      identity: card.identity,
+      signal,
+      effect: () => place(card, binding.sessionId),
+    });
+    await bound(effect, signal);
+  };
+  const mayShow = Promise.withResolvers<void>();
+  const ends = new Map<HandledIdentity, Promise<void>>();
+  const list = async (): Promise<void> => {
+    for (const saved of (await setup.view()).owed) {
+      const showSaved = async (): Promise<void> => {
+        const card = savedCardOf(saved);
+        if (card === undefined) return;
+        await bound(mayShow.promise, signal);
+        await untilDone(() => showCard(card));
+      };
+      const shown = showSaved()
+        .catch(failed)
+        .finally(() => ends.delete(saved.identity));
+      ends.set(saved.identity, shown);
     }
   };
-  untilDone(showAll).catch(failed);
+  let isListed = false;
+  const listed = untilDone(list)
+    .catch(failed)
+    .finally(() => {
+      isListed = true;
+    });
+  const endOf = (identity: HandledIdentity): Promise<void> | undefined =>
+    [...ends].find(([saved]) => isSameMessage(saved, identity))?.[1];
 
   return {
+    show: () => mayShow.resolve(),
+    untilEnded: (identity) => (isListed ? endOf(identity) : listed.then(() => endOf(identity))),
     async close() {
       closing.abort(new DOMException("the session left the relay", "AbortError"));
       await Promise.allSettled([...waiting].map((placed) => placed.takeBack()));
