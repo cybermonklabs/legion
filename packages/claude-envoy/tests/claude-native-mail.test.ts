@@ -348,9 +348,6 @@ async function followingOnNative(
   return run
 }
 
-const asksOf = ({ envoy }: NativeRun): readonly string[] =>
-  envoy.library.changes.map(({ kind, topic }) => `${kind} ${topic}`)
-
 const relayServes = (relay: FakeNatsServer): Promise<unknown> =>
   until("the relay to open on its own server", () =>
     relay.subscribed.includes(deliverSubject(SESSION)),
