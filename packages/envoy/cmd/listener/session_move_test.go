@@ -673,16 +673,18 @@ func (rig *sessionConsumerRig) requireSameConsumer(t *testing.T, sessionID strin
 
 func TestADeliveryGoesOnOverANewConnectionWhileTheSideIsNotKnown(t *testing.T) {
 	t.Parallel()
-	const session = "ses_connection_made_again"
+	const session, lostOnTheCutComesAgainAfter = "ses_connection_made_again", 5 * time.Second
 	whileTheSideIsNotKnown(t, func(t *testing.T, begin func(*moveRecords, string)) {
 		straight := testnats.URL(t)
 		calls := testnats.StartProxy(t, straight)
 		rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, straight), straight, calls.URL(), nil, nil), calls.URL(), relayPauseFirst, relayPauseMax, nil)
 		records := followMoves(t, rig.sessionConsumerRig)
+		rig.deps.consumers.consumers.SetAckWait(lostOnTheCutComesAgainAfter)
 		rig.relays.setOwned(endlessTerm())
 		standIn := startSessionStandIn(t, testnats.URL(t), session, answerDone)
 		rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-		rig.noneThroughMarker(t, standIn, session)
+		awaitAcked(t, rig.consumers, session, rig.noneThroughMarker(t, standIn, session).seq)
+		awaitPulled(t, rig.consumers, []string{session})
 		created := rig.created(t, session)
 
 		begin(records, session)
