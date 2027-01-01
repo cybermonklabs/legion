@@ -287,12 +287,7 @@ const outageRoom = "00000000-0000-0000-0000-000000000008"
 
 func (h *outageRelayHost) roomBusDown() bool { return !h.Connected() }
 
-func (h *outageRelayHost) roomNames() []string {
-	if h.readers.Load() {
-		return []string{outageRoom}
-	}
-	return nil
-}
+func (h *outageRelayHost) roomNames() []string { return []string{outageRoom} }
 
 func (h *outageRelayHost) tryLocalConnection(room string) (connected, free bool) {
 	return room == outageRoom && h.readers.Load(), true
