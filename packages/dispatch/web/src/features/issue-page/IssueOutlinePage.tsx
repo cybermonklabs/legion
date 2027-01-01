@@ -21,6 +21,7 @@ import { DetailsSlot } from "./slots/details";
 import { FootSlot } from "./slots/foot";
 import { HeaderSlot } from "./slots/header";
 import { ProvidersSlot } from "./slots/providers";
+import { ReferencesSlot } from "./slots/references";
 import { StageSlot } from "./slots/stage";
 import { ViewRowSlot } from "./slots/view-row";
 
@@ -111,13 +112,18 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       <ViewRowSlot {...props} contentsPaned={contentsWidth !== undefined} />
       <div className="flex min-w-0 items-start" ref={setBody}>
         <IssueContentsPane {...props} width={contentsWidth} />
-        <div
-          className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-3 ${PAGE_INSET}`}
-          data-testid="issue-column"
-          {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
-        >
-          <StageSlot {...props} />
-          <FootSlot {...props} />
+        <div className="min-w-0 flex-1">
+          <div
+            className={`flex min-h-dvh min-w-0 flex-col pt-3 ${PAGE_INSET}`}
+            data-testid="issue-column"
+            {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+          >
+            <StageSlot {...props} />
+            <FootSlot {...props} />
+          </div>
+          <div className={PAGE_INSET} {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}>
+            <ReferencesSlot {...props} />
+          </div>
         </div>
       </div>
       <DetailsSlot {...props} />
