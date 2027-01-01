@@ -530,7 +530,7 @@ func TestANoticeWhoseRoleIsNoRoleNameIsPassedOver(t *testing.T) {
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if _, err := rig.database.Pool.Exec(ctx, `
-		update events set published_destinations = array_append(published_destinations, $2) where id = $1
+		update event_delivery_state set published_destinations = array_append(published_destinations, $2) where id = $1
 	`, event.ID, contracts.RoleTopicPrefix+invalid); err != nil {
 		t.Fatalf("name the invalid role's topic among event %d's destinations: %v", event.ID, err)
 	}
