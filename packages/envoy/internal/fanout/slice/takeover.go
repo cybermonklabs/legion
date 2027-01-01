@@ -33,6 +33,7 @@ type Kept interface {
 	WriteLoss(ctx context.Context, store string, loss native.FanoutLoss, revision uint64) (state.Answer, error)
 	WritePlace(ctx context.Context, slice int, place native.FanoutPlace, owner state.Owner) (state.Answer, error)
 	ReadPlace(ctx context.Context, slice int) (native.FanoutPlace, uint64, error)
+	WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner state.Owner) (state.Answer, error)
 	Rows(ctx context.Context, slice int) iter.Seq2[state.Entry, error]
 }
 

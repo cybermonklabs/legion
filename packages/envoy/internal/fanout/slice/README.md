@@ -338,9 +338,13 @@ A hole of the log is judged by the same look: mail that ended by its age gives `
 
 ## A recovery
 
-After a recovery both loss values are drawn, each with the last number that is proven under the value before.
+After a recovery the loss value of each store with a new identity is drawn, with the last number that is proven under the value before.
+A recovery of the log gives both stores a new identity, and one of the mailboxes alone leaves the log's as it is.
 The slice goes on from the lowest of its own place, the log's proven number and the last message before the mailboxes' proven time.
+Where the mailboxes alone are new, the log's proven number does not count, since it can be from a recovery long ago.
+A place that names mailboxes from before the last recovery starts again at the log's first message.
 One place write stores that point under the new identities, before any copy.
+Each mark above it is lowered to it before that write, since a mark does not name the mailboxes.
 A row's copy numbers are read anew from the mailbox, and a mark's position goes through `look.Ancestry.Owed`.
 `History` gives the list of a session whose row names only lists above that point.
 Where `Entries` lacks the list entry that a row names under the present log, `Take` reads it from the log.

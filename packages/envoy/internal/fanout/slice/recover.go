@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -36,6 +37,14 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	}
 	mailbox, _ := look.ParseIdentity(s.Place.MailboxID)
 	right, _ := s.Stores.Mailboxes.Bound(mailbox)
+	whole, err := s.copiedThrough(ctx, leader, mailbox)
+	if err != nil {
+		return err
+	}
+	if err := s.lowerMarks(ctx, cfg, d, max(whole, 1)); err != nil {
+		return err
+	}
+	seq = min(seq, whole)
 	place := native.FanoutPlace{
 		LogID: s.Stores.Log.ID(), LogSeq: seq, Began: s.Place.Began,
 		MailboxID: s.Stores.Mailboxes.ID(), MailboxSeq: min(s.Place.MailboxSeq, right),
@@ -75,6 +84,44 @@ func (s *Start) resumePlace(ctx context.Context, cfg Config, d Takeover) error {
 	slog.WarnContext(ctx, "fanout: the stores were recovered, so the slice goes on from an earlier place", "slice", cfg.Slice,
 		"from_log_id", s.Place.LogID, "from", s.Place.LogSeq, "log_id", place.LogID, "to", seq, "mailbox_seq", place.MailboxSeq)
 	return s.writeAtOnce(ctx, cfg, d, place)
+}
+
+// copiedThrough is the log number up to which the mailboxes still hold each copy that was made in time, for a place
+// that names them by of. What they lost is made again from there, also where the log itself lost nothing. An identity
+// from before the last one says nothing of what was lost since.
+func (s *Start) copiedThrough(ctx context.Context, log *look.StreamLeader, of look.Identity) (uint64, error) {
+	if of == s.Stores.Mailboxes.Now {
+		return math.MaxUint64, nil
+	}
+	if _, known := s.Stores.Mailboxes.Bound(of); !known {
+		return 0, nil
+	}
+	first, err := log.Since(ctx, s.Stores.Mailboxes.At)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return math.MaxUint64, nil
+	}
+	return first.Seq - 1, err
+}
+
+// lowerMarks has no session that is behind start above from. A mark does not name the mailboxes, so this comes before
+// the place names the present ones: where a process ends in between, the next one still finds the earlier place.
+func (s *Start) lowerMarks(ctx context.Context, cfg Config, d Takeover, from uint64) error {
+	for session, mark := range s.Behind {
+		mark = s.Stores.markUnderPresent(mark)
+		if mark.LogSeq <= from {
+			continue
+		}
+		mark.LogSeq, mark.LogAt = from, 0
+		answer, err := d.Kept.WriteBehind(ctx, cfg.Slice, session, mark, s.Owner)
+		switch {
+		case err != nil:
+			return fmt.Errorf("slice: the mark of %s: %w", session, err)
+		case answer.Outcome == state.Refused:
+			return ErrClaimLost
+		}
+		s.Behind[session], s.markWritten[session] = mark, time.Now()
+	}
+	return nil
 }
 
 func messageAt(ctx context.Context, d Takeover, seq uint64) (route.Message, error) {
@@ -176,13 +223,13 @@ func (c *core) sourceUnderPresent(r copywrite.Result) copywrite.Result {
 	return r
 }
 
-func (c *core) markUnderPresent(mark native.FanoutBehind) native.FanoutBehind {
-	if mark.LogID != c.logID {
-		owed := c.stores.Log.Owed(mark.LogID, mark.LogSeq, max(c.stores.Resume, 1))
+func (s Stores) markUnderPresent(mark native.FanoutBehind) native.FanoutBehind {
+	if now := s.Log.ID(); mark.LogID != now {
+		owed := s.Log.Owed(mark.LogID, mark.LogSeq, max(s.Resume, 1))
 		if owed != mark.LogSeq {
 			mark.LogAt = 0
 		}
-		mark.LogID, mark.LogSeq = c.logID, owed
+		mark.LogID, mark.LogSeq = now, owed
 	}
 	return mark
 }

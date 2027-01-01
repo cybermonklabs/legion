@@ -234,7 +234,7 @@ func (c *core) load(start Start) {
 	lowered := c.front.add(from.Seq, from.StoredAt, 1)
 	for name, mark := range start.Behind {
 		s := c.session(name)
-		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true, written: start.markWritten[name]}
+		s.behind = &behind{mark: c.stores.markUnderPresent(mark), stored: true, written: start.markWritten[name]}
 		if s.behind.written.IsZero() {
 			s.behind.written = time.Now()
 		}

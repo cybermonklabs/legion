@@ -271,3 +271,58 @@ func TestALostRowIsToldWhereTheMailboxRefusesItsGapFirst(t *testing.T) {
 		})
 	}
 }
+
+// The log had a recovery of its own long before. Now the mailboxes alone lose what they stored last, and the log keeps
+// its identity.
+func TestALossOfTheMailboxesAloneMakesTheLostCopiesAgain(t *testing.T) {
+	rig := newRig(t)
+	session, waits := rig.name(0), rig.name(1)
+	rig.list(session)
+	rig.recovered(bus.Stream, rig.list(waits))
+	first := rig.served(rig.taken("first"), nil)
+	first.begin()
+	mails := map[string][]uint64{}
+	for _, text := range []string{"one", "two", "three", "four"} {
+		for _, to := range []string{session, waits} {
+			mails[to] = append(mails[to], rig.mail(to, text))
+			rig.passed(mails[to][len(mails[to])-1])
+		}
+	}
+	first.stop()
+	logID, last := rig.logID, mails[waits][3]
+	rig.standsBehind(waits, rig.owedMark(waits, last))
+	stands := rig.copies(waits)[0].seq
+	for _, of := range []string{session, waits} {
+		for _, c := range rig.copies(of) {
+			if c.seq > stands {
+				rig.drop(native.MailboxStream, c.seq)
+			}
+		}
+	}
+	goesOn := func(process string) Start {
+		t.Helper()
+		start := rig.taken(process)
+		next := rig.served(start, nil)
+		next.begin()
+		rig.untilUnmarked(waits)
+		rig.passed(last)
+		for of, want := range mails {
+			if got := sourcesOf(rig.copies(of)); !slices.Equal(got, want) {
+				t.Errorf("%s: %s has copies of %v, want each of %v once", process, of, got, want)
+			}
+		}
+		next.stop()
+		return start
+	}
+	rig.recovered(native.MailboxStream, stands)
+	if start := goesOn("after one recovery"); start.Place.LogID != logID || start.Place.LogSeq < mails[session][0] || start.Place.LogSeq >= mails[session][1] {
+		t.Errorf("the slice goes on from %+v, want the last message before the mailboxes' loss, %d, and the same log", start.Place, mails[waits][0])
+	}
+
+	rig.standsBehind(waits, rig.owedMark(waits, last))
+	rig.recovered(native.MailboxStream, stands)
+	rig.recovered(native.MailboxStream, stands)
+	if start := goesOn("after two more while it stood"); start.Place.LogSeq != 0 || start.Behind[waits].LogSeq != 1 {
+		t.Errorf("the slice goes on from message %d and its session that is behind from %d, want the start of the log", start.Place.LogSeq, start.Behind[waits].LogSeq)
+	}
+}
