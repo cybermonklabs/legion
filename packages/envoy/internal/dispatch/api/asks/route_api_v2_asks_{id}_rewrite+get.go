@@ -40,8 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		IDs: v2AskIDs(),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.AskMissingRefusal,
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
+			core.UndeclaredKeyRefusal, core.AskMissingRefusal, core.ValueInvalidRefusal,
 		},
 	}
 })
