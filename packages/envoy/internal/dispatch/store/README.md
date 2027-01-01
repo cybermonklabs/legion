@@ -756,6 +756,9 @@ A step that gives up on a lock before it joins anything logs an INFO line, and a
 Where an index's segments cannot be counted, or its question or its step fails otherwise, an ERROR line names the index, and the process goes on with the other indexes.
 It leaves the failed index alone for a minute and takes it up again at its next read of the counts, also while other indexes still have segments to join.
 
+`search_items` has an autovacuum setting of its own, `autovacuum_vacuum_scale_factor = 0.02`, so that PostgreSQL vacuums it about once a day and not about every nine days, at the 1.43 million rows and the 30,700 dead rows a day of December 2026.
+A join drops the text of a dead row only once a `VACUUM` has marked the row, and until then the index counts that text in the number of texts and in the mean length by which it ranks.
+
 PostgreSQL ends an automatic `VACUUM` or `ANALYZE` that blocks another session for longer than `deadlock_timeout` (1 second by default), unless it prevents a transaction ID wraparound, and the next one starts from the beginning.
 A `VACUUM` of `search_items` takes a bm25 index's lock for each round of dead rows and in the clean-up of the index, and an `ANALYZE` takes it in the same clean-up.
 It does not have the lock for the whole clean-up: it writes the index's memory out before it takes the lock, and frees old pages after it has given the lock back.
