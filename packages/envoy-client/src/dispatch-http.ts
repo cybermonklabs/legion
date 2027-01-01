@@ -135,6 +135,7 @@ import {
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
+  type AgentStatePage,
   type AgentStateRow,
   type AnswerAskStateInput,
   type ArchitectureSource,
@@ -154,7 +155,6 @@ import {
   type MergeBotStagingsV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
-  type PageOfAgentStateRow,
   type PageOfArchitectureSource,
   type PageOfArtifactReviewRead,
   type PageOfArtifactV2,
@@ -2264,7 +2264,7 @@ export class DispatchClient {
     const named = [...new Set(sessions)].filter(referenceTargetFits);
     const pages = await Promise.all(
       Array.from({ length: Math.ceil(named.length / KNOWN_SESSIONS_MAX) }, (_, page) =>
-        this.#json<PageOfAgentStateRow>("GET", ["api", "v2", "agents", "states"], undefined, {
+        this.#json<AgentStatePage>("GET", ["api", "v2", "agents", "states"], undefined, {
           id: named.slice(page * KNOWN_SESSIONS_MAX, (page + 1) * KNOWN_SESSIONS_MAX),
         })
       )
