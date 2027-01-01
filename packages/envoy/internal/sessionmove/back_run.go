@@ -36,7 +36,6 @@ type back struct {
 	waiting   time.Time
 	counting  time.Time
 	rereading time.Time
-	ended     *MoveEndResult
 	refusedIt bool
 }
 
@@ -75,7 +74,7 @@ func (b *back) begin(ctx context.Context, path Path, entry Entry) Result {
 		return b.refuse(ctx, Reason{"no_recorded_move", fmt.Sprintf("it is on %s, and no recorded move brought it there", path.Path)})
 	}
 	var against []Reason
-	if !native.ValidLegacySessionID(b.Session) {
+	if len(b.Session) > native.LegacySessionIDMaxBytes {
 		against = append(against, Reason{"id_too_long", fmt.Sprintf("its id has %d bytes, and the old path carries at most %d", len(b.Session), native.LegacySessionIDMaxBytes)})
 	}
 	if path.Path == PathNone {
@@ -395,8 +394,12 @@ func (b *back) endList(ctx context.Context) *Result {
 	}
 	source := b.record.Change.Start.Source
 	result, log, err := b.askEnd(ctx)
-	if err != nil && b.endStands(ctx) {
-		result, err = *b.ended, nil
+	if err != nil && source == native.StartSourceEnd && log.ID != "" {
+		if end := b.standingEnd(ctx); end != nil {
+			return b.write(ctx, withStart(b.record, func(start *native.TransferStart, _ *native.TransferBack) {
+				start.Source, start.Seq, start.Log = native.StartSourceNewSide, end.Seq, log.stream()
+			}))
+		}
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -420,15 +423,12 @@ func (b *back) endList(ctx context.Context) *Result {
 		}
 		return b.closeOwing(ctx, log, err)
 	case result.Status == MoveEndLaterStay:
-		return b.close(ctx, answered(b.record, result, nil, log.beforeOldest()))
+		return b.close(ctx, answered(b.record, result, nil, log))
 	}
 	b.waiting = time.Time{}
-	record := answered(b.record, result, nil, log.beforeOldest())
+	record := answered(b.record, result, nil, log)
 	names, err := b.NewSide.Subagents(ctx, b.Session, record.Change.Start.Seq)
 	if (err != nil || result.Left == nil || !result.Left.Known) && !b.passed(&b.counting) {
-		if source == native.StartSourceEnd {
-			b.ended = &result
-		}
 		b.pause(ctx, retry)
 		return nil
 	}
@@ -436,25 +436,31 @@ func (b *back) endList(ctx context.Context) *Result {
 		result.Left = nil
 	}
 	subagents, more := named(names)
-	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log.beforeOldest()))
+	return b.close(ctx, answered(b.record, result, leftOf(result.Left, subagents, more), log))
 }
 
-func (b *back) endStands(ctx context.Context) bool {
-	if b.ended == nil || b.ended.End == nil {
-		return false
-	}
+func (b *back) standingEnd(ctx context.Context) *ListEntry {
 	entries, err := b.NewSide.Entries(ctx, b.Session)
-	last := entries.last()
-	return err == nil && last != nil && last.Seq == b.ended.End.LogSeq && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place
+	if last := entries.last(); err == nil && last != nil && last.Kind() == listentry.MoveEnd && *last.List.LeftBy == b.record.Change.Place {
+		return last
+	}
+	return nil
 }
 
 func (b *back) closeOwing(ctx context.Context, log LogState, err error) *Result {
+	if entries, unread := b.NewSide.Entries(ctx, b.Session); unread != nil || entries.handover() != nil {
+		whom, end, err := b.correct(ctx)
+		if err != nil {
+			b.waits(ctx, whom, err, retry)
+		}
+		return end
+	}
 	b.refusedIt = isForGood(err)
 	b.say("owed", fmt.Sprintf("the end of its list on native: %v", err))
 	names, unread := b.NewSide.Subagents(ctx, b.Session, b.record.Change.Start.Seq)
 	subagents, more := named(names)
 	session, err := b.NewSide.Session(ctx, b.Session)
-	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone}
+	counted := &MoveEndLeft{Known: unread == nil && err == nil && session != nil && session.Alone && b.record.Change.Start.Back.EndOwed.Stay > 0}
 	return b.close(ctx, withStart(b.record, func(start *native.TransferStart, back *native.TransferBack) {
 		start.Seq, back.Left = presentStart(b.record, log), leftOf(counted, subagents, more)
 	}))
@@ -581,7 +587,7 @@ func (b *back) settleEnd(ctx context.Context) *Result {
 		left = leftOf(result.Left, subagents.Subagents, subagents.MoreSubagents)
 	}
 	b.say("end", "its list on native has ended")
-	return b.write(ctx, answered(b.record, result, left, log.beforeOldest()))
+	return b.write(ctx, answered(b.record, result, left, log))
 }
 
 func (b *back) settlePlaces(ctx context.Context, since time.Time) *Result {

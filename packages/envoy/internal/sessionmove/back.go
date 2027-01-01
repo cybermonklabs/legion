@@ -296,8 +296,11 @@ func corrected(record native.Transfer, found reading, lostSince, unreadSince tim
 	})
 }
 
-func answered(record native.Transfer, result MoveEndResult, left *native.TransferLeft, oldest uint64) native.Transfer {
+func answered(record native.Transfer, result MoveEndResult, left *native.TransferLeft, log LogState) native.Transfer {
 	return withStart(record, func(start *native.TransferStart, back *native.TransferBack) {
+		if record.State == native.TransferOpen {
+			start.Seq = presentStart(record, log)
+		}
 		back.EndOwed, back.Left = nil, left
 		if result.WentTo != nil {
 			back.WentTo = &native.TransferWentTo{SessionID: result.WentTo.Session, Since: milliseconds(result.WentTo.Since)}
@@ -309,7 +312,7 @@ func answered(record native.Transfer, result MoveEndResult, left *native.Transfe
 			return
 		}
 		if result.End == nil {
-			start.Source, start.Reason, start.Seq = native.StartSourceNone, native.FloorUnknownNoList, oldest
+			start.Source, start.Reason, start.Seq = native.StartSourceNone, native.FloorUnknownNoList, log.beforeOldest()
 			return
 		}
 		start.Seq, start.Log = result.End.LogSeq, streamOf(result.End.LogID)

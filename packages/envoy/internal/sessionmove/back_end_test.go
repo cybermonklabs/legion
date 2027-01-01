@@ -110,10 +110,14 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 		{"after the stores were down for 20 minutes", func(n *nativeSide) {
 			n.during(native.TransferStepRead, 20*time.Minute, func() { n.storesErr = errStores }, func() { n.storesErr = nil })
 		}, begins{seq: 901, source: native.StartSourceEnd}, "10:34:11"},
-		{"while nobody can count after the end", func(n *nativeSide) {
-			n.countsAfter = time.Hour
-			n.on(n.ended, n.countIsDown)
-		}, begins{seq: 901, source: native.StartSourceEnd}, "10:15:11"},
+		{"where the end stands, while the read service tells nothing of it", func(n *nativeSide) {
+			n.on(n.ended, func() {
+				n.countIsDown()
+				until := n.clock.Now().Add(10 * time.Minute)
+				n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.answers = nil })
+				panic(died{})
+			})
+		}, begins{seq: 901}, "10:15:11"},
 		{"but the log has lost that end while nobody could count", func(n *nativeSide) {
 			n.countsAfter = time.Hour
 			n.on(n.ended, func() {
@@ -141,6 +145,9 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 			}
 		})
 		out := n.goBack()
+		if out.died {
+			out = n.goBack()
+		}
 		n.requireClosed(t, out, sessionmove.ExitDone, tc.at)
 		n.requireStart(t, tc.want)
 		n.requireNoMailLost()
@@ -151,8 +158,8 @@ func TestAfterAHandoverTheOldSideBeginsAtTheEnd(t *testing.T) {
 			t.Errorf("%s: the output lacks %q:\n%s", tc.name, says, out.Text)
 		}
 		for _, request := range n.asked {
-			if request.OldSideFrom != nil && len(n.entries) > 0 {
-				t.Errorf("%s: the request %+v names a start of the old side", tc.name, request)
+			if from := request.OldSideFrom; from != nil && from.LogSeq < 901 && len(n.entries) > 0 {
+				t.Errorf("%s: a request names the start %+v of the old side, before the end", tc.name, *from)
 			}
 		}
 	}
@@ -174,6 +181,12 @@ func TestALastEntryThatChangesIsReadAgain(t *testing.T) {
 		ends    int
 	}{
 		{name: "a new list", changes: func(n *nativeSide) { n.states(n.append(), 1, taken) }, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}}, ends: 1},
+		{name: "a handover, while the read service is down for ten minutes", changes: func(n *nativeSide) {
+			n.handsOver(n.append())
+			n.countIsDown()
+			until := n.clock.Now().Add(10 * time.Minute)
+			n.on(func() bool { return !n.clock.Now().Before(until) }, func() { n.answers = nil })
+		}, at: "10:24:11", want: begins{seq: 902, source: native.StartSourceEnd}, ends: 1},
 		{name: "a handover", changes: func(n *nativeSide) { n.handsOver(n.append()) }, want: begins{seq: 902, source: native.StartSourceEnd}, ends: 1},
 		{name: "the log loses the newest list", set: renewed, changes: loses, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}, lost: "02 09:14:41"}, ends: 1},
 		{name: "the log loses the newest list, and the run is another one", set: renewed, changes: loses, dies: true, want: begins{seq: 610, unread: "02 09:12:22", topics: []string{taken}, lost: "02 09:10:31"}, ends: 1},
@@ -230,6 +243,7 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 		name     string
 		long     time.Duration
 		another  bool
+		begun    bool
 		replacer bool
 		left     *native.TransferLeft
 		code     int
@@ -238,9 +252,13 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 		{name: "for five minutes", long: 5 * time.Minute, replacer: true, left: &native.TransferLeft{}},
 		{name: "for five minutes, of a session that never replaced one", long: 5 * time.Minute},
 		{name: "for five minutes, since it names another last entry", long: 5 * time.Minute, another: true},
+		{name: "for five minutes, of a session that began on native", long: 5 * time.Minute, begun: true, left: &native.TransferLeft{}},
 		{name: "for two hours", long: 2 * time.Hour, replacer: true, left: &native.TransferLeft{}, code: sessionmove.ExitOpen},
 	} {
-		n := onNative(t)
+		n, stay := onNative(t), uint64(1)
+		if tc.begun {
+			n, stay = begunOnNative(t), 0
+		}
 		n.replacer, n.finished = tc.replacer, 4
 		begin := n.countIsDown
 		if tc.another {
@@ -252,7 +270,7 @@ func TestAReadServiceThatDoesNotAnswerHoldsTheSessionForAMinute(t *testing.T) {
 			if owed := back.EndOwed != nil; owed != (tc.long > time.Minute) || !reflect.DeepEqual(back.Left, tc.left) {
 				t.Errorf("%s: the closed record is\n%s", tc.name, n.raw)
 			}
-			if owed := back.EndOwed; owed != nil && (*owed != native.TransferEndOwed{Stay: 1, LogID: logID, LogSeq: 500}) {
+			if owed := back.EndOwed; owed != nil && (*owed != native.TransferEndOwed{Stay: stay, LogID: logID, LogSeq: 500}) {
 				t.Errorf("%s: the closed record owes the end %+v", tc.name, owed)
 			}
 		})
@@ -291,6 +309,13 @@ func TestAPlaceCountsInTheLogThatStandsAtTheClose(t *testing.T) {
 	out := n.goBack()
 	n.requireClosed(t, out, sessionmove.ExitDone, "10:15:11")
 	n.requireStart(t, begins{seq: 600, unread: "02 09:12:22"})
+
+	n = onNative(t)
+	n.entries, n.copies, n.finished = nil, nil, 0
+	n.on(n.step(native.TransferStepEnd), func() { n.before, n.through, n.id, n.renamed = n.id, 470, "log-one.b2", n.clock.Now() })
+	out = n.goBack()
+	n.requireClosed(t, out, sessionmove.ExitDone, "10:14:11")
+	n.requireStart(t, begins{seq: 470, source: native.StartSourceServer, topics: []string{taken}, at: "01 09:02:11"})
 }
 
 // TestASignInServiceThatForgetsTheSessionEndsNoLoginEarly takes the path and the changes away right after the change.
