@@ -22,9 +22,13 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 A gate run compares a change with today's search on the recorded searches before people get the change: by a request header in production, or by two Dispatch servers over one copy of production's database.
 `run --commit` takes the commit that the server's `/healthz` names.
 It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
+Before that first `/healthz` read it reads the search coverage, which Dispatch answers only to a credential that sees every project, and it refuses the run if Dispatch refuses that read.
+Once any project is private, Dispatch lists the record of a search that names no project only to such a credential or to the session that made the search, so with another credential the run would be refused only after its last search.
+A restricted member's credential can read the coverage, but Dispatch lists that member no record of a search that names no project, so such a run is refused after its last search because an answered search has no search record.
 Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
-Then it reads the search coverage, and saves those reads with each answer's `search_id`.
-It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item has lacked a current vector since before its first search.
+Then it reads the search coverage again, and saves the two `/healthz` reads and this last coverage read with each answer's `search_id`.
+It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item may have lacked a current vector since before its first search.
+Dispatch gives that age in whole seconds rounded down, so the run counts it from the moment it asked for the coverage, one second longer.
 
 `--mark MODE:KIND=VALUE` names what a search record of one mode shows when the change is at work: a shape that ends in a value (`full:shape-ends=+vectors`) or a step of that name (`full:step=rerank`).
 `--mark` is repeatable.
@@ -33,18 +37,19 @@ A mode without a mark needs `--no-mark REASON`, which the gate prints and its re
 Where no header turns the change on, build two servers, one without and one with the change, each stamped with its own commit (`-ldflags "-X main.buildCommit=<commit>"`; without it `/healthz` names no commit).
 Run them one at a time over one fresh copy of production's database, the one without the change first: a server migrates the database when it starts, and the change may hold a migration that the other side must not read.
 Start each with production's embedder settings, with `DISPATCH_NATS_DISABLED=1`, and without production's GitHub App key (`DISPATCH_APP_PEM_B64`) and push key (`DISPATCH_PUSH_VAPID_KEY`), so that it writes nothing to GitHub and pushes nothing to people's devices.
-Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy; without it the searches go through `dispatch proxy` to `DISPATCH_URL`.
+Make one run of each mode on each server with `--commit` and a `--bearer-file` that holds a token of the copy that sees every project; without it the searches go through `dispatch proxy` to `DISPATCH_URL`, and the session's credential must see every project and must not be a restricted member's.
 `DISPATCH_URL` stays production, because the gate reads the set, the grades and the item texts there, so the copy keeps production's item ids.
 Give the gate `--commit` with the commit of the change's build, and a `--mark` for what the change shows in the records, or `--no-mark`; a mode without a mark needs two sides with different `pipeline_version` values, which builds of different commits give.
 
 The gate prints the records found on each side in each mode, and the time between the runs.
-The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410).
+The gate removes from both sides each item created after the first run began and each deleted item (`deleted_at`, or a read that answers 410 `ARTIFACT_DELETED`); a read that answers 410 with any other code stops the gate.
 A dry run prints each finding and is not refused for them.
 
 ### Run sheet for a gate run
 
 Run each step from the checkout root in one shell of an agent session.
-Each command that reads Dispatch runs under `dispatch proxy`, which uses the session's broker token, so set `DISPATCH_TOKEN_BROKER=1` and define:
+Each command that reads Dispatch runs under `dispatch proxy`, which uses the session's broker token, so set `DISPATCH_TOKEN_BROKER=1` and define the function below.
+The broker token must see every project and must not be a restricted member's; otherwise step 4 refuses each mode.
 
 ```bash
 export DISPATCH_TOKEN_BROKER=1
@@ -133,12 +138,17 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    The mark lines name `$MARK`, and the keyword-only mode prints none.
    A search that answered 5xx and was asked again has no search record, so `472 of 473` is also well.
    On the change's side the mark must work in most full searches; if it works in none, production ignores the header and the gate will refuse the runs.
-   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if `/healthz` names another commit than step 2, start again at step 2.
+   If a mode is refused because a record is missing, or because a read of the records or of the coverage failed, run that mode again; if it is refused because the credential does not see every project, run it again with one that does; if `/healthz` names another commit than step 2, start again at step 2.
 
 5. Dry-run the gate, then run it.
    The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
    `ANTHROPIC_BASE_URL` is not set in agent pods, so name the gateway.
    The dry run and the gate each write to Dispatch with `dispatch artifact`: the new grades and the four runs go to the set's issue, INFRA-4896, and the record goes to `$RECORD_ISSUE` for the dry run and to `$CHANGE_ISSUE` for the gate.
+   To keep the reads of production low, give the gate and `outcome` `--read-pace SECONDS`: they then read Dispatch one request at a time, and start each request (and each try again after a 5xx, or after an error answer whose body was cut short) at least SECONDS after they started the one before, the reads of the items the judge grades included.
+   In one gate or `outcome` process, each item path is read once for both sides and both modes, also when Dispatch answers it with 403, 404 or 410 `ARTIFACT_DELETED`: the item's record, the issue or document it belongs to, and the text of a document or of an issue's primary document, with `include=text`, or `include=text,blocks` for a hit that names a block.
+   After any other failure nothing is kept, so a later step that needs the item reads it again.
+   The gate also reads the change issue and the record issue to check that they exist, so one that is also read as an item, or as the issue an item belongs to, is read once more.
+   Each new gate process reads the items' records again to see whether an item is gone; `outcome` takes the metadata from `--cache` where an earlier process left it, and `--cache` also keeps the judge text.
 
    ```bash
    GATE=(--commit "$PRODUCTION_COMMIT" "${AIMS[@]}" --main-full main-full.jsonl.gz --main-keywords main-keywords_only.jsonl.gz

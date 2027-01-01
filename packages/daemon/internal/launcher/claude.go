@@ -239,7 +239,7 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	}
 	k, err := newClaudeKeeper(mergeEnv(env, []string{
 		claudelaunch.SessionVariable + "=" + cmp.Or(session, claudelaunch.NewSessionID()),
-		"CLAUDE_CONFIG_DIR=" + filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir),
+		"CLAUDE_CONFIG_DIR=" + agentConfig(command, env),
 	}), "", clientURL, log)
 	if k == nil {
 		return k, err

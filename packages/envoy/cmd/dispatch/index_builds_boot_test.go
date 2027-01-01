@@ -155,7 +155,7 @@ func TestABootStartsTheOwedIndexBuildAndTheOverdueCheck(t *testing.T) {
 	})
 }
 
-// c-index-declarations part (4): on a database migrated from empty by an open without the index
+// On a database migrated from empty by an open without the index
 // build budget and with the size bound at its default, with no transaction held open,
 // index_build_declarations holds, right after that migration and before any process runs on the
 // database, no row for issues_in_flight, which a later migration drops and store.RetiredIndexes
@@ -208,7 +208,7 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 						files = append(files, migration.Version)
 					}
 				}
-				if _, err := database.MigrateVersions(ctx, nil, files); err != nil {
+				if _, err := storetest.MigrateVersions(ctx, database, files); err != nil {
 					t.Fatalf("migrate the empty database through the embedded set's files without the budget: %v", err)
 				}
 			}
@@ -227,6 +227,19 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 			}
 			if !slices.Equal(declared, want) {
 				t.Errorf("right after the migration from empty, index_build_declarations holds %q of graph_tuples_current_in and the indexes store.RetiredIndexes retires; want %q", declared, want)
+			}
+			if !row.baselines {
+				var version int64
+				var schema, table string
+				var owedSinceApplied bool
+				if err := database.Pool.QueryRow(ctx, `select d.version, d.schema, d.table_name,
+						coalesce(d.owed_since = (select m.applied_at from schema_migrations m where m.version = d.version), false)
+					from index_build_declarations d where d.index_name = 'graph_tuples_current_in'`).Scan(&version, &schema, &table, &owedSinceApplied); err != nil {
+					t.Fatalf("read graph_tuples_current_in's declaration: %v", err)
+				}
+				if version != 20261220000107 || schema != "public" || table != "graph_tuples" || !owedSinceApplied {
+					t.Errorf("after every file graph_tuples_current_in is declared by version %d on %s.%s, owed since that version's applied_at = %t; want 20261220000107 on public.graph_tuples, true", version, schema, table, owedSinceApplied)
+				}
 			}
 			tableWithRows(t, database, "ib_empty_t")
 			process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{

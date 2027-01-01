@@ -68,7 +68,7 @@ func TestDispatchReadsTheControlStoreAtItsLeaderAlone(t *testing.T) {
 	}
 }
 
-// The records of moves are read at their stream's leader by the five listener sets, Dispatch's
+// The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
 // tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
 // them, although it is built on the grant the listeners' sets are built on. No entry of any set's
@@ -89,6 +89,7 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 		"WebhookListenerHost(m)": reads,
 		"Edge(m, PRIV)":          reads,
 		"Dispatch(m)":            reads,
+		"DispatchListener(m)":    reads,
 		"CatchupStore()":         reads,
 		"SessionMove()":          append([]string{records}, reads...),
 	}
@@ -669,6 +670,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"audit-drill", natsgrant.AuditDrill(), natsgrant.AuditDrillInbox, nil},
 		{"audit-drill-control", natsgrant.AuditDrillControl(), natsgrant.AuditDrillControlInbox, nil},
 		{"catchup-store", natsgrant.CatchupStore(), natsgrant.CatchupStoreInbox, nil},
+		{"catchup-answer", natsgrant.CatchupAnswer(), natsgrant.CatchupAnswerInbox, nil},
 		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		{"connection-cut", natsgrant.ConnectionCut(), natsgrant.ConnectionCutInbox, nil},
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -843,7 +845,7 @@ func TestTheReportSubjectIsAListenersAndAnEdgesForTheProjectsItServes(t *testing
 func TestTheLastSeenRecordsAreGrantedInTheirOwnBucketAlone(t *testing.T) {
 	require.Len(t, natsgrant.LastSeen(), 5)
 	for _, id := range []string{"m", "example-hub"} {
-		require.Len(t, natsgrant.ListenerState(id), 9, "ListenerState(%q)", id)
+		require.Len(t, natsgrant.ListenerState(id), 11, "ListenerState(%q)", id)
 		for name, row := range map[string]struct {
 			grant      natsgrant.Permissions
 			configures bool
@@ -891,6 +893,7 @@ func TestEveryListenerGrantButTheEdgesAdmitsTheDeliveryLeasesCalls(t *testing.T)
 			bus.ListenerLeaseKey(machineID),
 			bus.ListenerHandBackPrefix(durable) + "7",
 			bus.ListenerLedgerPrefix(durable) + "0123456789abcdef0123456789abcdef.ses_a",
+			bus.ListenerRenewalFailurePrefix(durable) + "0123456789abcdef0123456789abcdef",
 		} {
 			calls = append(calls, "$JS.API.DIRECT.GET."+stream+"."+keys+key, keys+key)
 		}
@@ -1019,15 +1022,32 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 }
 
 func TestDispatchMachineIDIsAnIDWhoseOutboxInboxTheServerNamesAsItIs(t *testing.T) {
-	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte"} {
-		require.True(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	for _, id := range []string{"dispatch-local", "host.example", `host\1`, "host/1", "hôte", "ci-repairs-b"} {
+		require.Empty(t, natsgrant.DispatchMachineIDRefusal(id), "DispatchMachineIDRefusal(%q)", id)
 	}
-	for _, id := range []string{`host"1`, "host\u200b1", "host\xff1"} {
-		require.True(t, natsgrant.MachineIDToken(id), "MachineIDToken(%q)", id)
-		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
-	}
-	for _, id := range []string{"", "a b", "a*", "a>", "a\tb", "a\x00b", "host%2e1", strings.Repeat("a", 250)} {
-		require.False(t, natsgrant.DispatchMachineID(id), "DispatchMachineID(%q)", id)
+	const noToken = "holds a wildcard, a space or a control character"
+	const misquoted = "holds a double quote, a character that does not print or a byte that is not UTF-8, so the outbox could not read the server's refusal of its inbox"
+	for _, row := range []struct {
+		id, refusal string
+		token       bool
+	}{
+		{id: "", refusal: "is empty"},
+		{id: "a b", refusal: noToken},
+		{id: "a*", refusal: noToken},
+		{id: "a>", refusal: noToken},
+		{id: "a\tb", refusal: noToken},
+		{id: "a\x00b", refusal: noToken},
+		{id: "host%2e1", refusal: "holds '%', which starts an escape in the listener's NATS names, so another machine id can give the same names", token: true},
+		{id: strings.Repeat("a", 250), refusal: "makes the durable name listener-<id> 259 bytes long, over NATS's 255-byte limit for a consumer name", token: true},
+		{id: "ci-repairs", refusal: "makes the durable name listener-ci-repairs, which the CI repair reader owns", token: true},
+		{id: `host"1`, refusal: misquoted, token: true},
+		{id: "host\u200b1", refusal: misquoted, token: true},
+		{id: "host\xff1", refusal: misquoted, token: true},
+	} {
+		t.Run(strconv.Quote(row.id), func(t *testing.T) {
+			require.Equal(t, row.token, natsgrant.MachineIDToken(row.id), "MachineIDToken(%q)", row.id)
+			require.Equal(t, row.refusal, natsgrant.DispatchMachineIDRefusal(row.id), "DispatchMachineIDRefusal(%q)", row.id)
+		})
 	}
 }
 
@@ -1062,6 +1082,7 @@ func TestNamesSystemSubject(t *testing.T) {
 			"ConnectionCut()": {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()":   {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()":   {"$SYS.REQ.USER.INFO"},
+			"CatchupAnswer()": {"$SYS.REQ.USER.INFO"},
 		}[name]
 		var system []string
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
@@ -1074,10 +1095,17 @@ func TestNamesSystemSubject(t *testing.T) {
 		require.Equal(t, name == "HoldCensus()" || name == "ConnectionCut()", found, name)
 	}
 	require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grants["HoldCensus()"].Subscribe)
-	widened := natsgrant.RoleStorage()
-	widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
-	_, found := natsgrant.NamesSystemSubject(widened)
-	require.True(t, found, "the role storage grant with another system request passes")
+	for name, widened := range map[string]natsgrant.Permissions{"RoleStorage()": natsgrant.RoleStorage(), "CatchupAnswer()": natsgrant.CatchupAnswer()} {
+		widened.Publish = append(widened.Publish, "$SYS.REQ.SERVER.PING.CONNZ")
+		_, found := natsgrant.NamesSystemSubject(widened)
+		require.True(t, found, "%s with another system request passes", name)
+	}
+	_, found := natsgrant.NamesSystemSubject(natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage))
+	require.False(t, found, "the role storage grant with the denies of its hub is refused")
+	loosened := natsgrant.RoleStorage()
+	loosened.PublishDeny = nil
+	_, found = natsgrant.NamesSystemSubject(loosened)
+	require.True(t, found, "the role storage grant without its deny passes")
 }
 
 var tableProjects = []string{"PRIV"}
@@ -1112,7 +1140,7 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"} {
 			names = append(names, grant+"("+id+")")
 		}
 	}
@@ -1407,7 +1435,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}

@@ -152,6 +152,7 @@ func (f parentApprovalFixture) RequireReviewHistory(t *testing.T, child string, 
 	t.Helper()
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews?root="+child+"&through_token=true", nil, "alice")
 	apitest.RequireTaken(t, "read Alice's delegated reviews on the child", read, http.StatusOK)
+	NewTourContract(t).Hold(t, TableRoute(t, "GET /api/v2/me/reviews"), read)
 	page := apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, read)
 	if len(page.Items) != len(wantVersions) || page.Total != len(wantVersions) {
 		t.Fatalf("delegated history = %s, want one review of each child document", read.Body)

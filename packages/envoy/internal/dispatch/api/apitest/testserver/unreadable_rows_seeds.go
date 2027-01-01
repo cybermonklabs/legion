@@ -97,7 +97,7 @@ func (s *UnreadableRowSeeds) Question(words string) apitest.UnreadableRowSeed {
 
 func (s *UnreadableRowSeeds) ApprovalRequest(title string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
-		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": place.Project, "title": title + " in " + place.Project, "spec": "# Spec\n\nA passage to approve.\n", "force": true,
 		}))
 		return OpenApprovalAsk(t, s.Rig.Handler, issue.PrimaryArtifactID), ""

@@ -12,6 +12,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/agentrun",
         "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
         "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/rolefile",

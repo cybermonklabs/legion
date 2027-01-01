@@ -429,7 +429,7 @@ func (w *workflowRuntime) listingPassesStopOfRoot(ctx context.Context, read even
 	if recorded.StoppedBy != "" || !linked && !atTodo {
 		return nil, nil
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq)
+	missed, _, err := intake.ReadTaskMissedStops(ctx, read, recorded.Key, rootLogUnread(recorded), listed.Seq, intake.IssueHint{})
 	if err != nil {
 		return nil, fmt.Errorf("read the event log of the root %s after %d for a stop the listing would pass: %w", recorded.Key, rootLogUnread(recorded), err)
 	}

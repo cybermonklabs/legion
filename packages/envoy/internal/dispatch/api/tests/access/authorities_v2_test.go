@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type widgetAccepted struct {
@@ -39,6 +41,17 @@ type widgetAgentMark struct {
 func (widgetAgentMark) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
+
+type widgetSessionWrite struct {
+	Session string `json:"session"`
+	State   string `json:"state"`
+}
+
+func (body *widgetSessionWrite) SessionsAddressed(*http.Request) []string {
+	return []string{body.Session}
+}
+
+var _ routing.SessionAddressing = (*widgetSessionWrite)(nil)
 
 type widgetIssueMark struct {
 	Pinned *bool `json:"pinned"`
@@ -146,6 +159,71 @@ func TestTheV2AuthorityGateHoldsEachDeclaredValue(t *testing.T) {
 	}
 }
 
+func TestRegisterRefusesSessionAddressingBeforeItsBodyCanBeRead(t *testing.T) {
+	t.Parallel()
+	registration := func(t *testing.T, body core.RequestBodyForTest, unread bool) string {
+		t.Helper()
+		rows := append(slices.Clone(core.RouteRegistryRowBuildersForTest(core.ApiRegistryForTest)), func(*core.Server) core.RouteRow {
+			row := testserver.MadeUpRow()
+			row.Method, row.Pattern = http.MethodPost, "/widget-session-writes"
+			row.Scope, row.Sight = core.ScopeDeploymentForTest, core.SightDeploymentForTest
+			row.Body, row.OfINFRA979 = body, unread
+			return row
+		})
+		registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+		withRow := core.NewRouteRegistryForTest(core.RouteRegistryFieldsForTest{Module: core.RouteRegistryModuleForTest(core.ApiRegistryForTest),
+			Defaults: *core.RouteRegistryDefaultsForTest(core.ApiRegistryForTest), Rows: rows})
+		*core.RouteRegistryDeclsForTest(withRow) = *core.RouteRegistryDeclsForTest(registries.Api)
+		registries.Api = withRow
+		return testserver.RegisterRefusalOf(t, registries)
+	}
+	for _, body := range []core.RequestBodyForTest{
+		{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}},
+		{Kind: core.BodyJSONForTest, Type: widgetAgentMark{}},
+		{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Optional: true},
+		{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}},
+		{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}},
+		{Kind: core.BodyUploadForTest, Type: widgetIssueMark{}},
+		{Kind: core.BodyJSONForTest, Type: widgetIssueMark{}, Sensitive: true},
+	} {
+		if refusal := registration(t, body, false); refusal != "" {
+			t.Fatalf("api.Register refused a supported body declaration %+v: %s", body, refusal)
+		}
+	}
+	for _, test := range []struct {
+		name   string
+		body   core.RequestBodyForTest
+		unread bool
+	}{
+		{"upload", core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: widgetSessionWrite{}}, false},
+		{"sensitive JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Sensitive: true}, false},
+		{"sensitive state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
+		{"sensitive kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}, Sensitive: true}, false},
+		{"no body", core.RequestBodyForTest{Kind: core.BodyNone, Type: widgetSessionWrite{}}, false},
+		{"raw bytes", core.RequestBodyForTest{Kind: core.BodyBytes, Type: widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"undecoded row", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}}, true},
+		{"pointer upload", core.RequestBodyForTest{Kind: core.BodyUploadForTest, Type: &widgetSessionWrite{}}, false},
+		{"pointer sensitive JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: &widgetSessionWrite{}, Sensitive: true}, false},
+		{"pointer sensitive state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
+		{"pointer sensitive kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[*widgetSessionWrite]()}, Sensitive: true}, false},
+		{"pointer no body", core.RequestBodyForTest{Kind: core.BodyNone, Type: &widgetSessionWrite{}}, false},
+		{"pointer raw bytes", core.RequestBodyForTest{Kind: core.BodyBytes, Type: &widgetSessionWrite{}, Opaque: "application/octet-stream"}, false},
+		{"pointer undecoded row", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: &widgetSessionWrite{}}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			refusal := registration(t, test.body, test.unread)
+			if !strings.Contains(refusal, "routing.SessionAddressing") {
+				t.Fatalf("api.Register refused %q, want the unread SessionAddressing declaration refused", refusal)
+			}
+			for _, operation := range []string{"POST /api/v1/widget-session-writes:", "POST /api/v2/widget-session-writes:"} {
+				if !strings.Contains(refusal, operation) {
+					t.Errorf("api.Register refused %q without identifying %s", refusal, operation)
+				}
+			}
+		})
+	}
+}
+
 func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -179,6 +257,53 @@ func TestTheV2AuthorityGateHoldsANamedSessionToTheCallersOwn(t *testing.T) {
 	}
 	if runs.Load() != 2 {
 		t.Errorf("the handler ran %d times, want twice", runs.Load())
+	}
+}
+
+func TestTheV2AuthorityGateHoldsAPointerReceiversNamedSession(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const token = "a-token-for-one-session"
+	rig.Broker.Says(token, apitest.LiveNamedToken(caller.Jkt))
+	for _, test := range []struct {
+		name string
+		body core.RequestBodyForTest
+	}{
+		{"JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}}},
+		{"optional JSON", core.RequestBodyForTest{Kind: core.BodyJSONForTest, Type: widgetSessionWrite{}, Optional: true}},
+		{"state union", core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{"written": reflect.TypeFor[widgetSessionWrite]()}}},
+		{"kind union", core.RequestBodyForTest{Kind: core.BodyKindUnionForTest, Arms: map[string]reflect.Type{"session": reflect.TypeFor[widgetSessionWrite]()}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := testserver.MadeUpRow()
+			row.Versions, row.Method, row.Pattern, row.Kind = core.OnlyV2ForTest, http.MethodPost, "/widget-session-writes/{kind}", core.KindItemForTest
+			row.Scope, row.Body = core.ScopeSessionForTest, test.body
+			var runs atomic.Int32
+			handler := testserver.MountMadeUpRows(rig.Served, &runs, row)
+			send := func(session string) *httptest.ResponseRecorder {
+				response := httptest.NewRecorder()
+				body := map[string]any{"session": session, "state": "written"}
+				handler.ServeHTTP(response, caller.Presenting(t, http.MethodPost, "/api/v2/widget-session-writes/session", token, body))
+				return response
+			}
+			refused := send("session-someone-else")
+			if refused.Code != http.StatusForbidden {
+				t.Fatalf("a write naming another session: answered %d %s, want 403 SESSION_SCOPE", refused.Code, refused.Body.String())
+			}
+			if code, _ := testserver.RefusalOf(t, refused); code != "SESSION_SCOPE" {
+				t.Errorf("a write naming another session: refused %s, want SESSION_SCOPE", code)
+			}
+			if runs.Load() != 0 {
+				t.Fatal("the handler ran behind the session refusal")
+			}
+			if own := send(apitest.BrokerTestSession); own.Code != http.StatusOK {
+				t.Errorf("a write naming the proved session: answered %d %s, want 200", own.Code, own.Body.String())
+			}
+			if runs.Load() != 1 {
+				t.Errorf("the handler ran %d times, want once", runs.Load())
+			}
+		})
 	}
 }
 

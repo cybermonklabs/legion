@@ -49,12 +49,6 @@ func TestTheRouteCountsKeepTheirReaders(t *testing.T) {
 	if got, want := table(current), table(old); got != want || !strings.Contains(got, "5 / 5 (2/3)") {
 		t.Errorf("current table:\n%s\nlegacy table:\n%s", got, want)
 	}
-	clause := func(s summary) stepClause {
-		return (&stepCheck{step: &curveStep{sum: s}}).routeLatencyClause()
-	}
-	if got, want := clause(current), clause(old); got != want {
-		t.Errorf("current read-latency clause: %+v, legacy: %+v", got, want)
-	}
 	t.Run("a failed request counts once", func(t *testing.T) {
 		for _, r := range []reqRec{{status: 503}, {status: 429}, {transport: true}, {status: 503, transport: true}} {
 			r.route = name

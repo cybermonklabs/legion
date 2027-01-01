@@ -60,6 +60,10 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",
+  "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
+  "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
+  "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -156,6 +160,18 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
   }
 );
 
+test("a message write at its old address names the command that sends it at /api/v2", () => {
+  for (const [method, path, commands] of [
+    ["POST", "/api/v1/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
+    ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
+    ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],
+  ] as const) {
+    const named = writeRoute(method, path)?.commands;
+    expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
+  }
+});
+
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
@@ -214,9 +230,6 @@ test("config writes are rows in the shared route table", () => {
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["PUT", "/api/v2/settings/delivery", "/api/v2/settings/delivery"],
-    ["PUT", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
-    ["DELETE", "/api/v1/settings/new-issue", "/api/v1/settings/new-issue"],
-    ["PUT", "/api/v1/settings/delivery", "/api/v1/settings/delivery"],
   ] as const;
   for (const [method, path, pattern] of rows) {
     const row = { method, pattern, commands: ["config"] };

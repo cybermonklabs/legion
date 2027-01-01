@@ -57,6 +57,7 @@ var hostExemptions = map[string][]string{
 		"suite-partial-rerun-136193127280.json .latest.check_runs[].name .all.check_runs[].name",
 		"suite-cancelled-skipped-136221886086.json .latest.check_runs[].name .all.check_runs[].name",
 	},
+	"gate.sh":         {"legion-workflow_job-completed.json .workflow_job.steps[].name"},
 	"host-go.test.sh": {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
 	"test-lib.sh":     {"suite-partial-rerun-136193127280.json .suite.head_commit.message"},
 }

@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs:       &core.IdRoute{Reason: "an exact issue wait UUID supplied by its architect"},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.AskMissingRefusal, core.IssueClosedRefusal, core.AskInvalidRefusal,
-			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportConflictRefusal,
+			core.RunReportInputRefusal, core.RunReportForbiddenRefusal, core.RunReportMissingRefusal, core.RunReportConflictRefusal,
 			{Condition: apicode.QuestionEditedSinceRead, Code: apicode.AskEdited},
 			{Condition: apicode.WorkflowWaitNotOnPerson, Code: apicode.AskNotOpen},
 			{Condition: apicode.WorkflowWaitCallerWrong, Code: apicode.RoleHolderForbidden},

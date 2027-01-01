@@ -308,7 +308,13 @@ func (h hubObjects) kubeconfig(t *testing.T) string {
 		switch status := h.status[r.URL.Path]; status {
 		case 0:
 		case noAnswer:
-			panic(http.ErrAbortHandler)
+			connection, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				panic(err)
+			}
+			_, _ = connection.Write([]byte("no answer\r\n\r\n"))
+			_ = connection.Close()
+			return
 		default:
 			http.Error(w, "example refusal", status)
 			return

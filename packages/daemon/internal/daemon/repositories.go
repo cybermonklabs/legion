@@ -1423,6 +1423,22 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 	return w.repositoryOf(ctx, key, true)
 }
 
+// currentRepository is GitHub's name for repo where repo is a configured rename's old name and the rename pass's own
+// reading confirms the move, and the zero Repository otherwise. An issue's record holds the old name while the runtime
+// keeps the issue's checkout under it, and a task's placement holds it while Dispatch still names it; the launch works
+// that name and its telemetry names this one.
+func (w *workflowRuntime) currentRepository(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	to, moved := w.renames().MovedTo(repo)
+	if !moved {
+		return ghrepo.Repository{}
+	}
+	current, left := w.renameTransfer(ctx, ghrepo.Rename{From: repo, To: to})
+	if left != "" {
+		return ghrepo.Repository{}
+	}
+	return current
+}
+
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -1455,6 +1471,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 		}
 		w.workLaunched(ctx, repo)
 	}
+	read.Current = w.currentRepository(ctx, repo)
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
 		for _, pull := range left {
@@ -1627,6 +1644,9 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 		prepared, owesFollow := w.prepareRecorded(ctx, issue, recorded, false, nil)
 		if owesFollow {
 			w.requestFollowOf(issue.Key)
+		}
+		if prepared, err = w.withCurrentAncestors(ctx, *recorded, prepared); err != nil {
+			return prepared, err
 		}
 		return w.withAncestry(ctx, prepared, recorded, observe)
 	}
@@ -2020,7 +2040,7 @@ func (w *workflowRuntime) listingAncestry(ctx context.Context, listed []dispatch
 	records := recordsByKey(issues)
 	walk := make(ancestry, len(listed))
 	for _, summary := range listed {
-		walk[summary.Key] = intake.ParentKey(summary.Parent)
+		walk[summary.Key] = dispatch.Issue{Key: summary.Key, Parent: summary.Parent, Status: summary.Status, HandedOver: summary.HandedOver, LastSeq: summary.LastSeq}
 	}
 	return records, walk, nil
 }
@@ -2046,7 +2066,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 		return issue, fmt.Errorf("read the queued roots whose chain holds %s: %w", issue.Key, err)
 	}
 	if len(roots) != 0 && recorded != nil {
-		walk[issue.Key] = issue.Parent
+		walk[issue.Key] = dispatch.Issue{Key: issue.Key, Parent: record.ParentOf(issue.Parent)}
 	}
 	for i := range roots {
 		root := &roots[i]
@@ -2067,7 +2087,7 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 	return issue, nil
 }
 
-type ancestry map[string]string
+type ancestry map[string]dispatch.Issue
 
 func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, parent string) ([]string, error) {
 	project := claim.ProjectOfKey(key)
@@ -2077,16 +2097,15 @@ func (w *workflowRuntime) chainOf(ctx context.Context, walk ancestry, key, paren
 			break
 		}
 		chain = append(chain, ancestor)
-		next, ok := walk[ancestor]
+		shown, ok := walk[ancestor]
 		if !ok {
-			shown, err := w.dispatch.IssueRow(ctx, ancestor)
-			if err != nil {
+			var err error
+			if shown, err = w.dispatch.IssueRow(ctx, ancestor); err != nil {
 				return nil, fmt.Errorf("read %s from Dispatch, an ancestor of %s: %w", ancestor, key, err)
 			}
-			next = intake.ParentKey(shown.Parent)
-			walk[ancestor] = next
+			walk[ancestor] = shown
 		}
-		ancestor = next
+		ancestor = intake.ParentKey(shown.Parent)
 	}
 	return chain, nil
 }

@@ -40,6 +40,28 @@ import {
   ShortRowFrame,
 } from "../../components/list/InboxRowFrame";
 import { ListFrame } from "../../components/list/ListFrame";
+import { changeEndAfterKeep } from "../../components/list-pane/keep-start";
+import { PaneDivider } from "../../components/list-pane/PaneDivider";
+import { PhoneReadingView } from "../../components/list-pane/PhoneReadingView";
+import { usePaneSelection } from "../../components/list-pane/pane-selection";
+import {
+  INBOX_REPLY_BOX,
+  PANE_SCROLLER_SELECTOR,
+  type ReadingViewTarget,
+  useAnswerFocusAcrossInboxSplit,
+  useReadingViewLanding,
+} from "../../components/list-pane/ReadingView";
+import { ROW_OWNER_SELECTOR, rowPaneKeys } from "../../components/list-pane/row-pane-keys";
+import type { PlacedRow } from "../../components/list-pane/selection-place";
+import { useInboxHandOff } from "../../components/list-pane/useInboxHandOff";
+import {
+  BAR_STEPS_LIST_WIDTH,
+  columnTemplate,
+  type InboxMode,
+  useInboxLayout,
+  usePhoneItem,
+  useSearchFocusAcrossLayouts,
+} from "../../components/list-pane/useInboxLayout";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -57,7 +79,6 @@ import { useFocusHandOff, useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
   capSearchQuery,
-  loadWholePage,
   useAddressNavigate,
   useNavigationState,
   usePageAddress,
@@ -101,7 +122,6 @@ import {
   isEditableTarget,
   type KeyBinding,
   type KeymapScope,
-  type ShortcutEffect,
   takesText,
   useKeymap,
   useKeymapScope,
@@ -185,7 +205,6 @@ import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
-import { changeEndAfterKeep } from "./keep-start";
 import {
   type AnsweredAsk,
   answeredReferenceRoute,
@@ -214,23 +233,13 @@ import {
   placeAmongRows,
   useInboxOwnSend,
 } from "./own-send-landing";
-import { PaneDivider } from "./PaneDivider";
 import { PANE_DOCUMENT_LOADING_SELECTOR } from "./PaneDocument";
 import { PhoneInboxBar } from "./PhoneInboxBar";
-import { PhoneReadingView } from "./PhoneReadingView";
 import { PANE_READER_MOVE } from "./pane-placement";
-import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { ApprovalLines, askPagePath, waitingRequestLead } from "./ReadingPaneHead";
-import {
-  INBOX_REPLY_BOX,
-  PANE_SCROLLER_SELECTOR,
-  type ReadingViewTarget,
-  useAnswerFocusAcrossInboxSplit,
-  useReadingViewLanding,
-} from "./ReadingView";
 import {
   type InboxNarrowing,
   narrowingOf,
@@ -250,7 +259,6 @@ import {
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
-import type { PlacedRow } from "./selection-place";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -266,15 +274,6 @@ import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider } from "./useAskSnooze";
 import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
-import { useInboxHandOff } from "./useInboxHandOff";
-import {
-  BAR_STEPS_LIST_WIDTH,
-  columnTemplate,
-  type InboxMode,
-  useInboxLayout,
-  usePhoneItem,
-  useSearchFocusAcrossLayouts,
-} from "./useInboxLayout";
 import { useInboxSelection } from "./useInboxSelection";
 import { type RowsRead, useInboxThreadRows } from "./useInboxThreadRows";
 import { canListThreadRows } from "./write-scope";
@@ -464,7 +463,7 @@ function AnsweredShortRow({
               <ThreadMarkCheckbox
                 marked={marked}
                 onMark={onMark}
-                pressSquare
+                pressLabel
                 row={row}
                 thread={answered.thread}
               />
@@ -819,14 +818,7 @@ const EVERY_ROW_READ: RowsRead = { failed: false, more: false, reading: false };
  *  non-empty `q`, so an address carrying only spaces narrows nothing and says nothing about it.
  *  A field filter, or an assignee filter on anyone but the reader, comes next, in the words the
  *  app's other lists use for a filtered list, with **Clear filters** under it.
- *  Done is about one thing only, so it says that and nothing else. An agent filter's
- *  line is about that agent's asks alone, naming it in plain text (`useAgentText`): the empty
- *  state is a message, not a byline. Otherwise the credential requests above the bands wait on
- *  the viewer as much as an ask whose turn is theirs, so it says nothing until their list has
- *  come back with none waiting: while the list loads, or after it fails, the Inbox cannot say that
- *  nothing needs them. An expired request waits on nobody (`awaitsDecision`), so a list holding
- *  only expired ones still lets it say so, above which the section lists them for dismissal. The
- *  two assignee lines left differ because only the reader's own list is about them: a cleared
+ *  The two assignee lines left differ because only the reader's own list is about them: a cleared
  *  filter is about everyone. Nothing is drawn under the line: the Inbox view lists every thread
  *  the reader has not dismissed, read or not, so no thread waits anywhere else for a line to
  *  point at. */
@@ -863,9 +855,6 @@ function emptyStateMessage({
   if (show === "done" && more) return DONE_WORDS.emptyLoaded;
   if (words.length > 0) return "Nothing matches this text";
   if (show === "done") {
-    // Every answered ask is the reader's own record, and every thread too, so only an agent, a
-    // field, a choice of Answered by, or a selection that leaves the reader out can narrow Done to
-    // nothing.
     return agent !== undefined ||
       fields ||
       answeredBy.length > 0 ||
@@ -2450,17 +2439,6 @@ function InboxBody({
   /** What the keys act on, for the bindings' labels: the row the column is showing, or the row
    *  holding the focus. */
   const acted = keysOnShownRow ? "selected" : "focused";
-  /** When the arrows move, and what their label says of it: in the reading column the arrows
-   *  are the column's - a document scrolls, an option list moves - so they move the selection
-   *  only while the focus is in the list beside it. */
-  const arrowsMove = keysOnShownRow ? focusInList : () => focusedRow() !== null;
-  const arrowsWhen = keysOnShownRow ? "the focus is in the list" : "a row is focused";
-  const documentScrollKeys = [
-    { id: "scroll-down", keys: "Space", label: "Scroll the reading pane down" },
-    { id: "scroll-up", keys: "Shift+Space", label: "Scroll the reading pane up" },
-    { id: "scroll-top", keys: "g g", label: "Scroll to the start of the reading pane" },
-    { id: "scroll-end", keys: "Shift+G", label: "Scroll to the end of the reading pane" },
-  ] as const;
   /** The row the keys act on: the one the column is showing, or the one holding the focus. */
   const handRow = (): InboxListRow | undefined => {
     const id = keysOnShownRow ? paneSelection.selectedNow.current : focusedRow()?.dataset.inboxRow;
@@ -2917,86 +2895,104 @@ function InboxBody({
       ),
     ])
   );
-  const inboxKeys: KeyBinding[] = [
-    // Movement is what the arrow keys are for; a palette row that moves the cursor helps nobody.
-    {
-      effect: "moves the reader",
-      id: "next",
-      keys: "j",
-      label: "Next row",
-      palette: false,
-      run: (event) => move(1, event, undefined, mode === "columns" && !done),
-      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    },
-    {
-      effect: "moves the reader",
-      id: "previous",
-      keys: "k",
-      label: "Previous row",
-      palette: false,
-      run: (event) => move(-1, event, undefined, mode === "columns" && !done),
-      when: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
-    },
-    {
-      effect: "moves the reader",
-      id: "arrows",
-      keys: ["ArrowDown", "ArrowUp"],
-      label: `Next / previous row while ${arrowsWhen}`,
-      run: (event) => move(event.key === "ArrowDown" ? 1 : -1, event),
-      when: arrowsMove,
-    },
-    ...documentScrollKeys.map(
-      ({ id, keys, label }): KeyBinding => ({
-        effect: "moves the reader",
-        id,
-        keys,
-        label,
-        palette: false,
+  const keys = rowPaneKeys({
+    acts: {
+      back: {
         run: () => {
-          const scroller = paneScroller();
-          if (scroller === null) return;
-          scroller.dispatchEvent(new Event(PANE_READER_MOVE));
-          switch (id) {
-            case "scroll-down":
-              scroller.scrollTop += scroller.clientHeight * 0.875;
-              break;
-            case "scroll-up":
-              scroller.scrollTop -= scroller.clientHeight * 0.875;
-              break;
-            case "scroll-top":
-              scroller.scrollTop = 0;
-              break;
-            case "scroll-end":
-              scroller.scrollTop = scroller.scrollHeight;
-              break;
+          if (mode === "columns" && focusInPane()) {
+            paneWayBack()?.();
+            return;
+          }
+          const row = rowAround(document.activeElement);
+          if (row === focusedRow()) {
+            row?.blur();
+            rowFocus.current = null;
+            rowFocusPlace.current = -1;
+          } else {
+            row?.focus();
           }
         },
-        when: () =>
-          keysOnShownRow &&
-          paneScroller() !== null &&
-          (focusInList() || document.activeElement === document.body) &&
-          (id === "scroll-top" ||
-            id === "scroll-end" ||
-            document.activeElement?.matches("button, a[href], summary, input, [aria-haspopup]") !==
-              true),
-      })
-    ),
-    {
-      // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
-      // reading view, the keyboard's way to the pick a click makes, and the box is there.
-      effect: "moves the reader",
-      id: "open-row",
-      keys: "Enter",
-      label: "Open the focused row",
-      suppressRepeat: true,
-      run: (event) => {
-        const row = handRow();
-        const target: ReadingViewTarget | undefined =
-          row?.kind === "ask" && row.ask.kind !== "approval" ? { kind: "answer" } : undefined;
-        openFocused(target, event);
+        when: backApplies,
       },
-      when: () => mode === "list" && focusedRow() !== null,
+      leaveReading: {
+        run: () => {
+          if (outsideAskCard()) paneSelection.close();
+          else paneScroller()?.focus();
+        },
+        when: () =>
+          mode === "reading" &&
+          !(document.activeElement !== null && takesText(document.activeElement)) &&
+          document.activeElement?.matches(BULK_PICKER_SELECTOR) !== true &&
+          (outsideAskCard() || paneScroller() !== null),
+      },
+      leaveSearch: {
+        run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
+        when: () => searchRef.current !== null && document.activeElement === searchRef.current,
+      },
+      readPane: {
+        run: () => {
+          if (paneReturn.current === null) {
+            paneReturn.current =
+              focusedRow()?.dataset.inboxRow ??
+              paneSelection.selectedRow()?.dataset.inboxRow ??
+              null;
+          }
+          paneScroller()?.focus();
+        },
+        when: () => keysOnShownRow && paneScroller() !== null,
+      },
+      search: {
+        run: () => {
+          if (searchRef.current === null) openPhoneSearch();
+          else searchRef.current.focus();
+        },
+        when: () =>
+          (!phonePage || !bulkBarShown) &&
+          (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+          mode !== "reading",
+      },
     },
+    backFromText: true,
+    copyControl: COPY_REF_SELECTOR,
+    copyOpensRow: () => mode === "list" && handRow()?.kind === "ask",
+    focusInList,
+    focusedRow,
+    hand,
+    hasRows: () => listRef.current?.querySelector(ROW_SELECTOR) != null,
+    noteScroll: (scroller) => scroller.dispatchEvent(new Event(PANE_READER_MOVE)),
+    openRow: (event, target) => {
+      const row = handRow();
+      if (target !== undefined) openFocused({ kind: target }, event);
+      else if (row?.kind === "ask" && row.ask.kind !== "approval") {
+        openFocused({ kind: "answer" }, event);
+      } else openFocused(undefined, event);
+    },
+    opensRow: () => mode === "list" && focusedRow() !== null,
+    ownPage: () => {
+      const owner = inHand(ROW_OWNER_SELECTOR);
+      const row = handRow();
+      if (owner === null) return row?.kind === "answered" ? row.answered.entries[0].ref : undefined;
+      return mode === "list" && row?.kind !== "ask" && owner instanceof HTMLAnchorElement
+        ? owner.href
+        : undefined;
+    },
+    reply: {
+      box: INBOX_REPLY_BOX,
+      opensRow: mode === "list",
+      takes: () => handRow()?.kind === "thread",
+    },
+    scroller: paneScroller,
+    searchLabel: "Search asks",
+    showsRow: keysOnShownRow,
+    step: (delta, event, letter) =>
+      move(delta, event, undefined, letter && mode === "columns" && !done),
+  });
+  const inboxKeys: KeyBinding[] = [
+    keys.next,
+    keys.previous,
+    keys.arrows,
+    ...keys.scroll,
+    keys.openRow,
     {
       // The short row has no option controls until its reading view opens.
       effect: "moves the reader",
@@ -3012,72 +3008,9 @@ function InboxBody({
       },
       when: () => mode === "list" && focusedOptionCount() > 0,
     },
-    {
-      effect: "moves the reader",
-      id: "reply",
-      keys: "r",
-      label: "Put the cursor in the thread's reply box",
-      suppressRepeat: true,
-      run: (event) => {
-        if (mode === "list") openFocused({ kind: "reply" }, event);
-        else inHand(INBOX_REPLY_BOX)?.focus();
-      },
-      when: () =>
-        handRow()?.kind === "thread" && (mode === "list" || inHand(INBOX_REPLY_BOX) !== null),
-    },
-    {
-      effect: "moves the reader",
-      id: "open",
-      keys: "o",
-      label: "Open the row's ask or thread on its own page",
-      run: () => {
-        const owner = inHand("[data-inbox-owner]");
-        const row = handRow();
-        // An answered ask's short row draws no link to the ask: its owner link opens the issue or
-        // document itself, as the Answered by you page's did. `o` opens the ask's own page, as
-        // its column's Open page and its card's Open do.
-        if (owner === null && row?.kind === "answered") {
-          loadWholePage(row.answered.entries[0].ref);
-          return;
-        }
-        // Below 1280 px with no row open, a thread row's title opens the row in place on a plain
-        // click (`ThreadTitle`'s `onOpen`), and a script's click is one. `o` is the way to the
-        // thread's own page, as it is beside the column, so it follows the link itself.
-        if (mode === "list" && handRow()?.kind !== "ask" && owner instanceof HTMLAnchorElement) {
-          loadWholePage(owner.href);
-          return;
-        }
-        owner?.click();
-      },
-      when: () => inHand("[data-inbox-owner]") !== null || handRow()?.kind === "answered",
-    },
-    {
-      // Copies the reference and moves nobody. Below 1280 px with no row open, an ask's short
-      // row draws no copy control, and on it the key opens the row's reading view in the list's
-      // place at the view's own control (`openFocused`), which moves the reader; a thread row
-      // there still copies from its own control. The effect is read at the press, so each press
-      // declares what it does.
-      get effect(): ShortcutEffect {
-        return mode === "list" && inHand(COPY_REF_SELECTOR) === null
-          ? "moves the reader"
-          : "moves nothing";
-      },
-      id: "copy-ref",
-      keys: "y",
-      // An Agent row has no reference of its own - its thread is a message to a session - so
-      // it draws no copy control and this stands down on it.
-      label: `Copy the ${acted} row's reference`,
-      run: (event) => {
-        if (mode === "list" && inHand(COPY_REF_SELECTOR) === null) {
-          openFocused({ kind: "copy-ref" }, event);
-          return;
-        }
-        const copy = inHand(COPY_REF_SELECTOR);
-        copy?.click();
-      },
-      when: () =>
-        inHand(COPY_REF_SELECTOR) !== null || (mode === "list" && handRow()?.kind === "ask"),
-    },
+    keys.reply,
+    keys.open,
+    keys.copyRef,
     {
       // A message to one or more agents, from the page and from the drawer alike. In a text field
       // the key types the letter, as every single-key binding does. The card in hand keeps its
@@ -3090,99 +3023,9 @@ function InboxBody({
       run: () => onCompose(),
       when: () => cardScope === "ask" || askCardActions(cardHand())?.decline === undefined,
     },
-    {
-      effect: "moves the reader",
-      id: "back",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the row, then clear the focused row",
-      run: () => {
-        if (mode === "columns" && focusInPane()) {
-          paneWayBack()?.();
-          return;
-        }
-        const row = rowAround(document.activeElement);
-        if (row === focusedRow()) {
-          // The focus falls to the body, which takes no `focusin`, so `rowFocus` is cleared here.
-          row?.blur();
-          rowFocus.current = null;
-          rowFocusPlace.current = -1;
-        } else {
-          row?.focus();
-        }
-      },
-      // Both ways back are tested, because either can be the only one left. The column keeps a
-      // question whose row the typed text hides while the reader has an unsent answer in it
-      // (`pane-selection.ts`'s `paneAsk`), and there the row `l` was pressed on is the way out,
-      // the selected row having none; every other way into the column records no row, and there
-      // the selected row is the way out. With only the selected row tested, Escape in a column
-      // held open over a hidden row would match no binding and do nothing.
-      //
-      // Below 1280 px a row's reading view hides the list, so there is no row to come back to:
-      // `leave-reading` below is that width's Escape, and this one stands down there.
-      when: backApplies,
-    },
-    {
-      // Below 1280 px the reading view stands in the list's place, so one level out of it is
-      // the list, at the row the reader left (`pane-selection.ts`). In the answer box, a text
-      // input or the document's editor Escape is that field's own, and leaving the whole view
-      // from there would be a bigger move than the reader pressed for; a closed pick in the view's
-      // head - Snooze, Priority - holds no text of the reader's, so Escape there is the way back to
-      // the row, as it was from the card's own Snooze. Inside the question's card - an option, a
-      // button - one level out is the view itself, its scroller, where the next Escape is the
-      // list: one press never leaves the card and the view at once. Registered ahead of
-      // `clear-selection`, so the marks the bulk bar holds outlast it.
-      // Not a palette row, for the reason `clear-selection` gives.
-      effect: "moves the reader",
-      id: "leave-reading",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the list",
-      palette: false,
-      run: () => {
-        if (outsideAskCard()) {
-          paneSelection.close();
-          return;
-        }
-        paneScroller()?.focus();
-      },
-      when: () =>
-        mode === "reading" &&
-        !(document.activeElement !== null && takesText(document.activeElement)) &&
-        document.activeElement?.matches(BULK_PICKER_SELECTOR) !== true &&
-        (outsideAskCard() || paneScroller() !== null),
-    },
-    {
-      // The column is the other half of the page, and `l` is the step into it: the scroller
-      // takes the focus, and the browser scrolls it on the arrow keys, Page Up, Page Down,
-      // Space, Home and End from there.
-      effect: "moves the reader",
-      id: "read-pane",
-      keys: "l",
-      label: "Move the focus into the reading pane",
-      run: () => {
-        // The record Escape reads, written only where no record stands. It names the row the
-        // reader came from - the one holding the focus, or the selected one where the focus is
-        // on nothing (`document.body`, where a reader who has pressed no key yet stands) or on
-        // something that is not a row, which includes a press from inside the column itself.
-        //
-        // A press with a record standing writes nothing, whether the reader is in the column
-        // already or on the body an unmount inside the column dropped their focus to: both
-        // would write the row the column is showing, or null, over the row the reader actually
-        // came from, which is the row Escape owes them. So the key leaves a standing record
-        // exactly as a click back into the column does, and the two ways back in agree.
-        if (paneReturn.current === null) {
-          paneReturn.current =
-            focusedRow()?.dataset.inboxRow ?? paneSelection.selectedRow()?.dataset.inboxRow ?? null;
-        }
-        paneScroller()?.focus();
-      },
-      // One test for all three cases the key does nothing in: in the drawer, and below the split width
-      // with no row open, the keys act on no row shown (`mode` is `cards` or `list`), and with
-      // no row selected no column is rendered at all, so `paneRef.current` is null and there is
-      // no scroller under it.
-      when: () => keysOnShownRow && paneScroller() !== null,
-    },
+    keys.back,
+    keys.leaveReading,
+    keys.readPane,
     {
       // Marking walks the list with the row in hand, as `j`/`k` do, so it is no palette row. It
       // ticks the row where the focus already is.
@@ -3374,41 +3217,8 @@ function InboxBody({
       // both leaves where the reader is and drops what they marked.
       when: () => !backApplies() && focusedRow() === null && bulkBarShown && !barOpen,
     },
-    {
-      // The box is one key away from anywhere on the page, and `f` is not `inEditable`: inside
-      // the box itself a `search` input takes typed text (`keymap.ts`'s `TEXT_INPUT_TYPES`), so
-      // the registry passes the key through and the reader types an `f` rather than re-focusing
-      // what they are already in. A reading view below the split width hides the box with the list. On a
-      // phone the bar draws the box only while it is open, and `f` opens it once the Inbox has
-      // loaded and drawn the bar.
-      effect: "moves the reader",
-      id: "search",
-      keys: "f",
-      label: "Search asks",
-      run: () => {
-        if (searchRef.current === null) openPhoneSearch();
-        else searchRef.current.focus();
-      },
-      when: () =>
-        (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
-        mode !== "reading",
-    },
-    {
-      // Escape is one level out, and out of the box is the list: the row the column is showing
-      // on the page, and the first row in the drawer, where nothing is selected. It is offered
-      // only while the focus is in the box, so the three Escapes above are untouched - `back`
-      // and `back-from-bulk` both answer false there, and `clear-selection` is not `inEditable`
-      // at all - and the drawer's own Close waits its turn, the scope's `fallback`
-      // (`useDialog`).
-      effect: "moves the reader",
-      id: "leave-search",
-      inEditable: true,
-      keys: "Escape",
-      label: "Back to the list from the search box",
-      run: () => (paneSelection.selectedRow() ?? rows()[0])?.focus(),
-      when: () => searchRef.current !== null && document.activeElement === searchRef.current,
-    },
+    keys.search,
+    keys.leaveSearch,
   ];
   useKeymap(keymapScope, listKeys(inboxKeys));
 
@@ -4292,16 +4102,10 @@ function InboxBody({
       phone={
         phonePage
           ? {
-              leading: phoneReading ? (
-                // Square corners make the whole 44×44 px box a touch target.
-                <div className="flex shrink-0 items-center [&_button]:rounded-none">
-                  <PhoneBackButton onBack={paneSelection.close} />
-                  <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
-                </div>
-              ) : undefined,
+              lead: phoneReading,
               overflowAction: allRows ? undefined : { label: "Select all", run: selectAll },
               overflowActions: phoneReading
-                ? [snoozeAction, dismissAction].filter((action) => action !== undefined)
+                ? [snoozeAction, dismissAction].flatMap((action) => action?.id ?? [])
                 : undefined,
               overflowRef: phoneReading ? phoneOverflow : undefined,
             }
@@ -4329,6 +4133,25 @@ function InboxBody({
       size={BAR_SIZE}
       state={barState}
     >
+      {(place) => {
+        if (place.at === "line") return barControls;
+        if (place.at === "overflow") {
+          return [snoozeAction, dismissAction]
+            .find((action) => action?.id === place.id)
+            ?.draw(place.close);
+        }
+        return (
+          // Square corners make the whole 44×44 px box a touch target.
+          <div className="flex shrink-0 items-center [&_button]:rounded-none">
+            <PhoneBackButton onBack={paneSelection.close} />
+            <span className="flex shrink-0 items-center" ref={setPhoneItemControlsHost} />
+          </div>
+        );
+      }}
+    </SelectionBar>
+  );
+  const barControls = (
+    <>
       {phoneReading ? null : snoozeAction?.draw()}
       {phoneReading ? null : dismissAction?.draw()}
       {phonePage || allRows ? null : (
@@ -4355,7 +4178,7 @@ function InboxBody({
           Clear selection
         </button>
       )}
-    </SelectionBar>
+    </>
   );
 
   // Everything above the list under the header line, the same whether or not any band has a row,

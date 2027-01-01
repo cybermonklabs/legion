@@ -18,6 +18,7 @@ import {
   deleteRelayCapturingStreams,
   deliveryFor,
   messageStream,
+  natsConnection,
   type OmpNatsGuard,
   ompNatsGuard,
   ompRoot,
@@ -317,7 +318,7 @@ async function openSession<H>(
       .session_id;
     return typeof id === "string" && id !== "" ? id : undefined;
   });
-  const connection = await connect({ servers: nats });
+  const connection = await natsConnection(connect, nats, "the session's stream");
   cleanup.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
