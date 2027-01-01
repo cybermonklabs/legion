@@ -117,10 +117,6 @@ const (
 	searchItemsDrainFailed
 )
 
-func searchItemsWorker(database *store.Store, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
-	return searchItemsWriterLoop(database.NewSearchItemsWriters()[0], wake, c)
-}
-
 func searchItemsWriterLoop(writer *store.SearchItemsWriter, wake <-chan struct{}, c clock.Clock) duty.WokenLoop {
 	return duty.WokenLoop{Wake: wake, MinGap: searchkit.SearchItemsWorkerGap, Clock: c, Pass: newSearchItemsPasses(writer, c).pass}
 }
