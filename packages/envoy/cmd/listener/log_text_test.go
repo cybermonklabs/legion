@@ -186,7 +186,7 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 	awaitLines("listener delivery mode cannot be read unambiguously", map[string]any{"event_id": badMode.EventID, "session_id": follower}, 1)
 
 	for topic, sessionID := range map[string]string{contracts.LegacyAgentSubject(absent): absent, followed: follower} {
-		for line, settle := range map[string]func(dedupe.Attempt) error{"listener dedupe skip": cfg.ledger.Record, "listener attempt-dedupe skip": nil} {
+		for line, settle := range map[string]func(dedupe.Attempt, ...dedupe.Forward) error{"listener dedupe skip": cfg.ledger.Record, "listener attempt-dedupe skip": nil} {
 			repeated := logTextMessage(topic)
 			if topic == followed {
 				repeated.Payload = badMode.Payload

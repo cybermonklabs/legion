@@ -333,7 +333,8 @@ type SessionRegistry struct {
 	cache     kvwatch.Copy[*cachedSession]
 	seenLocal map[string]int64
 
-	seen bus.KeyValue
+	seen       bus.KeyValue
+	seenBudget time.Duration
 
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
@@ -1016,7 +1017,11 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // (SessionEntry.CredentialAt), as a registration's write does (stampClaim): entry's Projects and
 // BrokerToken are the registering token's, and the caller writes no other (cmd/listener's
 // registerUnchanged takes the full path for a token whose projects or broker mark differ from the
-// registration it kept).
+// registration it kept). With the last-seen bucket (SetLastSeenBucket) a write that landed also
+// records the session's last-seen time, as every registration write does (recordSeen): a read back
+// of the write, a read of its `seen.` record and that record's write, three bucket calls more per
+// heartbeat, four where a copy behind the leader answers the read back, all within
+// lastSeenRecordBudget. Without the bucket it sends none.
 func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, updatedAt int64, lost bool, err error) {
 	entry.SessionID = sessionID
 	if entry.MachineID == "" {
@@ -1033,6 +1038,7 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	if lost {
 		return written, 0, true, nil
 	}
+	r.recordSeen(ctx, kv, sessionID, written)
 	return written, entry.UpdatedAt, false, nil
 }
 

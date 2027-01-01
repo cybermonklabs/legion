@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -83,10 +82,7 @@ func (d *listenerDeps) confirm(item, held contracts.Envelope, sessionID string, 
 		d.delivery.logger.Warn(ledgerUnavailableLine, slog.String("operation", "attempt"), slog.String("session_id", sessionID), slog.String("dedupe_key", item.DedupeKey), slog.String("error", err.Error()))
 		return
 	}
-	if attempt.Verdict == dedupe.Proceed {
-		recordLedgerAttempt(*d.delivery, item, sessionID, attempt)
-	}
-	recordForwarded(*d.delivery, sessionID, item, held, sequence)
+	recordForwarded(*d.delivery, sessionID, item, attempt, forwardRecord(sessionID, item, held, sequence))
 }
 
 func forwardRequest(item contracts.Envelope) string {

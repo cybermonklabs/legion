@@ -648,6 +648,47 @@ func TestTwoPodsNodeLossHandsOverInOrderWithin15s(t *testing.T) {
 	watch.requireServed(t, frozen)
 }
 
+func TestTwoPodsNodeLossDeliversAnIdleSessionsNextMessagesWithin15s(t *testing.T) {
+	uri := mpNATS(t)
+	binary := cmdtest.Build(t, "envoy-listener")
+	a, b := mpStartPair(t, binary, uri)
+	serving := mpStartNATSSessions(t, uri)
+	const sessionID = "ses_mp_loss_idle"
+	a.registerNATS(t, serving, sessionID)
+	publisher := mpConnectPublisher(t, uri)
+	name := fixedConsumerName(t, sessionID)
+	read := func() (waiting, ackPending int, created time.Time) {
+		info, err := publisher.client.JS().ConsumerInfo(bus.Stream, name)
+		if err != nil {
+			return -1, -1, time.Time{}
+		}
+		return info.NumWaiting, info.NumAckPending, info.Created
+	}
+	serving.awaitAll(t, []mpMessage{publisher.mustPublish(t, sessionID)}, mpHardBound)
+	var idleCreated time.Time
+	mpEventually(t, mpHardBound, "the idle session's consumer to hold one waiting pull request and no message awaiting an ack", func() bool {
+		waiting, ackPending, created := read()
+		idleCreated = created
+		return waiting == 1 && ackPending == 0
+	})
+	var thaw func()
+	frozen := publisher.quiesce(t, serving, func() { thaw = a.relay.freeze() })
+	t.Cleanup(thaw)
+	mpEventually(t, mpHardBound, b.instance+" to take over", b.active)
+	mpEventually(t, mpHardBound, b.instance+" to pull the idle session's consumer", func() bool {
+		waiting, _, created := read()
+		return waiting > 1 || waiting == 1 && !created.Equal(idleCreated)
+	})
+	messages := []mpMessage{publisher.mustPublish(t, sessionID), publisher.mustPublish(t, sessionID)}
+	serving.awaitAll(t, messages, mpHardBound)
+	serving.requireWithin(t, messages, mpHardBound, frozen)
+	serving.requireOrder(t, messages)
+	serving.requireOnce(t, messages)
+
+	thaw()
+	serving.requireOnceFor(t, messages, mpQuiet)
+}
+
 // The active pod's receive connection alone is lost: the relay freezes the connection its main
 // client holds, the one the machine's durable is received on, in both directions and closes every
 // reconnect it makes under that name, while the delivery lease's own connection - a second socket

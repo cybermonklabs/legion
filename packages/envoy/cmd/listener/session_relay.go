@@ -276,6 +276,7 @@ type sessionRelays struct {
 	ownershipChanged     bool
 	ownershipLost        bool
 	ownedBind            *bindEvidence
+	ownedExpired         bool
 	term                 *relayTerm
 	cleared              *relayTerm
 	fence                *relayFence
@@ -291,6 +292,7 @@ type sessionRelays struct {
 	listAsked         time.Time
 	gain              *bindEvidence
 	gaining           bool
+	gainExpired       bool
 	passOwned         bool
 	registering       map[string]struct{}
 	listRefusedLogged bool
@@ -653,6 +655,7 @@ type relayRun struct {
 	lost              *bus.SessionPull
 	pull              *bus.SessionPull
 	requestLeft       time.Time
+	gained            bool
 	connLost          error
 	connLostOnMain    bool
 	missingUntil      time.Time
@@ -1160,13 +1163,14 @@ func (m *sessionRelays) loop() {
 		m.registering = registrations.take()
 		var owned bool
 		var gain *bindEvidence
+		var expired bool
 		for {
 			if lost {
 				ownershipChanged = true
 				m.stopAll(relayCancelTermEnded)
 			}
 			var changed bool
-			changed, lost, owned, gain = m.takeOwnershipState()
+			changed, lost, owned, gain, expired = m.takeOwnershipState()
 			ownershipChanged = ownershipChanged || changed
 			if !lost {
 				break
@@ -1178,7 +1182,7 @@ func (m *sessionRelays) loop() {
 				observeLoopPass(false)
 				continue
 			}
-			m.gain, m.gaining = gain, true
+			m.gain, m.gaining, m.gainExpired = gain, true, expired
 			entries, err := m.sessions.List()
 			if err != nil {
 				m.logger.Warn("session relays could not list the session cache", slog.String("error", err.Error()))
@@ -1205,7 +1209,7 @@ func (m *sessionRelays) loop() {
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
-		m.listed, m.gain, m.gaining = nil, nil, false
+		m.listed, m.gain, m.gaining, m.gainExpired = nil, nil, false, false
 		observeLoopPass(m.passOwned && m.owned.Load())
 	}
 }
@@ -1337,12 +1341,12 @@ func (m *sessionRelays) mayMeetOwnRequest(run *relayRun) bool {
 	return m.clk().Now().Before(run.requestLeft)
 }
 
-func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence) {
+func (m *sessionRelays) takeOwnershipState() (changed, lost, owned bool, evidence *bindEvidence, expired bool) {
 	m.eventsMu.Lock()
 	defer m.eventsMu.Unlock()
 	changed, lost = m.ownershipChanged, m.ownershipLost
 	m.ownershipChanged, m.ownershipLost = false, false
-	return changed, lost, m.owned.Load(), m.ownedBind
+	return changed, lost, m.owned.Load(), m.ownedBind, m.ownedExpired
 }
 
 func (m *sessionRelays) wantedInPass(sessionID string) (bool, relayCancelReason, uint64) {
@@ -1493,7 +1497,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, gained: m.gainExpired, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1512,7 +1516,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 		defer close(run.done)
 		if before != nil {
 			<-before.done
-			run.requestLeft = before.requestLeft
+			run.requestLeft, run.gained = before.requestLeft, run.gained || before.gained
 		}
 		cause := m.relay(ctx, run)
 		if ended := run.endCause(ctx); ended != relayCancelUnknown {
@@ -1684,23 +1688,25 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 // neither while the relay waits for the connection to come back (relay), and a registration of
 // the session takes the lock at once.
 //
-// The restart that follows a pull of the run that itself ended (relayRun.lost), or a pull that an
-// earlier run of the session could not take back (mayMeetOwnRequest), keeps the consumer
-// only when the server reports no waiting pull request for it
+// The restart that follows a pull of the run that itself ended (relayRun.lost), a pull that an
+// earlier run of the session could not take back (mayMeetOwnRequest), or the gain of a receive
+// term whose lease was taken from an expired record (relayRun.gained, until a restart works), keeps
+// the consumer only when the server reports no waiting pull request for it
 // (bus.SessionConsumers.RestartAtFloorDroppingRequests), and otherwise creates it again at its
-// floor: a pull lost with its connection can leave the server a request that the old connection's
-// subscription reaches until the server reads that connection's close, which nothing on the
-// client can take away, and a consumer kept with that request waiting would hand it the next
-// message stored, which the session would then be sent only once the consumer's ack wait had
-// passed.
+// floor: a pull lost with its connection, this pod's or a lost node's, can leave the server a
+// request that the old connection's subscription reaches until the server reads that connection's
+// close, which nothing on the client can take away, and a consumer kept with that request waiting
+// would hand it the next message stored. So that gain's list keeps no consumer a request waited on.
 //
 // A restart that read the floor and then failed, its delete or its create, leaves the consumer's
 // start pending (bus.SessionConsumers.RestartAtFloor): the retry creates a consumer it finds
 // missing at that start rather than pausing, and so does a registration's create meanwhile, so no
-// restart loses the session's position. A consumer missing with no start pending was never created,
-// was removed after its inactive threshold, or was deleted by another listener's restart, which
-// creates it again: the relay looks again (lookAgain) and pauses until the next registration only
-// once the consumer has been missing for relayMissingBound.
+// restart loses the session's position. Its resume record stays open until a create finishes it, so
+// a restart here that finds the consumer missing after another listener's restart deleted it
+// creates the consumer from that record. A consumer missing with no start pending and no open record
+// was never created, was removed after its inactive threshold, or was deleted by a deregistration:
+// the relay looks again (lookAgain) and pauses until the next registration only once the consumer
+// has been missing for relayMissingBound.
 //
 // The restart reads the session's stored topics from the bucket under the session's lock, as an
 // unsubscribe reads them before it writes the filter, and a registration holds that lock from the
@@ -1737,9 +1743,9 @@ func (m *sessionRelays) restartWaitLeft() time.Duration {
 //
 // The first restart of a run the burst of gaining the receive term started has the session's
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
-// (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no consumer call before it pulls,
-// and its mark is the one taken before that list (relayRun.listedAt), recorded before the release
-// as well.
+// (bus.SessionConsumers.KeepListed, sent on the term's context as RestartAtFloor is), the relay
+// takes no turn and sends no consumer call before it pulls, and its mark is the one taken before
+// that list (relayRun.listedAt), recorded before the release as well.
 //
 // The observation build holds the restart at relay-before-restart, before the start call and
 // before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
@@ -1753,7 +1759,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	listed := run.listed
 	run.listed = nil
-	if listed != nil && !run.listAsked.Before(run.requestLeft) {
+	if listed != nil && (listed.NumWaiting == 0 || !run.gained) && !run.listAsked.Before(run.requestLeft) {
 		run.attemptedAt.Store(run.listedAt)
 		unlock := m.delivery.locks.lock(sessionID)
 		run.relock(m.clk().Now())
@@ -1765,7 +1771,21 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 			unlock()
 			return m.storedFilterFailed(run, read, err)
 		}
-		start, kept, err := m.delivery.consumers.KeepListed(locked, sessionID, filter, listed)
+		keepCtx, stopKeep, current := m.termContext(locked)
+		if !current {
+			unlock()
+			m.logger.Info("session relay did not restart the session's consumer: this pod's receive term is over, or another pod may hold the machine's lease; it tries again after its retry wait while the session is still this listener's",
+				slog.String("session_id", sessionID))
+			return bus.SessionConsumerStart{}, nil, relayRetry
+		}
+		defer stopKeep()
+		start, kept, err := m.delivery.consumers.KeepListed(keepCtx, sessionID, filter, listed)
+		if cutByTerm(err, keepCtx, callCtx) {
+			unlock()
+			m.logger.Info("session relay restart cut off: this pod's receive term ended, or another pod may hold the machine's lease, before the restart was over; a call it had already sent can still land, and it tries again after its retry wait while the session is still this listener's",
+				slog.String("session_id", sessionID), slog.String("error", err.Error()))
+			return bus.SessionConsumerStart{}, nil, relayRetry
+		}
 		var publish func()
 		if err == nil && kept {
 			publish = m.restarted(run, run.listedAt, start, filter)
@@ -1834,7 +1854,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	switch {
 	case run.unfollowed:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingUnfollowed(restartCtx, sessionID, filter)
-	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run):
+	case run.lost != nil || !run.missingUntil.IsZero() || m.mayMeetOwnRequest(run) || run.gained:
 		start, err = m.delivery.consumers.RestartAtFloorDroppingRequests(restartCtx, sessionID, filter)
 	default:
 		start, err = m.delivery.consumers.RestartAtFloor(restartCtx, sessionID, filter)
@@ -1977,7 +1997,7 @@ func relayRestartCallBudget() time.Duration {
 
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
 	run.restartedAt.Store(at)
-	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
+	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed, run.gained = start.Name, start.CreatedAt, filter, time.Time{}, false, false
 	m.consumerCounts().started(run.sessionID, start)
 	return m.relayStarted(run, start)
 }
@@ -2742,6 +2762,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			msg.Delivered -= earlier[msg.StreamSeq]
 		}
+		raw := msg
+		msg.SessionAcker = termAcker{SessionAcker: raw.SessionAcker, bound: bound}
 		checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
 		checked, rules := m.sourceVerdict(msg, checked, refusal)
 		mail := m.takeExpiry(run, streamID, msg, checked, rules.reason, again)
@@ -2749,7 +2771,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, "", rules.reason, m.acknowledgeWithheld(sessionID, streamID, msg, rules))
 			return readyFrame{}, false
 		}
-		if m.answersRepeat(run, streamID, msg) || m.answeredBefore(run, streamID, msg, start) {
+		if m.answersRepeat(run, streamID, raw) || m.answeredBefore(run, streamID, raw, start) {
 			return readyFrame{}, false
 		}
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
@@ -2762,7 +2784,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			if taken.left {
 				m.framesMu.Lock()
-				run.left = append(run.left, msg.SessionAcker)
+				run.left = append(run.left, raw.SessionAcker)
 				m.framesMu.Unlock()
 			}
 			return readyFrame{}, false
@@ -2814,6 +2836,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			}
 			return readyFrame{}, false
 		}
+		msg.SessionAcker = raw.SessionAcker
 		return readyFrame{msg: msg, role: checked.Role(), verdict: verdict, mail: mail}, true
 	}
 	show := func(frame readyFrame) (outcome relayOutcome, ended bool) {
