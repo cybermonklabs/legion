@@ -457,11 +457,11 @@ func TestGitHubReadinessOldDetailedAnswerDoesNotHideAPush(t *testing.T) {
 		}
 		f.age(t, f.clock.Now().Sub(start))
 		for range 3 {
-			more, err := f.r.refreshGitHubReadiness(ctx)
+			next, err := f.r.refreshGitHubReadiness(ctx)
 			if err != nil && !errors.Is(err, errReadinessIncomplete) {
 				t.Fatal(err)
 			}
-			if !more {
+			if next.IsZero() {
 				return
 			}
 		}

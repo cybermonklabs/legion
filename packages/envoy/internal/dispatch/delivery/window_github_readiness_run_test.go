@@ -396,8 +396,8 @@ func TestReadinessDoesNotLetTerminalHeadsStarveOtherRepairs(t *testing.T) {
 		}
 		fake.direct[n] = p
 	}
-	if more, err := r.refreshGitHubReadiness(ctx); err != nil || !more {
-		t.Fatalf("control: the first pass must leave work for the next pass, more=%t, %v", more, err)
+	if next, err := r.refreshGitHubReadiness(ctx); err != nil || next.IsZero() {
+		t.Fatalf("control: the first pass must leave work for the next pass, next=%v, %v", next, err)
 	}
 	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
 		t.Fatal(err)

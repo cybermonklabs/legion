@@ -59,11 +59,11 @@ func (f *pushCensusFixture) pass(t *testing.T) {
 	}
 	f.age(t, f.clock.Now().Sub(start))
 	for range 3 {
-		more, err := f.r.refreshGitHubReadiness(t.Context())
+		next, err := f.r.refreshGitHubReadiness(t.Context())
 		if err != nil && !errors.Is(err, errReadinessIncomplete) {
 			t.Fatal(err)
 		}
-		if !more {
+		if next.IsZero() {
 			return
 		}
 	}

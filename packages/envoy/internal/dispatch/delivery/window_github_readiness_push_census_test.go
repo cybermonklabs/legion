@@ -1437,11 +1437,11 @@ func (f *pushCensusFixture) runTargeted(t *testing.T) int32 {
 	t.Helper()
 	before := f.requests.Load()
 	for range 3 {
-		more, err := f.r.refreshGitHubReadiness(t.Context())
+		next, err := f.r.refreshGitHubReadiness(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !more {
+		if next.IsZero() {
 			return f.requests.Load() - before
 		}
 	}

@@ -1,9 +1,11 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -176,6 +178,7 @@ func recordWindowReadinessRefusal(ctx context.Context, tx pgx.Tx, repo string, n
 
 type readinessRepairProgress struct {
 	more       bool
+	waits      []string
 	blocked    []string
 	served     []string
 	resumeRepo string
@@ -208,6 +211,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 		}()
 	}
 	retryAfter := make(map[string]readinessRepositoryBackoff)
+	waitUntil := make(map[string]time.Time)
 	var resumeRepo, exhausted string
 	var exhaustedUntil time.Time
 	eligible := func() []string {
@@ -230,20 +234,33 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				var err error
 				progress, err = r.refreshGitHubReadinessPass(ctx, repos[start:])
 				if err != nil && ctx.Err() == nil {
-					r.logger.Error("dispatch: merge window readiness repair", "error", err)
+					level := slog.LevelError
+					if readinessIncompleteOnly(err) {
+						level = slog.LevelWarn
+					}
+					r.logger.Log(ctx, level, "dispatch: merge window readiness repair", "error", err)
 				}
 				if ctx.Err() != nil {
 					return
 				}
 				for _, repo := range progress.served {
 					delete(retryAfter, repo)
+					delete(waitUntil, repo)
 				}
 				for _, repo := range progress.blocked {
 					retryAfter[repo] = retryAfter[repo].failed(r.clock.Now())
+					delete(waitUntil, repo)
+				}
+				// A repository that waits for the window's first read failed nothing and read nothing
+				// from GitHub: like a served one, it ends its failure backoff.
+				for _, repo := range progress.waits {
+					delete(retryAfter, repo)
+					waitUntil[repo] = r.clock.Now().Add(windowReadinessRetryAfter)
 				}
 				resumeRepo = progress.resumeRepo
 				if progress.exhausted != "" {
 					delete(retryAfter, progress.exhausted)
+					delete(waitUntil, progress.exhausted)
 					exhausted, exhaustedUntil = progress.exhausted, r.clock.Now().Add(windowReadinessRetry)
 				} else if resumeRepo == "" && !progress.more && len(retryAfter) == 0 {
 					exhausted = ""
@@ -251,13 +268,17 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				if resumeRepo != "" || progress.exhausted != "" {
 					return
 				}
-				next, deadlineErr = r.nextGitHubReadinessDeadline(ctx, eligible())
+				next, deadlineErr = r.nextGitHubReadinessDeadline(ctx, slices.DeleteFunc(eligible(), func(repo string) bool {
+					_, waits := waitUntil[repo]
+					return waits
+				}))
 				if deadlineErr != nil {
 					r.logger.Error("dispatch: read the next readiness repair deadline", "error", deadlineErr)
 				}
 			})
 			if !served {
 				clear(retryAfter)
+				clear(waitUntil)
 				resumeRepo, exhausted = "", ""
 				return r.clock.Now().Add(windowWakeGap)
 			}
@@ -265,7 +286,13 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 				return r.clock.Now().Add(windowWakeGap)
 			}
 			if deadlineErr != nil {
-				return r.clock.Now().Add(windowReadinessRetry)
+				next = r.clock.Now().Add(windowReadinessRetry)
+				for _, until := range waitUntil {
+					if until.Before(next) {
+						next = until
+					}
+				}
+				return next
 			}
 			if resumeRepo != "" || progress.exhausted != "" || progress.more {
 				return r.clock.Now().Add(windowWakeGap)
@@ -276,6 +303,11 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			for _, retry := range retryAfter {
 				if next.IsZero() || retry.until.Before(next) {
 					next = retry.until
+				}
+			}
+			for _, until := range waitUntil {
+				if next.IsZero() || until.Before(next) {
+					next = until
 				}
 			}
 			if look := r.clock.Now().Add(windowReadinessRetry); next.IsZero() || next.After(look) {
@@ -314,9 +346,16 @@ func (r *WindowReconcile) nextGitHubReadinessDeadline(ctx context.Context, repos
 	return r.clock.Now().Add(max(time.Duration(*seconds*float64(time.Second)), windowWakeGap)), nil
 }
 
-func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (bool, error) {
+func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	progress, err := r.refreshGitHubReadinessPass(ctx, r.readiness)
-	return progress.more || progress.resumeRepo != "", err
+	var next time.Time
+	if len(progress.waits) != 0 {
+		next = r.clock.Now().Add(windowReadinessRetryAfter)
+	}
+	if progress.more || progress.resumeRepo != "" {
+		next = r.clock.Now().Add(windowWakeGap)
+	}
+	return next, err
 }
 
 func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos []string) (readinessRepairProgress, error) {
@@ -337,7 +376,7 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 			progress.resumeRepo = full
 			break
 		}
-		more, err := r.repairReadinessRepository(ctx, full, &cost)
+		more, waits, err := r.repairReadinessRepository(ctx, full, &cost)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", full, err))
 		}
@@ -354,7 +393,9 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 			}
 			break
 		}
-		if readinessPassNeedsBackoff(err) {
+		if waits {
+			progress.waits = append(progress.waits, full)
+		} else if readinessPassNeedsBackoff(err) {
 			progress.blocked = append(progress.blocked, full)
 		} else {
 			progress.served = append(progress.served, full)
@@ -366,20 +407,23 @@ func (r *WindowReconcile) refreshGitHubReadinessPass(ctx context.Context, repos 
 		r.logger.Info("dispatch: merge window readiness repair requests", "failed", len(errs),
 			"queries", cost.queries, "points", cost.points, "requests", requests)
 	}
+	if failure := readinessReadFailed(&cost); failure != nil {
+		errs = append(errs, failure)
+	}
 	return progress, errors.Join(errs...)
 }
 
-func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full string, cost *windowPassCost) (bool, error) {
+func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full string, cost *windowPassCost) (more, waits bool, err error) {
 	repo, err := settingRepo(full)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	rows, err := r.pool.Query(ctx, windowReadinessDue+`
 		select number, trunk, head_sha, base_ref, base_sha, light, landing from due where due_at <= statement_timestamp()
 		order by landing desc, head_repair_at nulls first, read_at nulls first, number limit $4`,
 		[]string{full}, windowReadinessRetry, windowReadinessMergeabilityRetry, windowRepairReads+1)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (windowReadinessRepair, error) {
 		var p windowReadinessRepair
@@ -387,8 +431,13 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 		return p, err
 	})
 	if err != nil || len(due) == 0 {
-		return false, err
+		return false, false, err
 	}
+	if due[0].trunk == "" {
+		r.warnReadinessWait(full)
+		return false, true, nil
+	}
+	r.endReadinessWait(full)
 	n := min(len(due), windowRepairReads)
 	var numbers [windowRepairReads]int
 	repairs := make(map[int]windowReadinessRepair, n)
@@ -397,23 +446,23 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	}
 	scope, err := r.readinessRepo(ctx, repo, due[0].trunk, numbers[:n])
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	ctx = cost.requests.Observe(ctx, repo.full)
 	var errs []error
 	for start := 0; start < n; start += windowReadinessCheckBatch {
 		if err := ctx.Err(); err != nil {
-			return false, errors.Join(errors.Join(errs...), err)
+			return false, false, errors.Join(errors.Join(errs...), err)
 		}
 		end := min(n, start+windowReadinessCheckBatch)
 		if err := r.readReadinessRepairs(ctx, scope, numbers[start:end], repairs, cost); err != nil {
 			errs = append(errs, err)
 			if readinessPassNeedsBackoff(err) {
-				return false, errors.Join(errs...)
+				return false, false, errors.Join(errs...)
 			}
 		}
 	}
-	return len(due) > n, errors.Join(errs...)
+	return len(due) > n, false, errors.Join(errs...)
 }
 
 func (r *WindowReconcile) readReadinessRepairs(ctx context.Context, repo windowReadinessRepo, numbers []int,
@@ -574,3 +623,75 @@ func (r *WindowReconcile) repairReadinessHead(ctx context.Context, repo windowRe
 	}
 	return current, sent, err
 }
+
+func (r *WindowReconcile) warnReadinessWait(full string) {
+	r.readinessWaitMu.Lock()
+	defer r.readinessWaitMu.Unlock()
+	now := r.clock.Now()
+	if warned, ok := r.readinessWaitWarned[full]; ok && now.Before(warned.Add(windowReadinessRetryAfter)) {
+		return
+	}
+	if r.readinessWaitWarned == nil {
+		r.readinessWaitWarned = make(map[string]time.Time)
+	}
+	r.readinessWaitWarned[full] = now
+	r.logger.Warn("dispatch: merge window readiness repair waits for the window's first read of the repository", "repo", full)
+}
+
+func (r *WindowReconcile) endReadinessWait(full string) {
+	r.readinessWaitMu.Lock()
+	defer r.readinessWaitMu.Unlock()
+	delete(r.readinessWaitWarned, full)
+}
+
+func readinessReadFailed(cost *windowPassCost) error {
+	pulls := slices.SortedFunc(maps.Keys(cost.unread), func(a, b PullRequestKey) int {
+		return cmp.Or(strings.Compare(a.Repo, b.Repo), cmp.Compare(a.Number, b.Number))
+	})
+	for _, pull := range pulls {
+		for _, fact := range slices.Sorted(maps.Keys(cost.unread[pull])) {
+			cause := cost.unread[pull][fact]
+			if !errors.As(cause.err, new(windowReadFailure)) {
+				continue
+			}
+			return readinessUnreadFailure{pull: pull, fact: fact, cause: cause}
+		}
+	}
+	return nil
+}
+
+type readinessUnreadFailure struct {
+	pull  PullRequestKey
+	fact  string
+	cause windowUnreadCause
+}
+
+func (f readinessUnreadFailure) Error() string {
+	text := fmt.Sprintf("%s#%d %s: %s", f.pull.Repo, f.pull.Number, f.fact, f.cause.message)
+	for i := 0; i+1 < len(f.cause.fields); i += 2 {
+		if f.cause.fields[i] == "upstream_status" {
+			return fmt.Sprintf("%s (GitHub answered %v)", text, f.cause.fields[i+1])
+		}
+	}
+	return text
+}
+
+func (f readinessUnreadFailure) Unwrap() error { return f.cause.err }
+
+func readinessIncompleteOnly(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		inner := e.Unwrap()
+		for _, err := range inner {
+			if !readinessIncompleteOnly(err) {
+				return false
+			}
+		}
+		return len(inner) != 0
+	case interface{ Unwrap() error }:
+		return readinessIncompleteOnly(e.Unwrap())
+	}
+	return errors.Is(err, errReadinessIncomplete)
+}
+
+const windowReadinessRetryAfter = time.Minute

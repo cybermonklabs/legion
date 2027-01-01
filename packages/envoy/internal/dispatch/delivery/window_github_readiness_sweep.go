@@ -538,6 +538,10 @@ type windowReadinessSubject struct {
 	started time.Time
 }
 
+type windowReadFailure struct{ error }
+
+func (f windowReadFailure) Unwrap() error { return f.error }
+
 func readinessCoverageError(uncovered map[int]error) error {
 	if len(uncovered) == 0 {
 		return nil
@@ -573,10 +577,18 @@ func (r *WindowReconcile) queryReadinessBatch(ctx context.Context, repo windowRe
 	}
 	pulls := make(map[int]*windowGitHubPull, len(numbers))
 	for i, number := range numbers {
-		p := data.Repository.Pulls["p"+strconv.Itoa(i)]
-		if p != nil && p.Number == number && p.Refused == "" {
-			pulls[number] = p
+		alias := "p" + strconv.Itoa(i)
+		p := data.Repository.Pulls[alias]
+		if p == nil || p.Number != number || p.Refused != "" {
+			if failure := data.Repository.failures[alias]; failure != nil {
+				cost.leftUnreadError(repo.full, number, "GitHub refused the read of the pull request", windowReadFailure{failure}, "github_readiness_pull")
+			}
+			continue
 		}
+		if failure := data.Repository.stackFailures[alias]; failure != nil {
+			cost.leftUnreadError(repo.full, number, "GitHub refused the stack of the pull request", windowReadFailure{failure}, "github_readiness_stack")
+		}
+		pulls[number] = p
 	}
 	return pulls, started, nil
 }
@@ -624,10 +636,14 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 		}
 		var observation *mergewindow.GitHubReadiness
 		var verified map[windowReadinessReviewProof]bool
+		var reviewsFailed bool
 		if p.State == "OPEN" {
 			observation = r.githubReadiness(ctx, repo, p, subject.started, cost)
 			if observation != nil && (observation.Review == "APPROVED" || observation.Review == "NONE") {
-				_ = r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost)
+				if err := r.finishWindowReviews(ctx, repo.windowRepo, &p, p.Head, cost); errors.As(err, new(windowReadFailure)) {
+					reviewsFailed = true
+					cost.leftUnreadError(repo.full, p.Number, "could not read a page of the readiness reviews", err, "github_readiness_reviews")
+				}
 				if !p.ReviewsUnread {
 					classicOff := false
 					if rules := observation.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
@@ -648,7 +664,11 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 			if observation == nil {
 				incomplete[p.Number] = fmt.Errorf("#%d has no observation for its head and target base", p.Number)
 			} else if p.ReviewsUnread {
-				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, p.Causes[mergewindow.UnreadReviews])
+				cause := p.Causes[mergewindow.UnreadReviews]
+				if reviewsFailed {
+					cause = "the read of a page of its reviews failed"
+				}
+				incomplete[p.Number] = fmt.Errorf("#%d: %s", p.Number, cause)
 			} else {
 				incomplete[p.Number] = fmt.Errorf("evidence of #%d (review %q, conflict %q, rules %t, head checks %t, merge checks %t)",
 					p.Number, observation.Review, observation.Conflict, observation.Rules != nil, observation.HeadChecks != nil, observation.MergeChecks != nil)
