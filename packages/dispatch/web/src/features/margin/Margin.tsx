@@ -14,7 +14,6 @@ import {
   pageLineBorder,
   railBg,
   railBorder,
-  railHoverBg,
   railText,
 } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
@@ -122,20 +121,19 @@ export function Margin({
           className={`fixed inset-y-0 right-0 z-10 hidden w-14 justify-center border-l p-2 xl:flex ${railBorder} ${railBg} ${railText}`}
           data-testid="margin-rail"
         >
-          <button
-            aria-label="Show margin"
-            className={`min-h-11 min-w-11 rounded-lg text-sm font-medium ${railHoverBg}`}
-            onClick={(event) => {
-              armOnPress(event);
-              if (model.composer !== undefined) {
-                grantComposeFocus(model.composer.artifact);
-              }
-              onCollapsedChange?.(false);
-            }}
-            type="button"
-          >
-            <span aria-hidden="true">‹</span>
-          </button>
+          <PaletteScope name="rail">
+            <IconButton
+              icon="chevron-left"
+              label="Show margin"
+              onClick={(event) => {
+                armOnPress(event);
+                if (model.composer !== undefined) {
+                  grantComposeFocus(model.composer.artifact);
+                }
+                onCollapsedChange?.(false);
+              }}
+            />
+          </PaletteScope>
         </aside>
       ) : null}
       <div
