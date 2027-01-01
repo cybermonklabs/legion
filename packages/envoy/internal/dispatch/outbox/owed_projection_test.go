@@ -112,7 +112,7 @@ func TestOnlyTheCountReadProjectsStoredBodies(t *testing.T) {
 	rows, err := database.Pool.Query(t.Context(), eventRowsSQL(`(
 		select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
 		from event_delivery where id = $2
-	)`, "$1"), model.RecordEventTypes, written.ID)
+	)`, "$1", protectionUnread), model.RecordEventTypes, written.ID)
 	if err != nil {
 		t.Fatal(err)
 	}

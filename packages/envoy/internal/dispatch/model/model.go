@@ -479,6 +479,8 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
 type AnchorInput = posts.AnchorInput
 
+type AnchorBlockRange = posts.AnchorBlockRange
+
 //carry:part projects_model.go
 
 // AccessGroupEventPayload is `access_group.changed`: one group was made, had its members or owner

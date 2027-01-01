@@ -79,7 +79,7 @@ func TestTheOwedReadsLookUpTheirOwnEventsAsHistoryGrows(t *testing.T) {
 		select id, created_at, true as due, next_attempt_at, array[id] as candidates, 1 as window_size
 		from events where published_at is null and (payload ->> 'pending') is distinct from 'true'
 		order by created_at, id
-	)`, "$1") + " order by r.created_at, r.id"
+	)`, "$1", protectionUnread) + " order by r.created_at, r.id"
 	for _, mode := range deliveryWriteModes() {
 		for _, history := range []int{1000, 10000} {
 			t.Run(fmt.Sprintf("%s after %d published events", mode, history), func(t *testing.T) {
